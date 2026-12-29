@@ -373,6 +373,27 @@ def check_no_manual_spiti_uri_codec(errors: list[str], root: pathlib.Path = REPO
                 )
 
 
+def check_no_deleted_omnibar_placement_abstractions(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
+    banned_patterns: list[tuple[re.Pattern[str], str]] = [
+        (re.compile(r"\bOpenDisposition\b"), "OpenDisposition"),
+        (re.compile(r"\bPanePlacement\b"), "PanePlacement"),
+        (re.compile(r"\bCommandParameterID\s*\.\s*SPLIT_SIZE\b"), "CommandParameterID.SPLIT_SIZE"),
+        (re.compile(r"\bLauncherTarget\s*\.\s*Preset\b"), "LauncherTarget.Preset"),
+        (re.compile(r"\bLauncherPreset\b"), "LauncherPreset"),
+    ]
+    for kt in iter_kotlin_files(root / "apps" / "android", *plugin_source_roots(root), include_tests=True):
+        rel = kt.relative_to(root).as_posix()
+        for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
+            code = line.split("//", 1)[0]
+            for pattern, symbol in banned_patterns:
+                if pattern.search(code):
+                    errors.append(
+                        f"[no-deleted-omnibar-placement-abstractions] {rel}:{idx}: "
+                        f"deleted Omnibar/placement abstraction `{symbol}` must not be re-introduced; "
+                        "use generated `Disposition` and unified `LauncherTarget.Command` instead"
+                    )
+
+
 def check_placement_vocabulary_sync(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
     gen_script = root / "tools" / "gen_placement_vocabulary.py"
     if not gen_script.is_file():
@@ -408,6 +429,7 @@ def main() -> int:
     check_no_uniffi_error_message_field(errors)
     check_plugin_registry_sync(errors)
     check_no_manual_spiti_uri_codec(errors)
+    check_no_deleted_omnibar_placement_abstractions(errors)
     check_placement_vocabulary_sync(errors)
 
     if errors:

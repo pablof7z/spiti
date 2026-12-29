@@ -51,6 +51,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   47. no-full-workspace-scan-in-swiftui-body: do not run `store.paths`/`store.entries`/`store.notes`/`store.items` `.map`/`.compactMap`/`.filter`/`.sorted` directly inside `var body: some View`; read precomputed/cached projections from the store or model.
   48. no-linear-shift-or-string-offset-in-loop: do not call `.removeFirst()` or `.index(...startIndex, offsetBy:)` inside `for`/`while`/closure loops (per-file ratchet for existing sites); use index slicing or cursor advancement instead.
   49. no-deleted-code-tombstone-tests: do not add unit/UI tests that assert deleted symbols, removed enum variants, removed verbs/RPC ops, or removed UI menus stay rejected/absent; delete the dead code, verify removal once with search, and test live behavior instead.
+  50. no-deleted-omnibar-placement-abstractions: deleted Omnibar, placement, preset, and `.ask` abstractions (`PanePlacement`, `OpenDisposition`, `LauncherURLAction`, `LauncherItem.Kind.urlAction`, `LauncherItem.Kind.create`, `CommandTarget.launcherPreset`, `CommandParameterID.splitSize`, `CommandSemanticType.splitSize`, `ParameterProvenance.typeDynamic`, `CommandStepArgument.ask`, `askParameters`, `tryFocusOtherWindowOwningLayout`, `PaneTargetName`, `PaneCommandTarget`) must not be re-introduced; use `Disposition`, unified command targets, and typed parameter bindings.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -2518,6 +2519,79 @@ def check_no_manual_spiti_uri_codec(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_deleted_omnibar_placement_abstractions(root: pathlib.Path) -> list[str]:
+    """Rule 50: forbid re-introducing deleted Omnibar, placement, preset, and `.ask` abstractions."""
+    today = datetime.date.today()
+    rule = "no-deleted-omnibar-placement-abstractions"
+    errors: list[str] = []
+    skip_dirs = {"build", ".build", ".swiftpm", "target", "DerivedData"}
+
+    banned_patterns: list[tuple[re.Pattern[str], str]] = [
+        (re.compile(r"\bPanePlacement\b"), "PanePlacement"),
+        (re.compile(r"\bOpenDisposition\b"), "OpenDisposition"),
+        (re.compile(r"\bLauncherURLAction\b"), "LauncherURLAction"),
+        (
+            re.compile(r"\bLauncherItem\s*\.\s*Kind\s*\.\s*urlAction\b|\bcase\s+urlAction\b"),
+            "LauncherItem.Kind.urlAction",
+        ),
+        (re.compile(r"\bLauncherItem\s*\.\s*Kind\s*\.\s*create\b"), "LauncherItem.Kind.create"),
+        (
+            re.compile(r"\bCommandTarget\s*\.\s*launcherPreset\b|(?:\bcase\s+|\.)launcherPreset\b"),
+            "CommandTarget.launcherPreset",
+        ),
+        (re.compile(r"\bCommandParameterID\s*\.\s*splitSize\b"), "CommandParameterID.splitSize"),
+        (re.compile(r"\bCommandSemanticType\s*\.\s*splitSize\b"), "CommandSemanticType.splitSize"),
+        (
+            re.compile(r"\bParameterProvenance\s*\.\s*typeDynamic\b|(?:\bcase\s+|\.)typeDynamic\b"),
+            "ParameterProvenance.typeDynamic",
+        ),
+        (re.compile(r"\bCommandStepArgument\s*\.\s*ask\b"), "CommandStepArgument.ask"),
+        (re.compile(r"\baskParameters\b"), "askParameters"),
+        (re.compile(r"\btryFocusOtherWindowOwningLayout\b"), "tryFocusOtherWindowOwningLayout"),
+        (re.compile(r"\bPaneTargetName\b"), "PaneTargetName"),
+        (re.compile(r"\bPaneCommandTarget\b"), "PaneCommandTarget"),
+    ]
+
+    scan_roots: list[pathlib.Path] = [
+        root / "apps" / "ios" / "Spiti",
+        root / "apps" / "ios" / "SpitiPluginKit",
+        root / "apps" / "ios" / "SpitiTests",
+        root / "apps" / "ios" / "SpitiUIReviewTests",
+        root / "plugins",
+    ]
+    seen: set[pathlib.Path] = set()
+    for base in scan_roots:
+        if not base.is_dir():
+            continue
+        for swift_file in sorted(base.rglob("*.swift")):
+            rel_parts = swift_file.relative_to(root).parts
+            if any(part in skip_dirs for part in rel_parts):
+                continue
+            resolved = swift_file.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            rel = swift_file.relative_to(root)
+            raw_text = swift_file.read_text(encoding="utf-8", errors="replace")
+            raw_lines = raw_text.splitlines()
+            cleaned = _strip_swift_comments_and_strings(raw_text)
+            for pattern, symbol in banned_patterns:
+                for match in pattern.finditer(cleaned):
+                    lineno = cleaned.count("\n", 0, match.start()) + 1
+                    line = raw_lines[lineno - 1] if 1 <= lineno <= len(raw_lines) else ""
+                    check_line_rule(
+                        rel,
+                        lineno,
+                        line,
+                        rule,
+                        f"Deleted Omnibar/placement abstraction `{symbol}` must not be re-introduced; "
+                        "use generated `Disposition`, unified command targets, and typed parameter bindings instead.",
+                        today,
+                        errors,
+                    )
+    return errors
+
+
 def check_placement_vocabulary_sync(root: pathlib.Path) -> list[str]:
     gen_script = root / "tools" / "gen_placement_vocabulary.py"
     if not gen_script.is_file():
@@ -2748,6 +2822,7 @@ def main(argv: list[str]) -> int:
         + check_no_composite_command_ui_jargon(root)
         + check_no_deleted_code_tombstone_tests(root)
         + check_no_manual_spiti_uri_codec(root)
+        + check_no_deleted_omnibar_placement_abstractions(root)
         + check_placement_vocabulary_sync(root)
     )
     if errors:

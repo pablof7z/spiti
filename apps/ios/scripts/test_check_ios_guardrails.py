@@ -280,6 +280,54 @@ class GuardrailsTests(unittest.TestCase):
             self.assertTrue(any("protocol.rs" in e for e in errors), errors)
             self.assertTrue(any("workspace_ops.rs" in e for e in errors), errors)
 
+    def test_no_deleted_omnibar_placement_abstractions_catches_all_symbols_and_allows_clean_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            clean = root / "apps" / "ios" / "Spiti" / "CleanOmnibar.swift"
+            clean.parent.mkdir(parents=True)
+            clean.write_text(
+                "import SwiftUI\n"
+                "// PanePlacement, OpenDisposition, LauncherURLAction, askParameters are deleted\n"
+                "/*\n"
+                "CommandTarget.launcherPreset\n"
+                "CommandStepArgument.ask\n"
+                "tryFocusOtherWindowOwningLayout\n"
+                "*/\n"
+                'let note = "PaneTargetName PaneCommandTarget CommandParameterID.splitSize"\n'
+                "struct OpenDispositionPresentation {}\n"
+                "struct OpenDispositionContextMenuButtons: View { var body: some View { EmptyView() } }\n"
+                "let d: Disposition = .split(.right, nil)\n"
+                "let allowed = PanePlacement() // guardrail-allow(no-deleted-omnibar-placement-abstractions): migration (expires 2099-01-01, approved: pablo)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(MOD.check_no_deleted_omnibar_placement_abstractions(root), [])
+
+            cases = [
+                (root / "apps" / "ios" / "Spiti" / "Bad1.swift", "let x: PanePlacement = .current\n", "PanePlacement"),
+                (root / "apps" / "ios" / "Spiti" / "Bad2.swift", "let x: OpenDisposition = .current\n", "OpenDisposition"),
+                (root / "apps" / "ios" / "Spiti" / "Bad3.swift", "let x = LauncherURLAction()\n", "LauncherURLAction"),
+                (root / "apps" / "ios" / "Spiti" / "Bad4.swift", "let x = LauncherItem.Kind.urlAction\n", "LauncherItem.Kind.urlAction"),
+                (root / "apps" / "ios" / "Spiti" / "Bad5.swift", "let x = LauncherItem.Kind.create\n", "LauncherItem.Kind.create"),
+                (root / "apps" / "ios" / "Spiti" / "Bad6.swift", "let x = CommandTarget.launcherPreset\n", "CommandTarget.launcherPreset"),
+                (root / "apps" / "ios" / "SpitiPluginKit" / "Sources" / "Bad7.swift", "let x = CommandParameterID.splitSize\n", "CommandParameterID.splitSize"),
+                (root / "apps" / "ios" / "SpitiPluginKit" / "Sources" / "Bad8.swift", "let x = CommandSemanticType.splitSize\n", "CommandSemanticType.splitSize"),
+                (root / "apps" / "ios" / "SpitiPluginKit" / "Sources" / "Bad9.swift", "let x = ParameterProvenance.typeDynamic\n", "ParameterProvenance.typeDynamic"),
+                (root / "apps" / "ios" / "Spiti" / "Bad10.swift", "let x = CommandStepArgument.ask\n", "CommandStepArgument.ask"),
+                (root / "apps" / "ios" / "Spiti" / "Bad11.swift", "func run(askParameters: [String]) {}\n", "askParameters"),
+                (root / "apps" / "ios" / "Spiti" / "Bad12.swift", "func tryFocusOtherWindowOwningLayout() {}\n", "tryFocusOtherWindowOwningLayout"),
+                (root / "apps" / "ios" / "SpitiTests" / "Bad13.swift", "let x: PaneTargetName = .left\n", "PaneTargetName"),
+                (root / "plugins" / "demo" / "ios" / "Sources" / "Bad14.swift", "let x: PaneCommandTarget = .active\n", "PaneCommandTarget"),
+            ]
+            for path, content, _ in cases:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+
+            errors = MOD.check_no_deleted_omnibar_placement_abstractions(root)
+            self.assertEqual(len(errors), len(cases), errors)
+            self.assertTrue(all("[no-deleted-omnibar-placement-abstractions]" in err for err in errors))
+            for _, _, symbol in cases:
+                self.assertTrue(any(f"`{symbol}`" in err for err in errors), f"Missing error for {symbol}: {errors}")
+
 
 if __name__ == "__main__":
     unittest.main()
