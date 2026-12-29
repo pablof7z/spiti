@@ -36,6 +36,8 @@ public struct CommandParameter: Identifiable, Equatable, Hashable, Codable, Send
     public let completionDependencyIDs: [String]
     /// Whether a `.path` parameter accepts freeform non-existent paths (defaults to `true` for `.path`).
     public let acceptsFreeformPath: Bool?
+    /// Whether this parameter receives the user's typed launcher query text when invoked from the Omnibar.
+    public let acceptsLauncherText: Bool?
 
     public var allowsFreeformPath: Bool {
         acceptsFreeformPath ?? (kind == .path)
@@ -53,7 +55,8 @@ public struct CommandParameter: Identifiable, Equatable, Hashable, Codable, Send
         reuse: Reuse? = nil,
         definesDynamicParameters: Bool? = nil,
         completionDependencyIDs: [String] = [],
-        acceptsFreeformPath: Bool? = nil
+        acceptsFreeformPath: Bool? = nil,
+        acceptsLauncherText: Bool? = nil
     ) {
         self.id = id
         self.placeholder = placeholder
@@ -67,10 +70,16 @@ public struct CommandParameter: Identifiable, Equatable, Hashable, Codable, Send
         self.definesDynamicParameters = definesDynamicParameters
         self.completionDependencyIDs = completionDependencyIDs
         self.acceptsFreeformPath = acceptsFreeformPath
+        self.acceptsLauncherText = acceptsLauncherText
     }
 }
 
 public extension Array where Element == CommandParameter {
+    /// First parameter declared to receive the user's typed launcher query text, if any.
+    var launcherTextParameterID: String? {
+        first(where: { $0.acceptsLauncherText == true })?.id
+    }
+
     /// Uniformly extracts `PanePlacement` from invocation arguments when this schema declares a `.disposition` parameter.
     func resolvePlacement(from arguments: [String: CommandValue]) -> PanePlacement? {
         guard let capabilities = OpenTargetCapabilities(from: self) else {

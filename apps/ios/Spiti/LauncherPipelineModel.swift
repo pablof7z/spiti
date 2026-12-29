@@ -257,7 +257,7 @@ struct LauncherPipelineComposition: Equatable, Sendable {
         descriptor: ExecutableCommandDescriptor,
         snapshot: CommandPipelineRunner.SnapshotContext?
     ) -> LauncherPipelineComposition? {
-        guard options.currentTier == .root, options.createPath == nil else { return nil }
+        guard options.currentTier == .root else { return nil }
         var stepArgs: [String: CommandStepArgument] = [:]
         for param in options.parameters {
             if let value = options.boundArguments[param.id], value.isBoundValue {

@@ -81,7 +81,6 @@ struct LauncherView: View {
 
     @State private var cachedCommandsVersion: CommandsVersion? = nil
     @State private var urlFeedback: String?
-    @State private var pendingURLOpen: UUID?
     @State private var parentSelectionStack: [LauncherItem.ID] = []
     @State private var pendingRestoredSelectionID: LauncherItem.ID?
     @State private var rankedInput: LauncherInput?
@@ -146,7 +145,6 @@ struct LauncherView: View {
             get: { presentation.spec.query },
             set: { text in
                 guard text != query else { return }
-                pendingURLOpen = nil
                 urlFeedback = nil
                 presentation.spec.query = text
             }
@@ -332,12 +330,10 @@ struct LauncherView: View {
             }
         }
         .onDisappear {
-            pendingURLOpen = nil
             compositionSession.reset()
             stopRecording(restoreFocus: false)
         }
         .onChange(of: presentation.spec) { previous, current in
-            pendingURLOpen = nil
             if previous.query != current.query {
                 urlFeedback = nil
                 if let comp = presentation.composition, comp.isPickingNextPipeCommand {
@@ -350,13 +346,11 @@ struct LauncherView: View {
             refreshTabs(resetSelection: true, recordPerf: true)
         }
         .onChange(of: presentation.composition) { _, _ in
-            pendingURLOpen = nil
             urlFeedback = nil
         }
         .onChange(of: presentation.selectionToken) { _, _ in
             compositionSession.reset()
             parentSelectionStack.removeAll()
-            pendingURLOpen = nil
             urlFeedback = nil
             isSearchFocused = true
             refreshTabs(resetSelection: true)
@@ -566,7 +560,7 @@ struct LauncherView: View {
                     return path
                 case .folder(let path):
                     return path
-                case .command, .create, .urlAction:
+                case .command:
                     return nil
                 }
             },
@@ -1592,19 +1586,14 @@ struct LauncherView: View {
             return
         }
         guard let item = selectedItem else { return }
-        let isParameterized = item.target?.canonicalCommandID.flatMap {
-            store.commandCatalog.command(id: $0)
-        }.map { !$0.parameters.isEmpty } ?? false
-        if item.isCommand, (mode == .rightArrow || !isParameterized), openCommandOptionsIfSupported(for: item) {
-            return
-        }
-        if item.isCreate, mode == .rightArrow, openCommandOptionsIfSupported(for: item) {
+        let requiresPrompting = item.target.map { store.commandCatalog.requiresPrompting(for: $0) } ?? false
+        if item.isCommand, (mode == .rightArrow || !requiresPrompting), openCommandOptionsIfSupported(for: item) {
             return
         }
         switch LauncherRanker.tabTransition(
             for: item,
             currentScope: activeScope,
-            isParameterizedCommand: isParameterized,
+            isParameterizedCommand: requiresPrompting,
             visibleParentScopes: cachedVisibleParentScopes,
             pathCatalog: store.pathCatalog,
             mode: mode
@@ -1671,24 +1660,6 @@ struct LauncherView: View {
     }
 
     private func openCommandOptionsIfSupported(for item: LauncherItem) -> Bool {
-        if case .create(let path) = item.kind {
-            let logical = store.pathCatalog.canonicalLogicalPath(forStorage: path)
-            let params: [CommandParameter] = [.disposition(capabilities: .allPaneTargets(default: .currentPane))]
-            let boundArgs = presentation.applyingDefaultOverrides(to: [:], parameters: params)
-            presentation.commandOptions = LauncherCommandOptionsSession(
-                commandID: CommandID.openURI,
-                title: "Open \(item.displayTitle)",
-                systemImage: "doc.badge.plus",
-                footerVerb: "open",
-                baseTarget: .openPath(logical),
-                parameters: params,
-                boundArguments: boundArgs,
-                parentLauncherItemID: item.id,
-                createPath: path
-            )
-            presentation.spec.query = ""
-            return true
-        }
         guard case .command(let descriptor, let typedTitle) = item.kind else { return false }
         let (canonicalID, initialBoundArgs): (String, [String: CommandValue]) = {
             switch descriptor.target {
@@ -1697,14 +1668,16 @@ struct LauncherView: View {
             default: return (descriptor.target.storageID, [:])
             }
         }()
-        let execDescriptor = store.commandCatalog.command(id: canonicalID)
-        let parameters = execDescriptor?.parameters ?? CommandRegistry.builtInsByID[canonicalID]?.parameters ?? []
+        let parameters = store.commandCatalog.parameters(
+            forCommandID: canonicalID,
+            boundArguments: initialBoundArgs
+        )
         guard LauncherCommandOptionsSession.supportsOptions(parameters: parameters) else {
             return false
         }
 
         var boundArgs = presentation.applyingDefaultOverrides(to: initialBoundArgs, parameters: parameters)
-        let textParamID = BuiltInExecutableCommands.definition(for: canonicalID)?.launcherTextParameterID
+        let textParamID = parameters.launcherTextParameterID
         if let textParamID, let typedTitle, !typedTitle.isEmpty, boundArgs[textParamID] == nil {
             boundArgs[textParamID] = .string(typedTitle)
         }
@@ -1821,30 +1794,19 @@ struct LauncherView: View {
         }
 
         clearMacKeyModifiers()
-        if let createPath = options.createPath {
-            isSearchFocused = false
-            historyStore.recordUse(target: options.baseTarget)
-            effectiveArgs[OpenURIArguments.Parameter.uri.rawValue] = .string(createPath)
-            dispatchRequest(.command(
-                target: .command(id: CommandID.openURI),
-                arguments: effectiveArgs,
-                snapshot: presentation.invocationSnapshot
-            ))
-            return
-        }
         historyStore.recordUse(target: options.baseTarget)
 
         if let execDescriptor = store.commandCatalog.command(id: options.commandID),
-           !execDescriptor.parameters.isEmpty {
+           !options.baseParameters.isEmpty {
             var comp = LauncherPipelineComposition(
                 canonicalCommandID: execDescriptor.id,
                 title: execDescriptor.title,
                 parameterSummary: execDescriptor.parameterSummary,
-                baseParameters: execDescriptor.parameters,
+                baseParameters: options.baseParameters,
                 pluginDynamicGroups: options.pluginDynamicGroups,
                 outputFields: execDescriptor.outputFields,
                 boundArguments: effectiveArgs,
-                activeParameterIndex: execDescriptor.parameters.count,
+                activeParameterIndex: options.baseParameters.count,
                 snapshot: presentation.invocationSnapshot
             )
             if let firstUnbound = comp.activeStep.firstUnboundParameterIndex {
@@ -1852,7 +1814,7 @@ struct LauncherView: View {
                 presentation.commandOptions = nil
                 presentation.composition = comp
                 presentation.spec.query = ""
-                isSearchFocused = execDescriptor.parameters[firstUnbound].kind != .text
+                isSearchFocused = options.baseParameters[firstUnbound].kind != .text
                 return
             }
             isSearchFocused = false
@@ -1941,7 +1903,7 @@ struct LauncherView: View {
         refreshRankingIfInputChanged()
         guard let input = rankedInput else { return }
         let isActionsMode = activeScope?.mode == .actions
-        if let item = selectedItem, item.urlAction != nil || !input.canCreateNote || selectedTab == .commands || isActionsMode {
+        if let item = selectedItem, (item.isCommand && item.target?.openLogicalPath == nil) || !input.canCreateNote || selectedTab == .commands || isActionsMode {
             activate(item)
             return
         }
@@ -1965,9 +1927,10 @@ struct LauncherView: View {
             isSearchFocused = false
             dispatchOpenURI(logical.authoredPath, placement: presentation.effectivePlacement(modifierOverride: nil))
         } else {
+            let logical = store.pathCatalog.canonicalLogicalPath(forStorage: createPath)
             clearMacKeyModifiers()
             isSearchFocused = false
-            dispatchOpenURI(createPath, placement: presentation.effectivePlacement(modifierOverride: nil))
+            dispatchOpenURI(logical.authoredPath, placement: presentation.effectivePlacement(modifierOverride: nil))
         }
     }
 
@@ -1986,6 +1949,7 @@ struct LauncherView: View {
                 isSearchFocused = true
             case .failed(let message):
                 urlFeedback = message
+                isSearchFocused = true
             }
         }
     }
@@ -2047,12 +2011,6 @@ struct LauncherView: View {
             historyStore.recordUse(target: dest.historyTarget)
             isSearchFocused = false
             dispatchOpenURI(dest.uri, placement: resolvedPlacement)
-        case .create(let path):
-            clearMacKeyModifiers()
-            isSearchFocused = false
-            dispatchOpenURI(path, placement: resolvedPlacement)
-        case .urlAction(let action):
-            activateURLAction(action, placement: resolvedPlacement)
         case .command(let descriptor, let typedTitle):
             clearMacKeyModifiers()
             if descriptor.target == .globalCommand(CommandID.launcherSavePreset) {
@@ -2070,50 +2028,14 @@ struct LauncherView: View {
                 typedTitle: typedTitle,
                 presentation: presentation,
                 capabilities: activation.capabilities,
-                modifierOverride: activation.modifierOverride
+                modifierOverride: activation.modifierOverride,
+                catalog: store.commandCatalog
             ))
         }
     }
 
     private func resolveURL(_ address: String, _ inferred: WorkspaceWebAddress?) -> ResolvedWorkspaceURL? {
         WorkspaceNavigator.resolveURL(address, inferring: inferred, pluginHost: store.pluginHost)
-    }
-
-    private func activateURLAction(_ action: LauncherURLAction, placement: PanePlacement?) {
-        let submittedPresentation = presentation
-        let input = LauncherRanker.resolveInput(submittedPresentation.spec.query, resolveURL: resolveURL)
-        guard let target = input.urlTarget,
-              let currentAction = LauncherURLAction.available(for: target).first(where: action.matchesSelection) else {
-            refreshTabs(resetSelection: true)
-            return
-        }
-        if action.operation == .copy {
-            pendingURLOpen = nil
-            UIPasteboard.general.string = target.url.absoluteString
-            urlFeedback = String(localized: "Link copied")
-            return
-        }
-
-        guard pendingURLOpen == nil else { return }
-        let requestID = UUID()
-        pendingURLOpen = requestID
-        urlFeedback = nil
-        Task { @MainActor in
-            let outcome = await onDispatch(.urlAction(currentAction, placement: placement))
-            guard pendingURLOpen == requestID else { return }
-            pendingURLOpen = nil
-            guard presentation == submittedPresentation else { return }
-            switch outcome {
-            case .dismissed:
-                isSearchFocused = false
-                onDismiss()
-            case .prompt(let next):
-                presentation = next
-                isSearchFocused = true
-            case .failed(let message):
-                urlFeedback = message.isEmpty ? String(localized: "This URL couldn’t be opened") : message
-            }
-        }
     }
 
     private func lookupExecutableCommand(for descriptor: LauncherCommandDescriptor) -> LauncherCommand? {
@@ -2183,10 +2105,6 @@ struct LauncherView: View {
                 let directory = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 return store.folderIconImage(forDirectory: directory).map(LauncherResolvedIcon.image)
             }
-        case .create:
-            return nil
-        case .urlAction(let action):
-            return .system(action.systemImage)
         case .command(let descriptor, _):
             return .system(descriptor.systemImage)
         }
@@ -2430,13 +2348,6 @@ private struct LauncherRowView: View {
         switch item.kind {
         case .note: return "launcher-row-note"
         case .folder: return "launcher-row-folder"
-        case .create: return "launcher-row-create"
-        case .urlAction(let action):
-            switch action.operation {
-            case .open: return "launcher-row-url-open"
-            case .openExternally: return "launcher-row-url-external"
-            case .copy: return "launcher-row-url-copy"
-            }
         case .command: return "launcher-row-cmd:action"
         }
     }
@@ -2451,27 +2362,25 @@ private struct LauncherRowView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             } else if let subtitle = command.subtitle, !subtitle.isEmpty, command.boundTarget == nil {
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-        } else if let action = item.urlAction, action.operation == .open {
-            Text(action.target.url.absoluteString)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        } else if !breadcrumbs.isEmpty || item.isCreate || item.isFolder {
-            HStack(spacing: 4) {
-                if item.isCreate {
-                    Text(breadcrumbs.isEmpty ? "Create note" : "Create in")
+                if !breadcrumbs.isEmpty {
+                    HStack(spacing: 4) {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                        breadcrumbRowView
+                    }
+                } else {
+                    Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .fixedSize()
+                        .truncationMode(.tail)
                 }
+            }
+        } else if !breadcrumbs.isEmpty || item.isFolder {
+            HStack(spacing: 4) {
                 breadcrumbRowView
             }
         }
@@ -2510,13 +2419,7 @@ private struct LauncherRowView: View {
                     .accessibilityLabel(shortcutAccessibilityLabel ?? shortcutText)
             }
 
-            if item.isCreate {
-                Image(systemName: "plus.circle")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 28, height: 28)
-                    .accessibilityHidden(true)
-            } else if item.target != nil && !isRecordingHotkey && (item.isLauncherPinned || (showsKeyboardHints && (isSelected || isHovered))) {
+            if item.target != nil && !isRecordingHotkey && (item.isLauncherPinned || (showsKeyboardHints && (isSelected || isHovered))) {
                 Button(action: onTogglePin) {
                     Image(systemName: item.isLauncherPinned ? "pin.fill" : "pin")
                         .font(.subheadline)

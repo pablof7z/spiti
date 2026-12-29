@@ -133,9 +133,6 @@ extension WorkspaceRootView {
         }
         var input = CommandInvocationInput.programmatic(arguments: args)
         input.dismissNavigationOverlays = dismissNavigationOverlays
-        if dismissNavigationOverlays {
-            await prepareURICommandNavigation()
-        }
         return await executeOpenURICommand(input: input)
     }
 
@@ -164,6 +161,7 @@ extension WorkspaceRootView {
         }
 
         let rawURI = address.rawValue
+        let shouldDismissOverlays = input.mode == .interactive || input.dismissNavigationOverlays
         let currentWorkspaceAddress = store.groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
         if case .workspace(let owned) = address.destination {
             switch WorkspaceNavigator.ownedURIDestination(
@@ -195,6 +193,9 @@ extension WorkspaceRootView {
                 guard let onOpenOwnedURI else {
                     return .unavailable(reason: "Workspace navigation unavailable.")
                 }
+                if shouldDismissOverlays {
+                    await prepareURICommandNavigation()
+                }
                 let outcome = await onOpenOwnedURI(route, requestedPlacement, input.mode == .interactive)
                 return OpenURIArguments.workspaceResult(uri: rawURI, outcome: outcome)
             case .unavailable(let reason):
@@ -204,7 +205,14 @@ extension WorkspaceRootView {
             let selection: WorkspaceSidebarSelection? = WorkspaceNavigator.dispatchResolvedURL(
                 resolved,
                 externally: placement.disposition == .externalApp,
-                openBrowser: { url in .web(url: url.absoluteString) },
+                openBrowser: { url in
+                    #if targetEnvironment(macCatalyst)
+                    if requestedPlacement == nil {
+                        placement = PanePlacement(disposition: WorkspaceNavigator.browserDefaultDisposition)
+                    }
+                    #endif
+                    return .web(url: url.absoluteString)
+                },
                 openPluginPane: { pane in
                     let target = pane.navigationTarget
                     #if targetEnvironment(macCatalyst)
@@ -225,6 +233,9 @@ extension WorkspaceRootView {
                     await withCheckedContinuation { continuation in
                         openURL(url) { continuation.resume(returning: $0) }
                     }
+                }
+                if case .opened = outcome, shouldDismissOverlays {
+                    await prepareURICommandNavigation()
                 }
                 return OpenURIArguments.systemResult(outcome)
             }
@@ -255,6 +266,10 @@ extension WorkspaceRootView {
             ) ?? rawURI
         } else {
             return .failed(reason: "Unsupported or invalid URI: \(rawURI)")
+        }
+
+        if shouldDismissOverlays {
+            await prepareURICommandNavigation()
         }
 
         let resolvedPaneTarget: String?

@@ -322,6 +322,72 @@ final class ParameterizedCommandCatalog {
         return await resolveStepSchema(step.schemaInput(for: parameters), pluginHost: pluginHost)
     }
 
+    func openURICapabilities(
+        forURI rawURI: String?,
+        surface: NavigationSurface = .launcher
+    ) -> OpenTargetCapabilities {
+        Self.openURICapabilities(forURI: rawURI, pluginHost: store?.pluginHost, surface: surface)
+    }
+
+    static func openURICapabilities(
+        forURI rawURI: String?,
+        pluginHost: SpitiPluginHost?,
+        surface: NavigationSurface = .launcher
+    ) -> OpenTargetCapabilities {
+        let defaultWorkspace: OpenTargetCapabilities = {
+            #if targetEnvironment(macCatalyst)
+            .allPaneTargets(default: .currentPane)
+            #else
+            OpenTargetCapabilities(defaultDisposition: .currentPane, supported: [.currentPane])
+            #endif
+        }()
+        guard let rawURI = rawURI?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURI.isEmpty else {
+            return defaultWorkspace
+        }
+        let address = WorkspaceURIAddress(rawURI)
+        if case .workspace = address.destination {
+            return defaultWorkspace
+        }
+        if let resolved = WorkspaceNavigator.resolveURIURL(address, pluginHost: pluginHost) {
+            switch resolved.destination {
+            case .browser:
+                #if targetEnvironment(macCatalyst)
+                return .webLink(surface: surface)
+                #else
+                return OpenTargetCapabilities(defaultDisposition: .currentPane, supported: [.currentPane, .externalApp])
+                #endif
+            case .plugin(let pane):
+                #if targetEnvironment(macCatalyst)
+                return OpenTargetCapabilities(
+                    defaultDisposition: pane.capabilities.defaultDisposition,
+                    supported: pane.capabilities.supported.union([.externalApp])
+                )
+                #else
+                return OpenTargetCapabilities(defaultDisposition: .currentPane, supported: [.currentPane, .externalApp])
+                #endif
+            case .system:
+                return .externalOnly
+            }
+        }
+        return defaultWorkspace
+    }
+
+    func parameters(
+        forCommandID id: String,
+        boundArguments: [String: CommandValue] = [:]
+    ) -> [CommandParameter] {
+        let normalized = CommandID.normalize(id)
+        let base = command(id: normalized)?.parameters ?? CommandRegistry.builtInsByID[normalized]?.parameters ?? []
+        guard normalized == CommandID.openURI,
+              let rawURI = boundArguments[OpenURIArguments.Parameter.uri.rawValue]?.nonEmptyTrimmedString else {
+            return base
+        }
+        let capabilities = openURICapabilities(forURI: rawURI, surface: .launcher)
+        return base.map { param in
+            param.semanticType == .disposition ? .disposition(capabilities: capabilities) : param
+        }
+    }
+
     func openTargetCapabilities(forCommandID id: String) -> OpenTargetCapabilities? {
         let normalized = CommandID.normalize(id)
         return command(id: normalized)?.openTargetCapabilities
@@ -334,15 +400,27 @@ final class ParameterizedCommandCatalog {
     ) -> OpenTargetCapabilities? {
         let base: OpenTargetCapabilities?
         switch target {
-        case .command(let id), .parameterizedCommand(let id, _):
+        case .command(let id):
             base = openTargetCapabilities(forCommandID: id)
+        case .parameterizedCommand(let id, let boundArguments):
+            if CommandID.normalize(id) == CommandID.openURI,
+               let rawURI = boundArguments[OpenURIArguments.Parameter.uri.rawValue]?.nonEmptyTrimmedString {
+                base = openURICapabilities(forURI: rawURI, surface: .launcher)
+            } else {
+                base = openTargetCapabilities(forCommandID: id)
+            }
         case .pipeline(let id):
             guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id),
                   pipeline.steps.count == 1,
                   let step = pipeline.steps.first else {
                 return nil
             }
-            base = openTargetCapabilities(forCommandID: step.commandID)
+            if CommandID.normalize(step.commandID) == CommandID.openURI,
+               let rawURI = step.literalArguments[OpenURIArguments.Parameter.uri.rawValue]?.nonEmptyTrimmedString {
+                base = openURICapabilities(forURI: rawURI, surface: .launcher)
+            } else {
+                base = openTargetCapabilities(forCommandID: step.commandID)
+            }
         case .launcherPreset:
             return nil
         }

@@ -87,7 +87,6 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
     var selectedRowID: String?
     let parentLauncherItemID: LauncherItem.ID?
     let textParameterID: String?
-    let createPath: String?
     let canSaveAsCommand: Bool
 
     init(
@@ -101,7 +100,6 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         boundArguments: [String: CommandValue] = [:],
         parentLauncherItemID: LauncherItem.ID? = nil,
         textParameterID: String? = nil,
-        createPath: String? = nil,
         canSaveAsCommand: Bool = false
     ) {
         self.commandID = commandID
@@ -119,7 +117,6 @@ struct LauncherCommandOptionsSession: Equatable, Sendable {
         self.selectedRowID = Self.executeRowID
         self.parentLauncherItemID = parentLauncherItemID
         self.textParameterID = textParameterID
-        self.createPath = createPath
         self.canSaveAsCommand = canSaveAsCommand
     }
 

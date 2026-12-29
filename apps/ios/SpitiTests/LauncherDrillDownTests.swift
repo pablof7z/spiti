@@ -400,22 +400,66 @@ final class LauncherDrillDownTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
 
+        let boundArgs: [String: CommandValue] = ["uri": .string("/projects/spiti/hello")]
         var session = LauncherCommandOptionsSession(
             commandID: CommandID.openURI,
             title: "Open hello",
             systemImage: "doc.badge.plus",
             footerVerb: "open",
             baseTarget: .openPath(CanonicalLogicalPath("/projects/spiti/hello")),
-            parameters: BuiltInExecutableCommands.openURI.parameters,
-            boundArguments: ["uri": .string("/projects/spiti/hello")],
-            createPath: "projects/spiti/hello.md"
+            parameters: store.commandCatalog.parameters(forCommandID: CommandID.openURI, boundArguments: boundArgs),
+            boundArguments: boundArgs
         )
         let rootRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
         let targetRow = try XCTUnwrap(rootRows.first(where: { $0.id == "option.param.\(CommandParameterID.disposition)" }))
+        XCTAssertEqual(targetRow.valueBadge, "Current Pane")
         XCTAssertEqual(session.drillIn(row: targetRow, allowExecute: false), .drilled)
         let targetRows = session.rows(query: "split right", catalog: store.commandCatalog, completions: [])
         XCTAssertEqual(targetRows.map(\.title), ["Split Right"])
-        XCTAssertEqual(session.createPath, "projects/spiti/hello.md")
+        XCTAssertTrue(session.rows(query: "external", catalog: store.commandCatalog, completions: []).isEmpty)
+        XCTAssertEqual(session.boundArguments["uri"], .string("/projects/spiti/hello"))
+    }
+
+    func testOpenURIOptionsAdaptDispositionCapabilitiesToBoundURLScheme() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        // Web URL defaults to New Tab and includes External Browser.
+        let webArgs: [String: CommandValue] = ["uri": .string("https://example.com")]
+        var webSession = LauncherCommandOptionsSession(
+            commandID: CommandID.openURI,
+            title: "Open in Spiti+ Browser",
+            systemImage: "globe",
+            footerVerb: "open",
+            baseTarget: .openURI("https://example.com"),
+            parameters: store.commandCatalog.parameters(forCommandID: CommandID.openURI, boundArguments: webArgs),
+            boundArguments: webArgs
+        )
+        let webRootRows = webSession.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let webTargetRow = try XCTUnwrap(webRootRows.first(where: { $0.id == "option.param.\(CommandParameterID.disposition)" }))
+        XCTAssertEqual(webTargetRow.valueBadge, "New Tab")
+        XCTAssertEqual(webSession.drillIn(row: webTargetRow, allowExecute: false), .drilled)
+        let externalRows = webSession.rows(query: "external", catalog: store.commandCatalog, completions: [])
+        XCTAssertEqual(externalRows.map(\.title), ["External Browser"])
+
+        // System-only URL (mailto:) only allows External Browser.
+        let mailArgs: [String: CommandValue] = ["uri": .string("mailto:hello@example.com")]
+        var mailSession = LauncherCommandOptionsSession(
+            commandID: CommandID.openURI,
+            title: "Open with System",
+            systemImage: "arrow.up.right.square",
+            footerVerb: "open",
+            baseTarget: .openURI("mailto:hello@example.com"),
+            parameters: store.commandCatalog.parameters(forCommandID: CommandID.openURI, boundArguments: mailArgs),
+            boundArguments: mailArgs
+        )
+        let mailRootRows = mailSession.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let mailTargetRow = try XCTUnwrap(mailRootRows.first(where: { $0.id == "option.param.\(CommandParameterID.disposition)" }))
+        XCTAssertEqual(mailTargetRow.valueBadge, "External Browser")
+        XCTAssertEqual(mailSession.drillIn(row: mailTargetRow, allowExecute: false), .drilled)
+        let mailChoices = mailSession.rows(query: "", catalog: store.commandCatalog, completions: [])
+        XCTAssertEqual(mailChoices.map(\.title), ["External Browser"])
     }
 
     func testClearingFolderParameterUpdatesDisplayTitleAndPromptsOnRun() throws {

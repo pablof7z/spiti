@@ -4395,15 +4395,15 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(feedback.waitForExistence(timeout: 5), app.debugDescription)
         invalid.typeText("\n")
         XCTAssertEqual(invalid.value as? String, "https://")
-        XCTAssertFalse(app.descendants(matching: .any)["launcher-row-url-open"].exists)
+        XCTAssertFalse(app.staticTexts["Open in Spiti+ Browser"].exists)
         capture("Omnibar keeps invalid address editable", in: app)
         app.buttons["Cancel"].firstMatch.tap()
 
         let unhandled = "spiti-ui-review-\(UUID().uuidString.lowercased())://sample"
         let first = openOmnibar()
         first.typeText(unhandled)
-        let open = app.descendants(matching: .any)["launcher-row-url-open"].firstMatch
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        let openSystem = app.staticTexts["Open with System"].firstMatch
+        XCTAssertTrue(openSystem.waitForExistence(timeout: 5))
         first.typeText("\n")
         XCTAssertTrue(feedback.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(first.value as? String, unhandled)
@@ -4412,9 +4412,10 @@ extension BlockWorkspaceWorkflowTests {
 
         let input = openOmnibar()
         input.typeText("https://example.com/")
-        let external = app.descendants(matching: .any)["launcher-row-url-external"].firstMatch
-        let copy = app.descendants(matching: .any)["launcher-row-url-copy"].firstMatch
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        let openBrowser = app.staticTexts["Open in Spiti+ Browser"].firstMatch
+        let external = app.staticTexts["Open Externally"].firstMatch
+        let copy = app.staticTexts["Copy Link"].firstMatch
+        XCTAssertTrue(openBrowser.waitForExistence(timeout: 5))
         XCTAssertTrue(external.exists)
         XCTAssertTrue(copy.exists)
         capture("Omnibar web URL actions", in: app)

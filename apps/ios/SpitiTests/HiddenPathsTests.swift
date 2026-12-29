@@ -180,7 +180,7 @@ final class HiddenPathsTests: XCTestCase {
         )
         XCTAssertFalse(typedHiddenOff.contains(where: { $0.notePath == "views/todos.md" }))
         XCTAssertFalse(
-            typedHiddenOff.contains(where: { $0.isCreate }),
+            typedHiddenOff.contains(where: { $0.target?.openLogicalPath != nil }),
             "Typing an existing hidden note path must not offer to create a duplicate"
         )
 

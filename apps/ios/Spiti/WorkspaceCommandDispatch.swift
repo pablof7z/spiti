@@ -137,9 +137,6 @@ extension WorkspaceSceneCommandDispatcher {
         if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.openURI, input: input, canPrompt: canPrompt) {
             return .executed(nil)
         }
-        if input.mode == .interactive || input.dismissNavigationOverlays {
-            await environment.prepareURICommandNavigation()
-        }
         return await environment.executeOpenURICommand(input)
     }
 
@@ -191,6 +188,21 @@ extension WorkspaceSceneCommandDispatcher {
             if input.mode == .interactive { environment.presentAlert(error.localizedDescription) }
             return .failed(reason: error.localizedDescription)
         }
+    }
+
+    func dispatchClipboardCopyCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
+        guard let text = input.stringArgument(ClipboardCopyArgs.text) else {
+            if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.clipboardCopy, input: input, canPrompt: canPrompt) {
+                return .executed(nil)
+            }
+            return .failed(reason: "Nothing to copy.")
+        }
+        launcherSession.dismiss()
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        #endif
+        environment.showToast("Copied to clipboard")
+        return .executed(.string(text))
     }
 
     func dispatchCommandTargetAsync(

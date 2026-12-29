@@ -13,7 +13,6 @@ enum LauncherDispatchRequest: Sendable {
         snapshot: CommandPipelineRunner.SnapshotContext?,
         validate: Bool
     )
-    case urlAction(LauncherURLAction, placement: PanePlacement?)
 
     /// Builds a canonical `workspace.open-uri` dispatch request with optional placement arguments.
     static func openURI(
@@ -75,12 +74,13 @@ enum LauncherDispatchRequest: Sendable {
         typedTitle: String?,
         presentation: LauncherPresentationState,
         capabilities: OpenTargetCapabilities?,
-        modifierOverride: OpenDisposition?
+        modifierOverride: OpenDisposition?,
+        catalog: ParameterizedCommandCatalog
     ) -> LauncherDispatchRequest {
         var args: [String: CommandValue] = [:]
         if let typedTitle, !typedTitle.isEmpty,
            let cmdID = target.canonicalCommandID,
-           let textParamID = BuiltInExecutableCommands.definition(for: cmdID)?.launcherTextParameterID {
+           let textParamID = catalog.command(id: cmdID)?.launcherTextParameterID {
             args[textParamID] = .string(typedTitle)
         }
         if let capabilities,

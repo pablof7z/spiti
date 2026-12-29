@@ -350,13 +350,15 @@ final class LauncherTests: XCTestCase {
         ]
 
         // At root in Paths tab, global commands (e.g. "Open Settings") must NOT appear
+        let globalCommands = makeSampleGlobalCommands()
+        let globalTargets = Set(globalCommands.map(\.target))
         let rootPaths = LauncherRanker.rank(
             tab: .paths,
             input: LauncherRanker.resolveInput("open"),
             entries: entries,
-            globalCommands: makeSampleGlobalCommands()
+            globalCommands: globalCommands
         )
-        XCTAssertFalse(rootPaths.contains(where: \.isCommand))
+        XCTAssertFalse(rootPaths.contains(where: { item in item.target.map(globalTargets.contains) == true }))
         XCTAssertTrue(rootPaths.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
 
         // Drill into Projects > Pod0 > Ideas > Agent via Tab
@@ -443,9 +445,10 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == .command(id: CommandID.pageSettings, boundArguments: [PathActionCommandArgs.path: .string(CanonicalLogicalPath(scope.directoryPath).authoredPath)]) }))
         XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == .command(id: CommandID.copyURI, boundArguments: [PathActionCommandArgs.path: .string(CanonicalLogicalPath(scope.directoryPath).authoredPath)]) }))
         XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == actionTarget }))
-        let createOpen = scopedOpen.first(where: \.isCreate)
+        let expectedCreateTarget = CommandTarget.openPath(CanonicalLogicalPath("/projects/pod0/ideas/agent/open"))
+        let createOpen = scopedOpen.first(where: { $0.target == expectedCreateTarget })
         XCTAssertNotNil(createOpen)
-        XCTAssertEqual(createOpen?.createPath, "projects/pod0/ideas/agent/open.md")
+        XCTAssertEqual(createOpen?.footerVerb, "create")
         XCTAssertEqual(createOpen?.displayTitle, "open")
         XCTAssertEqual(createOpen?.breadcrumbs.map(\.title), ["Projects", "Pod0", "Ideas", "Agent"])
         XCTAssertFalse(createOpen?.footerTargetLabel.contains("/") ?? true)
@@ -1282,23 +1285,31 @@ final class LauncherTests: XCTestCase {
             makeEntry(path: "notes/apple.md", title: "apple.com notes"),
         ]
         let address = "https://example.com/path"
+        let expectedOpenTarget = CommandTarget.openURI(address)
+        let expectedExternalTarget = CommandTarget.openURI(
+            address,
+            extraArguments: [CommandParameterID.disposition: .string(OpenDisposition.externalApp.wireValue)]
+        )
+        let expectedCopyTarget = CommandTarget.command(
+            id: CommandID.clipboardCopy,
+            boundArguments: [ClipboardCopyArgs.text: .string(address)]
+        )
         for tab in LauncherTab.allCases {
             let items = LauncherRanker.rank(tab: tab, input: LauncherRanker.resolveInput(address), entries: entries)
-            XCTAssertEqual(items.compactMap { $0.urlAction?.operation }, [.open, .openExternally, .copy])
-            XCTAssertEqual(items.first?.urlAction?.target.url.absoluteString, address)
+            XCTAssertEqual(items.compactMap(\.target), [expectedOpenTarget, expectedExternalTarget, expectedCopyTarget])
             XCTAssertEqual(items.first?.displayTitle, "Open in Spiti+ Browser")
-            XCTAssertFalse(items.contains(where: { $0.isCreate }))
+            XCTAssertFalse(items.contains(where: { $0.target?.openLogicalPath != nil }))
         }
 
         let forcedCommandMode = LauncherRanker.rank(tab: .recent, input: LauncherRanker.resolveInput(">https://example.com"), entries: entries)
-        XCTAssertFalse(forcedCommandMode.contains(where: { $0.urlAction != nil }))
+        XCTAssertFalse(forcedCommandMode.contains(where: { $0.target?.canonicalCommandID == CommandID.openURI }))
 
         let bareUnmatched = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("example.com/guide"), entries: entries)
-        XCTAssertEqual(bareUnmatched.first?.urlAction?.target.url.absoluteString, "https://example.com/guide")
+        XCTAssertEqual(bareUnmatched.first?.target, CommandTarget.openURI("https://example.com/guide"))
 
         let bareMatched = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: entries)
         XCTAssertEqual(bareMatched.first?.notePath, "notes/apple.md")
-        XCTAssertTrue(bareMatched.contains(where: { $0.urlAction?.target.url.absoluteString == "https://apple.com" }))
+        XCTAssertTrue(bareMatched.contains(where: { $0.target == CommandTarget.openURI("https://apple.com") }))
         let limited = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: entries, limit: 1)
         XCTAssertEqual(limited.first?.notePath, "notes/apple.md")
 
@@ -1307,17 +1318,26 @@ final class LauncherTests: XCTestCase {
         }
         let full = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: manyMatches)
         XCTAssertEqual(full.first?.notePath, "notes/apple.md")
-        XCTAssertEqual(full.first(where: { $0.urlAction != nil })?.urlAction?.operation, .open)
+        XCTAssertEqual(
+            full.first(where: { $0.target?.canonicalCommandID == CommandID.openURI && $0.target?.openLogicalPath == nil })?.target,
+            CommandTarget.openURI("https://apple.com")
+        )
 
         let workoutItems = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("workout.md"), entries: entries)
         XCTAssertEqual(workoutItems.first?.notePath, "projects/workout.md.md")
-        XCTAssertFalse(workoutItems.contains(where: { $0.urlAction != nil }))
+        XCTAssertFalse(workoutItems.contains(where: { $0.target?.canonicalCommandID == CommandID.openURI && $0.target?.openLogicalPath == nil }))
     }
 
     func testOmniboxProjectsPluginAndSystemActionsAndSuppressesInvalidURLs() throws {
         let externalItems = LauncherRanker.rank(tab: .recent, input: LauncherRanker.resolveInput("tel:5551234"), entries: [])
-        XCTAssertEqual(externalItems.compactMap { $0.urlAction?.operation }, [.open, .copy])
-        XCTAssertEqual(externalItems.first?.urlAction?.target.destination, .system)
+        XCTAssertEqual(
+            externalItems.compactMap(\.target),
+            [
+                CommandTarget.openURI("tel:5551234"),
+                CommandTarget.command(id: CommandID.clipboardCopy, boundArguments: [ClipboardCopyArgs.text: .string("tel:5551234")]),
+            ]
+        )
+        XCTAssertEqual(externalItems.first?.displayTitle, "Open with System")
 
         let pane = PluginURLPane(
             descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{}", title: "Item", systemImage: "link"),
@@ -1328,8 +1348,14 @@ final class LauncherTests: XCTestCase {
             WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(pane) }
         }
         let pluginItems = LauncherRanker.rank(tab: .recent, input: input, entries: [])
-        XCTAssertEqual(pluginItems.compactMap { $0.urlAction?.operation }, [.open, .openExternally, .copy])
-        XCTAssertEqual(pluginItems.first?.urlAction?.target.destination, .plugin(pane))
+        XCTAssertEqual(
+            pluginItems.compactMap(\.target),
+            [
+                CommandTarget.openURI("test://update"),
+                CommandTarget.openURI("test://update", extraArguments: [CommandParameterID.disposition: .string(OpenDisposition.externalApp.wireValue)]),
+                CommandTarget.command(id: CommandID.clipboardCopy, boundArguments: [ClipboardCopyArgs.text: .string("test://update")]),
+            ]
+        )
         XCTAssertEqual(pluginItems.first?.displayTitle, "Open Item Tab")
 
         let updatedPane = PluginURLPane(
@@ -1341,9 +1367,9 @@ final class LauncherTests: XCTestCase {
             WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(updatedPane) }
         }
         let updatedTarget = try XCTUnwrap(updated.urlTarget)
-        let initialAction = try XCTUnwrap(pluginItems.first?.urlAction)
-        let updatedAction = try XCTUnwrap(LauncherURLAction.available(for: updatedTarget).first)
-        XCTAssertTrue(initialAction.matchesSelection(updatedAction))
+        let initialItem = try XCTUnwrap(pluginItems.first)
+        let updatedItem = try XCTUnwrap(LauncherRanker.urlActionItems(for: updatedTarget).first)
+        XCTAssertEqual(initialItem.id, updatedItem.id)
 
         let claimed = LauncherRanker.resolveInput("test:8080") { address, inferred in
             WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .invalid }
@@ -1701,9 +1727,23 @@ final class LauncherTests: XCTestCase {
         let catalog = store.commandCatalog
         let noteItem = LauncherItem(kind: .note(path: "notes/a.md", title: "A", icon: nil))
         let folderItem = LauncherItem(kind: .folder(path: "projects"))
-        let createItem = LauncherItem(kind: .create(path: "notes/new.md"))
-        let target = WorkspaceNavigator.resolveURL("https://example.com")!
-        let webItem = LauncherItem(kind: .urlAction(LauncherURLAction(target: target, operation: .open)))
+        let createItem = LauncherItem(kind: .command(
+            descriptor: LauncherCommandDescriptor(
+                target: .openPath(CanonicalLogicalPath("/notes/new")),
+                title: "new",
+                subtitle: "Create in",
+                category: .create,
+                systemImage: "doc.badge.plus",
+                footerVerb: "create"
+            ),
+            typedTitle: nil
+        ))
+        let webTarget = WorkspaceNavigator.resolveURL("https://example.com")!
+        let webItems = LauncherRanker.urlActionItems(for: webTarget)
+        let webItem = try XCTUnwrap(webItems.first)
+        let copyLinkItem = try XCTUnwrap(webItems.last)
+        let mailTarget = WorkspaceNavigator.resolveURL("mailto:family@example.com")!
+        let mailItem = try XCTUnwrap(LauncherRanker.urlActionItems(for: mailTarget).first)
         let groupCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(
                 target: CommandTarget.switchGroupTarget(id: UUID()),
@@ -1715,7 +1755,7 @@ final class LauncherTests: XCTestCase {
         ))
         let copyCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(
-                target: .command(id: "copy-uri"),
+                target: .command(id: CommandID.copyURI),
                 title: "Copy URI",
                 category: .clipboard,
                 systemImage: "link"
@@ -1727,8 +1767,156 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(folderItem.openTargetCapabilities(catalog: catalog), .allPaneTargets(default: .currentPane))
         XCTAssertEqual(createItem.openTargetCapabilities(catalog: catalog), .allPaneTargets(default: .currentPane))
         XCTAssertEqual(webItem.openTargetCapabilities(catalog: catalog), .webLink(surface: .launcher))
+        XCTAssertEqual(mailItem.openTargetCapabilities(catalog: catalog), .externalOnly)
+        XCTAssertNil(copyLinkItem.openTargetCapabilities(catalog: catalog))
         XCTAssertEqual(groupCmd.openTargetCapabilities(catalog: catalog), OpenTargetCapabilities.windowOnly)
         XCTAssertNil(copyCmd.openTargetCapabilities(catalog: catalog))
+    }
+
+    @MainActor
+    func testRightArrowOnURLAndProspectivePathOpensOpenURIOptions() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-launcher-url-options-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try WorkspaceStore(rootDirectory: tempDir)
+
+        func findTextField(in root: UIView) -> QuickOpenTextField.KeyCommandTextField? {
+            if let match = root as? QuickOpenTextField.KeyCommandTextField { return match }
+            for sub in root.subviews {
+                if let found = findTextField(in: sub) { return found }
+            }
+            return nil
+        }
+
+        // 1. Right Arrow on "Open in Spiti+ Browser" enters workspace.open-uri options with web capabilities.
+        var urlState = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: "https://example.com/docs"),
+            querySelection: .end,
+            selectionToken: UUID(),
+            composition: nil
+        )
+        let urlHost = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: Binding(get: { urlState }, set: { urlState = $0 }),
+                globalCommandsProvider: { [] },
+                scopedCommandsProvider: { _ in [] },
+                resolveCommandForTarget: { _ in nil },
+                onDispatch: { _ in .dismissed },
+                onDismiss: {}
+            )
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
+        window.rootViewController = urlHost
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        urlHost.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let urlField = try XCTUnwrap(findTextField(in: urlHost.view))
+        urlField.handlers?.moveRightAtEnd()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let urlOptions = try XCTUnwrap(urlState.commandOptions, "Right Arrow on Open in Spiti+ Browser must open command options")
+        XCTAssertEqual(urlOptions.commandID, CommandID.openURI)
+        XCTAssertEqual(urlOptions.boundArguments[OpenURIArguments.Parameter.uri.rawValue], .string("https://example.com/docs"))
+        let urlCaps = OpenTargetCapabilities(from: urlOptions.parameters)
+        XCTAssertEqual(urlCaps?.defaultDisposition, .newTab)
+        XCTAssertEqual(urlCaps?.supports(.externalApp), true)
+
+        // 2. Right Arrow on a prospective non-existent local path enters workspace.open-uri options without externalApp.
+        var createState = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: "projects/fresh-idea"),
+            querySelection: .end,
+            selectionToken: UUID(),
+            composition: nil
+        )
+        let createHost = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: Binding(get: { createState }, set: { createState = $0 }),
+                globalCommandsProvider: { [] },
+                scopedCommandsProvider: { _ in [] },
+                resolveCommandForTarget: { _ in nil },
+                onDispatch: { _ in .dismissed },
+                onDismiss: {}
+            )
+        )
+        window.rootViewController = createHost
+        createHost.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let createField = try XCTUnwrap(findTextField(in: createHost.view))
+        createField.handlers?.moveRightAtEnd()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let createOptions = try XCTUnwrap(createState.commandOptions, "Right Arrow on prospective path must open command options")
+        XCTAssertEqual(createOptions.commandID, CommandID.openURI)
+        XCTAssertEqual(createOptions.boundArguments[OpenURIArguments.Parameter.uri.rawValue], .string("/projects/fresh-idea"))
+        let createCaps = OpenTargetCapabilities(from: createOptions.parameters)
+        XCTAssertEqual(createCaps?.defaultDisposition, .currentPane)
+        XCTAssertEqual(createCaps?.supports(.externalApp), false)
+    }
+
+    @MainActor
+    func testCommandParameterAcceptsLauncherTextWorksForBuiltInsAndPlugins() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-launcher-text-param-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try WorkspaceStore(rootDirectory: tempDir)
+
+        XCTAssertEqual(BuiltInExecutableCommands.newNote.launcherTextParameterID, NewNoteCommandArgs.title)
+        XCTAssertEqual(BuiltInExecutableCommands.newTemplate.launcherTextParameterID, NewNoteCommandArgs.title)
+        XCTAssertEqual(BuiltInExecutableCommands.newContact.launcherTextParameterID, NewNoteCommandArgs.title)
+        XCTAssertEqual(BuiltInExecutableCommands.newView.launcherTextParameterID, NewNoteCommandArgs.title)
+        XCTAssertNil(BuiltInExecutableCommands.openURI.launcherTextParameterID)
+
+        final class TextParamPlugin: SpitiUIPlugin, PluginLauncherCommandProviding {
+            let pluginID = "textparam"
+            let displayName = "TextParam"
+            func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
+                [
+                    PluginLauncherCommand(
+                        id: "draft",
+                        title: "Draft Item",
+                        systemImage: "doc.badge.plus",
+                        parameters: [
+                            CommandParameter(id: "folder", placeholder: "folder", kind: .path, isOptional: true, acceptsFreeformPath: true),
+                            CommandParameter(id: "headline", placeholder: "headline", kind: .text, isOptional: true, acceptsLauncherText: true),
+                        ],
+                        perform: { _ in nil }
+                    ),
+                ]
+            }
+        }
+
+        let pluginHost = SpitiPluginHost(store: store, uiPlugins: [TextParamPlugin()])
+        let pluginCommandID = CommandID.plugin(pluginID: "textparam", commandID: "draft")
+        let descriptor = try XCTUnwrap(ParameterizedCommandCatalog.descriptor(id: pluginCommandID, pluginHost: pluginHost))
+        XCTAssertEqual(descriptor.launcherTextParameterID, "headline")
+
+        let request = LauncherDispatchRequest.commandRequest(
+            target: .command(id: CommandID.newNote),
+            typedTitle: "Quarterly Plan",
+            presentation: LauncherPresentationState(
+                spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
+                querySelection: .end,
+                selectionToken: UUID()
+            ),
+            capabilities: nil,
+            modifierOverride: nil,
+            catalog: store.commandCatalog
+        )
+        guard case .command(_, let args, _) = request else {
+            return XCTFail("Expected .command dispatch request")
+        }
+        XCTAssertEqual(args[NewNoteCommandArgs.title], .string("Quarterly Plan"))
     }
 
     #if targetEnvironment(macCatalyst)
@@ -1857,10 +2045,8 @@ final class LauncherTests: XCTestCase {
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
-                onDispatch: { request in
-                    if case .urlAction = request {
-                        XCTFail("Composition input must stay in the command")
-                    }
+                onDispatch: { _ in
+                    XCTFail("Composition input must stay in the command")
                     return .dismissed
                 },
                 onDismiss: {}
@@ -2125,7 +2311,7 @@ final class LauncherTests: XCTestCase {
             pathCatalog: catalog
         )
         XCTAssertEqual(filteredResults.map(\.commandDescriptor?.title), ["Roadmap Report"])
-        XCTAssertFalse(filteredResults.contains(where: { $0.notePath != nil || $0.isCreate }))
+        XCTAssertFalse(filteredResults.contains(where: { $0.notePath != nil || $0.target?.openLogicalPath != nil }))
 
         // Root .actions scope is ignored and normal root ranking runs.
         let rootActionsResults = LauncherRanker.rank(

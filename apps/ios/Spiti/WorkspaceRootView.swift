@@ -900,32 +900,6 @@ struct WorkspaceRootView: View {
             case .staleTarget(let label):
                 outcome = .failed("Target unavailable: \(label)")
             }
-
-        case .urlAction(let action, let placement):
-            let opened: Bool = await withCheckedContinuation { continuation in
-                WorkspaceNavigator.openResolvedURL(
-                    action.target,
-                    externally: action.operation == .openExternally || placement?.disposition == .externalApp,
-                    openURL: openURL,
-                    openBrowser: { url in
-                        if usesSidebarNavigation {
-                            openInAppBrowser(url: url, placement: placement)
-                        } else {
-                            pendingLauncherAction = { openInAppBrowser(url: url, placement: placement) }
-                        }
-                        return true
-                    },
-                    openPluginPane: { pane in
-                        openPluginTarget(
-                            pane.navigationTarget,
-                            placement: placement,
-                            revealIfOpen: false
-                        )
-                    },
-                    completion: { continuation.resume(returning: $0) }
-                )
-            }
-            outcome = opened ? .dismissed : .failed(String(localized: "This URL couldn’t be opened"))
         }
         return outcome.deliver(isLauncherOpen: launcherSession.isOpen, showToast: showCommandPaletteToast)
     }

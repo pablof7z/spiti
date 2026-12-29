@@ -184,6 +184,7 @@ struct WorkspaceCommandCatalog {
                     category: .create,
                     systemImage: hostCmd.command.systemImage,
                     keywords: ["plugin", hostCmd.command.title],
+                    acceptsTypedTitle: hostCmd.command.parameters.launcherTextParameterID != nil,
                     footerVerb: "create"
                 )
             }
@@ -605,7 +606,7 @@ struct WorkspaceCommandCatalog {
                     category: definition?.launcherCategory ?? .navigation,
                     systemImage: descriptor.systemImage,
                     keywords: [title] + boundArguments.values.map(\.displayText),
-                    acceptsTypedTitle: definition?.launcherTextParameterID != nil,
+                    acceptsTypedTitle: descriptor.launcherTextParameterID != nil,
                     footerVerb: definition?.launcherFooterVerb ?? "run"
                 )
             )

@@ -55,6 +55,7 @@ struct BuiltInCommandDefinition: Identifiable, Sendable {
 
     var availability: BuiltInCommandAvailability? { executableAvailability ?? discovery?.availability }
     var openTargetCapabilities: OpenTargetCapabilities? { OpenTargetCapabilities(from: parameters) }
+    var launcherTextParameterID: String? { parameters.launcherTextParameterID }
     var supportsPipelineExecution: Bool { !requiresStandaloneInvocation }
     var requiresMountedEditor: Bool { CommandID.editorAction(for: id) != nil }
 
@@ -196,7 +197,8 @@ enum CommandRegistry {
                     placeholder: "title",
                     kind: .text,
                     isOptional: true,
-                    reuse: .perInvocation
+                    reuse: .perInvocation,
+                    acceptsLauncherText: true
                 ),
                 .disposition(capabilities: .allPaneTargets(default: .currentPane)),
             ],
@@ -221,7 +223,8 @@ enum CommandRegistry {
                     placeholder: "title",
                     kind: .text,
                     isOptional: true,
-                    reuse: .perInvocation
+                    reuse: .perInvocation,
+                    acceptsLauncherText: true
                 ),
                 .disposition(capabilities: .allPaneTargets(default: .currentPane)),
             ],
@@ -246,6 +249,20 @@ enum CommandRegistry {
             host: .dynamicShortcutsMenu,
             availability: .init(requiresWindow: true),
             outputFields: CommandOutputSchemas.window
+        ),
+        executable(
+            BuiltInExecutableCommands.clipboardCopyDefinition,
+            parameters: [
+                CommandParameter(
+                    id: ClipboardCopyArgs.text,
+                    placeholder: "text",
+                    kind: .text,
+                    semanticType: .string,
+                    isOptional: false
+                ),
+            ],
+            host: .dynamicShortcutsMenu,
+            availability: .init(requiresWindow: false)
         ),
         BuiltInCommandDefinition(
             id: CommandID.newWindow, title: "New Window", subtitle: "Open a new workspace window",
@@ -701,7 +718,8 @@ enum CommandRegistry {
                     placeholder: "name",
                     kind: .text,
                     isOptional: true,
-                    reuse: .perInvocation
+                    reuse: .perInvocation,
+                    acceptsLauncherText: true
                 ),
                 .disposition(capabilities: .allPaneTargets(default: .currentPane)),
             ],
@@ -726,7 +744,8 @@ enum CommandRegistry {
                     placeholder: "title",
                     kind: .text,
                     isOptional: true,
-                    reuse: .perInvocation
+                    reuse: .perInvocation,
+                    acceptsLauncherText: true
                 ),
                 .disposition(capabilities: .allPaneTargets(default: .currentPane)),
             ],

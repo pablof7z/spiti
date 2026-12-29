@@ -22,6 +22,7 @@ enum CommandID {
     static let openFolder = "workspace.open-folder"
     static let openURI = "workspace.open-uri"
     static let switchGroup = "workspace.switch-group"
+    static let clipboardCopy = "clipboard.copy"
 
     // Path actions
     static let togglePinNote = "note.toggle-pin"
@@ -207,6 +208,11 @@ enum NewNoteCommandArgs {
 /// Canonical parameter IDs for the built-in `layout.switch` parameterized command.
 enum LayoutSwitchArgs {
     static let layout = "layout"
+}
+
+/// Canonical parameter IDs for the built-in `clipboard.copy` parameterized command.
+enum ClipboardCopyArgs {
+    static let text = "text"
 }
 
 extension CanonicalLogicalPath.Relocation {

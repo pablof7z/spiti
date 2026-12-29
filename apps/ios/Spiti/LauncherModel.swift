@@ -416,76 +416,17 @@ struct LauncherCommand: Equatable, Hashable {
     var target: CommandTarget { descriptor.target }
 }
 
-struct LauncherURLAction: Equatable {
-    enum Operation: Hashable {
-        case open
-        case openExternally
-        case copy
-    }
-
-    let target: ResolvedWorkspaceURL
-    let operation: Operation
-
-    static func available(for target: ResolvedWorkspaceURL) -> [LauncherURLAction] {
-        let operations: [Operation]
-        switch target.destination {
-        case .browser, .plugin: operations = [.open, .openExternally, .copy]
-        case .system: operations = [.open, .copy]
-        }
-        return operations.map { LauncherURLAction(target: target, operation: $0) }
-    }
-
-    func matchesSelection(_ other: LauncherURLAction) -> Bool {
-        guard operation == other.operation, target.url == other.target.url else { return false }
-        if case .plugin(let pane) = target.destination,
-           case .plugin(let otherPane) = other.target.destination {
-            return pane.descriptor.pluginID == otherPane.descriptor.pluginID
-        }
-        return target.destination == other.target.destination
-    }
-
-    var title: String {
-        switch operation {
-        case .openExternally: return String(localized: "Open Externally")
-        case .copy: return String(localized: "Copy Link")
-        case .open:
-            switch target.destination {
-            case .browser: return String(localized: "Open in Spiti+ Browser")
-            case .plugin(let pane): return pane.actionTitle
-            case .system: return String(localized: "Open with System")
-            }
-        }
-    }
-
-    var systemImage: String {
-        switch operation {
-        case .openExternally: return "arrow.up.right.square"
-        case .copy: return "link"
-        case .open:
-            switch target.destination {
-            case .browser: return "globe"
-            case .plugin(let pane): return pane.descriptor.systemImage
-            case .system: return "arrow.up.right.square"
-            }
-        }
-    }
-}
-
 struct LauncherItem: Identifiable, Equatable {
     enum ID: Hashable, Sendable {
         case note(String)
         case folder(String)
-        case create(String)
         case command(CommandTarget, typedTitle: String?)
-        case urlAction(URL, LauncherURLAction.Operation)
     }
 
     enum Kind: Equatable {
         case note(path: String, title: String, icon: String?)
         case folder(path: String)
-        case create(path: String)
         case command(descriptor: LauncherCommandDescriptor, typedTitle: String?)
-        case urlAction(LauncherURLAction)
     }
 
     let kind: Kind
@@ -512,8 +453,6 @@ struct LauncherItem: Identifiable, Equatable {
                 self.target = .openPath(LogicalPathCatalog.empty.canonicalLogicalPath(forStorage: path))
             case .folder(let path):
                 self.target = .openPath(CanonicalLogicalPath(path))
-            case .create, .urlAction:
-                self.target = nil
             case .command(let descriptor, _):
                 self.target = descriptor.target
             }
@@ -530,27 +469,13 @@ struct LauncherItem: Identifiable, Equatable {
             return .note(path)
         case .folder(let path):
             return .folder(path)
-        case .create(let path):
-            return .create(path)
         case .command(let descriptor, let typedTitle):
             return .command(descriptor.target, typedTitle: typedTitle?.isEmpty == false ? typedTitle : nil)
-        case .urlAction(let action):
-            return .urlAction(action.target.url, action.operation)
         }
     }
 
     var notePath: String? {
         if case .note(let path, _, _) = kind { return path }
-        return nil
-    }
-
-    var createPath: String? {
-        if case .create(let path) = kind { return path }
-        return nil
-    }
-
-    var urlAction: LauncherURLAction? {
-        if case .urlAction(let action) = kind { return action }
         return nil
     }
 
@@ -571,20 +496,18 @@ struct LauncherItem: Identifiable, Equatable {
     @MainActor
     func openTargetCapabilities(catalog: ParameterizedCommandCatalog? = nil) -> OpenTargetCapabilities? {
         switch kind {
-        case .note, .folder, .create:
+        case .note, .folder:
             return .allPaneTargets(default: .currentPane)
-        case .urlAction(let action):
-            guard action.operation == .open else { return nil }
-            switch action.target.destination {
-            case .browser:
-                return .webLink(surface: .launcher)
-            case .plugin(let pane):
-                return pane.capabilities
-            case .system:
-                return nil
-            }
         case .command(let descriptor, _):
-            return catalog?.openTargetCapabilities(for: descriptor.target)
+            if let catalog {
+                return catalog.openTargetCapabilities(for: descriptor.target)
+            }
+            if case .parameterizedCommand(let id, let bound) = descriptor.target,
+               CommandID.normalize(id) == CommandID.openURI,
+               let uri = bound[OpenURIArguments.Parameter.uri.rawValue]?.nonEmptyTrimmedString {
+                return ParameterizedCommandCatalog.openURICapabilities(forURI: uri, pluginHost: nil)
+            }
+            return descriptor.target.canonicalCommandID.flatMap { CommandRegistry.builtInsByID[$0]?.openTargetCapabilities }
         }
     }
 
@@ -599,18 +522,9 @@ struct LauncherItem: Identifiable, Equatable {
                 return String(last)
             }
             return trimmed.isEmpty ? "/" : trimmed
-        case .create(let path):
-            return QuickOpenPathFormatting.initialTitle(forNotePath: path)
         case .command(let descriptor, _):
             return descriptor.title
-        case .urlAction(let action):
-            return action.title
         }
-    }
-
-    var isCreate: Bool {
-        if case .create = kind { return true }
-        return false
     }
 
     var isFolder: Bool {
@@ -625,9 +539,7 @@ struct LauncherItem: Identifiable, Equatable {
 
     var footerVerb: String {
         switch kind {
-        case .create: return "create"
         case .command(let descriptor, _): return descriptor.footerVerb
-        case .urlAction(let action): return action.operation == .copy ? "copy" : "open"
         case .note, .folder: return "open"
         }
     }
@@ -635,9 +547,7 @@ struct LauncherItem: Identifiable, Equatable {
     /// Human-readable footer target label (NEVER exposes raw slash paths).
     var footerTargetLabel: String {
         switch kind {
-        case .note, .folder, .urlAction:
-            return displayTitle
-        case .create:
+        case .note, .folder:
             return displayTitle
         case .command(let descriptor, let typedTitle):
             if let typedTitle, !typedTitle.isEmpty {
@@ -900,7 +810,6 @@ enum LauncherRanker {
         mode: LauncherDrillMode = .tab
     ) -> LauncherTabTransition {
         if item.isCommand { return isParameterizedCommand ? .composeCommand : .none }
-        if item.urlAction != nil || item.isCreate { return .none }
         if item.isFolder || item.notePath != nil,
            let logicalPath = item.target?.openLogicalPath,
            canonicalDirectory(for: logicalPath, pathCatalog: pathCatalog) != nil {
@@ -910,6 +819,90 @@ enum LauncherRanker {
             return .enterSubtree(logicalPath)
         }
         return .fillQuery(item.displayTitle)
+    }
+
+    static func urlActionItems(for target: ResolvedWorkspaceURL) -> [LauncherItem] {
+        let urlString = target.url.absoluteString
+        let openTitle: String
+        let openImage: String
+        let supportsExternalSeparately: Bool
+        switch target.destination {
+        case .browser:
+            openTitle = String(localized: "Open in Spiti+ Browser")
+            openImage = "globe"
+            supportsExternalSeparately = true
+        case .plugin(let pane):
+            openTitle = pane.actionTitle
+            openImage = pane.descriptor.systemImage
+            supportsExternalSeparately = true
+        case .system:
+            openTitle = String(localized: "Open with System")
+            openImage = "arrow.up.right.square"
+            supportsExternalSeparately = false
+        }
+
+        let openTarget = CommandTarget.openURI(urlString)
+        var items: [LauncherItem] = [
+            LauncherItem(
+                kind: .command(
+                    descriptor: LauncherCommandDescriptor(
+                        target: openTarget,
+                        title: openTitle,
+                        subtitle: urlString,
+                        category: .navigation,
+                        systemImage: openImage,
+                        footerVerb: "open"
+                    ),
+                    typedTitle: nil
+                ),
+                target: openTarget
+            ),
+        ]
+
+        if supportsExternalSeparately {
+            let externalTarget = CommandTarget.openURI(
+                urlString,
+                extraArguments: [CommandParameterID.disposition: .string(OpenDisposition.externalApp.wireValue)]
+            )
+            items.append(
+                LauncherItem(
+                    kind: .command(
+                        descriptor: LauncherCommandDescriptor(
+                            target: externalTarget,
+                            title: String(localized: "Open Externally"),
+                            subtitle: nil,
+                            category: .navigation,
+                            systemImage: "arrow.up.right.square",
+                            footerVerb: "open"
+                        ),
+                        typedTitle: nil
+                    ),
+                    target: externalTarget
+                )
+            )
+        }
+
+        let copyTarget = CommandTarget.command(
+            id: CommandID.clipboardCopy,
+            boundArguments: [ClipboardCopyArgs.text: .string(urlString)]
+        )
+        items.append(
+            LauncherItem(
+                kind: .command(
+                    descriptor: LauncherCommandDescriptor(
+                        target: copyTarget,
+                        title: String(localized: "Copy Link"),
+                        subtitle: nil,
+                        category: .clipboard,
+                        systemImage: "link",
+                        footerVerb: "copy"
+                    ),
+                    typedTitle: nil
+                ),
+                target: copyTarget
+            )
+        )
+        return items
     }
 
     static func tabHintLabel(
@@ -979,7 +972,7 @@ enum LauncherRanker {
         let bareURL: ResolvedWorkspaceURL?
         switch input.mode {
         case .absoluteURL(let target):
-            return LauncherURLAction.available(for: target).prefix(limit).map { LauncherItem(kind: .urlAction($0)) }
+            return Array(urlActionItems(for: target).prefix(limit))
         case .invalidURL:
             return []
         case .bareHost(let target):
@@ -1182,7 +1175,7 @@ enum LauncherRanker {
         switch item.kind {
         case .command(let descriptor, _):
             return evaluateCommand(descriptor: descriptor, query: query, tokens: tokens)
-        case .note, .folder, .create, .urlAction:
+        case .note, .folder:
             var bestScore: Int?
             var titleIndices: Set<Int> = []
             if let m = QuickOpenFuzzyMatcher.match(query: query, candidate: item.displayTitle) {
@@ -1793,7 +1786,7 @@ enum LauncherRanker {
         // An inferred host yields to matching notes and commands.
         let bareTarget = scopeDirectory.isEmpty ? context.bareURL : nil
         if let target = bareTarget {
-            let actions = LauncherURLAction.available(for: target).map { LauncherItem(kind: .urlAction($0)) }
+            let actions = urlActionItems(for: target)
             if results.contains(where: { !$0.isFolder }) {
                 let visibleActions = actions.prefix(max(0, context.limit - 1))
                 let overflow = max(0, results.count + visibleActions.count - context.limit)
@@ -1814,8 +1807,19 @@ enum LauncherRanker {
            context.pathCatalog.resolveStoragePath(forLogical: LogicalPathCatalog.empty.logicalPath(forStorage: createPath)) == nil {
             let createDir = WorkspacePath.parentDirectory(of: createPath)
             let createBreadcrumbs = makeBreadcrumbs(forDirectory: createDir, readmeByDir: context.readmeByDir, pathCatalog: context.pathCatalog)
+            let logical = context.pathCatalog.canonicalLogicalPath(forStorage: createPath)
+            let createTitle = QuickOpenPathFormatting.initialTitle(forNotePath: createPath)
+            let createDescriptor = LauncherCommandDescriptor(
+                target: .openPath(logical),
+                title: createTitle,
+                subtitle: createBreadcrumbs.isEmpty ? "Create note" : "Create in",
+                category: .create,
+                systemImage: "doc.badge.plus",
+                footerVerb: "create"
+            )
             let createItem = LauncherItem(
-                kind: .create(path: createPath),
+                kind: .command(descriptor: createDescriptor, typedTitle: nil),
+                target: createDescriptor.target,
                 breadcrumbs: createBreadcrumbs
             )
 

@@ -40,6 +40,10 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
         OpenTargetCapabilities(from: parameters)
     }
 
+    var launcherTextParameterID: String? {
+        parameters.launcherTextParameterID
+    }
+
     func outputValue(_ field: String, from result: CommandValue) -> CommandValue? {
         result.field(field)
     }
@@ -120,6 +124,10 @@ enum BuiltInExecutableCommands {
         CommandRegistry.builtInsByID[CommandID.switchGroup]!.executableDescriptor()
     }
 
+    static var clipboardCopy: ExecutableCommandDescriptor {
+        CommandRegistry.builtInsByID[CommandID.clipboardCopy]!.executableDescriptor()
+    }
+
     struct Definition: Sendable {
         let id: String
         let title: String
@@ -135,7 +143,6 @@ enum BuiltInExecutableCommands {
         let complete: @MainActor @Sendable (String, String, WorkspaceStore?) -> [PluginCommandCompletion]
         let display: @MainActor @Sendable (String, CommandValue, WorkspaceStore?) -> String?
         var formatTitle: (@MainActor @Sendable ([String: CommandValue], WorkspaceStore?) -> String)? = nil
-        var launcherTextParameterID: String? = nil
         let dispatch: @MainActor @Sendable (WorkspaceSceneCommandDispatcher, CommandInvocationInput, Bool) async -> CommandDispatchResult
     }
 
@@ -176,7 +183,6 @@ enum BuiltInExecutableCommands {
         formatTitle: { arguments, store in
             NewNoteCommandArgs.formattedTitle(boundArguments: arguments, store: store)
         },
-        launcherTextParameterID: NewNoteCommandArgs.title,
         dispatch: { dispatcher, input, _ in dispatcher.dispatchNewNoteCommand(input) }
     )
 
@@ -200,7 +206,6 @@ enum BuiltInExecutableCommands {
         formatTitle: { arguments, store in
             NewNoteCommandArgs.formattedScopedCreationTitle(base: "New Template", boundArguments: arguments, store: store)
         },
-        launcherTextParameterID: NewNoteCommandArgs.title,
         dispatch: { dispatcher, input, _ in dispatcher.dispatchNewTemplateCommand(input) }
     )
 
@@ -224,7 +229,6 @@ enum BuiltInExecutableCommands {
         formatTitle: { arguments, store in
             NewNoteCommandArgs.formattedScopedCreationTitle(base: "New Contact", boundArguments: arguments, store: store)
         },
-        launcherTextParameterID: NewNoteCommandArgs.title,
         dispatch: { dispatcher, input, _ in await dispatcher.dispatchNewContactCommand(input) }
     )
 
@@ -248,7 +252,6 @@ enum BuiltInExecutableCommands {
         formatTitle: { arguments, store in
             NewNoteCommandArgs.formattedScopedCreationTitle(base: "New View", boundArguments: arguments, store: store)
         },
-        launcherTextParameterID: NewNoteCommandArgs.title,
         dispatch: { dispatcher, input, _ in await dispatcher.dispatchNewViewCommand(input) }
     )
 
@@ -300,6 +303,23 @@ enum BuiltInExecutableCommands {
         },
         dispatch: { dispatcher, input, canPrompt in
             await dispatcher.dispatchSwitchGroupCommand(input, canPrompt: canPrompt)
+        }
+    )
+
+    static let clipboardCopyDefinition = Definition(
+        id: CommandID.clipboardCopy,
+        title: "Copy",
+        subtitle: "Copy text to the clipboard",
+        systemImage: "doc.on.clipboard",
+        parameterSummary: "Copy {\(ClipboardCopyArgs.text)}",
+        launcherCategory: .clipboard,
+        launcherKeywords: ["copy", "clipboard", "link"],
+        launcherFooterVerb: "copy",
+        showsCreationLocation: false,
+        complete: { _, _, _ in [] },
+        display: { _, value, _ in value.stringValue },
+        dispatch: { dispatcher, input, canPrompt in
+            await dispatcher.dispatchClipboardCopyCommand(input, canPrompt: canPrompt)
         }
     )
 
