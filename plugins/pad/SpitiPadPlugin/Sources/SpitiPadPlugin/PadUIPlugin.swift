@@ -7,13 +7,16 @@ import SwiftUI
 public final class PadUIPlugin:
     SpitiUIPlugin,
     PluginEditorDecorationProviding,
+    PluginAnchoredBlockProviding,
+    PluginEditorAccessoryProviding,
     PluginEditorOverlayProviding,
     PluginEditorSelectionActionProviding,
     PluginEditorToolbarProviding,
     PluginPathOverflowActionProviding,
     PluginLauncherCommandProviding
 {
-    public let pluginID: String = "pad"
+    public static let id = "pad"
+    public let pluginID = PadUIPlugin.id
     public let displayName: String = "Pad"
 
     public static let annotateToolbarModeID: String = "annotate"
@@ -23,8 +26,10 @@ public final class PadUIPlugin:
         let logicalPath: String
     }
 
+    @MainActor
     private final class Projection {
         var threads: [PadThreadDTO] = []
+        let review = PadReview()
         var revision: Int?
         var attachment: UInt64 = 0
         var load: Task<[PadThreadDTO], Never>?
@@ -35,6 +40,7 @@ public final class PadUIPlugin:
         let range: Range<Int>
     }
 
+    private var anchoredHosts: [ObjectIdentifier: PluginAnchoredBlockHost] = [:]
     private var projections: [CacheKey: Projection] = [:]
     private var lockedHighlightKeys: Set<CacheKey> = []
     private var lastAutoHighlightedByKey: [CacheKey: AutoHighlightRecord] = [:]
@@ -44,15 +50,10 @@ public final class PadUIPlugin:
 
     public func onHostAttached(context: any PluginHostContext) {
         let contextID = ObjectIdentifier(context)
-        for (key, projection) in projections.filter({ $0.key.contextID == contextID }) {
-            if projection.load == nil {
-                projections.removeValue(forKey: key)
-            } else {
-                // Keep the slot occupied until the native call returns.
-                projection.attachment &+= 1
-                projection.revision = nil
-                projection.threads = []
-            }
+        for (key, projection) in projections where key.contextID == contextID {
+            projection.attachment &+= 1
+            projection.revision = nil
+            projection.threads = []
         }
         lockedHighlightKeys = lockedHighlightKeys.filter { $0.contextID != contextID }
         lastAutoHighlightedByKey = lastAutoHighlightedByKey.filter { $0.key.contextID != contextID }
@@ -65,7 +66,7 @@ public final class PadUIPlugin:
         let threads = projection(for: logicalPath, context: context).threads
         var decorations: [PluginEditorDecoration] = []
         decorations.reserveCapacity(threads.count)
-        for thread in threads {
+        for thread in threads where thread.question == nil {
             guard thread.resolvedAnchor.status != "orphaned",
                   let start = thread.resolvedAnchor.utf16Start,
                   let end = thread.resolvedAnchor.utf16End else {
@@ -89,6 +90,67 @@ public final class PadUIPlugin:
             )
         }
         return decorations
+    }
+
+    public func onAnchoredBlockHostAttached(_ host: PluginAnchoredBlockHost, context: any PluginHostContext) {
+        anchoredHosts[ObjectIdentifier(context)] = host
+    }
+
+    public func anchoredBlocks(for logicalPath: String, context: any PluginHostContext) -> [PluginAnchoredBlock] {
+        projection(for: logicalPath, context: context).threads.compactMap { thread in
+            guard thread.question != nil, let range = thread.placement else { return nil }
+            return PluginAnchoredBlock(
+                id: thread.id,
+                utf16SourceRange: range,
+                contentVersion: String(thread.hashValue),
+                acceptsFocus: true
+            )
+        }
+    }
+
+    public func makeAnchoredBlockView(
+        input: PluginAnchoredBlockInput,
+        actions: PluginBlockFocusActions,
+        context: any PluginHostContext
+    ) -> AnyView? {
+        let state = projection(for: input.noteLogicalPath, context: context)
+        guard let thread = state.threads.first(where: { $0.id == input.blockID }) else { return nil }
+        return AnyView(PadQuestionView(
+            thread: thread, review: state.review, logicalPath: input.noteLogicalPath,
+            context: context, allowsEditing: input.allowsEditing, focusActions: actions,
+            focusRequest: input.focusRequest
+        ))
+    }
+
+    public func editorAccessory(
+        logicalPath: String, origin: PluginEditorOrigin, surface: PluginEditorAccessorySurface, context: any PluginHostContext
+    ) -> AnyView {
+        let review = review(for: logicalPath, context: context)
+        switch surface {
+        case .editor:
+            return AnyView(PadEditorReviewAccessory(plugin: self, logicalPath: logicalPath, origin: origin, context: context))
+        case .annotation:
+            return AnyView(PadAnnotationReviewAccessory(plugin: self, logicalPath: logicalPath, context: context, review: review))
+        }
+    }
+
+    func revealQuestion(_ thread: PadThreadDTO, at path: String, origin: PluginEditorOrigin, context: any PluginHostContext) -> Bool {
+        guard thread.placement != nil else { return false }
+        return anchoredHosts[ObjectIdentifier(context)]?.focus(blockID: thread.id, in: origin, logicalPath: path) == true
+    }
+
+    func review(for logicalPath: String, context: any PluginHostContext) -> PadReview {
+        projection(for: logicalPath, context: context).review
+    }
+
+    func sendReview(for logicalPath: String, context: any PluginHostContext) {
+        let state = projection(for: logicalPath, context: context)
+        let attachment = state.attachment
+        state.review.send(threads: state.threads, logicalPath: logicalPath, context: context) { [weak self] _ in
+            guard let self, state.attachment == attachment else { return }
+            state.revision = nil
+            _ = self.projection(for: logicalPath, context: context)
+        }
     }
 
     public func onEditorDecorationTapped(
@@ -376,6 +438,7 @@ public final class PadUIPlugin:
         let wanted = context.noteData.documentRevision(for: logicalPath)
         guard projection.revision != wanted, projection.load == nil else { return projection }
 
+        let blocksHost = anchoredHosts[ObjectIdentifier(context)]
         projection.load = Task { @MainActor [weak context, weak projection] in
             guard let projection else { return [] }
             defer { projection.load = nil }
@@ -390,6 +453,7 @@ public final class PadUIPlugin:
                 projection.revision = revision
                 if changed {
                     context.editor.invalidateDecorations(for: logicalPath)
+                    blocksHost?.invalidate(logicalPath: logicalPath)
                 }
                 return threads
             }
@@ -430,27 +494,6 @@ public final class PadUIPlugin:
         }
         _ = projection(for: logicalPath, context: context)
         return response
-    }
-
-    func replyToThread(
-        threadID: String,
-        body: String,
-        logicalPath: String,
-        context: any PluginHostContext
-    ) async -> Bool {
-        let request = PadReplyRequest(threadID: threadID, body: body)
-        guard (try? await context.noteData.invokeNoteAction(
-            for: logicalPath,
-            pluginID: pluginID,
-            actionID: "reply",
-            payload: request,
-            author: context.editor.currentUserName,
-            role: "human"
-        )) != nil else {
-            return false
-        }
-        _ = projection(for: logicalPath, context: context)
-        return true
     }
 
     func deleteThread(
@@ -521,16 +564,6 @@ struct PadCreateThreadResponseDTO: Decodable, Equatable, Sendable {
     }
 }
 
-struct PadReplyRequest: Encodable, Sendable {
-    let threadID: String
-    let body: String
-
-    enum CodingKeys: String, CodingKey {
-        case threadID = "thread_id"
-        case body
-    }
-}
-
 struct PadDeleteRequest: Encodable, Sendable {
     let threadID: String
 
@@ -543,20 +576,21 @@ struct PadListResponseDTO: Decodable, Sendable {
     let threads: [PadThreadDTO]
 }
 
-struct PadMessageDTO: Identifiable, Codable, Equatable, Sendable {
+struct PadMessageDTO: Identifiable, Codable, Hashable, Sendable {
     let id: String
     let role: String
     let author: String
     let body: String
     let atMs: Int64
+    let answer: PadAnswerDTO?
 
     enum CodingKeys: String, CodingKey {
-        case id, role, author, body
+        case id, role, author, body, answer
         case atMs = "at_ms"
     }
 }
 
-struct PadResolvedAnchorDTO: Codable, Equatable, Sendable {
+struct PadResolvedAnchorDTO: Codable, Hashable, Sendable {
     let status: String
     let utf16Start: UInt32?
     let utf16End: UInt32?
@@ -569,18 +603,35 @@ struct PadResolvedAnchorDTO: Codable, Equatable, Sendable {
     }
 }
 
-struct PadThreadDTO: Identifiable, Decodable, Equatable, Sendable {
+struct PadQuestionDTO: Decodable, Hashable, Sendable {
+    struct Option: Identifiable, Decodable, Hashable, Sendable {
+        let id: String
+        let wording: String
+    }
+
+    let options: [Option]
+}
+
+struct PadThreadDTO: Identifiable, Decodable, Hashable, Sendable {
     let id: String
     let createdAtMs: Int64
     let resolvedAnchor: PadResolvedAnchorDTO
     let messages: [PadMessageDTO]
 
+    let question: PadQuestionDTO?
+
+    var savedAnswer: PadMessageDTO? { messages.first { $0.answer != nil } }
+    var placement: Range<Int>? {
+        guard resolvedAnchor.status != "orphaned",
+              let start = resolvedAnchor.utf16Start,
+              let end = resolvedAnchor.utf16End else { return nil }
+        return Int(start)..<Int(max(start, end))
+    }
     var isHighlight: Bool { messages.isEmpty }
     var commentPrompt: String { isHighlight ? "Comment…" : "Reply…" }
-    var commentAction: String { isHighlight ? "Add Comment" : "Reply" }
 
     enum CodingKeys: String, CodingKey {
-        case id, messages
+        case id, messages, question
         case createdAtMs = "created_at_ms"
         case resolvedAnchor = "resolved_anchor"
     }

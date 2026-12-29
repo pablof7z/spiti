@@ -34,6 +34,7 @@ struct PluginMarkdownComposerView: View {
             onAttach: { _ in },
             onInsertAttachments: { _, _, _ in },
             onBackspaceAtStart: { false },
+            requestedSourceSelection: session.restoredSelection,
             roster: store.roster,
             autocompleteItems: { SegmentedAutocompleteItem.items(for: $0, store: store, currentPath: storagePath) },
             composerSession: session,

@@ -86,6 +86,49 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testPadMixedReviewShowsInlineQuestionAndSavedDecision() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pad-showcase"
+        app.launchEnvironment["SPITI_UI_REVIEW_FAIL_FIRST_SEND"] = "1"
+        app.launch()
+
+        let note = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Review the plan")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 20), app.debugDescription)
+        note.tap()
+
+        let option = app.buttons["Keep Tuesday"].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 15), app.debugDescription)
+        capture("Pad open inline question", in: app)
+        option.tap()
+
+        let annotations = app.buttons["Annotations"].firstMatch
+        XCTAssertTrue(annotations.waitForExistence(timeout: 5), app.debugDescription)
+        annotations.tap()
+        let discussion = app.buttons["Please include the handoff details."].firstMatch
+        XCTAssertTrue(discussion.waitForExistence(timeout: 5), app.debugDescription)
+        discussion.tap()
+
+        let reply = app.textViews["Reply…"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 5), app.debugDescription)
+        reply.tap()
+        reply.typeText("I will include the checklist.")
+        XCTAssertTrue(app.staticTexts["2 pending"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Pad staged mixed review", in: app)
+        app.buttons["Send replies"].firstMatch.tap()
+        let retry = app.buttons["Retry Send replies"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["2 pending"].firstMatch.exists)
+        capture("Pad failed send with both drafts retained", in: app)
+        retry.tap()
+        let decision = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Saved answer: Keep Tuesday")).firstMatch
+        XCTAssertTrue(decision.waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(decision.waitForExistence(timeout: 10), app.debugDescription)
+        capture("Pad collapsed saved decision", in: app)
+    }
+
+    @MainActor
     func testIPhonePadHighlightTapOpensComment() throws {
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString

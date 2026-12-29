@@ -314,6 +314,7 @@
 		CB1AD06E9C447C351185320E /* SpitiPluginHostTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36834EA8FB8EA2B10D5CFEA1 /* SpitiPluginHostTransport.swift */; };
 		CB9158AFA8A35F02CD7A81AB /* TodosModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FCB61FFC5E93E2CBB5D9570 /* TodosModel.swift */; };
 		CBAD9DDD6F35B6FFA3A1AA87 /* RecentSearchesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A1DBBFD385CEEDB949DBE1 /* RecentSearchesStore.swift */; };
+		CC47D07EEB018B4278174EDA /* PadReviewFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDF38E3D1D3D73E3FCAB765A /* PadReviewFixture.swift */; };
 		CC87C5909FB51D80A73C1B64 /* MermaidFlowchartTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93F12BEB0CD475A0C3AEA13A /* MermaidFlowchartTests.swift */; };
 		CCEDBFA7BA9E684EF6824147 /* WorkspaceSidebarTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC964C31A092D3A0F101F2D /* WorkspaceSidebarTree.swift */; };
 		CD5A556C695E5C242F746E74 /* WebFaviconStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CADDC0FA449103A2646391B9 /* WebFaviconStore.swift */; };
@@ -811,6 +812,7 @@
 		FA84526DBBFB771BE672A870 /* WorkspaceMentions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceMentions.swift; sourceTree = "<group>"; };
 		FB4724FEE78E22030243E13F /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		FBC3E3CC8981A1040FA60017 /* InviteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InviteViews.swift; sourceTree = "<group>"; };
+		FDF38E3D1D3D73E3FCAB765A /* PadReviewFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadReviewFixture.swift; sourceTree = "<group>"; };
 		FE00C591680360CBFB4110BD /* WorkspacePath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspacePath.swift; sourceTree = "<group>"; };
 		FEF7A97AF73E9447CAB5DD11 /* SpitiDeepLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiDeepLink.swift; sourceTree = "<group>"; };
 		FFF5FB2255F6F33CC20B7A23 /* MarkdownBlockRendererTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlockRendererTests.swift; sourceTree = "<group>"; };
@@ -1002,6 +1004,7 @@
 				137C8004FD215D9D5A73E211 /* NoteTemplate.swift */,
 				8953E93F352F79B912676F21 /* OnboardingView.swift */,
 				520C1C59FD29D9ACBCE6A977 /* OpenDisposition.swift */,
+				FDF38E3D1D3D73E3FCAB765A /* PadReviewFixture.swift */,
 				41178CB4F8DD5705FA98F4F6 /* ParameterizedCommandCatalog.swift */,
 				B65EB293BC16BDA75385AE5E /* PathAppearanceSheet.swift */,
 				44AEE8B846F8C83CA7AC89E5 /* PathMetadata.swift */,
@@ -1857,6 +1860,7 @@
 				FF27C8B43D22B2FA139FB3E3 /* NotesResultList.swift in Sources */,
 				BA3CC5E2522DC46BC0D91818 /* OnboardingView.swift in Sources */,
 				37E4125675FDAEBA3319AC4D /* OpenDisposition.swift in Sources */,
+				CC47D07EEB018B4278174EDA /* PadReviewFixture.swift in Sources */,
 				59CD2E3488528111DC501840 /* ParameterizedCommandCatalog.swift in Sources */,
 				D52F586E29ECC907194A1ABD /* PathAppearanceSheet.swift in Sources */,
 				1D25160666DA560D012C785E /* PathMetadata.swift in Sources */,

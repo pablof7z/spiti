@@ -1800,6 +1800,7 @@ struct SegmentedNoteEditor: View {
                             if !showsMarginRail {
                                 EditorAnchoredPopoverHostView(
                                     logicalPath: logicalNotePath,
+                                    origin: pluginSelectionBox.origin,
                                     contentWidth: min(geo.size.width, EditorMarginLayout.defaultContentMaxWidth),
                                     annotationFocus: annotationFocus,
                                     anchorRects: resolvedAnchorRects,
@@ -2022,6 +2023,14 @@ struct SegmentedNoteEditor: View {
                             onFocusChange(false)
                         }
                     }
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !isDraft, allowsEditing, showsMarginRail || annotationFocus.anchorKey == nil {
+                    let accessories = store.pluginHost.editorAccessories(
+                        logicalPath: logicalNotePath, origin: pluginSelectionBox.origin, surface: .editor
+                    )
+                    ForEach(accessories.indices, id: \.self) { accessories[$0] }
                 }
             }
         }

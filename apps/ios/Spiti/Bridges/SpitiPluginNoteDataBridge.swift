@@ -8,6 +8,9 @@ import NotesPeer
 @MainActor
 final class SpitiPluginNoteDataBridge: PluginNoteDataRawTransport {
     private weak var host: SpitiPluginHost?
+    #if DEBUG
+    var beforeAction: ((String, String, String) throws -> Void)?
+    #endif
 
     init(host: SpitiPluginHost) {
         self.host = host
@@ -67,6 +70,9 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataRawTransport {
         encode: @escaping @Sendable () throws -> (payloadJSON: String, invocationContextJSON: String?),
         decode: @escaping @Sendable (String) throws -> T
     ) async throws -> T {
+        #if DEBUG
+        try beforeAction?(logicalPath, pluginID, actionID)
+        #endif
         guard let host, let peer = host.hostStore?.notes else {
             throw PluginTransportError.unavailable("Open a group before running plugin note actions.")
         }
@@ -83,6 +89,8 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataRawTransport {
                     role: role,
                     invocationContextJson: contextJSON
                 )
+            } catch FfiPluginError.InvalidAction(let detail) {
+                throw PluginNoteActionRejection(detail: detail)
             } catch {
                 throw PluginTransportErrorTranslator.translate(error)
             }
