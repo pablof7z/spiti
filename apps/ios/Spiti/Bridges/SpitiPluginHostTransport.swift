@@ -209,27 +209,14 @@ extension SpitiPluginHost: PluginHostRawTransport {
         }
     }
 
-    func pollVirtualDeltaRaw<T: Sendable>(
-        at logicalPath: String,
-        sinceCursor: String?,
-        timeoutMs: UInt32,
-        decode: @escaping @Sendable (Data) throws -> T
-    ) async throws -> TypedVirtualDelta<T>? {
-        guard let peer = hostStore?.notes else { return nil }
-        return try await BlockingFFIRunner.call(qos: .utility) {
-            let delta: FfiProviderDelta?
-            do {
-                delta = try peer.pollVirtualDelta(
-                    logicalPath: logicalPath,
-                    sinceCursor: sinceCursor,
-                    timeoutMs: timeoutMs
-                )
-            } catch {
-                throw PluginTransportErrorTranslator.translate(error)
+    func subscribeVirtualStream(at logicalPath: String) -> AsyncThrowingStream<UInt64, Error> {
+        guard let peer = hostStore?.notes else {
+            return AsyncThrowingStream { continuation in
+                continuation.finish(throwing: PluginTransportError.unavailable(logicalPath))
             }
-            guard let delta, let payload = delta.payload else { return nil }
-            let decoded = try decode(Data(payload.bytes))
-            return TypedVirtualDelta(payload: decoded, cursor: delta.cursor)
+        }
+        return notesPeerRevisionStream(mapError: PluginTransportErrorTranslator.translate) { observer in
+            try await peer.subscribeVirtualStream(logicalPath: logicalPath, observer: observer)
         }
     }
 

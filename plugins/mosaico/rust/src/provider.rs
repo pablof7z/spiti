@@ -3,15 +3,15 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_nip19::Nip19;
 use fava_primitives::{Event, PublicKey};
 use fava_simple_groups::SimpleGroupMetadata;
 use serde::{Deserialize, Serialize};
 use spiti_plugin_api::{
-    ArtifactPayload, NodeCapabilities, PathProvider, PluginError, ProviderAction,
-    ProviderActionResult, ProviderContext, ProviderDelta, StatusTone, VirtualNode, VirtualPage,
+    ArtifactPayload, NodeCapabilities, PathProvider, PluginError, PluginRevisionStream,
+    ProviderAction, ProviderActionResult, ProviderContext, StatusTone, VirtualNode, VirtualPage,
     validate_rel_path,
 };
 
@@ -166,7 +166,7 @@ pub(crate) struct DecodedStatus {
 }
 
 #[derive(Debug, Clone)]
-struct ResolvedChannel {
+pub(super) struct ResolvedChannel {
     group_id: String,
     display_path: String,
     about: String,
@@ -175,7 +175,7 @@ struct ResolvedChannel {
 }
 
 #[derive(Debug, Clone)]
-struct LiveSessionRecord {
+pub(super) struct LiveSessionRecord {
     pubkey: PublicKey,
     dto: MosaicoSessionSummaryDto,
     group_ids: Vec<String>,
@@ -271,9 +271,7 @@ impl MosaicoPathProvider {
         opts: &MosaicoMountOptions,
     ) -> Result<HashMap<PublicKey, DecodedProfile>, PluginError> {
         let events = self.client.fetch_profiles(opts.relay.as_deref())?;
-        let mut by_pk: HashMap<PublicKey, DecodedProfile> = HashMap::new();
-        merge_profile_events(&mut by_pk, events);
-        Ok(by_pk)
+        Ok(decode_profiles_map(events))
     }
 
     fn hydrate_missing_profiles(
@@ -305,20 +303,7 @@ impl MosaicoPathProvider {
         opts: &MosaicoMountOptions,
     ) -> Result<HashMap<PublicKey, DecodedStatus>, PluginError> {
         let events = self.client.fetch_statuses(opts.relay.as_deref())?;
-        let now = now_unix_secs();
-        let mut by_pk: HashMap<PublicKey, DecodedStatus> = HashMap::new();
-        for ev in events {
-            let decoded = decode_status(&ev);
-            match by_pk.get(&ev.pubkey) {
-                Some(prev) if prev.created_at > decoded.created_at => {}
-                _ => {
-                    by_pk.insert(ev.pubkey, decoded);
-                }
-            }
-        }
-        // Filter out expired NIP-40 heartbeats.
-        by_pk.retain(|_, st| st.expiration == 0 || st.expiration > now);
-        Ok(by_pk)
+        Ok(decode_statuses_map(events))
     }
 
     fn load_channels(
@@ -338,89 +323,34 @@ impl MosaicoPathProvider {
         let statuses = self.load_statuses(opts)?;
         let status_pks: Vec<PublicKey> = statuses.keys().copied().collect();
         let profiles = self.hydrate_missing_profiles(opts, profiles, &status_pks);
-        let path_by_group_id: HashMap<&str, &str> = channels
-            .iter()
-            .map(|c| (c.group_id.as_str(), c.display_path.as_str()))
-            .collect();
+        Ok(build_live_session_records(
+            opts, statuses, &profiles, channels,
+        ))
+    }
 
-        let mut out = Vec::new();
-        for (pk, st) in statuses {
-            let profile = profiles.get(&pk);
-            if profile.is_some_and(|p| p.is_backend) {
-                continue;
-            }
-            let running = is_live_state(&st.state);
-            if !opts.include_stopped_sessions && !running {
-                continue;
-            }
-            let handle = profile
-                .map(|p| p.handle.as_str())
-                .filter(|h| !h.is_empty() && !h.starts_with("npub1"))
-                .or_else(|| (!st.slug_hint.is_empty()).then_some(st.slug_hint.as_str()))
-                .map(ToString::to_string)
-                .unwrap_or_else(|| resolve_handle_for_pubkey(&pk, &profiles));
-
-            let agent = profile
-                .map(|p| p.agent_slug.clone())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| infer_agent_from_handle(&handle));
-
-            let host = if !st.host.is_empty() {
-                st.host.clone()
-            } else {
-                profile.map(|p| p.host.clone()).unwrap_or_default()
-            };
-
-            let group_ids = st.channels_h.clone();
-            let display_channels: Vec<String> = st
-                .channels_h
-                .iter()
-                .map(|gid| {
-                    path_by_group_id
-                        .get(gid.as_str())
-                        .map(|p| (*p).to_string())
-                        .unwrap_or_else(|| ensure_hash_prefix(gid))
-                })
-                .collect();
-
-            let mut ws_names: Vec<&str> = Vec::new();
-            if !st.workspace.is_empty() {
-                ws_names.push(st.workspace.as_str());
-            }
-            if let Some(p) = profile {
-                if !p.workspace.is_empty() {
-                    ws_names.push(p.workspace.as_str());
-                }
-            }
-            for ch in &display_channels {
-                if let Some(root) = strip_hash_prefix(ch).split('/').next() {
-                    if !root.is_empty() {
-                        ws_names.push(root);
-                    }
-                }
-            }
-
-            if !opts.filters.matches_session(&ws_names, &display_channels) {
-                continue;
-            }
-
-            out.push(LiveSessionRecord {
-                pubkey: pk,
-                group_ids,
-                dto: MosaicoSessionSummaryDto {
-                    handle,
-                    agent,
-                    state: st.state,
-                    title: st.title,
-                    activity: st.activity,
-                    host,
-                    running,
-                    channels: display_channels,
-                },
-            });
-        }
-        out.sort_by(|a, b| a.dto.handle.cmp(&b.dto.handle));
-        Ok(out)
+    fn load_online_agents_cached(
+        &self,
+        opts: &MosaicoMountOptions,
+        group_id: &str,
+        profiles: &HashMap<PublicKey, DecodedProfile>,
+        channels: &[ResolvedChannel],
+    ) -> Vec<MosaicoSessionSummaryDto> {
+        let Ok((status_events, profile_events)) = self
+            .client
+            .query_cached_statuses_and_profiles(opts.relay.as_deref())
+        else {
+            return Vec::new();
+        };
+        let statuses = decode_statuses_map(status_events);
+        let mut merged_profiles = profiles.clone();
+        merge_profile_events(&mut merged_profiles, profile_events);
+        build_live_session_records(opts, statuses, &merged_profiles, channels)
+            .into_iter()
+            .filter(|session| {
+                session.dto.running && session.group_ids.iter().any(|gid| gid == group_id)
+            })
+            .map(|session| session.dto)
+            .collect()
     }
 
     fn load_permanent_agents(
@@ -464,15 +394,7 @@ impl MosaicoPathProvider {
         channel_slug_or_hash: &str,
         channels: &[ResolvedChannel],
     ) -> Option<String> {
-        let target_norm = ensure_hash_prefix(channel_slug_or_hash).to_ascii_lowercase();
-        let raw_stripped = strip_hash_prefix(channel_slug_or_hash);
-        channels
-            .iter()
-            .find(|c| {
-                c.display_path.eq_ignore_ascii_case(&target_norm)
-                    || c.group_id.eq_ignore_ascii_case(raw_stripped)
-            })
-            .map(|c| c.group_id.clone())
+        resolve_group_id_in_channels(channel_slug_or_hash, channels)
     }
 
     fn channel_nodes(&self, opts: &MosaicoMountOptions) -> Result<Vec<VirtualNode>, PluginError> {
@@ -1003,15 +925,13 @@ impl PathProvider for MosaicoPathProvider {
         )
     }
 
-    fn poll_delta(
+    fn open_stream(
         &self,
         ctx: &ProviderContext,
         rel_path: &str,
-        since_cursor: Option<&str>,
-        timeout: Duration,
-    ) -> Result<Option<ProviderDelta>, PluginError> {
+    ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
         let target = MosaicoResourcePath::mounted(validate_rel_path(rel_path)?);
-        self.poll_target(&Self::parse_options(ctx), target, since_cursor, timeout)
+        self.open_target_stream(&Self::parse_options(ctx), target)
     }
 
     fn invoke(
@@ -1094,7 +1014,10 @@ fn is_live_state(state: &str) -> bool {
     matches!(state, "working" | "idle" | "suspended")
 }
 
-fn merge_profile_events(by_pk: &mut HashMap<PublicKey, DecodedProfile>, events: Vec<Arc<Event>>) {
+pub(super) fn merge_profile_events(
+    by_pk: &mut HashMap<PublicKey, DecodedProfile>,
+    events: Vec<Arc<Event>>,
+) {
     for ev in events {
         let decoded = decode_profile(&ev);
         match by_pk.get(&ev.pubkey) {
@@ -1104,6 +1027,119 @@ fn merge_profile_events(by_pk: &mut HashMap<PublicKey, DecodedProfile>, events: 
             }
         }
     }
+}
+
+pub(super) fn decode_profiles_map(events: Vec<Arc<Event>>) -> HashMap<PublicKey, DecodedProfile> {
+    let mut by_pk = HashMap::new();
+    merge_profile_events(&mut by_pk, events);
+    by_pk
+}
+
+pub(super) fn decode_statuses_map(events: Vec<Arc<Event>>) -> HashMap<PublicKey, DecodedStatus> {
+    let now = now_unix_secs();
+    let mut by_pk: HashMap<PublicKey, DecodedStatus> = HashMap::new();
+    for ev in events {
+        let decoded = decode_status(&ev);
+        match by_pk.get(&ev.pubkey) {
+            Some(prev) if prev.created_at > decoded.created_at => {}
+            _ => {
+                by_pk.insert(ev.pubkey, decoded);
+            }
+        }
+    }
+    by_pk.retain(|_, st| st.expiration == 0 || st.expiration > now);
+    by_pk
+}
+
+pub(super) fn build_live_session_records(
+    opts: &MosaicoMountOptions,
+    statuses: HashMap<PublicKey, DecodedStatus>,
+    profiles: &HashMap<PublicKey, DecodedProfile>,
+    channels: &[ResolvedChannel],
+) -> Vec<LiveSessionRecord> {
+    let path_by_group_id: HashMap<&str, &str> = channels
+        .iter()
+        .map(|c| (c.group_id.as_str(), c.display_path.as_str()))
+        .collect();
+
+    let mut out = Vec::new();
+    for (pk, st) in statuses {
+        let profile = profiles.get(&pk);
+        if profile.is_some_and(|p| p.is_backend) {
+            continue;
+        }
+        let running = is_live_state(&st.state);
+        if !opts.include_stopped_sessions && !running {
+            continue;
+        }
+        let handle = profile
+            .map(|p| p.handle.as_str())
+            .filter(|h| !h.is_empty() && !h.starts_with("npub1"))
+            .or_else(|| (!st.slug_hint.is_empty()).then_some(st.slug_hint.as_str()))
+            .map(ToString::to_string)
+            .unwrap_or_else(|| resolve_handle_for_pubkey(&pk, profiles));
+
+        let agent = profile
+            .map(|p| p.agent_slug.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| infer_agent_from_handle(&handle));
+
+        let host = if !st.host.is_empty() {
+            st.host.clone()
+        } else {
+            profile.map(|p| p.host.clone()).unwrap_or_default()
+        };
+
+        let group_ids = st.channels_h.clone();
+        let display_channels: Vec<String> = st
+            .channels_h
+            .iter()
+            .map(|gid| {
+                path_by_group_id
+                    .get(gid.as_str())
+                    .map(|p| (*p).to_string())
+                    .unwrap_or_else(|| ensure_hash_prefix(gid))
+            })
+            .collect();
+
+        let mut ws_names: Vec<&str> = Vec::new();
+        if !st.workspace.is_empty() {
+            ws_names.push(st.workspace.as_str());
+        }
+        if let Some(p) = profile {
+            if !p.workspace.is_empty() {
+                ws_names.push(p.workspace.as_str());
+            }
+        }
+        for ch in &display_channels {
+            if let Some(root) = strip_hash_prefix(ch).split('/').next() {
+                if !root.is_empty() {
+                    ws_names.push(root);
+                }
+            }
+        }
+
+        if !opts.filters.matches_session(&ws_names, &display_channels) {
+            continue;
+        }
+
+        out.push(LiveSessionRecord {
+            pubkey: pk,
+            group_ids,
+            dto: MosaicoSessionSummaryDto {
+                handle,
+                agent,
+                state: st.state,
+                title: st.title,
+                activity: st.activity,
+                host,
+                running,
+                channels: display_channels,
+            },
+        });
+    }
+    out.sort_by(|a, b| a.dto.handle.cmp(&b.dto.handle));
+    out
 }
 
 fn collect_referenced_pubkeys(events: &[Arc<Event>]) -> Vec<PublicKey> {
@@ -1299,7 +1335,22 @@ pub(crate) fn decode_status(event: &Event) -> DecodedStatus {
     }
 }
 
-fn resolve_channel_paths(metas: &[SimpleGroupMetadata]) -> Vec<ResolvedChannel> {
+pub(super) fn resolve_group_id_in_channels(
+    channel_slug_or_hash: &str,
+    channels: &[ResolvedChannel],
+) -> Option<String> {
+    let target_norm = ensure_hash_prefix(channel_slug_or_hash).to_ascii_lowercase();
+    let raw_stripped = strip_hash_prefix(channel_slug_or_hash);
+    channels
+        .iter()
+        .find(|c| {
+            c.display_path.eq_ignore_ascii_case(&target_norm)
+                || c.group_id.eq_ignore_ascii_case(raw_stripped)
+        })
+        .map(|c| c.group_id.clone())
+}
+
+pub(super) fn resolve_channel_paths(metas: &[SimpleGroupMetadata]) -> Vec<ResolvedChannel> {
     let by_id: HashMap<&str, &SimpleGroupMetadata> =
         metas.iter().map(|m| (m.id.as_str(), m)).collect();
     let mut parents_with_children: HashSet<&str> = HashSet::new();
@@ -1375,6 +1426,7 @@ fn tone_for_state(state: &str) -> StatusTone {
 mod tests {
     use super::delivery::format_mosaico_channel_uri;
     use super::*;
+    use std::time::Duration;
     use fava_event_builder::EventBuilder;
     use fava_nip19::Nip19;
     use fava_primitives::{RelayUrl, Timestamp};
@@ -1750,6 +1802,18 @@ mod tests {
         assert_eq!(dto.messages[0].questions.len(), 1);
         assert!(dto.messages[0].answer.is_none());
 
+        // Open live stream and wait for initial sync before pushing answers.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut stream = provider.open_stream(&ctx, "channels/household").unwrap();
+        assert_eq!(stream.initial_revision().unwrap(), None);
+        let _initial_rev = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), stream.next_revision()).await
+            })
+            .expect("initial stream revision should arrive")
+            .expect("stream error")
+            .expect("stream ended unexpectedly");
+
         // Publish two answers for the non-latest question q1 (ts 110 and ts 120).
         let ans_early = build_answer_event(
             &operator_signer,
@@ -1776,34 +1840,38 @@ mod tests {
             }],
         );
         let ans_late_id = ans_late.id.to_hex();
-        let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             mock_relay.push(ans_early).await;
             mock_relay.push(ans_late).await;
         });
 
-        // Pre-folding cursor must advance so poll_delta returns Some(...) even though answers fold.
+        // Pre-folding cursor must advance on live stream revision even though answers fold.
         // The relay can deliver the two answers on separate subscription turns.
-        let mut observed_cursor = initial_cursor.clone();
-        let delta = (0..4)
-            .find_map(|_| {
-                let delta = provider
-                    .poll_delta(
-                        &ctx,
-                        "channels/household",
-                        Some(&observed_cursor),
-                        Duration::from_millis(500),
-                    )
-                    .unwrap()?;
-                observed_cursor.clone_from(&delta.cursor);
-                delta.cursor.starts_with("120:").then_some(delta)
+        let (updated_cursor, updated) = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    loop {
+                        let rev = stream
+                            .next_revision()
+                            .await
+                            .expect("stream error")
+                            .expect("stream ended unexpectedly");
+                        assert!(rev > 0);
+                        let snap = provider.read(&ctx, "channels/household").unwrap();
+                        let cur = snap.cursor.clone().unwrap();
+                        if cur.starts_with("120:") {
+                            let dto: MosaicoChannelPayloadDto =
+                                serde_json::from_slice(&snap.bytes).unwrap();
+                            return (cur, dto);
+                        }
+                    }
+                })
+                .await
             })
-            .expect("poll_delta should advance to the latest answer");
-        assert_ne!(delta.cursor, initial_cursor);
-        assert!(delta.cursor.starts_with("120:"));
+            .expect("open_stream should advance to the latest answer");
+        assert_ne!(updated_cursor, initial_cursor);
+        assert!(updated_cursor.starts_with("120:"));
 
-        let updated: MosaicoChannelPayloadDto =
-            serde_json::from_slice(&delta.payload.unwrap().bytes).unwrap();
         // Both answers are folded onto q1, so visible message count stays 3.
         assert_eq!(updated.messages.len(), 3);
         let winner = updated.messages[0]
@@ -2122,7 +2190,7 @@ mod tests {
     }
 
     #[test]
-    fn poll_delta_fires_when_answer_arrives_with_earlier_timestamp_than_latest_message() {
+    fn open_stream_fires_when_answer_arrives_with_earlier_timestamp_than_latest_message() {
         let relay_url = "wss://nip29.skew.local";
         let relay = RelayUrl::parse(relay_url).unwrap();
         let transport = Arc::new(MockTransport::new());
@@ -2193,6 +2261,17 @@ mod tests {
                 .unwrap(),
         };
 
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut stream = provider.open_stream(&ctx, "channels/household").unwrap();
+        assert_eq!(stream.initial_revision().unwrap(), None);
+        let initial_rev = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), stream.next_revision()).await
+            })
+            .expect("initial stream revision should arrive")
+            .expect("stream error")
+            .expect("stream ended unexpectedly");
+
         let initial = provider.read(&ctx, "channels/household").unwrap();
         let initial_cursor = initial.cursor.clone().unwrap();
 
@@ -2209,24 +2288,25 @@ mod tests {
                 values: vec!["yes".to_string()],
             }],
         );
-        let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             mock_relay.push(skewed_answer).await;
         });
 
-        let delta = provider
-            .poll_delta(
-                &ctx,
-                "channels/household",
-                Some(&initial_cursor),
-                Duration::from_millis(500),
-            )
-            .unwrap()
-            .expect("poll_delta must fire even when answer timestamp < latest message timestamp");
-        assert_ne!(delta.cursor, initial_cursor);
+        let next_rev = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), stream.next_revision()).await
+            })
+            .expect("open_stream must fire even when answer timestamp < latest message timestamp")
+            .expect("stream error")
+            .expect("stream ended unexpectedly");
+        assert!(next_rev > initial_rev);
+
+        let updated_artifact = provider.read(&ctx, "channels/household").unwrap();
+        let updated_cursor = updated_artifact.cursor.clone().unwrap();
+        assert_ne!(updated_cursor, initial_cursor);
 
         let updated: MosaicoChannelPayloadDto =
-            serde_json::from_slice(&delta.payload.unwrap().bytes).unwrap();
+            serde_json::from_slice(&updated_artifact.bytes).unwrap();
         assert_eq!(
             updated.messages[0].answer.as_ref().unwrap().answers[0].values,
             vec!["yes".to_string()]

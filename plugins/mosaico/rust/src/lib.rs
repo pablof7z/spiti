@@ -302,15 +302,6 @@ struct DirectReadChannelResponse {
     payload: crate::provider::MosaicoChannelPayloadDto,
 }
 
-#[derive(Serialize)]
-struct DirectPollChannelResponse {
-    changed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cursor: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    payload: Option<crate::provider::MosaicoChannelPayloadDto>,
-}
-
 use crate::client::MosaicoNip29Client;
 use crate::provider::MosaicoPathProvider;
 use crate::signer::MosaicoLocalConfig;
@@ -509,39 +500,6 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 serde_json::to_vec(&DirectReadChannelResponse { cursor, payload })
                     .map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
-            "poll_channel" => {
-                #[derive(serde::Deserialize)]
-                struct PollChannelParams {
-                    channel: String,
-                    #[serde(default)]
-                    since_cursor: Option<String>,
-                    #[serde(default)]
-                    relay: Option<String>,
-                }
-                let params: PollChannelParams = serde_json::from_str(params_json).map_err(|e| {
-                    PluginError::InvalidAction(format!("invalid poll_channel params JSON: {e}"))
-                })?;
-                let delta = self.provider.poll_direct_channel(
-                    &params.channel,
-                    params.relay.as_deref(),
-                    params.since_cursor.as_deref(),
-                    std::time::Duration::from_secs(25),
-                )?;
-                let envelope = match delta {
-                    Some((payload, cursor)) => DirectPollChannelResponse {
-                        changed: true,
-                        cursor: Some(cursor),
-                        payload: Some(payload),
-                    },
-                    None => DirectPollChannelResponse {
-                        changed: false,
-                        cursor: None,
-                        payload: None,
-                    },
-                };
-                serde_json::to_vec(&envelope)
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
-            }
             other => Err(PluginError::NotFound(format!(
                 "unsupported Mosaico query: {other}"
             ))),
@@ -551,12 +509,33 @@ impl SpitiRustPlugin for MosaicoPlugin {
     fn open_stream(
         &self,
         stream_id: &str,
-        _params_json: &str,
+        params_json: &str,
     ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
         match stream_id {
             "session_roster" => Ok(Box::new(SessionRosterStream {
                 rx: self.provider.subscribe_roster(),
             })),
+            "conversation" => {
+                #[derive(serde::Deserialize)]
+                struct ConversationStreamParams {
+                    channel: String,
+                    #[serde(default)]
+                    relay: Option<String>,
+                }
+                let params: ConversationStreamParams =
+                    serde_json::from_str(params_json).map_err(|e| {
+                        PluginError::InvalidAction(format!(
+                            "invalid conversation stream params JSON: {e}"
+                        ))
+                    })?;
+                let relay = params
+                    .relay
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                self.provider
+                    .open_direct_channel_stream(&params.channel, relay)
+            }
             other => Err(PluginError::NotFound(format!(
                 "unsupported Mosaico stream: {other}"
             ))),

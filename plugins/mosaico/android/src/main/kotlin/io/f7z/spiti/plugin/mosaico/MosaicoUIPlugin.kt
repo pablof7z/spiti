@@ -73,6 +73,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
@@ -107,6 +111,9 @@ class MosaicoUIPlugin(
         ),
     )
 
+    private val _localConfigRevision = MutableStateFlow(0)
+    val localConfigRevision: StateFlow<Int> = _localConfigRevision.asStateFlow()
+
     @Volatile
     private var cachedMentions: List<MentionEntity> = emptyList()
     private var rosterJob: Job? = null
@@ -115,6 +122,7 @@ class MosaicoUIPlugin(
     override fun onHostAttached(context: PluginHostContext) {
         val configJson = buildLocalConfigJson(context.localStore)
         runCatching { context.setPluginLocalConfig(pluginId, configJson) }
+        _localConfigRevision.update { it + 1 }
     }
 
     override fun appSettingsEntry(context: PluginHostContext): PluginAppSettingsEntry =
@@ -131,10 +139,10 @@ class MosaicoUIPlugin(
         context: PluginHostContext,
     ): (@Composable () -> Unit)? = when (resourceKind) {
         "mosaico.channel" -> {
-            { MosaicoChannelView(logicalPath = logicalPath, context = context) }
+            { MosaicoChannelView(logicalPath = logicalPath, context = context, localConfigRevision = localConfigRevision) }
         }
         "mosaico.session" -> {
-            { MosaicoSessionView(logicalPath = logicalPath, context = context) }
+            { MosaicoSessionView(logicalPath = logicalPath, context = context, localConfigRevision = localConfigRevision) }
         }
         "mosaico.roster" -> {
             { MosaicoRosterView(logicalPath = logicalPath, context = context) }

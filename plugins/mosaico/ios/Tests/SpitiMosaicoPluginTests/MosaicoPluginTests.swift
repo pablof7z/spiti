@@ -82,6 +82,7 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var bindingsByPropertyKey: [String: [(logicalPath: String, value: String)]] = [:]
     var queryHandler: ((String, String, String) async throws -> Data)?
     var subscribeStreamHandler: ((String, String, String) -> AsyncThrowingStream<UInt64, Error>)?
+    var subscribeVirtualStreamHandler: ((String) -> AsyncThrowingStream<UInt64, Error>)?
     var catalog = MosaicoCatalog(
         workspaces: ["household", "mosaico", "tmp"],
         channels: [
@@ -205,13 +206,11 @@ private final class MockMosaicoHostContext: PluginHostContext {
         return TypedPluginActionResult(message: "sent", updated: nil)
     }
 
-    func pollVirtualDelta<T: Decodable & Sendable>(
-        _ type: T.Type,
-        at logicalPath: String,
-        sinceCursor: String?,
-        timeoutMs: UInt32
-    ) async throws -> TypedVirtualDelta<T>? {
-        nil
+    func subscribeVirtualStream(at logicalPath: String) -> AsyncThrowingStream<UInt64, Error> {
+        if let subscribeVirtualStreamHandler {
+            return subscribeVirtualStreamHandler(logicalPath)
+        }
+        return AsyncThrowingStream { _ in }
     }
 }
 

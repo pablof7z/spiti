@@ -10,13 +10,12 @@ use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::FutureExt;
 use spiti_plugin_api::{
     ArtifactPayload, PathProvider, PluginError, PluginHookContext, PluginHookSubscriber,
-    PluginRevisionStream, ProviderAction, ProviderActionResult, ProviderContext, ProviderDelta,
-    VirtualNode, VirtualPage,
+    PluginRevisionStream, ProviderAction, ProviderActionResult, ProviderContext, VirtualNode,
+    VirtualPage,
 };
 
 /// Extracts a human-readable message from a caught unwind payload.
@@ -170,16 +169,18 @@ impl PathProvider for GuardedPathProvider {
         })
     }
 
-    fn poll_delta(
+    fn open_stream(
         &self,
         ctx: &ProviderContext,
         rel_path: &str,
-        since_cursor: Option<&str>,
-        timeout: Duration,
-    ) -> Result<Option<ProviderDelta>, PluginError> {
-        call_plugin(self.plugin_id, "path_provider.poll_delta", || {
-            self.inner.poll_delta(ctx, rel_path, since_cursor, timeout)
-        })
+    ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
+        let stream = call_plugin(self.plugin_id, "path_provider.open_stream", || {
+            self.inner.open_stream(ctx, rel_path)
+        })?;
+        Ok(Box::new(GuardedPluginRevisionStream::new(
+            self.plugin_id,
+            stream,
+        )))
     }
 
     fn invoke(

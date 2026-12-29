@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -312,22 +311,6 @@ pub struct ArtifactPayload {
     pub capabilities: NodeCapabilities,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeltaKind {
-    Upsert,
-    Remove,
-    Refresh,
-}
-
-/// Incremental update returned by `PathProvider::poll_delta`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderDelta {
-    pub cursor: String,
-    pub kind: DeltaKind,
-    pub payload: Option<ArtifactPayload>,
-}
-
 /// Typed write-back request sent via `PathProvider::invoke`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderAction {
@@ -360,13 +343,15 @@ pub trait PathProvider: Send + Sync {
 
     fn read(&self, ctx: &ProviderContext, rel_path: &str) -> Result<ArtifactPayload, PluginError>;
 
-    fn poll_delta(
+    fn open_stream(
         &self,
-        ctx: &ProviderContext,
+        _ctx: &ProviderContext,
         rel_path: &str,
-        since_cursor: Option<&str>,
-        timeout: Duration,
-    ) -> Result<Option<ProviderDelta>, PluginError>;
+    ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
+        Err(PluginError::NotFound(format!(
+            "unsupported virtual stream: {rel_path}"
+        )))
+    }
 
     fn invoke(
         &self,

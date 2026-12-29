@@ -12,7 +12,7 @@ public struct MosaicoChannelView: View {
     @State private var selectedTarget: String = ""
     @State private var isLoading: Bool
     @State private var loadedKey: String?
-    @State private var lastCursor: String?
+    @State private var reloadNonce: Int = 0
 
     @MainActor
     public init(
@@ -50,7 +50,7 @@ public struct MosaicoChannelView: View {
         _errorMessage = State(initialValue: initialError)
         _selectedTarget = State(initialValue: normalizedInitial ?? initialPayload?.onlineAgents.first?.handle ?? "")
         _isLoading = State(initialValue: initialPayload == nil && initialError == nil)
-        _loadedKey = State(initialValue: (initialPayload != nil || initialError != nil) ? "\(source.identityKey)#\(rev)" : nil)
+        _loadedKey = State(initialValue: (initialPayload != nil || initialError != nil) ? "\(source.identityKey)#\(rev)#0" : nil)
     }
 
     public var body: some View {
@@ -124,71 +124,73 @@ public struct MosaicoChannelView: View {
             } else if isLoading {
                 ProgressView("Loading channel…")
             } else {
-                ContentUnavailableView(
-                    "Mosaico Unavailable",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(errorMessage ?? "Configure your Mosaico relay in Settings → Mosaico to view live channels.")
-                )
+                ContentUnavailableView {
+                    Label("Mosaico Unavailable", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(errorMessage ?? "Configure your Mosaico relay in Settings → Mosaico to view live channels.")
+                } actions: {
+                    Button("Retry") {
+                        reloadNonce &+= 1
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(SpitiPluginTheme.primaryActionTint)
+                }
             }
         }
         .onChange(of: initialTargetHandle) { _, newTarget in
             selectedTarget = newTarget ?? payload?.onlineAgents.first?.handle ?? ""
         }
-        .task(id: "\(source.identityKey)#\(localSettings.revision)") {
-            let key = "\(source.identityKey)#\(localSettings.revision)"
-            if loadedKey != key || payload == nil {
+        .task(id: "\(source.identityKey)#\(localSettings.revision)#\(reloadNonce)") {
+            let key = "\(source.identityKey)#\(localSettings.revision)#\(reloadNonce)"
+            if loadedKey != key {
                 loadedKey = key
                 payload = nil
                 errorMessage = nil
                 selectedTarget = initialTargetHandle ?? ""
-                lastCursor = nil
-                await reload(key: key)
+                isLoading = true
             }
-            if payload != nil {
-                await pollLoop()
-            }
+            await observeChannel(key: key)
         }
     }
 
     @MainActor
-    private func reload(key: String) async {
-        isLoading = true
-        defer {
-            if loadedKey == key { isLoading = false }
-        }
+    private func observeChannel(key: String) async {
+        let stream = MosaicoResourceClient.subscribeChannel(source: source, context: context)
+        var receivedRevision = false
         do {
-            let loaded = try await MosaicoResourceClient.readChannel(source: source, context: context)
-            guard !Task.isCancelled, loadedKey == key else { return }
-            payload = loaded.payload
-            lastCursor = loaded.cursor
-            if selectedTarget.isEmpty {
-                selectedTarget = initialTargetHandle ?? loaded.payload.onlineAgents.first?.handle ?? ""
+            for try await _ in stream {
+                guard !Task.isCancelled, loadedKey == key else { return }
+                receivedRevision = true
+                let loaded = try await MosaicoResourceClient.readChannel(source: source, context: context)
+                guard !Task.isCancelled, loadedKey == key else { return }
+                payload = loaded.payload
+                if selectedTarget.isEmpty {
+                    selectedTarget = initialTargetHandle ?? loaded.payload.onlineAgents.first?.handle ?? ""
+                }
+                errorMessage = nil
+                isLoading = false
             }
-            errorMessage = nil
+            guard !Task.isCancelled, loadedKey == key else { return }
+            isLoading = false
+            if !receivedRevision, payload == nil, errorMessage == nil {
+                errorMessage = "Mosaico stream closed before loading channel data."
+            }
+        } catch is CancellationError {
+            return
+        } catch let error as PluginTransportError {
+            guard !Task.isCancelled, loadedKey == key else { return }
+            switch error {
+            case .unavailable(let detail), .providerFailure(let detail):
+                errorMessage = detail
+            case .unsupported:
+                errorMessage = error.localizedDescription
+            }
+            isLoading = false
         } catch {
             guard !Task.isCancelled, loadedKey == key else { return }
             errorMessage = error.localizedDescription
+            isLoading = false
         }
-    }
-
-    @MainActor
-    private func pollLoop() async {
-        await MosaicoDeltaPoller.pollLoop(currentCursor: { lastCursor }, next: { cursor in
-            guard let delta = try await MosaicoResourceClient.pollChannel(
-                source: source,
-                sinceCursor: cursor,
-                context: context
-            ) else {
-                return nil
-            }
-            return (delta.payload, delta.cursor)
-        }, onUpdate: { (incoming: MosaicoChannelPayload, cursor: String) in
-            lastCursor = cursor
-            payload = incoming
-            if selectedTarget.isEmpty {
-                selectedTarget = initialTargetHandle ?? incoming.onlineAgents.first?.handle ?? ""
-            }
-        })
     }
 
     @MainActor
@@ -200,9 +202,6 @@ public struct MosaicoChannelView: View {
         )
         if let updated = res.updated {
             payload = updated
-        }
-        if let cursor = res.cursor {
-            lastCursor = cursor
         }
         return res.error
     }
@@ -219,9 +218,6 @@ public struct MosaicoChannelView: View {
         )
         if let updated = res.updated {
             payload = updated
-        }
-        if let cursor = res.cursor {
-            lastCursor = cursor
         }
         return res.error
     }

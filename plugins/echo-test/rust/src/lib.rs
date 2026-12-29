@@ -2,13 +2,11 @@
 //! end-to-end without any external service dependency.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use spiti_plugin_api::{
-    ArtifactPayload, DeltaKind, NodeCapabilities, PathProvider, PluginCapabilities,
-    PluginDescriptor, PluginError, PluginHookContext, PluginHookSubscriber, ProviderAction,
-    ProviderActionResult, ProviderContext, ProviderDelta, SpitiRustPlugin, StatusTone, VirtualNode,
-    VirtualPage,
+    ArtifactPayload, NodeCapabilities, PathProvider, PluginCapabilities, PluginDescriptor,
+    PluginError, PluginHookContext, PluginHookSubscriber, ProviderAction, ProviderActionResult,
+    ProviderContext, SpitiRustPlugin, StatusTone, VirtualNode, VirtualPage,
 };
 
 #[derive(Default)]
@@ -158,25 +156,6 @@ impl PathProvider for EchoPathProvider {
                 writable: true,
             },
         })
-    }
-
-    fn poll_delta(
-        &self,
-        ctx: &ProviderContext,
-        rel_path: &str,
-        since_cursor: Option<&str>,
-        _timeout: Duration,
-    ) -> Result<Option<ProviderDelta>, PluginError> {
-        let count = self.messages.lock().unwrap().len().to_string();
-        if since_cursor == Some(count.as_str()) {
-            return Ok(None);
-        }
-        let payload = self.read(ctx, rel_path)?;
-        Ok(Some(ProviderDelta {
-            cursor: count,
-            kind: DeltaKind::Refresh,
-            payload: Some(payload),
-        }))
     }
 
     fn invoke(

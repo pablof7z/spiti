@@ -111,11 +111,6 @@ data class PluginActionResult(
     val updatedPayload: PluginArtifactPayload? = null,
 )
 
-data class PluginProviderDelta(
-    val cursor: String,
-    val payload: PluginArtifactPayload? = null,
-)
-
 enum class MentionSection(val title: String) {
     ACTIVE_EPHEMERAL("Active Agents"),
     PERMANENT("Permanent Agents"),
@@ -386,7 +381,9 @@ interface PluginHostContext {
         PluginArtifactPayload("", "text/plain", ByteArray(0))
     suspend fun invokeVirtualAction(logicalPath: String, actionId: String, payloadJson: String): PluginActionResult =
         PluginActionResult(ok = false)
-    suspend fun pollVirtualDelta(logicalPath: String, sinceCursor: String?, timeoutMs: Int): PluginProviderDelta? = null
+    fun subscribeVirtualStream(logicalPath: String): Flow<ULong> = flow {
+        throw PluginTransportException.Unavailable(logicalPath)
+    }
     fun openPath(logicalPath: String) {}
 }
 

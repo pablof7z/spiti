@@ -473,6 +473,14 @@ impl LocalNotes {
         self.store.as_ref()
     }
 
+    pub(crate) fn store_arc(&self) -> Arc<Mutex<CheckpointStore>> {
+        Arc::clone(&self.store)
+    }
+
+    pub(crate) fn peer_arc(&self) -> Arc<GroupMobile> {
+        Arc::clone(&self.peer)
+    }
+
     pub(crate) fn plugin_registry(&self) -> &crate::plugins::PluginRegistry {
         &self.plugins
     }

@@ -145,19 +145,6 @@ public struct TypedVirtualResource<Payload: Sendable>: Sendable {
 
 extension TypedVirtualResource: Equatable where Payload: Equatable {}
 
-/// Typed virtual delta returned by `PluginHostContext.pollVirtualDelta`.
-public struct TypedVirtualDelta<Payload: Sendable>: Sendable {
-    public let payload: Payload
-    public let cursor: String
-
-    public init(payload: Payload, cursor: String) {
-        self.payload = payload
-        self.cursor = cursor
-    }
-}
-
-extension TypedVirtualDelta: Equatable where Payload: Equatable {}
-
 /// Typed result of a virtual or plugin action. Errors throw rather than returning `ok: false`.
 public struct TypedPluginActionResult<Payload: Sendable>: Sendable {
     public let message: String?
@@ -346,13 +333,6 @@ public protocol PluginHostRawTransport: PluginHostContext {
         decode: @escaping @Sendable (Data) throws -> T
     ) async throws -> TypedVirtualResource<T>
 
-    func pollVirtualDeltaRaw<T: Sendable>(
-        at logicalPath: String,
-        sinceCursor: String?,
-        timeoutMs: UInt32,
-        decode: @escaping @Sendable (Data) throws -> T
-    ) async throws -> TypedVirtualDelta<T>?
-
     func queryPluginRaw<T: Sendable>(
         pluginID: String,
         queryID: String,
@@ -408,21 +388,6 @@ public extension PluginHostRawTransport {
         at logicalPath: String
     ) async throws -> TypedVirtualResource<T> {
         try await readVirtualResourceRaw(at: logicalPath) { data in
-            try SpitiPluginJSON.decode(type, from: data)
-        }
-    }
-
-    func pollVirtualDelta<T: Decodable & Sendable>(
-        _ type: T.Type,
-        at logicalPath: String,
-        sinceCursor: String?,
-        timeoutMs: UInt32
-    ) async throws -> TypedVirtualDelta<T>? {
-        try await pollVirtualDeltaRaw(
-            at: logicalPath,
-            sinceCursor: sinceCursor,
-            timeoutMs: timeoutMs
-        ) { data in
             try SpitiPluginJSON.decode(type, from: data)
         }
     }

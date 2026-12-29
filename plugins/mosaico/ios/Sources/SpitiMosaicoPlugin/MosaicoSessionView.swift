@@ -10,7 +10,7 @@ public struct MosaicoSessionView: View {
     @State private var errorMessage: String?
     @State private var isLoading: Bool
     @State private var loadedPath: String?
-    @State private var lastCursor: String?
+    @State private var reloadNonce: Int = 0
 
     @MainActor
     public init(
@@ -25,13 +25,25 @@ public struct MosaicoSessionView: View {
         _payload = State(initialValue: initialPayload)
         _errorMessage = State(initialValue: initialError)
         _isLoading = State(initialValue: initialPayload == nil && initialError == nil)
-        _loadedPath = State(initialValue: (initialPayload != nil || initialError != nil) ? "\(logicalPath)#\(rev)" : nil)
+        _loadedPath = State(initialValue: (initialPayload != nil || initialError != nil) ? "\(logicalPath)#\(rev)#0" : nil)
     }
 
     public var body: some View {
         Group {
             if isLoading {
                 ProgressView("Loading session…")
+            } else if payload == nil {
+                ContentUnavailableView {
+                    Label("Mosaico Session Unavailable", systemImage: "terminal")
+                } description: {
+                    Text(errorMessage ?? "Could not reach the configured Mosaico relay. Check Settings → Mosaico.")
+                } actions: {
+                    Button("Retry") {
+                        reloadNonce &+= 1
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(SpitiPluginTheme.primaryActionTint)
+                }
             } else {
                 MosaicoSessionDetailView(
                     session: payload,
@@ -42,47 +54,52 @@ public struct MosaicoSessionView: View {
             }
         }
         .navigationTitle(payload.map { "@\($0.handle)" } ?? "Session")
-        .task(id: "\(logicalPath)#\(localSettings.revision)") {
-            if loadedPath != "\(logicalPath)#\(localSettings.revision)" {
-                loadedPath = "\(logicalPath)#\(localSettings.revision)"
+        .task(id: "\(logicalPath)#\(localSettings.revision)#\(reloadNonce)") {
+            let key = "\(logicalPath)#\(localSettings.revision)#\(reloadNonce)"
+            if loadedPath != key {
+                loadedPath = key
                 payload = nil
                 errorMessage = nil
-                lastCursor = nil
-                await reload()
+                isLoading = true
             }
-            if payload != nil {
-                await MosaicoDeltaPoller.pollLoop(
-                    currentCursor: { lastCursor },
-                    next: { cursor in
-                        guard let delta = try await MosaicoResourceClient.pollSession(
-                            at: logicalPath,
-                            sinceCursor: cursor,
-                            context: context
-                        ) else {
-                            return nil
-                        }
-                        return (delta.payload, delta.cursor)
-                    },
-                    onUpdate: { (decoded: MosaicoSessionPayload, cursor: String) in
-                        lastCursor = cursor
-                        payload = decoded
-                    }
-                )
-            }
+            await observeSession(key: key)
         }
     }
 
     @MainActor
-    private func reload() async {
-        isLoading = true
-        defer { isLoading = false }
+    private func observeSession(key: String) async {
+        let stream = MosaicoResourceClient.subscribeSession(logicalPath: logicalPath, context: context)
+        var receivedRevision = false
         do {
-            let resource = try await MosaicoResourceClient.readSession(at: logicalPath, context: context)
-            payload = resource.payload
-            lastCursor = resource.cursor
-            errorMessage = nil
+            for try await _ in stream {
+                guard !Task.isCancelled, loadedPath == key else { return }
+                receivedRevision = true
+                let resource = try await MosaicoResourceClient.readSession(at: logicalPath, context: context)
+                guard !Task.isCancelled, loadedPath == key else { return }
+                payload = resource.payload
+                errorMessage = nil
+                isLoading = false
+            }
+            guard !Task.isCancelled, loadedPath == key else { return }
+            isLoading = false
+            if !receivedRevision, payload == nil, errorMessage == nil {
+                errorMessage = "Mosaico stream closed before loading session data."
+            }
+        } catch is CancellationError {
+            return
+        } catch let error as PluginTransportError {
+            guard !Task.isCancelled, loadedPath == key else { return }
+            switch error {
+            case .unavailable(let detail), .providerFailure(let detail):
+                errorMessage = detail
+            case .unsupported:
+                errorMessage = error.localizedDescription
+            }
+            isLoading = false
         } catch {
+            guard !Task.isCancelled, loadedPath == key else { return }
             errorMessage = error.localizedDescription
+            isLoading = false
         }
     }
 
@@ -100,7 +117,6 @@ public struct MosaicoSessionView: View {
     private func invoke(_ action: MosaicoResourceAction) async -> String? {
         let result = await MosaicoResourceClient.invokeSessionAction(action, at: logicalPath, context: context)
         if let updated = result.updated { payload = updated }
-        if let cursor = result.cursor { lastCursor = cursor }
         return result.error
     }
 }

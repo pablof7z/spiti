@@ -2316,7 +2316,6 @@ TIMER_SLEEP_RATCHET: dict[str, int] = {
     "crates/spiti-host/src/search_engine.rs": 1,
     "crates/spiti-host/src/watch.rs": 1,
     "plugins/mac-relauncher/SpitiMacRelauncherPlugin/Sources/SpitiMacRelauncherPlugin/MacRelauncherUIPlugin.swift": 2,
-    "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoDeltaPoller.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoMarkdownView.swift": 1,
     "plugins/terminal/SpitiTerminalPlugin/Sources/SpitiTerminalPlugin/TerminalSession.swift": 1,
     "plugins/tts29/SpitiTTS29Plugin/Sources/SpitiTTS29Plugin/Transports/TTS29PlayerBridgeClient.swift": 2,
@@ -2939,7 +2938,7 @@ def check_json_decoding_boundaries(root: pathlib.Path) -> list[str]:
         r"|\b[a-z]\w*Json\s*:"
         r"|\.\w*Json\b"
         r"|\.readVirtualResource\s*\(\s*logicalPath\s*:"
-        r"|\.pollVirtualDelta\s*\(\s*logicalPath\s*:"
+        r"|\.subscribeVirtualStream\s*\("
         r"|\.invokeVirtualAction\s*\(\s*logicalPath\s*:"
         r"|\.invokePluginAction\s*\(\s*pluginId\s*:"
         r"|\.queryPlugin\s*\(\s*pluginId\s*:"
@@ -2953,7 +2952,7 @@ def check_json_decoding_boundaries(root: pathlib.Path) -> list[str]:
         r"|\.pluginMounts\s*\(\s*\)"
         r"|\.pluginGroupSettings\s*\(\s*\)"
         r"|\.upsertPluginMount\s*\("
-        r"|\b(?:FfiMountBinding|FfiArtifactPayload|FfiProviderDelta|FfiProviderActionResult|FfiPluginNoteActionResult)\b"
+        r"|\b(?:FfiMountBinding|FfiArtifactPayload|FfiProviderActionResult|FfiPluginNoteActionResult)\b"
     )
 
     def _is_in_bridges(rel: str) -> bool:

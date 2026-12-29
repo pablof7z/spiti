@@ -14,7 +14,7 @@ enum MosaicoResourceAction: Sendable {
     }
 }
 
-/// Typed resource, polling, virtual action, and note-binding client for the Mosaico plugin.
+/// Typed resource, streaming, virtual action, and note-binding client for the Mosaico plugin.
 @MainActor
 enum MosaicoResourceClient {
     private struct ReplyPayload: Encodable, Sendable {
@@ -37,15 +37,9 @@ enum MosaicoResourceClient {
         let relay: String?
     }
 
-    private struct DirectPollChannelParams: Encodable, Sendable {
+    private struct DirectConversationStreamParams: Encodable, Sendable {
         let channel: String
         let relay: String?
-        let sinceCursor: String?
-
-        enum CodingKeys: String, CodingKey {
-            case channel, relay
-            case sinceCursor = "since_cursor"
-        }
     }
 
     private struct DirectChannelReplyParams: Encodable, Sendable {
@@ -70,12 +64,6 @@ enum MosaicoResourceClient {
     private struct DirectReadEnvelope: Decodable, Sendable {
         let cursor: String?
         let payload: MosaicoChannelPayload
-    }
-
-    private struct DirectPollEnvelope: Decodable, Sendable {
-        let changed: Bool
-        let cursor: String?
-        let payload: MosaicoChannelPayload?
     }
 
     private struct SetEnabledPayload: Encodable, Sendable {
@@ -128,18 +116,11 @@ enum MosaicoResourceClient {
         try await context.readVirtualResource(MosaicoSessionPayload.self, at: logicalPath)
     }
 
-    static func pollSession(
-        at logicalPath: String,
-        sinceCursor: String?,
-        timeoutMs: UInt32 = 3000,
+    static func subscribeSession(
+        logicalPath: String,
         context: any PluginHostContext
-    ) async throws -> TypedVirtualDelta<MosaicoSessionPayload>? {
-        try await context.pollVirtualDelta(
-            MosaicoSessionPayload.self,
-            at: logicalPath,
-            sinceCursor: sinceCursor,
-            timeoutMs: timeoutMs
-        )
+    ) -> AsyncThrowingStream<UInt64, Error> {
+        context.subscribeVirtualStream(at: logicalPath)
     }
 
     static func readChannel(
@@ -160,31 +141,19 @@ enum MosaicoResourceClient {
         }
     }
 
-    static func pollChannel(
+    static func subscribeChannel(
         source: MosaicoChannelSource,
-        sinceCursor: String?,
-        timeoutMs: UInt32 = 25_000,
         context: any PluginHostContext
-    ) async throws -> TypedVirtualDelta<MosaicoChannelPayload>? {
+    ) -> AsyncThrowingStream<UInt64, Error> {
         switch source {
         case .mounted(let logicalPath):
-            return try await context.pollVirtualDelta(
-                MosaicoChannelPayload.self,
-                at: logicalPath,
-                sinceCursor: sinceCursor,
-                timeoutMs: timeoutMs
-            )
+            return context.subscribeVirtualStream(at: logicalPath)
         case .direct(let channel, let relay):
-            let envelope = try await context.queryPlugin(
+            return context.subscribePluginStream(
                 pluginID: "mosaico",
-                queryID: "poll_channel",
-                params: DirectPollChannelParams(channel: channel, relay: relay, sinceCursor: sinceCursor),
-                as: DirectPollEnvelope.self
+                streamID: "conversation",
+                params: DirectConversationStreamParams(channel: channel, relay: relay)
             )
-            guard envelope.changed, let payload = envelope.payload, let cursor = envelope.cursor else {
-                return nil
-            }
-            return TypedVirtualDelta(payload: payload, cursor: cursor)
         }
     }
 

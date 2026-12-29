@@ -64,7 +64,7 @@ pub(crate) enum BaseSubKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum BackoffKey {
+pub(crate) enum BackoffKey {
     Base(BaseSubKind),
     Channel(String),
 }
@@ -116,7 +116,7 @@ impl AuthenticationPolicy for RelayAuthPolicy {
     }
 }
 
-struct SyncedSubscription {
+pub(crate) struct SyncedSubscription {
     _sub: Subscription,
     eose: Arc<AtomicBool>,
     eose_notify: Arc<Notify>,
@@ -125,7 +125,7 @@ struct SyncedSubscription {
 }
 
 impl SyncedSubscription {
-    async fn wait_initial_sync(&self, timeout: Duration) -> Result<(), PluginError> {
+    pub(crate) async fn wait_initial_sync(&self, timeout: Duration) -> Result<(), PluginError> {
         self.check_closed()?;
         if self.eose.load(Ordering::Acquire) {
             return Ok(());
@@ -145,21 +145,39 @@ impl SyncedSubscription {
         Ok(())
     }
 
-    fn subscribe_change(&self) -> watch::Receiver<u64> {
+    pub(crate) fn subscribe_change(&self) -> watch::Receiver<u64> {
         self.change_rev.subscribe()
     }
 
-    fn closed_reason(&self) -> Option<String> {
+    pub(crate) fn closed_reason(&self) -> Option<String> {
         self.closed_reason.lock().ok().and_then(|g| g.clone())
     }
 
-    fn check_closed(&self) -> Result<(), PluginError> {
+    pub(crate) fn check_closed(&self) -> Result<(), PluginError> {
         if let Some(reason) = self.closed_reason() {
             return Err(PluginError::ProviderFailure(format!(
                 "Mosaico relay closed subscription: {reason}"
             )));
         }
         Ok(())
+    }
+}
+
+pub(crate) struct ActiveChannelStreamGuard {
+    session: Arc<RelaySession>,
+    group_id: String,
+}
+
+impl Drop for ActiveChannelStreamGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.session.active_channel_streams.lock() {
+            if let Some(count) = map.get_mut(&self.group_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    map.remove(&self.group_id);
+                }
+            }
+        }
     }
 }
 
@@ -180,8 +198,8 @@ impl Default for BaseSubSlots {
 }
 
 // Strict lock order: `lifecycle` -> base/channel slot -> `backoff` -> `roster.inner`.
-// `closed_reason` and `fetched_profile_authors` are leaf locks.
-struct RelaySession {
+// `closed_reason`, `active_channel_streams`, and `fetched_profile_authors` are leaf locks.
+pub(crate) struct RelaySession {
     relay: RelayUrl,
     operator_pubkey: Option<PublicKey>,
     rt_handle: Handle,
@@ -205,15 +223,95 @@ impl RelaySession {
         }
     }
 
-    fn get_base_sub(&self, kind: BaseSubKind) -> Option<Arc<SyncedSubscription>> {
+    pub(crate) fn get_base_sub(&self, kind: BaseSubKind) -> Option<Arc<SyncedSubscription>> {
         self.base_slot(kind).lock().ok().and_then(|g| g.clone())
+    }
+
+    pub(crate) fn get_channel_sub(&self, group_id: &str) -> Option<Arc<SyncedSubscription>> {
+        self.channels
+            .lock()
+            .ok()
+            .and_then(|g| g.get(group_id).cloned())
+    }
+
+    pub(crate) fn subscribe_sub_change(&self) -> watch::Receiver<u64> {
+        self.sub_change.subscribe()
+    }
+
+    pub(crate) fn clear_backoff(&self, key: &BackoffKey) {
+        if let Ok(mut bo) = self.backoff.lock() {
+            bo.remove(key);
+        }
+    }
+
+    pub(crate) fn acquire_channel_stream(
+        self: &Arc<Self>,
+        group_id: &str,
+    ) -> ActiveChannelStreamGuard {
+        if let Ok(mut map) = self.active_channel_streams.lock() {
+            *map.entry(group_id.to_string()).or_insert(0) += 1;
+        }
+        ActiveChannelStreamGuard {
+            session: Arc::clone(self),
+            group_id: group_id.to_string(),
+        }
+    }
+
+    pub(crate) fn query_cached_groups(&self) -> Result<Vec<SimpleGroupMetadata>, PluginError> {
+        let events = self
+            .fava
+            .query(
+                Filter::new()
+                    .kinds(KIND_SIMPLE_GROUP_METADATA)
+                    .limit(CACHE_QUERY_LIMIT),
+            )
+            .only_on_relays([self.relay.clone()])
+            .get()
+            .map_err(|e| PluginError::ProviderFailure(format!("Fava2 group query failed: {e}")))?;
+
+        let mut latest_by_id: HashMap<String, (u64, SimpleGroupMetadata)> = HashMap::new();
+        for ev in events {
+            if let Some(meta) = SimpleGroupMetadata::from_event(&ev) {
+                let ts = ev.created_at.as_secs();
+                match latest_by_id.get(&meta.id) {
+                    Some((prev_ts, _)) if *prev_ts > ts => {}
+                    _ => {
+                        latest_by_id.insert(meta.id.clone(), (ts, meta));
+                    }
+                }
+            }
+        }
+        let mut out: Vec<SimpleGroupMetadata> = latest_by_id.into_values().map(|(_, m)| m).collect();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(out)
+    }
+
+    pub(crate) fn query_cached_profiles(&self) -> Result<Vec<Arc<Event>>, PluginError> {
+        self.fava
+            .query(Filter::new().kinds(KIND_PROFILE).limit(CACHE_QUERY_LIMIT))
+            .only_on_relays([self.relay.clone()])
+            .get()
+            .map_err(|e| PluginError::ProviderFailure(format!("Fava2 profile query failed: {e}")))
+    }
+
+    pub(crate) fn query_cached_statuses(&self) -> Result<Vec<Arc<Event>>, PluginError> {
+        self.fava
+            .query(
+                Filter::new()
+                    .kinds(KIND_STATUS)
+                    .identifier("status")
+                    .limit(CACHE_QUERY_LIMIT),
+            )
+            .only_on_relays([self.relay.clone()])
+            .get()
+            .map_err(|e| PluginError::ProviderFailure(format!("Fava2 status query failed: {e}")))
     }
 
     fn bump_sub_change(&self) {
         bump_watch(&self.sub_change);
     }
 
-    fn is_shutdown(&self) -> bool {
+    pub(crate) fn is_shutdown(&self) -> bool {
         self.lifecycle.lock().map(|g| g.shutdown).unwrap_or(true)
     }
 
@@ -745,14 +843,17 @@ impl ClientInner {
             let mut synced_pks = Vec::new();
             for chunk in missing.chunks(100) {
                 if session.is_shutdown() {
-                    break;
+                    return Err(PluginError::ProviderFailure(
+                        "Mosaico relay session shut down while fetching author profiles"
+                            .to_string(),
+                    ));
                 }
                 let sub = start_oneshot_sub(
                     &session.fava,
                     &session.relay,
                     Filter::new().kinds(KIND_PROFILE).authors(chunk.to_vec()),
                 );
-                let _ = sub.wait_initial_sync(self.initial_sync_timeout).await;
+                sub.wait_initial_sync(self.initial_sync_timeout).await?;
                 if sub.eose.load(Ordering::Acquire) && sub.closed_reason().is_none() {
                     synced_pks.extend_from_slice(chunk);
                 }
@@ -967,7 +1068,11 @@ impl MosaicoNip29Client {
             .map_err(|_| PluginError::ProviderFailure("Mosaico runtime task cancelled".to_string()))
     }
 
-    async fn ensure_session_async(
+    pub(crate) fn initial_sync_timeout(&self) -> Duration {
+        self.inner.initial_sync_timeout
+    }
+
+    pub(crate) async fn ensure_session_async(
         &self,
         mount_relay: Option<&str>,
     ) -> Result<Arc<RelaySession>, PluginError> {
@@ -982,7 +1087,7 @@ impl MosaicoNip29Client {
         .await?
     }
 
-    async fn ensure_base_sub_async(
+    pub(crate) async fn ensure_base_sub_async(
         &self,
         session: &Arc<RelaySession>,
         kind: BaseSubKind,
@@ -992,7 +1097,7 @@ impl MosaicoNip29Client {
             .await?
     }
 
-    async fn ensure_channel_sub_async(
+    pub(crate) async fn ensure_channel_sub_async(
         &self,
         session: &Arc<RelaySession>,
         group_id: &str,
@@ -1035,19 +1140,16 @@ impl MosaicoNip29Client {
         })?
     }
 
-    fn ensure_channel_sub(
+    /// Reads cached `kind:30315` statuses and `kind:0` profiles without waiting
+    /// for initial sync or hydrating missing authors.
+    pub(crate) fn query_cached_statuses_and_profiles(
         &self,
-        session: &Arc<RelaySession>,
-        group_id: &str,
-    ) -> Result<Arc<SyncedSubscription>, PluginError> {
-        let session = Arc::clone(session);
-        let key = BackoffKey::Channel(group_id.to_string());
-        let sub = self.run_async(async move { session.ensure_sub_on_runtime(&key) })??;
-        sub.ok_or_else(|| {
-            PluginError::ProviderFailure(format!(
-                "Mosaico channel subscription `{group_id}` temporarily unavailable"
-            ))
-        })
+        mount_relay: Option<&str>,
+    ) -> Result<(Vec<Arc<Event>>, Vec<Arc<Event>>), PluginError> {
+        let session = self.ensure_session(mount_relay)?;
+        let statuses = session.query_cached_statuses()?;
+        let profiles = session.query_cached_profiles()?;
+        Ok((statuses, profiles))
     }
 
     /// Returns all NIP-29 group metadata events (`kind:39000`) on the relay.
@@ -1071,35 +1173,7 @@ impl MosaicoNip29Client {
                 })?;
             groups.wait_initial_sync(inner.initial_sync_timeout).await?;
 
-            let events = session
-                .fava
-                .query(
-                    Filter::new()
-                        .kinds(KIND_SIMPLE_GROUP_METADATA)
-                        .limit(CACHE_QUERY_LIMIT),
-                )
-                .only_on_relays([session.relay.clone()])
-                .get()
-                .map_err(|e| {
-                    PluginError::ProviderFailure(format!("Fava2 group query failed: {e}"))
-                })?;
-
-            let mut latest_by_id: HashMap<String, (u64, SimpleGroupMetadata)> = HashMap::new();
-            for ev in events {
-                if let Some(meta) = SimpleGroupMetadata::from_event(&ev) {
-                    let ts = ev.created_at.as_secs();
-                    match latest_by_id.get(&meta.id) {
-                        Some((prev_ts, _)) if *prev_ts > ts => {}
-                        _ => {
-                            latest_by_id.insert(meta.id.clone(), (ts, meta));
-                        }
-                    }
-                }
-            }
-            let mut out: Vec<SimpleGroupMetadata> =
-                latest_by_id.into_values().map(|(_, m)| m).collect();
-            out.sort_by(|a, b| a.id.cmp(&b.id));
-            Ok(out)
+            session.query_cached_groups()
         })?
     }
 
@@ -1133,14 +1207,7 @@ impl MosaicoNip29Client {
                 .wait_initial_sync(inner.initial_sync_timeout)
                 .await?;
 
-            session
-                .fava
-                .query(Filter::new().kinds(KIND_PROFILE).limit(CACHE_QUERY_LIMIT))
-                .only_on_relays([session.relay.clone()])
-                .get()
-                .map_err(|e| {
-                    PluginError::ProviderFailure(format!("Fava2 profile query failed: {e}"))
-                })
+            session.query_cached_profiles()
         })?
     }
 
@@ -1193,19 +1260,7 @@ impl MosaicoNip29Client {
                 .wait_initial_sync(inner.initial_sync_timeout)
                 .await?;
 
-            session
-                .fava
-                .query(
-                    Filter::new()
-                        .kinds(KIND_STATUS)
-                        .identifier("status")
-                        .limit(CACHE_QUERY_LIMIT),
-                )
-                .only_on_relays([session.relay.clone()])
-                .get()
-                .map_err(|e| {
-                    PluginError::ProviderFailure(format!("Fava2 status query failed: {e}"))
-                })
+            session.query_cached_statuses()
         })?
     }
 
@@ -1251,61 +1306,6 @@ impl MosaicoNip29Client {
 
             events.sort_by_key(|e| (e.created_at.as_secs(), e.id));
             Ok(events)
-        })?
-    }
-
-    /// Waits up to `timeout` for any new `kind:9` event on any of `group_ids`,
-    /// or (when `include_statuses` is true) any `kind:30315` status update.
-    pub fn wait_any_change(
-        &self,
-        mount_relay: Option<&str>,
-        group_ids: &[String],
-        include_statuses: bool,
-        timeout: Duration,
-    ) -> Result<bool, PluginError> {
-        let session = self.ensure_session(mount_relay)?;
-        let mut subs: Vec<Arc<SyncedSubscription>> = Vec::new();
-        for gid in group_ids {
-            subs.push(self.ensure_channel_sub(&session, gid)?);
-        }
-        if include_statuses {
-            let s = Arc::clone(&session);
-            let sub = self
-                .run_async(async move { s.ensure_sub_on_runtime(&BackoffKey::Base(BaseSubKind::Statuses)) })??
-                .ok_or_else(|| {
-                    PluginError::ProviderFailure(
-                        "Mosaico statuses subscription temporarily unavailable".to_string(),
-                    )
-                })?;
-            subs.push(sub);
-        }
-        if subs.is_empty() {
-            return Ok(false);
-        }
-        let wait_timeout = timeout.max(Duration::from_millis(50));
-        let sync_timeout = self.inner.initial_sync_timeout;
-        self.run_async(async move {
-            for sub in &subs {
-                sub.wait_initial_sync(sync_timeout).await?;
-            }
-            let merged = Arc::new(Notify::new());
-            let mut tasks = Vec::with_capacity(subs.len());
-            for sub in subs {
-                let mut rx = sub.subscribe_change();
-                let _ = *rx.borrow_and_update();
-                let target = Arc::clone(&merged);
-                tasks.push(tokio::spawn(async move {
-                    let _ = rx.changed().await;
-                    target.notify_one();
-                }));
-            }
-            let changed = tokio::time::timeout(wait_timeout, merged.notified())
-                .await
-                .is_ok();
-            for handle in tasks {
-                handle.abort();
-            }
-            Ok::<_, PluginError>(changed)
         })?
     }
 

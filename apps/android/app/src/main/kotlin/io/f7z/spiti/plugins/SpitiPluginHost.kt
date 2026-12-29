@@ -36,7 +36,6 @@ import io.f7z.spiti.pluginkit.PluginPathOverflowAction
 import io.f7z.spiti.pluginkit.PluginPathOverflowActionProviding
 import io.f7z.spiti.pluginkit.PluginPathSettingsSection
 import io.f7z.spiti.pluginkit.PluginPathSettingsSectionProviding
-import io.f7z.spiti.pluginkit.PluginProviderDelta
 import io.f7z.spiti.pluginkit.PluginResourceProviding
 import io.f7z.spiti.pluginkit.PluginScopedId
 import io.f7z.spiti.pluginkit.PluginStatusTone
@@ -800,21 +799,13 @@ class SpitiPluginHost(
         )
     }
 
-    override suspend fun pollVirtualDelta(
-        logicalPath: String,
-        sinceCursor: String?,
-        timeoutMs: Int,
-    ): PluginProviderDelta? {
-        val peer = adapter?.activePeer ?: return null
-        val delta = withContext(Dispatchers.IO) {
-            try {
-                peer.pollVirtualDelta(logicalPath, sinceCursor, timeoutMs.toUInt())
-            } catch (error: Throwable) {
-                throw mapPluginTransportError(error)
-            }
-        }
-        return delta?.let {
-            PluginProviderDelta(cursor = it.cursor, payload = it.payload?.let(::mapPayload))
+    override fun subscribeVirtualStream(logicalPath: String): Flow<ULong> {
+        val peer = adapter?.activePeer
+            ?: return flow { throw PluginTransportException.Unavailable(logicalPath) }
+        return notesPeerRevisionFlow {
+            peer.subscribeVirtualStream(logicalPath, it)
+        }.catch { error ->
+            throw mapPluginTransportError(error)
         }
     }
 

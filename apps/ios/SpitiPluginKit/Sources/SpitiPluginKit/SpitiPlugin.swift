@@ -721,12 +721,7 @@ public protocol PluginHostContext: AnyObject {
         payload: Request,
         returning responseType: Response.Type
     ) async throws -> TypedPluginActionResult<Response>
-    func pollVirtualDelta<T: Decodable & Sendable>(
-        _ type: T.Type,
-        at logicalPath: String,
-        sinceCursor: String?,
-        timeoutMs: UInt32
-    ) async throws -> TypedVirtualDelta<T>?
+    func subscribeVirtualStream(at logicalPath: String) -> AsyncThrowingStream<UInt64, Error>
     func updatePluginPane(paneID: UUID, title: String?)
     func invalidateLinkPresentations()
     var workspace: any PluginWorkspaceHost { get }
@@ -824,13 +819,10 @@ public extension PluginHostContext {
     ) async throws -> TypedPluginActionResult<Response> {
         throw PluginTransportError.unsupported
     }
-    func pollVirtualDelta<T: Decodable & Sendable>(
-        _ type: T.Type,
-        at logicalPath: String,
-        sinceCursor: String?,
-        timeoutMs: UInt32
-    ) async throws -> TypedVirtualDelta<T>? {
-        throw PluginTransportError.unsupported
+    func subscribeVirtualStream(at logicalPath: String) -> AsyncThrowingStream<UInt64, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.finish(throwing: PluginTransportError.unavailable(logicalPath))
+        }
     }
     func updatePluginPane(paneID: UUID, title: String?) {}
     func invalidateLinkPresentations() {}

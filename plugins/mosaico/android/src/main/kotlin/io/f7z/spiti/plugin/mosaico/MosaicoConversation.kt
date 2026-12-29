@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,13 +47,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.pluginkit.PluginActionResult
-import io.f7z.spiti.pluginkit.PluginArtifactPayload
 import io.f7z.spiti.pluginkit.PluginHostContext
+import io.f7z.spiti.pluginkit.PluginTransportException
 import io.f7z.spiti.pluginkit.SpitiPluginTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 private data class MosaicoReplyTarget(val handle: String, val label: String)
@@ -65,8 +65,17 @@ private data class MosaicoConversation(
 )
 
 @Composable
-internal fun MosaicoChannelView(logicalPath: String, context: PluginHostContext) {
-    MosaicoConversationView(logicalPath, context, modifier = Modifier.testTag("mosaico-channel-view")) { bytes ->
+internal fun MosaicoChannelView(
+    logicalPath: String,
+    context: PluginHostContext,
+    localConfigRevision: StateFlow<Int>,
+) {
+    MosaicoConversationView(
+        logicalPath = logicalPath,
+        context = context,
+        localConfigRevision = localConfigRevision,
+        modifier = Modifier.testTag("mosaico-channel-view"),
+    ) { bytes ->
         MosaicoWireJson.decodeChannel(bytes)?.let { channel ->
             MosaicoConversation(
                 title = channel.channel.ifBlank { logicalPath },
@@ -79,8 +88,17 @@ internal fun MosaicoChannelView(logicalPath: String, context: PluginHostContext)
 }
 
 @Composable
-internal fun MosaicoSessionView(logicalPath: String, context: PluginHostContext) {
-    MosaicoConversationView(logicalPath, context, modifier = Modifier.testTag("mosaico-session-view")) { bytes ->
+internal fun MosaicoSessionView(
+    logicalPath: String,
+    context: PluginHostContext,
+    localConfigRevision: StateFlow<Int>,
+) {
+    MosaicoConversationView(
+        logicalPath = logicalPath,
+        context = context,
+        localConfigRevision = localConfigRevision,
+        modifier = Modifier.testTag("mosaico-session-view"),
+    ) { bytes ->
         MosaicoWireJson.decodeSession(bytes)?.let { session ->
             val handle = session.handle.trimStart('@')
             MosaicoConversation(
@@ -98,19 +116,15 @@ internal fun MosaicoSessionView(logicalPath: String, context: PluginHostContext)
 private fun MosaicoConversationView(
     logicalPath: String,
     context: PluginHostContext,
+    localConfigRevision: StateFlow<Int>,
     modifier: Modifier,
     decode: (ByteArray) -> MosaicoConversation?,
 ) {
     val scope = rememberCoroutineScope()
+    val configRevision by localConfigRevision.collectAsState()
     var conversation by remember(logicalPath) { mutableStateOf<MosaicoConversation?>(null) }
-    var cursor by remember(logicalPath) { mutableStateOf<String?>(null) }
     var loadError by remember(logicalPath) { mutableStateOf<String?>(null) }
     var reload by remember(logicalPath) { mutableStateOf(0) }
-
-    fun applyPayload(artifact: PluginArtifactPayload) {
-        conversation = checkNotNull(decode(artifact.bytes)) { "Could not read the Mosaico conversation." }
-        artifact.cursor?.let { cursor = it }
-    }
 
     suspend fun performAction(action: suspend () -> PluginActionResult): String? =
         try {
@@ -118,7 +132,6 @@ private fun MosaicoConversationView(
             if (result.ok) {
                 result.updatedPayload?.let { artifact ->
                     decode(artifact.bytes)?.let { conversation = it }
-                    artifact.cursor?.let { cursor = it }
                 }
                 null
             } else {
@@ -130,31 +143,27 @@ private fun MosaicoConversationView(
             error.message ?: "Couldn't connect to Mosaico."
         }
 
-    LaunchedEffect(logicalPath, context, reload) {
+    LaunchedEffect(logicalPath, context, configRevision, reload) {
         loadError = null
+        var receivedRevision = false
         try {
-            applyPayload(context.readVirtualResource(logicalPath))
+            context.subscribeVirtualStream(logicalPath).collect {
+                receivedRevision = true
+                val artifact = context.readVirtualResource(logicalPath)
+                conversation = checkNotNull(decode(artifact.bytes)) { "Could not read the Mosaico conversation." }
+                loadError = null
+            }
+            if (!receivedRevision && conversation == null && loadError == null) {
+                loadError = "Mosaico stream closed before loading the conversation."
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (error: PluginTransportException.Unavailable) {
+            loadError = error.detail
+        } catch (error: PluginTransportException.ProviderFailure) {
+            loadError = error.detail
         } catch (error: Exception) {
             loadError = error.message ?: "Couldn't load the Mosaico conversation."
-            return@LaunchedEffect
-        }
-
-        while (isActive) {
-            val delta = try {
-                context.pollVirtualDelta(logicalPath, cursor, 15_000)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            }
-            if (delta == null) {
-                delay(2_000)
-            } else {
-                delta.payload?.let { artifact -> decode(artifact.bytes)?.let { conversation = it } }
-                cursor = delta.cursor
-            }
         }
     }
 

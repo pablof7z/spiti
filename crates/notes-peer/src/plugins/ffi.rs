@@ -3,12 +3,10 @@
 //! All `PathProvider` I/O executes strictly OUTSIDE `LocalNotes.store` mutex.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::Duration;
 
 use spiti_plugin_api::{
-    ArtifactPayload, DeltaKind, JsonObject, NodeCapabilities, PluginCapabilities, PluginDescriptor,
-    PluginError, PluginNoteActionContext, ProviderAction, ProviderActionResult, ProviderDelta,
-    StatusTone,
+    ArtifactPayload, JsonObject, NodeCapabilities, PluginCapabilities, PluginDescriptor,
+    PluginError, PluginNoteActionContext, ProviderAction, ProviderActionResult, StatusTone,
 };
 
 use crate::ffi::LocalNotes;
@@ -343,40 +341,6 @@ impl From<ArtifactPayload> for FfiArtifactPayload {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiDeltaKind {
-    Upsert,
-    Remove,
-    Refresh,
-}
-
-impl From<DeltaKind> for FfiDeltaKind {
-    fn from(k: DeltaKind) -> Self {
-        match k {
-            DeltaKind::Upsert => Self::Upsert,
-            DeltaKind::Remove => Self::Remove,
-            DeltaKind::Refresh => Self::Refresh,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct FfiProviderDelta {
-    pub cursor: String,
-    pub kind: FfiDeltaKind,
-    pub payload: Option<FfiArtifactPayload>,
-}
-
-impl From<ProviderDelta> for FfiProviderDelta {
-    fn from(d: ProviderDelta) -> Self {
-        Self {
-            cursor: d.cursor,
-            kind: d.kind.into(),
-            payload: d.payload.map(Into::into),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiProviderActionResult {
     pub message: Option<String>,
@@ -390,6 +354,69 @@ impl From<ProviderActionResult> for FfiProviderActionResult {
             updated_payload: r.updated_payload.map(Into::into),
         }
     }
+}
+
+fn snapshot_namespace_inputs_for_scope(
+    store: &mut crate::checkpoint::CheckpointStore,
+    own_scope: PathScope,
+) -> Result<(Vec<WorkspacePath>, Vec<MountBinding>, String, PathScope), FfiPluginError> {
+    let settings_map = LocalNotes::path_settings_locked(store, &own_scope).map_err(|e| {
+        FfiPluginError::ProviderFailure {
+            detail: e.to_string(),
+        }
+    })?;
+    let mut mounts = parse_group_mounts_from_map(&settings_map);
+    if !own_scope.is_unrestricted() {
+        mounts.retain(|binding| match &binding.matcher {
+            MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
+            MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
+        });
+    }
+    let file_catalog = store
+        .file_catalog()
+        .map_err(|e| FfiPluginError::ProviderFailure {
+            detail: e.to_string(),
+        })?;
+    let paths: Vec<WorkspacePath> = file_catalog
+        .winning_claims()
+        .map(|e| e.path.clone())
+        .collect();
+    let group_id = LocalNotes::group_id_locked(store);
+    Ok((paths, mounts, group_id, own_scope))
+}
+
+fn open_virtual_stream_blocking(
+    store: std::sync::Arc<std::sync::Mutex<crate::checkpoint::CheckpointStore>>,
+    peer: std::sync::Arc<crate::group_mobile::GroupMobile>,
+    plugins: crate::plugins::PluginRegistry,
+    logical_path: String,
+) -> Result<Box<dyn spiti_plugin_api::PluginRevisionStream>, FfiPluginError> {
+    let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
+        detail: format!("invalid logical path: {logical_path}"),
+    })?;
+    let (paths, config, group_id, own_scope) = {
+        let mut guard = store
+            .lock()
+            .map_err(|_| FfiPluginError::ProviderFailure {
+                detail: "could not lock notes store".to_string(),
+            })?;
+        let own_scope =
+            crate::group_mobile::read_own_scope_locked(&guard, Some(peer.endpoint_id())).map_err(
+                |e| FfiPluginError::ProviderFailure {
+                    detail: e.to_string(),
+                },
+            )?;
+        snapshot_namespace_inputs_for_scope(&mut guard, own_scope)?
+    };
+    if !own_scope.matches_logical(&lp) {
+        return Err(FfiPluginError::NotFound {
+            detail: format!("path outside peer path scope: {}", lp.as_str()),
+        });
+    }
+    let resolver = PathResolver::new(&paths);
+    let router = NamespaceRouter::new(&resolver, &config, &plugins, group_id);
+    let (provider, ctx, _mount_root, rel_path) = router.resolve_provider(&lp)?;
+    Ok(provider.open_stream(&ctx, &rel_path)?)
 }
 
 impl LocalNotes {
@@ -413,29 +440,7 @@ impl LocalNotes {
                 .map_err(|e| FfiPluginError::ProviderFailure {
                     detail: e.to_string(),
                 })?;
-        let settings_map = Self::path_settings_locked(store, &own_scope).map_err(|e| {
-            FfiPluginError::ProviderFailure {
-                detail: e.to_string(),
-            }
-        })?;
-        let mut mounts = parse_group_mounts_from_map(&settings_map);
-        if !own_scope.is_unrestricted() {
-            mounts.retain(|binding| match &binding.matcher {
-                MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
-                MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
-            });
-        }
-        let file_catalog = store
-            .file_catalog()
-            .map_err(|e| FfiPluginError::ProviderFailure {
-                detail: e.to_string(),
-            })?;
-        let paths: Vec<WorkspacePath> = file_catalog
-            .winning_claims()
-            .map(|e| e.path.clone())
-            .collect();
-        let group_id = Self::group_id_locked(store);
-        Ok((paths, mounts, group_id, own_scope))
+        snapshot_namespace_inputs_for_scope(store, own_scope)
     }
 
     fn check_unoccupied_mount_path(
@@ -982,33 +987,6 @@ impl LocalNotes {
         Ok(result.into())
     }
 
-    pub fn poll_virtual_delta(
-        &self,
-        logical_path: String,
-        since_cursor: Option<String>,
-        timeout_ms: u32,
-    ) -> Result<Option<FfiProviderDelta>, FfiPluginError> {
-        let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
-            detail: format!("invalid logical path: {logical_path}"),
-        })?;
-        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
-        if !own_scope.matches_logical(&lp) {
-            return Err(FfiPluginError::NotFound {
-                detail: format!("path outside peer path scope: {}", lp.as_str()),
-            });
-        }
-        let resolver = PathResolver::new(&paths);
-        let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
-        let (provider, ctx, _mount_root, rel_path) = router.resolve_provider(&lp)?;
-        let delta = provider.poll_delta(
-            &ctx,
-            &rel_path,
-            since_cursor.as_deref(),
-            Duration::from_millis(u64::from(timeout_ms)),
-        )?;
-        Ok(delta.map(Into::into))
-    }
-
     /// Applies device-local, non-synced configuration JSON to a compiled plugin
     /// (in-memory only; never written to Loro or `.settings.json`).
     pub fn set_plugin_local_config(
@@ -1325,7 +1303,7 @@ impl LocalNotes {
 #[uniffi::export(async_runtime = "tokio")]
 impl LocalNotes {
     /// Subscribes to a compiled plugin's live revision stream (such as
-    /// `"session_roster"`), pushing revisions to `observer` until cancelled.
+    /// `"session_roster"` or `"conversation"`), pushing revisions to `observer` until cancelled.
     pub async fn subscribe_plugin_stream(
         &self,
         plugin_id: String,
@@ -1340,6 +1318,28 @@ impl LocalNotes {
         .await
         .map_err(|e| FfiPluginError::ProviderFailure {
             detail: format!("plugin stream setup task failed: {e}"),
+        })??;
+        Ok(crate::subscription::spawn_plugin_stream_subscription(
+            stream, observer,
+        ))
+    }
+
+    /// Subscribes to a virtual path's live revision stream, pushing revisions to
+    /// `observer` until cancelled or the stream closes.
+    pub async fn subscribe_virtual_stream(
+        &self,
+        logical_path: String,
+        observer: std::sync::Arc<dyn crate::subscription::RevisionObserver>,
+    ) -> Result<std::sync::Arc<crate::subscription::StreamSubscription>, FfiPluginError> {
+        let store = self.store_arc();
+        let peer = self.peer_arc();
+        let plugins = self.plugin_registry().clone();
+        let stream = tokio::task::spawn_blocking(move || {
+            open_virtual_stream_blocking(store, peer, plugins, logical_path)
+        })
+        .await
+        .map_err(|e| FfiPluginError::ProviderFailure {
+            detail: format!("virtual stream setup task failed: {e}"),
         })??;
         Ok(crate::subscription::spawn_plugin_stream_subscription(
             stream, observer,
@@ -1490,8 +1490,8 @@ mod tests {
     use spiti_plugin_api::{
         PathProvider, PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
         PluginHookContext, PluginHookSubscriber, PluginNoteActionContext, PluginNoteStore,
-        ProviderAction, ProviderActionResult, ProviderContext, ProviderDelta, SpitiRustPlugin,
-        VirtualNode, VirtualPage,
+        PluginRevisionStream, ProviderAction, ProviderActionResult, ProviderContext,
+        SpitiRustPlugin, VirtualNode, VirtualPage,
     };
     use std::sync::{Arc, Mutex};
 
@@ -1531,14 +1531,12 @@ mod tests {
             panic!("boom in read")
         }
 
-        fn poll_delta(
+        fn open_stream(
             &self,
             _ctx: &ProviderContext,
             _rel_path: &str,
-            _since_cursor: Option<&str>,
-            _timeout: Duration,
-        ) -> Result<Option<ProviderDelta>, PluginError> {
-            panic!("boom in poll_delta")
+        ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
+            panic!("boom in open_stream")
         }
 
         fn invoke(
@@ -1871,12 +1869,6 @@ mod tests {
                     .unwrap_err(),
             ),
             (
-                "poll_virtual_delta",
-                notes
-                    .poll_virtual_delta("/virtual/panic/item".to_string(), None, 10)
-                    .unwrap_err(),
-            ),
-            (
                 "query_plugin",
                 notes
                     .query_plugin(
@@ -1928,6 +1920,222 @@ mod tests {
 
         let cmd_err = notes.plugin_registry().command_descriptors().unwrap_err();
         assert!(cmd_err.to_string().contains("panicked"));
+    }
+
+    #[tokio::test]
+    async fn subscribe_virtual_stream_contains_panics_in_open_initial_and_next() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::time::Duration;
+        use tokio::sync::Notify;
+
+        use crate::subscription::{RevisionObserver, StreamCloseReason};
+
+        #[derive(Clone, Copy)]
+        enum PanicStage {
+            Initial,
+            Next,
+        }
+
+        struct PanickingStream {
+            stage: PanicStage,
+        }
+
+        impl PluginRevisionStream for PanickingStream {
+            fn initial_revision(&mut self) -> Result<Option<u64>, PluginError> {
+                match self.stage {
+                    PanicStage::Initial => panic!("boom in initial_revision"),
+                    PanicStage::Next => Ok(Some(1)),
+                }
+            }
+
+            fn next_revision<'a>(
+                &'a mut self,
+            ) -> Pin<Box<dyn Future<Output = Result<Option<u64>, PluginError>> + Send + 'a>>
+            {
+                Box::pin(async move { panic!("boom in next_revision") })
+            }
+        }
+
+        struct StreamPanicProvider;
+
+        impl PathProvider for StreamPanicProvider {
+            fn provider_id(&self) -> &'static str {
+                "stream-panic"
+            }
+
+            fn list_children(
+                &self,
+                _ctx: &ProviderContext,
+                _rel_path: &str,
+                _cursor: Option<&str>,
+                _limit: usize,
+            ) -> Result<VirtualPage, PluginError> {
+                Ok(VirtualPage {
+                    nodes: Vec::new(),
+                    next_cursor: None,
+                })
+            }
+
+            fn stat(
+                &self,
+                _ctx: &ProviderContext,
+                rel_path: &str,
+            ) -> Result<VirtualNode, PluginError> {
+                Ok(VirtualNode {
+                    rel_path: rel_path.to_string(),
+                    title: rel_path.to_string(),
+                    resource_kind: "test.stream".to_string(),
+                    is_container: false,
+                    icon: None,
+                    badge_text: None,
+                    status_tone: None,
+                })
+            }
+
+            fn read(
+                &self,
+                _ctx: &ProviderContext,
+                _rel_path: &str,
+            ) -> Result<ArtifactPayload, PluginError> {
+                Err(PluginError::NotFound("unused".to_string()))
+            }
+
+            fn open_stream(
+                &self,
+                _ctx: &ProviderContext,
+                rel_path: &str,
+            ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
+                match rel_path {
+                    "open" => panic!("boom in open_stream"),
+                    "initial" => Ok(Box::new(PanickingStream {
+                        stage: PanicStage::Initial,
+                    })),
+                    "next" => Ok(Box::new(PanickingStream {
+                        stage: PanicStage::Next,
+                    })),
+                    other => Err(PluginError::NotFound(other.to_string())),
+                }
+            }
+
+            fn invoke(
+                &self,
+                _ctx: &ProviderContext,
+                _rel_path: &str,
+                action: ProviderAction,
+            ) -> Result<ProviderActionResult, PluginError> {
+                Err(PluginError::InvalidAction(action.action_id))
+            }
+        }
+
+        struct StreamPanicPlugin;
+
+        impl SpitiRustPlugin for StreamPanicPlugin {
+            fn descriptor(&self) -> PluginDescriptor {
+                PluginDescriptor {
+                    id: "stream-panic",
+                    display_name: "Stream Panic",
+                    capabilities: PluginCapabilities {
+                        provides_paths: true,
+                        supports_write_back: false,
+                        provides_hooks: false,
+                        provides_note_actions: false,
+                    },
+                }
+            }
+
+            fn path_provider(&self) -> Option<Arc<dyn PathProvider>> {
+                Some(Arc::new(StreamPanicProvider))
+            }
+        }
+
+        #[derive(Default)]
+        struct RecordingObserver {
+            revisions: Mutex<Vec<u64>>,
+            closed: Mutex<Option<StreamCloseReason>>,
+            notified: Notify,
+        }
+
+        impl RevisionObserver for RecordingObserver {
+            fn on_revision(&self, revision: u64) {
+                self.revisions.lock().unwrap().push(revision);
+                self.notified.notify_waiters();
+            }
+
+            fn on_closed(&self, reason: StreamCloseReason) {
+                *self.closed.lock().unwrap() = Some(reason);
+                self.notified.notify_waiters();
+            }
+        }
+
+        let (_dir, notes) = test_local_notes_with_plugins(vec![Arc::new(StreamPanicPlugin)]);
+        notes
+            .upsert_plugin_mount(FfiMountBinding {
+                id: "m-stream-panic".to_string(),
+                mount_path: Some("/virtual/stream-panic".to_string()),
+                pattern: None,
+                plugin_id: "stream-panic".to_string(),
+                options_json: "{}".to_string(),
+                source_token: None,
+            })
+            .expect("upsert mount");
+
+        let obs_open = Arc::new(RecordingObserver::default());
+        let open_err = match notes
+            .subscribe_virtual_stream(
+                "/virtual/stream-panic/open".to_string(),
+                Arc::clone(&obs_open) as Arc<dyn RevisionObserver>,
+            )
+            .await
+        {
+            Ok(_) => panic!("expected open_stream panic to return ProviderFailure"),
+            Err(err) => err,
+        };
+        assert!(matches!(
+            open_err,
+            FfiPluginError::ProviderFailure { ref detail } if detail.contains("boom in open_stream")
+        ));
+
+        let obs_initial = Arc::new(RecordingObserver::default());
+        let _sub_initial = notes
+            .subscribe_virtual_stream(
+                "/virtual/stream-panic/initial".to_string(),
+                Arc::clone(&obs_initial) as Arc<dyn RevisionObserver>,
+            )
+            .await
+            .expect("initial_revision panic should close stream rather than fail open");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while obs_initial.closed.lock().unwrap().is_none() {
+                obs_initial.notified.notified().await;
+            }
+        })
+        .await
+        .expect("initial_revision panic should deliver on_closed");
+        assert!(matches!(
+            obs_initial.closed.lock().unwrap().as_ref(),
+            Some(StreamCloseReason::Failed { detail }) if detail.contains("boom in initial_revision")
+        ));
+
+        let obs_next = Arc::new(RecordingObserver::default());
+        let _sub_next = notes
+            .subscribe_virtual_stream(
+                "/virtual/stream-panic/next".to_string(),
+                Arc::clone(&obs_next) as Arc<dyn RevisionObserver>,
+            )
+            .await
+            .expect("next_revision panic should close stream rather than fail open");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while obs_next.closed.lock().unwrap().is_none() {
+                obs_next.notified.notified().await;
+            }
+        })
+        .await
+        .expect("next_revision panic should deliver on_closed");
+        assert_eq!(*obs_next.revisions.lock().unwrap(), vec![1]);
+        assert!(matches!(
+            obs_next.closed.lock().unwrap().as_ref(),
+            Some(StreamCloseReason::Failed { detail }) if detail.contains("boom in next_revision")
+        ));
     }
 
     #[test]
