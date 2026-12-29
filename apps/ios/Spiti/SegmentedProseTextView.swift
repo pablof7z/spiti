@@ -422,7 +422,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var isLeadingDocumentProse: Bool = false
     var sliceContextProvider: (() -> MarkdownProseSliceContext?)? = nil
     var referenceContextBlockID: UUID? = nil
-    var referenceContextPublisher: PassthroughSubject<UUID, Never>? = nil
+    var referenceContextPublisher: PassthroughSubject<(blockID: UUID, changedKeys: Set<Data>), Never>? = nil
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     @Environment(\.navigationHoverPreview) private var hoverPreview
@@ -906,8 +906,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
             subscribedReferencePublisherID = publisherID
             guard let blockID = parent.referenceContextBlockID,
                   let publisher = parent.referenceContextPublisher else { return }
-            referenceContextCancellable = publisher.sink { [weak self] emittedID in
-                guard let self, emittedID == blockID, !self.isApplyingInternalEdit else { return }
+            referenceContextCancellable = publisher.sink { [weak self] emittedID, changedKeys in
+                guard let self, emittedID == blockID, !self.isApplyingInternalEdit,
+                      MarkdownProseBlockBoundaries.sliceReferencesAnyKey(in: self.projection.source, keys: changedKeys) else { return }
                 let isEditing = self.textView?.isFirstResponder == true
                 self.loadMarkdown(self.projection.source, preservingCursor: isEditing)
             }

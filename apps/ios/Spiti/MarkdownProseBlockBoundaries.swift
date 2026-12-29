@@ -257,9 +257,19 @@ struct PreparedMarkdown {
 
 /// One CommonMark link reference definition extracted directly from `cmark_gfm`'s `refmap`.
 struct CommonMarkReferenceDefinition: Equatable, Hashable {
+    /// Byte-exact normalized UTF-8 key matching `cmark_gfm`'s `refmap`
+    /// (avoids Swift `String` NFC/NFD canonical equivalence folding).
+    let labelKey: Data
     let label: String
     let url: String
     let title: String
+
+    init(label: String, url: String, title: String, labelKey: Data? = nil) {
+        self.label = label
+        self.labelKey = labelKey ?? Data(label.utf8)
+        self.url = url
+        self.title = title
+    }
 
     /// Formats this already-normalized/decoded `cmark_reference` entry so re-ingesting it
     /// through `cmark_gfm` reproduces the exact same normalized label, URL, and title without
@@ -268,8 +278,8 @@ struct CommonMarkReferenceDefinition: Equatable, Hashable {
         let safeURL = url
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "%3C")
-            .replacingOccurrences(of: ">", with: "%3E")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\n", with: "%0A")
         if title.isEmpty {
             return "[\(label)]: <\(safeURL)>"
@@ -295,7 +305,7 @@ struct ResolvedProseReference: Equatable, Hashable {
 /// the current slice, preserving exact CommonMark first-definition-wins precedence.
 struct MarkdownProseSliceContext: Equatable {
     let sliceIndex: Int
-    let resolvedReferences: [String: ResolvedProseReference]
+    let resolvedReferences: [Data: ResolvedProseReference]
 }
 
 /// Single CommonMark AST source of truth for top-level prose block boundaries,
@@ -339,7 +349,9 @@ enum MarkdownProseBlockBoundaries {
             let ref = entryPtr.withMemoryRebound(to: cmark_reference.self, capacity: 1) { $0.pointee }
             guard !ref.is_attributes_reference,
                   let labelPtr = entryPtr.pointee.label else { continue }
-            let label = String(cString: labelPtr)
+            let labelLen = Int(strlen(UnsafeRawPointer(labelPtr).assumingMemoryBound(to: CChar.self)))
+            let labelKey = Data(bytes: labelPtr, count: labelLen)
+            let label = String(decoding: labelKey, as: UTF8.self)
             let url: String
             if let data = ref.url.data, ref.url.len > 0 {
                 url = String(decoding: UnsafeBufferPointer(start: data, count: Int(ref.url.len)), as: UTF8.self)
@@ -354,7 +366,7 @@ enum MarkdownProseBlockBoundaries {
             }
             entries.append((
                 age: Int(entryPtr.pointee.age),
-                def: CommonMarkReferenceDefinition(label: label, url: url, title: title)
+                def: CommonMarkReferenceDefinition(label: label, url: url, title: title, labelKey: labelKey)
             ))
         }
         guard !entries.isEmpty else { return [] }
@@ -362,35 +374,35 @@ enum MarkdownProseBlockBoundaries {
         return entries.map(\.def)
     }
 
-    /// Normalizes a raw CommonMark link label using `cmark_gfm`'s exact `normalize_map_label`.
-    static func normalizeReferenceLabel(_ rawLabel: String) -> String? {
+    /// Normalizes a raw CommonMark link label using `cmark_gfm`'s exact `normalize_map_label`,
+    /// returning the byte-exact UTF-8 key (no Swift `String` NFC/NFD canonical equivalence).
+    static func normalizeReferenceLabel(_ rawLabel: String) -> Data? {
         let utf8 = Array(rawLabel.utf8)
-        guard !utf8.isEmpty else { return nil }
-        return utf8.withUnsafeBufferPointer { buf -> String? in
+        return normalizeReferenceLabel(utf8[...])
+    }
+
+    static func normalizeReferenceLabel(_ utf8Bytes: ArraySlice<UInt8>) -> Data? {
+        guard !utf8Bytes.isEmpty else { return nil }
+        return utf8Bytes.withUnsafeBufferPointer { buf -> Data? in
             guard let base = buf.baseAddress else { return nil }
             var chunk = cmark_chunk(data: UnsafeMutablePointer(mutating: base), len: bufsize_t(buf.count), alloc: 0)
             let mem = cmark_get_default_mem_allocator()
             guard let normalized = normalize_map_label(mem, &chunk) else { return nil }
             defer { mem?.pointee.free?(normalized) }
-            return String(cString: normalized)
+            let len = Int(strlen(UnsafeRawPointer(normalized).assumingMemoryBound(to: CChar.self)))
+            return Data(bytes: normalized, count: len)
         }
     }
 
-    /// Scans `sliceMarkdown` in O(slice_length) for candidate `[...]` reference labels and returns
-    /// ONLY the sibling definitions actually referenced by this slice, partitioned into
-    /// `(preceding, following)` to preserve exact CommonMark first-definition-wins precedence.
-    static func referencedSiblingDefinitions(
+    /// Scans `sliceMarkdown` in O(slice_length) for candidate `[...]` reference labels and invokes
+    /// `body` with each byte-exact normalized key. Stops early if `body` returns `false`.
+    private static func forEachCandidateReferenceKey(
         in sliceMarkdown: String,
-        context: MarkdownProseSliceContext
-    ) -> (preceding: String, following: String) {
-        guard !context.resolvedReferences.isEmpty, sliceMarkdown.contains("[") else {
-            return ("", "")
-        }
+        _ body: (Data) -> Bool
+    ) {
+        guard sliceMarkdown.contains("[") else { return }
         let bytes = Array(sliceMarkdown.utf8)
         let count = bytes.count
-        var seenKeys = Set<String>()
-        var preceding: [String] = []
-        var following: [String] = []
         var i = 0
         while i < count {
             if bytes[i] == 0x5C { // '\'
@@ -413,21 +425,55 @@ enum MarkdownProseBlockBoundaries {
                     }
                     j += 1
                 }
-                if j < count && bytes[j] == 0x5D && j > i + 1 {
-                    let raw = String(decoding: bytes[(i + 1)..<j], as: UTF8.self)
-                    if let normalized = normalizeReferenceLabel(raw),
-                       seenKeys.insert(normalized).inserted,
-                       let resolved = context.resolvedReferences[normalized],
-                       resolved.sliceIndex != context.sliceIndex {
-                        if resolved.sliceIndex < context.sliceIndex {
-                            preceding.append(resolved.definition.formattedForCmark())
-                        } else {
-                            following.append(resolved.definition.formattedForCmark())
-                        }
-                    }
+                if j < count && bytes[j] == 0x5D && j > i + 1,
+                   let normalized = normalizeReferenceLabel(bytes[(i + 1)..<j]),
+                   !body(normalized) {
+                    return
                 }
             }
             i += 1
+        }
+    }
+
+    /// Returns `true` iff `sliceMarkdown` contains any candidate `[...]` label whose byte-exact
+    /// normalized key is in `keys`.
+    static func sliceReferencesAnyKey(in sliceMarkdown: String, keys: Set<Data>) -> Bool {
+        guard !keys.isEmpty, sliceMarkdown.contains("[") else { return false }
+        var matched = false
+        forEachCandidateReferenceKey(in: sliceMarkdown) { key in
+            if keys.contains(key) {
+                matched = true
+                return false
+            }
+            return true
+        }
+        return matched
+    }
+
+    /// Scans `sliceMarkdown` in O(slice_length) for candidate `[...]` reference labels and returns
+    /// ONLY the sibling definitions actually referenced by this slice, partitioned into
+    /// `(preceding, following)` to preserve exact CommonMark first-definition-wins precedence.
+    static func referencedSiblingDefinitions(
+        in sliceMarkdown: String,
+        context: MarkdownProseSliceContext
+    ) -> (preceding: String, following: String) {
+        guard !context.resolvedReferences.isEmpty, sliceMarkdown.contains("[") else {
+            return ("", "")
+        }
+        var seenKeys = Set<Data>()
+        var preceding: [String] = []
+        var following: [String] = []
+        forEachCandidateReferenceKey(in: sliceMarkdown) { normalized in
+            if seenKeys.insert(normalized).inserted,
+               let resolved = context.resolvedReferences[normalized],
+               resolved.sliceIndex != context.sliceIndex {
+                if resolved.sliceIndex < context.sliceIndex {
+                    preceding.append(resolved.definition.formattedForCmark())
+                } else {
+                    following.append(resolved.definition.formattedForCmark())
+                }
+            }
+            return true
         }
         return (preceding.joined(separator: "\n"), following.joined(separator: "\n"))
     }

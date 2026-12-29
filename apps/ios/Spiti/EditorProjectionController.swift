@@ -33,8 +33,9 @@ final class EditorProjectionController {
     }
 
     /// Scoped signal emitted ONLY when a split prose block (`sliceCount > 1`) has its
-    /// CommonMark link-reference-definition signature modified during typing.
-    let proseReferenceContextDidChange = PassthroughSubject<UUID, Never>()
+    /// effective CommonMark link-reference-definition table modified during typing.
+    /// Carries the byte-exact changed keys so sibling slices restyle only if they reference one.
+    let proseReferenceContextDidChange = PassthroughSubject<(blockID: UUID, changedKeys: Set<Data>), Never>()
 
     /// Scoped signal emitted when a virtual plugin block updates its `contentVersion` or
     /// `acceptsFocus` without changing placement, waking ONLY that block's leaf view.
@@ -49,8 +50,8 @@ final class EditorProjectionController {
         var hasAnyDefinitions: Bool
         var sliceTexts: [String]
         var perSliceDefs: [[CommonMarkReferenceDefinition]]
-        /// Single shared O(D) first-definition-wins table across all slices of this prose block.
-        var resolvedReferences: [String: ResolvedProseReference]
+        /// Single shared O(D) byte-exact first-definition-wins table across all slices of this prose block.
+        var resolvedReferences: [Data: ResolvedProseReference]
 
         static func empty(fullProseText: String, layoutVersion: Int) -> CachedSliceReferenceDefs {
             CachedSliceReferenceDefs(
@@ -69,7 +70,7 @@ final class EditorProjectionController {
             hasAnyDefinitions: Bool,
             sliceTexts: [String],
             perSliceDefs: [[CommonMarkReferenceDefinition]],
-            resolvedReferences: [String: ResolvedProseReference]? = nil
+            resolvedReferences: [Data: ResolvedProseReference]? = nil
         ) {
             self.fullProseText = fullProseText
             self.layoutVersion = layoutVersion
@@ -96,11 +97,11 @@ final class EditorProjectionController {
         }
 
         /// Single O(D) pass merging per-slice definitions with CommonMark first-definition-wins precedence.
-        private static func merge(_ perSliceDefs: [[CommonMarkReferenceDefinition]]) -> [String: ResolvedProseReference] {
-            var merged: [String: ResolvedProseReference] = [:]
+        static func merge(_ perSliceDefs: [[CommonMarkReferenceDefinition]]) -> [Data: ResolvedProseReference] {
+            var merged: [Data: ResolvedProseReference] = [:]
             for (sliceIdx, defs) in perSliceDefs.enumerated() {
-                for def in defs where merged[def.label] == nil {
-                    merged[def.label] = ResolvedProseReference(sliceIndex: sliceIdx, definition: def)
+                for def in defs where merged[def.labelKey] == nil {
+                    merged[def.labelKey] = ResolvedProseReference(sliceIndex: sliceIdx, definition: def)
                 }
             }
             return merged
@@ -350,9 +351,9 @@ final class EditorProjectionController {
     }
 
     /// Updates live slice ranges in-place during `updateProseSlice` without bumping any
-    /// `@Observable` revision. Returns `true` if a split prose block's CommonMark
-    /// link-reference-definition signature changed so the caller can notify sibling slices
-    /// AFTER committing `_parsed.blocks`.
+    /// `@Observable` revision. Returns the byte-exact set of effective `resolvedReferences` keys
+    /// whose resolved definition changed so the caller can notify ONLY sibling slices that
+    /// actually reference a changed key AFTER committing `_parsed.blocks`.
     @discardableResult
     func applyInPlaceSliceEdit(
         blockID: UUID,
@@ -360,10 +361,10 @@ final class EditorProjectionController {
         oldSliceText: String,
         newSliceText: String,
         updatedFullText: String
-    ) -> Bool {
+    ) -> Set<Data> {
         guard var layout = liveSliceLayoutsByBlockID[blockID],
               layout.slices.indices.contains(sliceIndex) else {
-            return false
+            return []
         }
         let oldLength = layout.slices[sliceIndex].range.length
         let newLength = (newSliceText as NSString).length
@@ -378,14 +379,14 @@ final class EditorProjectionController {
             liveSliceLayoutsByBlockID[blockID] = layout
             sliceLayoutVersionByBlockID[blockID, default: 0] &+= 1
         }
-        guard layout.slices.count > 1 else { return false }
+        guard layout.slices.count > 1 else { return [] }
         let version = sliceLayoutVersionByBlockID[blockID] ?? 0
         if var existing = sliceReferenceDefsByBlockID[blockID] {
             if !existing.hasAnyDefinitions && !newSliceText.contains("]:") {
                 existing.fullProseText = updatedFullText
                 existing.layoutVersion = version
                 sliceReferenceDefsByBlockID[blockID] = existing
-                return false
+                return []
             }
             if existing.perSliceDefs.indices.contains(sliceIndex) {
                 let oldDef = existing.perSliceDefs[sliceIndex]
@@ -395,8 +396,9 @@ final class EditorProjectionController {
                     existing.layoutVersion = version
                     existing.sliceTexts[sliceIndex] = newSliceText
                     sliceReferenceDefsByBlockID[blockID] = existing
-                    return false
+                    return []
                 }
+                let oldResolved = existing.resolvedReferences
                 existing.updateSlice(
                     at: sliceIndex,
                     fullProseText: updatedFullText,
@@ -405,16 +407,59 @@ final class EditorProjectionController {
                     defs: newDef
                 )
                 sliceReferenceDefsByBlockID[blockID] = existing
-                return true
+                return Self.changedReferenceKeys(from: oldResolved, to: existing.resolvedReferences)
             }
         }
-        // Cache wasn't materialized yet for this block: check if this slice's own definitions changed.
+        // Cache wasn't materialized yet for this block: short-circuit when neither old nor new
+        // slice contains `]:`, otherwise materialize once to diff the effective table.
+        guard oldSliceText.contains("]:") || newSliceText.contains("]:") else { return [] }
         let oldDef = MarkdownProseBlockBoundaries.referenceDefinitions(in: oldSliceText)
         let newDef = MarkdownProseBlockBoundaries.referenceDefinitions(in: newSliceText)
-        return oldDef != newDef
+        guard oldDef != newDef else { return [] }
+        let sliceTexts = layout.slices.indices.map { layout.sliceText(at: $0, in: updatedFullText) }
+        var oldPerSlice: [[CommonMarkReferenceDefinition]] = []
+        var newPerSlice: [[CommonMarkReferenceDefinition]] = []
+        oldPerSlice.reserveCapacity(sliceTexts.count)
+        newPerSlice.reserveCapacity(sliceTexts.count)
+        for (idx, sliceText) in sliceTexts.enumerated() {
+            if idx == sliceIndex {
+                oldPerSlice.append(oldDef)
+                newPerSlice.append(newDef)
+            } else {
+                let defs = MarkdownProseBlockBoundaries.referenceDefinitions(in: sliceText)
+                oldPerSlice.append(defs)
+                newPerSlice.append(defs)
+            }
+        }
+        let oldResolved = CachedSliceReferenceDefs.merge(oldPerSlice)
+        let newResolved = CachedSliceReferenceDefs.merge(newPerSlice)
+        sliceReferenceDefsByBlockID[blockID] = CachedSliceReferenceDefs(
+            fullProseText: updatedFullText,
+            layoutVersion: version,
+            hasAnyDefinitions: !newResolved.isEmpty,
+            sliceTexts: sliceTexts,
+            perSliceDefs: newPerSlice,
+            resolvedReferences: newResolved
+        )
+        return Self.changedReferenceKeys(from: oldResolved, to: newResolved)
     }
 
-    func notifyReferenceContextChanged(blockID: UUID) {
-        proseReferenceContextDidChange.send(blockID)
+    private static func changedReferenceKeys(
+        from old: [Data: ResolvedProseReference],
+        to new: [Data: ResolvedProseReference]
+    ) -> Set<Data> {
+        var changed = Set<Data>()
+        for (key, oldVal) in old where new[key] != oldVal {
+            changed.insert(key)
+        }
+        for (key, newVal) in new where old[key] != newVal {
+            changed.insert(key)
+        }
+        return changed
+    }
+
+    func notifyReferenceContextChanged(blockID: UUID, changedKeys: Set<Data>) {
+        guard !changedKeys.isEmpty else { return }
+        proseReferenceContextDidChange.send((blockID: blockID, changedKeys: changedKeys))
     }
 }

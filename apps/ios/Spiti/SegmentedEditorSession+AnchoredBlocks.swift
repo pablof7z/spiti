@@ -133,7 +133,7 @@ extension SegmentedEditorSession {
         let oldSliceText = ns.substring(with: clampedSpan)
         guard !oldSliceText.utf16.elementsEqual(newSliceText.utf16) else { return }
         let updatedFullText = ns.replacingCharacters(in: clampedSpan, with: newSliceText)
-        let refChanged = projectionController.applyInPlaceSliceEdit(
+        let changedRefKeys = projectionController.applyInPlaceSliceEdit(
             blockID: sliceID.blockID,
             sliceIndex: sliceID.sliceIndex,
             oldSliceText: oldSliceText,
@@ -143,8 +143,11 @@ extension SegmentedEditorSession {
         // Commit `_parsed.blocks` BEFORE notifying sibling slices so synchronous restyle reads
         // the updated text and updated slice ranges together.
         updateProse(blockID: sliceID.blockID, text: updatedFullText)
-        if refChanged {
-            projectionController.notifyReferenceContextChanged(blockID: sliceID.blockID)
+        if !changedRefKeys.isEmpty {
+            projectionController.notifyReferenceContextChanged(
+                blockID: sliceID.blockID,
+                changedKeys: changedRefKeys
+            )
         }
     }
 

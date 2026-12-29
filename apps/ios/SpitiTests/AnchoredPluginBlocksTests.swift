@@ -120,15 +120,17 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         )
         XCTAssertTrue(styled0.links.contains(where: { $0.target == "https://example.com/v1" }))
 
-        // Editing the reference definition in slice 1 emits scoped `proseReferenceContextDidChange` for `blockID`
-        // without bumping `projectionRevision`, and re-styling slice 0 resolves the new URL.
-        var notifiedBlocks: [UUID] = []
-        let sub = session.projectionController.proseReferenceContextDidChange.sink { notifiedBlocks.append($0) }
+        // Editing the reference definition in slice 1 emits scoped `proseReferenceContextDidChange`
+        // for `(blockID, {"s"})` without bumping `projectionRevision`, and re-styling slice 0 resolves the new URL.
+        var notified: [(blockID: UUID, changedKeys: Set<Data>)] = []
+        let sub = session.projectionController.proseReferenceContextDidChange.sink { notified.append(($0, $1)) }
         defer { sub.cancel() }
         let projRevBefore = session.projectionRevision
         session.updateProseSlice(for: slice1, text: "[s]: https://example.com/v2")
         XCTAssertEqual(session.projectionRevision, projRevBefore)
-        XCTAssertEqual(notifiedBlocks, [blockID])
+        XCTAssertEqual(notified.count, 1)
+        XCTAssertEqual(notified.first?.blockID, blockID)
+        XCTAssertEqual(notified.first?.changedKeys, [Data("s".utf8)])
 
         let styled0After = MarkdownProseStyler.style(
             markdown: session.proseSliceText(for: slice0),
@@ -393,8 +395,8 @@ final class AnchoredPluginBlocksTests: XCTestCase {
 
         // Synchronous subscriber must observe the ALREADY-UPDATED prose text on signal delivery.
         var resolvedTargetInsideSignal: String?
-        let sub = session.projectionController.proseReferenceContextDidChange.sink { changedID in
-            guard changedID == blockID else { return }
+        let sub = session.projectionController.proseReferenceContextDidChange.sink { changedID, changedKeys in
+            guard changedID == blockID, changedKeys.contains(Data("s".utf8)) else { return }
             let styled = MarkdownProseStyler.style(
                 markdown: session.proseSliceText(for: slice0),
                 accentColor: .systemBlue,
@@ -467,7 +469,7 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         let dupCtx = MarkdownProseSliceContext(
             sliceIndex: 1,
             resolvedReferences: [
-                "d": ResolvedProseReference(
+                Data("d".utf8): ResolvedProseReference(
                     sliceIndex: 0,
                     definition: CommonMarkReferenceDefinition(label: "d", url: "https://example.com/first", title: "")
                 )
@@ -479,6 +481,129 @@ final class AnchoredPluginBlocksTests: XCTestCase {
             sliceContext: dupCtx
         )
         XCTAssertEqual(styledDup.links.first?.target, "https://example.com/first")
+    }
+
+    func testByteExactReferenceKeysDistinguishNFCFromNFDAndPreserveLiteralAngleBrackets() {
+        let nfc = "caf\u{00E9}" // UTF-8: 63 61 66 c3 a9
+        let nfd = "cafe\u{0301}" // UTF-8: 63 61 66 65 cc 81
+        XCTAssertNotEqual(Data(nfc.utf8), Data(nfd.utf8))
+
+        let session = SegmentedEditorSession()
+        session.allowsEditing = true
+        session.persistDebounceNanoseconds = 0
+        session.loadFromBody(
+            "[\(nfc)]: https://example.com/nfc\n[\(nfd)]: https://example.com/nfd\n[ang]: <https://example.com/?a=&lt;1&gt;>\n\nIntro paragraph.\n\nVisit [one][\(nfc)], [two][\(nfd)], and [three][ang]."
+        )
+        guard case .prose(let blockID, let proseText) = session.parsed.blocks[0] else {
+            return XCTFail("Expected prose block")
+        }
+        let introLoc = (proseText as NSString).range(of: "Intro paragraph.").location
+        session.syncAnchoredBlocks([
+            HostAnchoredBlock(
+                id: PluginScopedID(pluginID: "pad", id: "q-utf8"),
+                block: PluginAnchoredBlock(id: "q-utf8", utf16SourceRange: introLoc..<(introLoc + 5), sortOrder: 0, contentVersion: "1")
+            )
+        ], bodySourceOffsetUTF16: 0)
+
+        XCTAssertEqual(session.displayLayout.proseSliceLayouts[blockID]?.slices.count, 2)
+        let slice1 = ProseSliceID(blockID: blockID, sliceIndex: 1)
+        let ctx = session.proseSliceContext(for: slice1)
+        XCTAssertEqual(ctx?.resolvedReferences.count, 3)
+        XCTAssertEqual(ctx?.resolvedReferences[Data(nfc.utf8)]?.definition.url, "https://example.com/nfc")
+        XCTAssertEqual(ctx?.resolvedReferences[Data(nfd.utf8)]?.definition.url, "https://example.com/nfd")
+        XCTAssertEqual(ctx?.resolvedReferences[Data("ang".utf8)]?.definition.url, "https://example.com/?a=<1>")
+        XCTAssertEqual(
+            ctx?.resolvedReferences[Data("ang".utf8)]?.definition.formattedForCmark(),
+            "[ang]: <https://example.com/?a=&lt;1&gt;>"
+        )
+
+        let styled = MarkdownProseStyler.style(
+            markdown: session.proseSliceText(for: slice1),
+            accentColor: .systemBlue,
+            sliceContext: ctx
+        )
+        let targets = styled.links.map(\.target)
+        XCTAssertEqual(targets, [
+            "https://example.com/nfc",
+            "https://example.com/nfd",
+            "https://example.com/?a=<1>",
+        ])
+    }
+
+    func testReferenceContextDiffEmitsOnlyEffectiveChangedKeysAndFiltersUnrelatedSiblingSlices() {
+        let session = SegmentedEditorSession()
+        session.allowsEditing = true
+        session.persistDebounceNanoseconds = 0
+        session.loadFromBody(
+            "[a]: https://example.com/a1\n[b]: https://example.com/b1\n\nDefs header.\n\nRead [alpha][a].\n\nRead [beta][b].\n\nPlain prose.\n\n[a]: https://example.com/a-shadow"
+        )
+        guard case .prose(let blockID, let proseText) = session.parsed.blocks[0] else {
+            return XCTFail("Expected prose block")
+        }
+        let bodyNS = proseText as NSString
+        let headerLoc = bodyNS.range(of: "Defs header.").location
+        let alphaLoc = bodyNS.range(of: "Read [alpha]").location
+        let betaLoc = bodyNS.range(of: "Read [beta]").location
+        let plainLoc = bodyNS.range(of: "Plain prose.").location
+        session.syncAnchoredBlocks([
+            HostAnchoredBlock(
+                id: PluginScopedID(pluginID: "pad", id: "q-0"),
+                block: PluginAnchoredBlock(id: "q-0", utf16SourceRange: headerLoc..<(headerLoc + 4), sortOrder: 0, contentVersion: "1")
+            ),
+            HostAnchoredBlock(
+                id: PluginScopedID(pluginID: "pad", id: "q-1"),
+                block: PluginAnchoredBlock(id: "q-1", utf16SourceRange: alphaLoc..<(alphaLoc + 4), sortOrder: 0, contentVersion: "1")
+            ),
+            HostAnchoredBlock(
+                id: PluginScopedID(pluginID: "pad", id: "q-2"),
+                block: PluginAnchoredBlock(id: "q-2", utf16SourceRange: betaLoc..<(betaLoc + 4), sortOrder: 0, contentVersion: "1")
+            ),
+            HostAnchoredBlock(
+                id: PluginScopedID(pluginID: "pad", id: "q-3"),
+                block: PluginAnchoredBlock(id: "q-3", utf16SourceRange: plainLoc..<(plainLoc + 4), sortOrder: 0, contentVersion: "1")
+            ),
+        ], bodySourceOffsetUTF16: 0)
+
+        XCTAssertEqual(session.displayLayout.proseSliceLayouts[blockID]?.slices.count, 5)
+        let slice0 = ProseSliceID(blockID: blockID, sliceIndex: 0)
+        let sliceAlpha = ProseSliceID(blockID: blockID, sliceIndex: 1)
+        let sliceBeta = ProseSliceID(blockID: blockID, sliceIndex: 2)
+        let slicePlain = ProseSliceID(blockID: blockID, sliceIndex: 3)
+        let sliceShadow = ProseSliceID(blockID: blockID, sliceIndex: 4)
+
+        // Materialize cache via context lookup.
+        _ = session.proseSliceContext(for: sliceAlpha)
+
+        var emissions: [(blockID: UUID, changedKeys: Set<Data>)] = []
+        let sub = session.projectionController.proseReferenceContextDidChange.sink { emissions.append(($0, $1)) }
+        defer { sub.cancel() }
+
+        // Editing a shadowed duplicate definition in slice 4 does NOT change effective `resolvedReferences`.
+        session.updateProseSlice(for: sliceShadow, text: "[a]: https://example.com/a-shadow-2")
+        XCTAssertTrue(emissions.isEmpty, "Shadowed definition edit must not emit a restyle signal")
+
+        // Editing `[a]` in slice 0 emits ONLY `{"a"}`, matching sliceAlpha and skipping sliceBeta/slicePlain.
+        session.updateProseSlice(
+            for: slice0,
+            text: "[a]: https://example.com/a2\n[b]: https://example.com/b1\n\nDefs header."
+        )
+        XCTAssertEqual(emissions.count, 1)
+        XCTAssertEqual(emissions[0].blockID, blockID)
+        XCTAssertEqual(emissions[0].changedKeys, [Data("a".utf8)])
+
+        let changedKeys = emissions[0].changedKeys
+        XCTAssertTrue(MarkdownProseBlockBoundaries.sliceReferencesAnyKey(
+            in: session.proseSliceText(for: sliceAlpha),
+            keys: changedKeys
+        ))
+        XCTAssertFalse(MarkdownProseBlockBoundaries.sliceReferencesAnyKey(
+            in: session.proseSliceText(for: sliceBeta),
+            keys: changedKeys
+        ))
+        XCTAssertFalse(MarkdownProseBlockBoundaries.sliceReferencesAnyKey(
+            in: session.proseSliceText(for: slicePlain),
+            keys: changedKeys
+        ))
     }
 
     func testEnterBlockSelectsSecondImageInsideImageGallery() {
