@@ -52,7 +52,7 @@ struct PadQuestionView: View {
                     if mayEdit {
                         #if targetEnvironment(macCatalyst)
                         Text("Double-click an option to edit it.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(.primary)
                         #else
                         Text("Touch and hold an option to edit it.")
                             .font(.caption).foregroundStyle(.primary)

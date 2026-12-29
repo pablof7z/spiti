@@ -44,7 +44,7 @@ struct PluginMarkdownComposerView: View {
         .overlay(alignment: .topLeading) {
             if text.isEmpty {
                 Text(placeholder)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
                     .padding(.top, 8)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)

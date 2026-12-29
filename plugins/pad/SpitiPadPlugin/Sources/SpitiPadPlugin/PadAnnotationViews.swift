@@ -36,7 +36,7 @@ struct PadAnnotationCardView: View {
                     }
                     if compact, !thread.resolvedAnchor.exact.isEmpty {
                         Text(thread.resolvedAnchor.exact)
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(.primary)
                             .lineLimit(2)
                     }
                     ForEach(thread.messages) { message in
@@ -418,7 +418,7 @@ struct PadAnnotationsPopoverView: View {
             if !thread.resolvedAnchor.exact.isEmpty {
                 Text("“\(thread.resolvedAnchor.exact)”")
                     .font(.caption.italic())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             } else {
