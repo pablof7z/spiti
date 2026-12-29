@@ -14,6 +14,7 @@ struct PadAnnotationCardView: View {
     let onDismiss: @MainActor () -> Void
 
     @State private var replyText: String = ""
+    @State private var replyComposer = PluginMarkdownComposerSession()
     @State private var isSubmitting = false
     @State private var error: String?
 
@@ -61,13 +62,13 @@ struct PadAnnotationCardView: View {
 
                 if isFocused {
                     Divider()
-                    TextField(thread.commentPrompt, text: $replyText, axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.callout)
-                        .lineLimit(1...4)
-                        .onSubmit {
-                            submitReply(for: thread)
-                        }
+                    context.editor.markdownComposer(
+                        text: $replyText,
+                        placeholder: thread.commentPrompt,
+                        logicalPath: logicalPath,
+                        session: replyComposer,
+                        autoFocus: false
+                    )
 
                     if let error {
                         Text(error).font(.caption).foregroundStyle(.red)
@@ -130,11 +131,7 @@ struct PadAnnotationCardView: View {
         .shadow(color: .black.opacity(isFocused ? 0.1 : 0.04), radius: isFocused ? 8 : 3, y: isFocused ? 3 : 1)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pad-annotation-card-\(threadID)")
-        .task(id: thread == nil ? threadID : "") {
-            if thread == nil {
-                _ = await plugin.refreshThreads(for: logicalPath, context: context)
-            }
-        }
+
     }
 
     private func removeHighlight(_ thread: PadThreadDTO) {
@@ -150,6 +147,10 @@ struct PadAnnotationCardView: View {
     }
 
     private func submitReply(for thread: PadThreadDTO) {
+        guard replyComposer.settle() else {
+            error = "Finish editing the reply, then try again."
+            return
+        }
         let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSubmitting else { return }
         isSubmitting = true
@@ -182,7 +183,8 @@ struct PadNewCommentCardView: View {
     @State private var commentText: String = ""
     @State private var isSubmitting: Bool = false
     @State private var postFailed = false
-    @FocusState private var isInputFocused: Bool
+    @State private var commentComposer = PluginMarkdownComposerSession()
+    @State private var isInputUnsettled = false
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
@@ -203,12 +205,19 @@ struct PadNewCommentCardView: View {
                 .disabled(isSubmitting)
             }
 
-            TextField("Write a comment…", text: $commentText, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .font(.callout)
-                .lineLimit(2...6)
-                .focused($isInputFocused)
-                .accessibilityIdentifier("pad-new-comment-field")
+            context.editor.markdownComposer(
+                text: $commentText,
+                placeholder: "Write a comment…",
+                logicalPath: overlay.logicalPath,
+                session: commentComposer,
+                autoFocus: true
+            )
+            .accessibilityIdentifier("pad-new-comment-field")
+            if isInputUnsettled {
+                Text("Finish editing the comment, then try again.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if postFailed {
                 Text("Couldn’t save the comment. Try again.")
                     .font(.caption)
@@ -242,14 +251,11 @@ struct PadNewCommentCardView: View {
         .shadow(color: .black.opacity(0.1), radius: 8, y: 3)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pad-new-comment-card")
-        .onAppear {
-            DispatchQueue.main.async {
-                isInputFocused = true
-            }
-        }
     }
 
     private func submitNewComment() {
+        isInputUnsettled = !commentComposer.settle()
+        guard !isInputUnsettled else { return }
         let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSubmitting else { return }
         isSubmitting = true
@@ -276,6 +282,7 @@ struct PadNewCommentCardView: View {
 struct PadAnnotationsPopoverView: View {
     let plugin: PadUIPlugin
     let logicalPath: String
+    let origin: PluginEditorOrigin
     let context: any PluginHostContext
 
     @Environment(\.dismiss) private var dismiss
@@ -397,25 +404,14 @@ struct PadAnnotationsPopoverView: View {
                     get: { replyDraftByThread[thread.id] ?? "" },
                     set: { replyDraftByThread[thread.id] = $0 }
                 )
-                HStack(spacing: 8) {
-                    TextField(thread.commentPrompt, text: draftBinding)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.callout)
-                        .onSubmit {
-                            submitReply(for: thread)
-                        }
-                    Button(thread.commentAction) {
-                        submitReply(for: thread)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(
-                        busyThreadIDs.contains(thread.id)
-                            || (replyDraftByThread[thread.id] ?? "")
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                                .isEmpty
-                    )
-                }
+                PadPopoverReplyComposer(
+                    context: context,
+                    logicalPath: logicalPath,
+                    thread: thread,
+                    text: draftBinding,
+                    isSubmitting: busyThreadIDs.contains(thread.id),
+                    send: { submitReply(for: thread) }
+                )
             }
             .padding(.vertical, 2)
         }
@@ -451,32 +447,31 @@ struct PadAnnotationsPopoverView: View {
         guard let start = thread.resolvedAnchor.utf16Start,
               let end = thread.resolvedAnchor.utf16End else { return }
         let range = Int(start)..<Int(max(start, end))
-        dismiss()
-        context.editor.scrollToSourceRange(
-            logicalPath: logicalPath,
-            range: range,
-            pulseHighlight: true
-        )
-        context.editor.focusEditorDecoration(
+        if context.editor.revealDecoration(
             PluginScopedID(pluginID: plugin.pluginID, id: thread.id),
+            range: range,
+            in: origin,
             logicalPath: logicalPath
-        )
+        ) {
+            dismiss()
+        }
     }
 
     private func startNewCommentFromCurrentSelection() {
-        guard let selection = context.editor.currentSelection, selection.logicalPath == logicalPath else {
+        guard let selection = context.editor.selection(in: origin, logicalPath: logicalPath), selection.logicalPath == logicalPath else {
             needsSelection = true
             return
         }
-        dismiss()
-        context.editor.presentEditorOverlay(
+        let presented = context.editor.presentEditorOverlay(
             PluginEditorOverlay(
                 id: "pad.new",
                 pluginID: plugin.pluginID,
                 logicalPath: logicalPath,
                 anchorRange: selection.utf16SourceRange
-            )
+            ),
+            from: selection
         )
+        if presented { dismiss() } else { needsSelection = true }
     }
 
     private func submitReply(for thread: PadThreadDTO) {
@@ -501,6 +496,42 @@ struct PadAnnotationsPopoverView: View {
     private func reload() async {
         isLoading = true
         defer { isLoading = false }
-        threads = await plugin.refreshThreads(for: logicalPath, context: context)
+        threads = await plugin.reviewThreads(for: logicalPath, context: context)
+    }
+}
+
+
+private struct PadPopoverReplyComposer: View {
+    let context: any PluginHostContext
+    let logicalPath: String
+    let thread: PadThreadDTO
+    @Binding var text: String
+    let isSubmitting: Bool
+    let send: () -> Void
+    @State private var session = PluginMarkdownComposerSession()
+    @State private var isInputUnsettled = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            context.editor.markdownComposer(
+                text: $text,
+                placeholder: thread.commentPrompt,
+                logicalPath: logicalPath,
+                session: session,
+                autoFocus: false
+            )
+            if isInputUnsettled {
+                Text("Finish editing the reply, then try again.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Button(thread.commentAction) {
+                isInputUnsettled = !session.settle()
+                if !isInputUnsettled { send() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isSubmitting || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
     }
 }

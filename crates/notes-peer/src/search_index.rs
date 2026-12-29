@@ -61,8 +61,8 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              path_lower TEXT NOT NULL,
              is_draft INTEGER NOT NULL DEFAULT 0 CHECK (is_draft IN (0, 1))
          ) STRICT;
-         CREATE INDEX IF NOT EXISTS idx_search_catalog_path_lower
-             ON search_catalog (path_lower);
+         CREATE INDEX IF NOT EXISTS idx_search_catalog_claims
+             ON search_catalog (path_lower, is_draft, room);
          CREATE TABLE IF NOT EXISTS search_note (
              room TEXT PRIMARY KEY NOT NULL,
              path TEXT NOT NULL,

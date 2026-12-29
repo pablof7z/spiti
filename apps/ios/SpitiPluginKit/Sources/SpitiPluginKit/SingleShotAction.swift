@@ -129,8 +129,8 @@ import SwiftUI
 
 public extension PluginEditorHost {
     @discardableResult
-    func presentEditorOverlay(_ overlay: PluginEditorOverlay) -> Bool {
-        presentEditorOverlay(overlay, onDismiss: nil)
+    func presentEditorOverlay(_ overlay: PluginEditorOverlay, from selection: PluginEditorSelection) -> Bool {
+        presentEditorOverlay(overlay, from: selection, onDismiss: nil)
     }
 }
 

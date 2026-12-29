@@ -3,14 +3,6 @@ import SpitiPluginKit
 import SwiftUI
 
 extension WorkspaceRootView {
-    private func selection(in logicalPath: String?) -> PluginEditorSelection? {
-        guard let logicalPath, let selection = store.pluginHost.liveEditorSelection,
-              CanonicalLogicalPath(selection.logicalPath) == CanonicalLogicalPath(logicalPath) else {
-            return nil
-        }
-        return selection
-    }
-
     func capturePipelineContext(_ input: CommandInvocationInput) -> CommandPipelineRunner.SnapshotContext {
         let useEditor = input.allowsAmbientEditorContext
         let path = input.logicalPath ?? (useEditor ? store.pluginHost.selectedLogicalPath : nil)
@@ -19,10 +11,11 @@ extension WorkspaceRootView {
         #else
         let sourcePane = input.sourcePaneID
         #endif
+        let sceneID = commandBridge.registeredSceneID ?? ActiveSceneTracker.registrationID(for: windowSceneID)
         return CommandPipelineRunner.SnapshotContext(
             mode: input.mode,
             logicalPath: path,
-            selection: useEditor ? selection(in: path) : nil,
+            selection: useEditor ? store.pluginHost.editorSelection(sceneID: sceneID, paneID: sourcePane) : nil,
             invocationContext: input.invocationContext,
             sourcePaneID: sourcePane,
             creationDirectory: commandCreationDirectory(for: path, useActiveDirectory: useEditor)

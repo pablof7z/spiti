@@ -394,7 +394,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let onPromoteLine: (String) -> String?
     var onOpenCreatedPage: (String) -> Void = { _ in }
     var onCreatePageResult: ((String?) -> Void)? = nil
-    let onSpawnChecklist: (String, String, String) -> Void
+    let onSpawnChecklist: ((String, String, String) -> Void)?
     let onAttach: (EditorAttachmentAction) -> Void
     var canTakePhoto: Bool = false
     let onInsertAttachments: (WorkspaceMedia.AttachmentExtractionResult, String, String) -> Void
@@ -423,6 +423,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var sliceContextProvider: (() -> MarkdownProseSliceContext?)? = nil
     var referenceContextBlockID: UUID? = nil
     var referenceContextPublisher: PassthroughSubject<(blockID: UUID, changedKeys: Set<Data>), Never>? = nil
+    var composerSession: PluginMarkdownComposerSession? = nil
+    var composerAccessibilityLabel: String? = nil
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     @Environment(\.navigationHoverPreview) private var hoverPreview
@@ -434,6 +436,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UITextView {
         let tv = MarkdownInputTextView()
+        tv.accessibilityLabel = composerAccessibilityLabel
         tv.delegate = context.coordinator
         tv.textDropDelegate = context.coordinator
         tv.isScrollEnabled = false
@@ -536,6 +539,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.collaborationOverlay = overlay
         context.coordinator.markerOverlay = overlay
         context.coordinator.textView = tv
+        context.coordinator.bindPluginComposer(composerSession)
         context.coordinator.lastFocusToken = requestFocusToken
         context.coordinator.lastRevisionTick = workspaceRevisionTick
         context.coordinator.lastLinkPresentationRevision = linkPresentationRevision
@@ -633,6 +637,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
         var parent: SegmentedProseTextView
+        private let composerRegistrationID = UUID()
+
+        func bindPluginComposer(_ session: PluginMarkdownComposerSession?) {
+            session?.attach(id: composerRegistrationID) { [weak self] in
+                guard let self, let textView, !textView.isComposing else { return false }
+                finishNativeEdit()
+                return !textView.isComposing
+                    && lastSyncedMarkdown.utf16.elementsEqual(parent.markdown.utf16)
+            }
+        }
         weak var textView: MarkdownInputTextView?
         weak var markerOverlay: CollaboratorMarkerOverlay?
         private var projection = MarkdownEditingProjection(source: "")
@@ -768,6 +782,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func teardown() {
+            parent.composerSession?.detach(id: composerRegistrationID)
             #if targetEnvironment(macCatalyst)
             if isHoveringInteractiveLink {
                 isHoveringInteractiveLink = false
@@ -3548,6 +3563,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         private func spawnChecklistIfNeeded(source: String, selection: NSRange) -> Bool {
+            guard let spawnChecklist = parent.onSpawnChecklist else { return false }
             let ns = source as NSString
             let lineRange = currentLineRange(in: ns, at: selection.location)
             guard lineRange.length >= 2 else { return false }
@@ -3566,7 +3582,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             guard !isInsideFencedCode(offset: selection.location, in: source) else { return false }
             let before = ns.substring(to: lineRange.location).trimmingCharacters(in: .newlines)
             let after = ns.substring(from: NSMaxRange(lineRange)).trimmingCharacters(in: .newlines)
-            parent.onSpawnChecklist(before, title, after)
+            spawnChecklist(before, title, after)
             return true
         }
 
@@ -3686,7 +3702,15 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 let after = afterStart < ns.length
                     ? ns.substring(from: afterStart).trimmingCharacters(in: .newlines)
                     : ""
-                parent.onSpawnChecklist(before, line, after)
+                if let spawnChecklist = parent.onSpawnChecklist {
+                    spawnChecklist(before, line, after)
+                } else {
+                    let replacement = "- [ ] " + line
+                    commitSource(
+                        ns.replacingCharacters(in: lineRange, with: replacement),
+                        selection: NSRange(location: lineRange.location + replacement.utf16.count, length: 0)
+                    )
+                }
 
             case .createPageFromSelection:
                 if sel.length > 0, NSMaxRange(sel) <= ns.length {
@@ -3772,44 +3796,5 @@ struct SegmentedProseTextView: UIViewRepresentable {
             return bar
         }
         #endif
-    }
-}
-
-extension SegmentedProseTextView {
-    init(
-        readOnlyMarkdown: String,
-        accentUIColor: UIColor,
-        appearance: AppearanceSettings = .default,
-        workspaceRevisionTick: Int = 0,
-        linkPresentationRevision: Int = 0,
-        liveMarkers: [LiveCollaboratorMarker] = [],
-        liveHighlights: [AuthoredRange] = [],
-        roster: HouseholdRoster? = nil,
-        resolveLinkPresentation: @escaping (String) -> PluginLinkPresentation? = { _ in nil },
-        onOpenLink: @escaping (String) -> Void = { _ in },
-        onOpenTag: @escaping (String) -> Void = { _ in }
-    ) {
-        self._markdown = .constant(readOnlyMarkdown)
-        self._actionTrigger = .constant(.none)
-        self.isEditable = false
-        self.accentUIColor = accentUIColor
-        self.appearance = appearance
-        self.requestFocusToken = 0
-        self.workspaceRevisionTick = workspaceRevisionTick
-        self.linkPresentationRevision = linkPresentationRevision
-        self.resolveLinkPresentation = resolveLinkPresentation
-        self.onFocusChanged = { _ in }
-        self.onActiveStateChanged = { _ in }
-        self.onOpenLink = onOpenLink
-        self.onOpenTag = onOpenTag
-        self.onPromoteLine = { _ in nil }
-        self.onSpawnChecklist = { _, _, _ in }
-        self.onAttach = { _ in }
-        self.canTakePhoto = false
-        self.onInsertAttachments = { _, _, _ in }
-        self.onBackspaceAtStart = { false }
-        self.liveMarkers = liveMarkers
-        self.liveHighlights = liveHighlights
-        self.roster = roster
     }
 }

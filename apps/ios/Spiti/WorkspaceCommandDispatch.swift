@@ -438,7 +438,7 @@ extension WorkspaceSceneCommandDispatcher {
                         timeout: .milliseconds(1500)
                     )
                     effectivePath = environment.currentSelectedLogicalPath() ?? effectivePath
-                    effectiveSelection = store.pluginHost.liveEditorSelection ?? effectiveSelection
+                    effectiveSelection = store.pluginHost.editorSelection(sceneID: sceneID, paneID: input.sourcePaneID)
                 }
                 if hostCmd.command.requiresMountedEditor, !environment.commandMenuCapabilities().canEditPersistedNote {
                     return .unavailable(reason: "No editable note active")

@@ -25,10 +25,12 @@ extension SpitiPluginHost {
                 guard let self, !self.isHostShutDown else { return }
                 self.invalidateAnchoredBlocks(for: logicalPath)
             },
-            focusHandler: { [weak self] blockID, logicalPath in
-                guard let self, !self.isHostShutDown else { return }
+            focusHandler: { [weak self] blockID, origin, logicalPath in
+                guard let self, !self.isHostShutDown,
+                      let binding = self.editorBinding(in: origin, logicalPath: logicalPath),
+                      binding.canUseSourceOffsets() else { return false }
                 let scopedID = PluginScopedID(pluginID: pluginID, id: blockID)
-                self.dispatchEditorCommand(.focusAnchoredBlock(scopedID), forLogicalPath: logicalPath)
+                return binding.handleCommand(.focusAnchoredBlock(scopedID))
             }
         )
     }
@@ -40,7 +42,6 @@ extension SpitiPluginHost {
     func anchoredBlocks(for logicalPath: String) -> [HostAnchoredBlock] {
         anchoredBlocksCache.getOrCompute(
             for: logicalPath,
-            documentRevision: { self.documentRevision(for: logicalPath) },
             blockHostRevision: { self.blockHostRevision },
             storeID: { self.hostStore.map(ObjectIdentifier.init) },
             compute: {

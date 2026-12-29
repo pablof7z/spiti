@@ -476,7 +476,8 @@ final class PluginHostTests: XCTestCase {
                 PluginEditorSelection(
                     logicalPath: logicalPath,
                     utf16SourceRange: targetRange.location..<NSMaxRange(targetRange),
-                    selectedText: "Launch plan"
+                    selectedText: "Launch plan",
+                    origin: PluginEditorOrigin(registrationID: activePaneID)
                 )
             },
             toolbarModeProvider: { nil },
@@ -496,7 +497,8 @@ final class PluginHostTests: XCTestCase {
         store.pluginHost.handleEditorDecorationTap(
             pluginID: decorations[0].pluginID,
             decorationID: decorations[0].id,
-            logicalPath: logicalPath
+            logicalPath: logicalPath,
+            origin: PluginEditorOrigin(registrationID: activePaneID)
         )
         XCTAssertTrue(inactiveCommands.isEmpty, "Commands must route to the active pane when present")
         XCTAssertEqual(focusedDecoration, PluginScopedID(pluginID: "pad", id: decorations[0].id))
@@ -506,7 +508,8 @@ final class PluginHostTests: XCTestCase {
             for: PluginEditorSelection(
                 logicalPath: logicalPath,
                 utf16SourceRange: targetRange.location..<NSMaxRange(targetRange),
-                selectedText: "Launch plan"
+                selectedText: "Launch plan",
+                origin: PluginEditorOrigin(registrationID: activePaneID)
             )
         )
         let commentSelectionAction = try XCTUnwrap(rangeActions.first { $0.title == "Comment on Selection" })
@@ -516,6 +519,31 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(overlay.pluginID, "pad")
         XCTAssertEqual(overlay.logicalPath, logicalPath)
         XCTAssertEqual(overlay.anchorRange, targetRange.location..<NSMaxRange(targetRange))
+
+        presentedOverlay = nil
+        let otherWindowID = UUID()
+        var otherWindowPresentations = 0
+        store.pluginHost.registerEditorPane(
+            id: otherWindowID,
+            binding: SpitiPluginHost.EditorPaneBinding(
+                sceneID: "other-window",
+                logicalPath: logicalPath,
+                isActivePane: true,
+                selectionProvider: { nil },
+                toolbarModeProvider: { nil },
+                handleCommand: { _ in
+                    otherWindowPresentations += 1
+                    return true
+                }
+            )
+        )
+        let firstBinding = try XCTUnwrap(store.pluginHost.editorPanes[activePaneID])
+        store.pluginHost.unregisterEditorPane(id: activePaneID)
+        commentSelectionAction.perform()
+        XCTAssertNil(presentedOverlay)
+        XCTAssertEqual(otherWindowPresentations, 0)
+        store.pluginHost.unregisterEditorPane(id: otherWindowID)
+        store.pluginHost.registerEditorPane(id: activePaneID, binding: firstBinding)
 
         let caretActions = store.pluginHost.editorSelectionActions(
             for: PluginEditorSelection(
@@ -617,7 +645,8 @@ final class PluginHostTests: XCTestCase {
             store.pluginHost.editorToolbarDescriptor(
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
-                hasSelection: false
+                hasSelection: false,
+                origin: PluginEditorOrigin(registrationID: toolbarPaneID)
             )
         )
         XCTAssertEqual(descriptor.items.map(\.id), [
@@ -636,7 +665,8 @@ final class PluginHostTests: XCTestCase {
             store.pluginHost.editorToolbarDescriptor(
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
-                hasSelection: false
+                hasSelection: false,
+                origin: PluginEditorOrigin(registrationID: toolbarPaneID)
             )
         )
         XCTAssertTrue(lockedDescriptor.items[0].isSelected, "Tapping Highlight without a selection locks sticky highlight mode")
@@ -666,7 +696,8 @@ final class PluginHostTests: XCTestCase {
             store.pluginHost.editorToolbarDescriptor(
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
-                hasSelection: true
+                hasSelection: true,
+                origin: PluginEditorOrigin(registrationID: selectionPaneID)
             )
         )
         XCTAssertFalse(unlockedDescriptor.items[0].isSelected, "Clicking locked Highlight with text selected must unlock it")
@@ -706,7 +737,8 @@ final class PluginHostTests: XCTestCase {
             store.pluginHost.editorToolbarDescriptor(
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
-                hasSelection: false
+                hasSelection: false,
+                origin: PluginEditorOrigin(registrationID: toolbarPaneID)
             )
         )
         XCTAssertFalse(reopenedDescriptor.items[0].isSelected, "Dismissing toolbar mode must reset sticky highlight lock")
@@ -1561,8 +1593,12 @@ final class PluginHostTests: XCTestCase {
         let highlight = try XCTUnwrap(decorations.first(where: { !$0.showsPreview }))
 
         // Focus first thread so it expands its reply composer and pins to its anchor Y
+        let firstOrigin = try XCTUnwrap(store.pluginHost.editorPanes.first {
+            $0.value.logicalPath == logicalPath
+        }?.key)
         store.pluginHost.editor.focusEditorDecoration(
             PluginScopedID(pluginID: "pad", id: first.id),
+            in: PluginEditorOrigin(registrationID: firstOrigin),
             logicalPath: logicalPath
         )
         for _ in 0..<15 {
@@ -1571,9 +1607,12 @@ final class PluginHostTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(20))
         }
 
-        let wideViews = collectSubviews(in: wideController.view)
-        let hasReplyTextField = wideViews.contains { $0 is UITextView || $0 is UITextField }
-        XCTAssertTrue(hasReplyTextField, "Wide editor must mount prose and focused Pad reply input")
+        let replyComposer = try XCTUnwrap(
+            collectSubviews(in: wideController.view)
+                .compactMap { $0 as? MarkdownInputTextView }
+                .first { $0.accessibilityLabel == "Reply…" }
+        )
+        XCTAssertTrue(replyComposer.isEditable)
 
         func capture(_ window: UIWindow, named name: String) {
             window.layoutIfNeeded()
@@ -1609,8 +1648,12 @@ final class PluginHostTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             try? await Task.sleep(for: .milliseconds(20))
         }
+        let highlightOrigin = try XCTUnwrap(store.pluginHost.editorPanes.first {
+            $0.value.logicalPath == logicalPath
+        }?.key)
         store.pluginHost.editor.focusEditorDecoration(
             PluginScopedID(pluginID: "pad", id: highlight.id),
+            in: PluginEditorOrigin(registrationID: highlightOrigin),
             logicalPath: logicalPath
         )
         for _ in 0..<20 {
@@ -1677,12 +1720,17 @@ final class PluginHostTests: XCTestCase {
             func invalidateDecorations(for logicalPath: String) {
                 invalidatedPaths.append(logicalPath)
             }
-            @discardableResult
-            func presentEditorOverlay(_ overlay: PluginEditorOverlay, onDismiss: (@MainActor () -> Void)?) -> Bool {
+            func selection(in origin: PluginEditorOrigin, logicalPath: String) -> PluginEditorSelection? { nil }
+            func revealDecoration(_ key: PluginScopedID, range: Range<Int>, in origin: PluginEditorOrigin, logicalPath: String) -> Bool { false }
+            func presentEditorOverlay(
+                _ overlay: PluginEditorOverlay,
+                from selection: PluginEditorSelection,
+                onDismiss: (@MainActor () -> Void)?
+            ) -> Bool {
                 onDismiss?()
                 return false
             }
-            func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {}
+            func focusEditorDecoration(_ key: PluginScopedID, in origin: PluginEditorOrigin, logicalPath: String) {}
             func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String) {}
             func invalidateEditorToolbar() {}
         }
@@ -1739,6 +1787,11 @@ final class PluginHostTests: XCTestCase {
         ctx.gatedNoteData.currentDocumentRevision = 2
         let stalePayload = #"{"threads":[{"id":"t-stale","metadata":{},"created_at_ms":1,"resolved_anchor":{"status":"resolved","utf16_start":0,"utf16_end":4,"exact":"Note"},"messages":[{"id":"m1","role":"human","author":"A","body":"stale","at_ms":1}]}]}"#
         let freshPayload = #"{"threads":[{"id":"t-fresh","metadata":{},"created_at_ms":2,"resolved_anchor":{"status":"resolved","utf16_start":2,"utf16_end":8,"exact":"Fresh"},"messages":[{"id":"m2","role":"human","author":"A","body":"fresh","at_ms":2}]}]}"#
+
+        plugin.onHostAttached(context: ctx)
+        _ = plugin.editorDecorations(for: "/note-a", context: ctx)
+        await Task.yield()
+        XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1, "Reattachment must keep the original native slot occupied")
 
         // Release stale rev-1 -> must be discarded and loop to request rev-2.
         ctx.gatedNoteData.resumeFirst(with: stalePayload)

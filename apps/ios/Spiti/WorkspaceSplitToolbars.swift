@@ -29,6 +29,7 @@ extension EnvironmentValues {
     /// split panes set this to `false` so only the active pane populates the
     /// shared window toolbar.
     @Entry var isActiveWorkspacePane: Bool = true
+    @Entry var workspacePaneID: UUID? = nil
 }
 
 @MainActor

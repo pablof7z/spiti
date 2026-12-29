@@ -418,6 +418,28 @@ pub struct PluginNoteEntry {
     pub value_json: String,
 }
 
+/// Changes to entries in one plugin namespace, prepared against a note snapshot.
+#[derive(Debug, Default)]
+pub struct PluginNotePatch {
+    pub upserts: Vec<PluginNoteEntry>,
+    pub deletes: Vec<String>,
+}
+
+/// Read-only note state used to prepare a conditional mutation.
+pub trait PluginNoteSnapshot {
+    fn entries(&self) -> &[PluginNoteEntry];
+
+    fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, PluginError>;
+
+    fn resolve_text_anchors(
+        &self,
+        anchors: &[TextAnchor],
+    ) -> Result<Vec<ResolvedTextAnchor>, PluginError>;
+}
+
+pub type PrepareNotePatch<'a> = dyn Fn(&dyn PluginNoteSnapshot) -> Result<(PluginNotePatch, serde_json::Value), PluginError>
+    + 'a;
+
 /// Narrow, Loro-free storage and text-anchor interface for per-note plugin state.
 ///
 /// Implemented by `notes-peer` over a sibling `plugin/<note_uuid>` CRDT room so
@@ -450,6 +472,18 @@ pub trait PluginNoteStore: Send + Sync {
         plugin_id: &str,
         entries: &[PluginNoteEntry],
     ) -> Result<(), PluginError>;
+
+    /// Revalidates the snapshot before accepting a patch or a validation error.
+    /// The preparer can run again and must have no externally visible effects.
+    fn apply_conditional_patch(
+        &self,
+        _plugin_id: &str,
+        _prepare: &PrepareNotePatch<'_>,
+    ) -> Result<serde_json::Value, PluginError> {
+        Err(PluginError::CapabilityDenied(
+            "conditional note writes are unavailable".into(),
+        ))
+    }
 
     fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, PluginError>;
 
