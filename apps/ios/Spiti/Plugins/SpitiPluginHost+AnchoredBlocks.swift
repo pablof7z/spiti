@@ -19,6 +19,16 @@ extension SpitiPluginHost {
         }
     }
 
+    func editorAccessories(
+        logicalPath: String, origin: PluginEditorOrigin, surface: PluginEditorAccessorySurface
+    ) -> [AnyView] {
+        registeredUIPlugins.compactMap { plugin in
+            (plugin as? any PluginEditorAccessoryProviding)?.editorAccessory(
+                logicalPath: logicalPath, origin: origin, surface: surface, context: self
+            )
+        }
+    }
+
     func makeAnchoredBlockHost(for pluginID: String) -> PluginAnchoredBlockHost {
         PluginAnchoredBlockHost(
             invalidateHandler: { [weak self] logicalPath in

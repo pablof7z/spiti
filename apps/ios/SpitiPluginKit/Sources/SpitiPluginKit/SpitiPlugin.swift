@@ -459,25 +459,66 @@ public struct PluginEditorOverlay: Identifiable, Equatable, Sendable {
     }
 }
 
-/// A live connection to the native input for one mounted Markdown composer.
+public enum PluginEditorAccessorySurface {
+    case editor
+    case annotation
+}
+
+/// Supplies a note-level accessory for the current editor registration.
 @MainActor
+public protocol PluginEditorAccessoryProviding: SpitiUIPlugin {
+    func editorAccessory(
+        logicalPath: String,
+        origin: PluginEditorOrigin,
+        surface: PluginEditorAccessorySurface,
+        context: any PluginHostContext
+    ) -> AnyView
+}
+
+/// A live connection to native input and its unapplied composition on forced teardown.
+@MainActor
+@Observable
 public final class PluginMarkdownComposerSession {
-    private var registration: (id: UUID, settle: () -> Bool)?
+    public struct Recovery: Equatable, Sendable {
+        public let source: String
+        public let selection: NSRange
+
+        public init(source: String, selection: NSRange) {
+            self.source = source
+            self.selection = selection
+        }
+    }
+
+    @ObservationIgnored private var registration: (id: UUID, settle: () -> Bool)?
+    public private(set) var recovery: Recovery?
+    public private(set) var restoredSelection: NSRange?
 
     public init() {}
 
     public func settle() -> Bool {
-        registration?.settle() == true
+        recovery == nil && registration?.settle() == true
+    }
+
+    public func settleIfMounted() -> Bool {
+        recovery == nil && (registration?.settle() ?? true)
     }
 
     public func attach(id: UUID, settle: @escaping () -> Bool) {
+        if registration?.id == id { return }
         registration = (id, settle)
     }
 
-    public func detach(id: UUID) {
-        if registration?.id == id {
-            registration = nil
-        }
+    public func detach(id: UUID, recovery provisional: Recovery? = nil) {
+        guard registration?.id == id else { return }
+        recovery = recovery ?? provisional
+        registration = nil
+    }
+
+    public func resolveRecovery(accept: Bool) -> String? {
+        guard let recovery else { return nil }
+        self.recovery = nil
+        restoredSelection = accept ? recovery.selection : nil
+        return accept ? recovery.source : nil
     }
 }
 

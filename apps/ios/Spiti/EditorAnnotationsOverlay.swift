@@ -192,6 +192,7 @@ struct EditorMarginRailView: View {
 /// a native SwiftUI `.popover` (which adapts to a sheet automatically on compact iPhone).
 struct EditorAnchoredPopoverHostView: View {
     let logicalPath: String
+    let origin: PluginEditorOrigin
     let contentWidth: CGFloat
     let annotationFocus: EditorAnnotationFocus
     let anchorRects: [EditorAnchorKey: CGRect]
@@ -264,7 +265,7 @@ struct EditorAnchoredPopoverHostView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .allowsHitTesting(false)
             .popover(item: popoverBinding, attachmentAnchor: .rect(.rect(rect)), arrowEdge: .top) { item in
-                EditorAnnotationCardSlotView(
+                let body = EditorAnnotationCardSlotView(
                     key: item.key,
                     logicalPath: logicalPath,
                     isFocused: true,
@@ -274,17 +275,24 @@ struct EditorAnchoredPopoverHostView: View {
                     onDismiss: onDismissAnnotation
                 )
                 .equatable()
-                .padding(12)
-                .frame(minWidth: 280, idealWidth: 320, maxWidth: 360)
-                .presentationDetents([.medium, .large])
+                ViewThatFits(in: .vertical) {
+                    body
+                    ScrollView { body }
+                }
+                .frame(minWidth: 280, idealWidth: 340)
+                .presentationSizing(.form.fitted(horizontal: false, vertical: true))
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    let accessories = pluginHost.editorAccessories(logicalPath: logicalPath, origin: origin, surface: .annotation)
+                    ForEach(accessories.indices, id: \.self) { accessories[$0] }
+                }
             }
             .onAppear {
-            syncPresentationReadiness(for: annotationFocus.anchorKey)
-        }
-        .onChange(of: annotationFocus.anchorKey) { _, nextKey in
-            syncPresentationReadiness(for: nextKey)
-        }
-        .onChange(of: anchorRects) { _, rects in
+                syncPresentationReadiness(for: annotationFocus.anchorKey)
+            }
+            .onChange(of: annotationFocus.anchorKey) { _, nextKey in
+                syncPresentationReadiness(for: nextKey)
+            }
+            .onChange(of: anchorRects) { _, rects in
             if let targetKey = annotationFocus.anchorKey,
                readyKey != targetKey,
                rects[targetKey] != nil {

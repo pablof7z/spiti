@@ -16,6 +16,16 @@ public struct PluginNoteDataChange: Equatable, Sendable {
     }
 }
 
+/// A note action that the host definitively rejected before writing.
+public struct PluginNoteActionRejection: LocalizedError, Sendable {
+    public let detail: String
+    public var errorDescription: String? { detail }
+
+    public init(detail: String) {
+        self.detail = detail
+    }
+}
+
 /// Focused sub-protocol for per-note plugin actions and scoped per-path revision observation.
 @MainActor
 public protocol PluginNoteDataHost: AnyObject {

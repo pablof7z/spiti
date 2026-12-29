@@ -27,6 +27,16 @@ pub struct PadMessage {
     pub author: String,
     pub body: String,
     pub at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<PadAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PadAnswer {
+    wording: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    option_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,6 +269,41 @@ impl SpitiRustPlugin for PadPlugin {
                 }],
             },
             PluginActionDescriptor {
+                action_id: "send-review".to_string(),
+                title: "Pad: Send Replies".to_string(),
+                description: "Save a note's answers and replies together".to_string(),
+                scope: CommandScope::Path,
+                execution_mode: CommandExecutionMode::Headless,
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "required": ["path", "entries"],
+                    "properties": {
+                        "path": { "type": "string" },
+                        "entries": {
+                            "type": "array", "minItems": 1,
+                            "items": {
+                                "type": "object",
+                                "required": ["thread_id", "body"],
+                                "properties": {
+                                    "thread_id": { "type": "string" },
+                                    "body": { "type": "string" },
+                                    "answer": {
+                                        "type": "object",
+                                        "required": ["wording"],
+                                        "properties": {
+                                            "wording": { "type": "string" },
+                                            "option_id": { "type": "string" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }),
+                produces_output: true,
+                output_fields: Vec::new(),
+            },
+            PluginActionDescriptor {
                 action_id: "metadata".to_string(),
                 title: "Pad: Update Annotation Properties".to_string(),
                 description: "Set annotation properties, or remove a property with null"
@@ -316,6 +361,7 @@ impl SpitiRustPlugin for PadPlugin {
         store.apply_conditional_patch(PAD_PLUGIN_ID, &|snapshot| match &action {
             PadNoteAction::Create(args) => prepare_create(ctx, snapshot, args),
             PadNoteAction::Reply(args) => prepare_reply(ctx, snapshot, args),
+            PadNoteAction::SendReview(args) => prepare_review(ctx, snapshot, args),
             PadNoteAction::Metadata(args) => {
                 prepare_metadata(snapshot, &args.thread_id.0, &args.metadata.0)
             }
@@ -401,6 +447,22 @@ struct PadReplyArgs {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadReviewArgs {
+    #[serde(rename = "path", default)]
+    _path: Option<String>,
+    entries: Vec<PadReviewEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadReviewEntry {
+    thread_id: PadThreadId,
+    body: String,
+    answer: Option<PadAnswer>,
+}
+
+#[derive(Debug, Deserialize)]
 struct PadMetadataArgs {
     thread_id: PadThreadId,
     #[serde(default)]
@@ -416,6 +478,7 @@ enum PadNoteAction {
     List(PadListArgs),
     Create(PadCreateArgs),
     Reply(PadReplyArgs),
+    SendReview(PadReviewArgs),
     Metadata(PadMetadataArgs),
     Delete(PadDeleteArgs),
 }
@@ -437,6 +500,9 @@ impl PadNoteAction {
             "reply" => PadReplyArgs::deserialize(payload)
                 .map(Self::Reply)
                 .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "send-review" => PadReviewArgs::deserialize(payload)
+                .map(Self::SendReview)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
             "metadata" => PadMetadataArgs::deserialize(payload)
                 .map(Self::Metadata)
                 .map_err(|e| PluginError::InvalidAction(e.to_string())),
@@ -444,7 +510,7 @@ impl PadNoteAction {
                 .map(Self::Delete)
                 .map_err(|e| PluginError::InvalidAction(e.to_string())),
             other => Err(PluginError::InvalidAction(format!(
-                "unknown pad action '{other}' (expected list, create, reply, metadata, or delete)"
+                "unknown pad action '{other}' (expected list, create, reply, send-review, metadata, or delete)"
             ))),
         }
     }
@@ -591,6 +657,7 @@ fn message(ctx: &PluginNoteActionContext, body: &Value) -> Result<PadMessage, Pl
         },
         body: body.to_owned(),
         at_ms: now_ms(),
+        answer: None,
     })
 }
 
@@ -659,6 +726,99 @@ fn prepare_create(
     ))
 }
 
+fn prepare_review(
+    ctx: &PluginNoteActionContext,
+    snapshot: &dyn PluginNoteSnapshot,
+    args: &PadReviewArgs,
+) -> Result<(PluginNotePatch, Value), PluginError> {
+    if args.entries.is_empty() {
+        return Err(PluginError::InvalidAction(
+            "the review has no replies".into(),
+        ));
+    }
+
+    let entries = snapshot.entries();
+    let questions = read_questions(entries);
+    let mut replies = read_replies(entries);
+    let mut upserts = Vec::with_capacity(args.entries.len());
+    for item in &args.entries {
+        let id = item.thread_id.0.as_str();
+        let annotation = load_annotation(entries, id)?;
+        let appended = replies.entry(id).or_default();
+        let mut reply = message(ctx, &Value::String(item.body.clone()))?;
+        if let Some(answer) = &item.answer {
+            let question = normalized_question(&annotation, questions.get(id));
+            let invalid = || PluginError::InvalidAction(format!("invalid answer for '{id}'"));
+            let question = question.ok_or_else(invalid)?;
+            if annotation
+                .messages
+                .iter()
+                .chain(appended.iter())
+                .any(|m| m.answer.is_some())
+            {
+                return Err(PluginError::InvalidAction(format!(
+                    "question '{id}' already has an answer"
+                )));
+            }
+            if answer.wording.trim().is_empty()
+                || answer
+                    .option_id
+                    .as_ref()
+                    .is_some_and(|id| !question.options.iter().any(|option| &option.id == id))
+            {
+                return Err(invalid());
+            }
+            reply.answer = Some(answer.clone());
+        }
+        append_reply(&annotation, appended, reply, &mut upserts)?;
+    }
+    let ids: std::collections::BTreeSet<_> = args
+        .entries
+        .iter()
+        .map(|item| item.thread_id.0.as_str())
+        .collect();
+    let annotations = ids
+        .into_iter()
+        .map(|id| {
+            let annotation = load_annotation(entries, id)?;
+            let question = normalized_question(&annotation, questions.get(id));
+            Ok((annotation, question))
+        })
+        .collect::<Result<Vec<_>, PluginError>>()?;
+    let threads = resolve_annotations(
+        |anchors| snapshot.resolve_text_anchors(anchors),
+        annotations,
+        replies,
+    )?;
+    Ok((
+        PluginNotePatch {
+            upserts,
+            deletes: Vec::new(),
+        },
+        serde_json::json!({ "threads": threads }),
+    ))
+}
+
+fn append_reply(
+    annotation: &PadAnnotation,
+    appended: &mut Vec<PadMessage>,
+    mut reply: PadMessage,
+    upserts: &mut Vec<PluginNoteEntry>,
+) -> Result<(), PluginError> {
+    if let Some(last) = annotation
+        .messages
+        .iter()
+        .chain(appended.iter())
+        .map(|m| m.at_ms)
+        .max()
+    {
+        reply.at_ms = reply.at_ms.max(last.saturating_add(1));
+    }
+    upserts.push(encode_entry(reply_key(&annotation.id, &reply), &reply)?);
+    appended.push(reply);
+    Ok(())
+}
+
 fn prepare_reply(
     ctx: &PluginNoteActionContext,
     snapshot: &dyn PluginNoteSnapshot,
@@ -667,27 +827,20 @@ fn prepare_reply(
     let id = args.thread_id.0.as_str();
     let entries = snapshot.entries();
     let annotation = load_annotation(entries, id)?;
-    let mut reply = message(ctx, &args.body)?;
     let mut replies = read_replies(entries);
-    let appended = replies.entry(id).or_default();
-    if let Some(last) = annotation
-        .messages
-        .iter()
-        .chain(appended.iter())
-        .map(|m| m.at_ms)
-        .max()
-    {
-        // A reply follows the messages its author saw, even within the same millisecond.
-        reply.at_ms = reply.at_ms.max(last.saturating_add(1));
-    }
-    let entry = encode_entry(reply_key(id, &reply), &reply)?;
-    appended.push(reply);
+    let mut upserts = Vec::new();
+    append_reply(
+        &annotation,
+        replies.entry(id).or_default(),
+        message(ctx, &args.body)?,
+        &mut upserts,
+    )?;
     let questions = read_questions(entries);
     let question = normalized_question(&annotation, questions.get(id));
     let result = annotation_result(snapshot, annotation, question, replies)?;
     Ok((
         PluginNotePatch {
-            upserts: vec![entry],
+            upserts,
             deletes: Vec::new(),
         },
         result,
@@ -1051,6 +1204,73 @@ mod tests {
             metadata_question["thread"]["question"]["options"],
             serde_json::json!([])
         );
+    }
+
+    #[test]
+    fn mixed_review_validates_all_entries_before_saving_and_retains_option_identity() {
+        let plugin = PadPlugin::new();
+        let store = MemStore::new();
+        let ctx = PluginNoteActionContext {
+            group_id: "g1".into(),
+            logical_path: "/projects/spec".into(),
+            author: "Reviewer".into(),
+            role: "human".into(),
+            group_settings: None,
+            invocation_context: None,
+        };
+        let invoke =
+            |action, payload: Value| plugin.invoke_note_action(&ctx, &store, action, &payload);
+        let create_question = || {
+            invoke(
+                "create",
+                serde_json::json!({
+                    "body": "Which approach?",
+                    "question": { "options": [{ "wording": "Keep it" }] }
+                }),
+            )
+            .unwrap()
+        };
+        let question = create_question();
+        let other_question = create_question();
+        let comment = invoke("create", serde_json::json!({ "body": "Discuss this" })).unwrap();
+        let send = |option: &Value| {
+            invoke(
+                "send-review",
+                serde_json::json!({
+                    "entries": [
+                        { "thread_id": comment["thread_id"], "body": "A reply" },
+                        {
+                            "thread_id": question["thread_id"],
+                            "body": "Keep it for now\n\n- **Reason**",
+                            "answer": { "option_id": option, "wording": "Keep it for now" }
+                        }
+                    ]
+                }),
+            )
+        };
+        let original = store.read_entries(PAD_PLUGIN_ID).unwrap();
+        assert!(send(&other_question["thread"]["question"]["options"][0]["id"]).is_err());
+        assert_eq!(store.read_entries(PAD_PLUGIN_ID).unwrap(), original);
+
+        let option = &question["thread"]["question"]["options"][0]["id"];
+        let sent = send(option).unwrap();
+        let saved = sent["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == question["thread_id"])
+            .unwrap();
+        assert_eq!(saved["messages"][1]["answer"]["option_id"], *option);
+        assert_eq!(saved["messages"][1]["answer"]["wording"], "Keep it for now");
+        assert_eq!(saved["question"]["options"][0]["wording"], "Keep it");
+        assert_eq!(
+            saved["messages"][1]["body"],
+            "Keep it for now\n\n- **Reason**"
+        );
+        let committed = store.read_entries(PAD_PLUGIN_ID).unwrap();
+        assert_eq!(committed.len(), original.len() + 2);
+        assert!(send(option).is_err());
+        assert_eq!(store.read_entries(PAD_PLUGIN_ID).unwrap(), committed);
     }
 
     #[test]

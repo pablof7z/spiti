@@ -781,8 +781,22 @@ struct SegmentedProseTextView: UIViewRepresentable {
             self.parent = parent
         }
 
+        private func provisionalComposerInput() -> PluginMarkdownComposerSession.Recovery? {
+            guard let textView, textView.isComposing else { return nil }
+            let display = textView.text ?? ""
+            let change = SourceDifference(from: projection.displayText, to: display)
+            let range = change.range.length == 0
+                ? projection.sourceRange(forDisplayRange: change.range)
+                : projection.balancedSourceRange(forDisplayRange: change.range)
+            let source = (projection.source as NSString).replacingCharacters(in: range, with: change.replacement)
+            let provisional = MarkdownEditingProjection(source: source)
+            return .init(source: source, selection: provisional.sourceRange(forDisplayRange: textView.selectedRange))
+        }
+
         func teardown() {
-            parent.composerSession?.detach(id: composerRegistrationID)
+            if let composer = parent.composerSession {
+                composer.detach(id: composerRegistrationID, recovery: provisionalComposerInput())
+            }
             #if targetEnvironment(macCatalyst)
             if isHoveringInteractiveLink {
                 isHoveringInteractiveLink = false
