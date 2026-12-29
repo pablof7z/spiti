@@ -43,8 +43,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DRIVER_SRC = REPO_ROOT / "tools" / "verify-harness" / "ConcurrentEditorDriver.swift"
-DRIVER_APP = Path.home() / "Applications" / "Spiti Concurrent Driver.app"
-BIN_CACHE = Path("/tmp/spiti-concurrent-driver-bin")
+DRIVER_APP = Path.home() / "Applications" / "Spiti UI Driver.app"
+BIN_CACHE = Path("/tmp/spiti-ui-driver-bin")
 EVIDENCE_ROOT = Path("/tmp/spiti-concurrent-evidence")
 
 
@@ -58,15 +58,15 @@ def mono_ms() -> int:
 
 def install_driver(identity: str) -> None:
     DRIVER_APP.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".spiti-concurrent-driver-", dir=DRIVER_APP.parent) as stage:
+    with tempfile.TemporaryDirectory(prefix=".spiti-ui-driver-", dir=DRIVER_APP.parent) as stage:
         app = Path(stage) / DRIVER_APP.name
         contents = app / "Contents"
-        executable = contents / "MacOS" / "ConcurrentEditorDriver"
+        executable = contents / "MacOS" / "SpitiUIDriver"
         executable.parent.mkdir(parents=True)
         with (contents / "Info.plist").open("wb") as file:
             plistlib.dump({
-                "CFBundleName": "Spiti Concurrent Driver",
-                "CFBundleIdentifier": "app.pfer.spiti.concurrent-driver",
+                "CFBundleName": "Spiti UI Driver",
+                "CFBundleIdentifier": "app.pfer.spiti.ui-driver",
                 "CFBundleExecutable": executable.name,
                 "CFBundlePackageType": "APPL",
                 "CFBundleVersion": "1",
@@ -90,7 +90,7 @@ def install_driver(identity: str) -> None:
                 previous.rename(DRIVER_APP)
             raise
     print(f"[harness] Installed {DRIVER_APP}")
-    print("[harness] Enable Spiti Concurrent Driver in System Settings → Privacy & Security → Accessibility and Input Monitoring.")
+    print("[harness] Enable Spiti UI Driver in System Settings → Privacy & Security → Accessibility and Input Monitoring.")
 
 
 def compile_driver() -> Path:
@@ -173,14 +173,14 @@ def run_spiti(spiti_bin: str, args: list[str], env: dict[str, str], stdin_text: 
 
 def run_driver(driver_bin: Path, args: list[str], timeout: float = 120.0) -> tuple[int, dict | str]:
     if driver_bin.suffix == ".app" and driver_bin.is_dir():
-        with tempfile.TemporaryDirectory(prefix="spiti-concurrent-driver-") as directory:
+        with tempfile.TemporaryDirectory(prefix="spiti-ui-driver-") as directory:
             stdout, stderr, status = (Path(directory) / name for name in ("stdout", "stderr", "status"))
             stdout.touch()
             stderr.touch()
             launch = subprocess.run([
                 "/usr/bin/open", "-g", "-j", "-n", "-W", "-a", str(driver_bin),
                 "--stdout", str(stdout), "--stderr", str(stderr),
-                "--env", f"SPITI_CONCURRENT_DRIVER_STATUS={status}", "--args", *args,
+                "--env", f"SPITI_UI_DRIVER_STATUS={status}", "--args", *args,
             ], capture_output=True, text=True, timeout=timeout)
             out = stdout.read_text(encoding="utf-8", errors="replace").strip()
             err = stderr.read_text(encoding="utf-8", errors="replace").strip()
@@ -530,7 +530,7 @@ def main() -> int:
                           help="Comma-separated list of concurrent editor scenarios to run")
     scenario.add_argument("--pinned-sidebar", action="store_true", help="Drive the pinned sidebar UI without a CLI peer")
     parser.add_argument("--keep-runtime", action="store_true", help="Keep temporary runtime dirs for inspection")
-    parser.add_argument("--install-driver", metavar="SIGNING_IDENTITY", help="Install ~/Applications/Spiti Concurrent Driver.app with this codesigning identity")
+    parser.add_argument("--install-driver", metavar="SIGNING_IDENTITY", help="Install ~/Applications/Spiti UI Driver.app with this codesigning identity")
     parser.add_argument("--preflight", action="store_true", help="Check Mac Accessibility and idle state without launching Spiti")
     args = parser.parse_args()
     if args.install_driver:

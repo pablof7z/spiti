@@ -120,6 +120,18 @@ func currentHIDIdleSeconds() -> Double {
     return (idle * 100).rounded() / 100
 }
 
+func runRequestPermissions() -> Int32 {
+    let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+    let axTrusted = AXIsProcessTrustedWithOptions(options)
+    let listenAccess = CGRequestListenEventAccess()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    printJSON([
+        "ax_trusted": axTrusted,
+        "listen_event_access": listenAccess,
+    ])
+    return (axTrusted && listenAccess) ? 0 : 2
+}
+
 func runPreflight() -> Int32 {
     let axTrusted = AXIsProcessTrusted()
     let session = CGSessionCopyCurrentDictionary() as? [String: Any]
@@ -919,6 +931,9 @@ private func runPinnedSidebar(pid: pid_t, outputDirectory: String) -> Int32 {
 
 func main() -> Int32 {
     let args = CommandLine.arguments
+    if args.contains("--request-permissions") {
+        return runRequestPermissions()
+    }
     if args.contains("--preflight") {
         return runPreflight()
     }
@@ -991,7 +1006,7 @@ func main() -> Int32 {
 }
 
 let exitCode = main()
-if let statusPath = ProcessInfo.processInfo.environment["SPITI_CONCURRENT_DRIVER_STATUS"] {
+if let statusPath = ProcessInfo.processInfo.environment["SPITI_UI_DRIVER_STATUS"] {
     try? "\(exitCode)\n".write(toFile: statusPath, atomically: true, encoding: .utf8)
 }
 exit(exitCode)
