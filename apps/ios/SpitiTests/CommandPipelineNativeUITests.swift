@@ -148,11 +148,34 @@ final class CommandPipelineNativeUITests: XCTestCase {
 
     func testTextPromptMountsNativeTextView() throws {
         let store = try makeCommandPipelineTestStore()
+        let command = BuiltInExecutableCommands.clipboardCopy
+        let presentation = LauncherPresentationState(
+            tab: .commands,
+            pathScope: nil,
+            query: "hello world",
+            commandSession: LauncherCommandSession(
+                commandID: command.id,
+                title: command.title,
+                parameters: command.parameters,
+                mode: .parameterValue(parameterID: ClipboardCopyArgs.text, executeWhenReady: true)
+            )
+        )
+        withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in
+            XCTAssertTrue(views.compactMap { $0 as? UITextView }.contains {
+                $0.accessibilityIdentifier == "launcher-composition-text-input"
+            })
+        }
+    }
+
+    func testOpenURIParameterPickerMountsNativePathListInsteadOfTextView() throws {
+        let store = try makeCommandPipelineTestStore()
+        store.edit("projects/spiti/architecture.md", text: "# Architecture\n")
+        try store.reload()
         let command = BuiltInExecutableCommands.openURI
         let presentation = LauncherPresentationState(
             tab: .commands,
             pathScope: nil,
-            query: "/reference",
+            query: "",
             commandSession: LauncherCommandSession(
                 commandID: command.id,
                 title: command.title,
@@ -161,9 +184,11 @@ final class CommandPipelineNativeUITests: XCTestCase {
             )
         )
         withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in
-            XCTAssertTrue(views.compactMap { $0 as? UITextView }.contains {
+            XCTAssertFalse(views.compactMap { $0 as? UITextView }.contains {
                 $0.accessibilityIdentifier == "launcher-composition-text-input"
             })
+            XCTAssertTrue(views.contains { $0 is UICollectionView })
+            XCTAssertTrue(views.contains { $0 is UICollectionViewListCell })
         }
     }
 

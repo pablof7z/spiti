@@ -12,6 +12,7 @@ struct LauncherCommandPreviewBar: View {
     let showsKeyboardHints: Bool
     let isCompact: Bool
     let isRefreshing: Bool
+    let resolvePathIcon: ((CanonicalLogicalPath) -> LauncherResolvedIcon?)?
     let onTapBack: () -> Void
     let onFocusSlot: (_ stepIndex: Int, _ parameterID: String) -> Void
     let onBindOutput: (_ stepIndex: Int, _ parameterID: String, _ binding: CommandStepArgument) -> Void
@@ -20,6 +21,7 @@ struct LauncherCommandPreviewBar: View {
     let onCancel: () -> Void
 
     private let tailAnchorID = "launcher-command-preview-tail"
+    private static let boundPillMaxWidth: CGFloat = 200
 
     init(
         session: LauncherCommandSession,
@@ -30,6 +32,7 @@ struct LauncherCommandPreviewBar: View {
         showsKeyboardHints: Bool = DevicePlatform.supportsHotkeysUI,
         isCompact: Bool = false,
         isRefreshing: Bool = false,
+        resolvePathIcon: ((CanonicalLogicalPath) -> LauncherResolvedIcon?)? = nil,
         onTapBack: @escaping () -> Void,
         onFocusSlot: @escaping (_ stepIndex: Int, _ parameterID: String) -> Void = { _, _ in },
         onBindOutput: @escaping (_ stepIndex: Int, _ parameterID: String, _ binding: CommandStepArgument) -> Void = { _, _, _ in },
@@ -45,6 +48,7 @@ struct LauncherCommandPreviewBar: View {
         self.showsKeyboardHints = showsKeyboardHints
         self.isCompact = isCompact
         self.isRefreshing = isRefreshing
+        self.resolvePathIcon = resolvePathIcon
         self.onTapBack = onTapBack
         self.onFocusSlot = onFocusSlot
         self.onBindOutput = onBindOutput
@@ -127,10 +131,14 @@ struct LauncherCommandPreviewBar: View {
                     .padding(.vertical, 2)
                 }
                 .onAppear {
-                    proxy.scrollTo(tailAnchorID, anchor: .trailing)
+                    if session.steps.count > 1 || session.isPickingNextPipeCommand {
+                        proxy.scrollTo(tailAnchorID, anchor: .trailing)
+                    }
                 }
                 .onChange(of: scrollAnchorTrigger) { _, _ in
-                    proxy.scrollTo(tailAnchorID, anchor: .trailing)
+                    if session.steps.count > 1 || session.isPickingNextPipeCommand {
+                        proxy.scrollTo(tailAnchorID, anchor: .trailing)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -151,37 +159,59 @@ struct LauncherCommandPreviewBar: View {
         .accessibilityIdentifier("launcher-command-preview-bar")
     }
 
-    @ViewBuilder
     private var runButton: some View {
-        let label = HStack(spacing: 4) {
-            Text(session.primaryActionTitle)
-                .font(.system(size: 12.5, weight: .semibold))
-            if showsKeyboardHints {
-                Text("↩")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .opacity(0.85)
+        let isReady = session.isFullyBound && !isRefreshing
+        return Button(action: onRun) {
+            Image(systemName: "return")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isReady ? Color.primary : Color.secondary.opacity(0.4))
+                .frame(width: 28, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            isReady
+                                ? Color(uiColor: .secondarySystemFill)
+                                : Color(uiColor: .tertiarySystemFill).opacity(0.45)
+                        )
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isRefreshing)
+        .fixedSize()
+        .help(
+            session.isFullyBound
+                ? "\(session.primaryActionTitle) (⌘↩)"
+                : "Fill required options to \(session.footerVerb) (⌘↩)"
+        )
+        .accessibilityLabel(session.primaryActionTitle)
+        .accessibilityIdentifier("launcher-command-run-button")
+    }
+
+    private func boundValueIcon(
+        for parameterID: String,
+        in step: CommandBindingStep,
+        isOutput: Bool
+    ) -> LauncherResolvedIcon? {
+        guard !isOutput,
+              let param = step.resolvedSchema.parameter(id: parameterID),
+              case .literal(let value) = step.arguments[parameterID],
+              let raw = value.nonEmptyTrimmedString else {
+            return nil
+        }
+        if param.kind == .path || param.semanticType == .path {
+            let canonical = CanonicalLogicalPath(raw)
+            return resolvePathIcon?(canonical) ?? .system(canonical.isRoot ? "house" : "doc.text")
+        }
+        if param.semanticType == .uri {
+            if let canonical = CanonicalLogicalPath(absoluteReference: raw) {
+                return resolvePathIcon?(canonical) ?? .system(canonical.isRoot ? "house" : "doc.text")
+            }
+            if WorkspacePath.webURL(from: raw) != nil {
+                return .system("globe")
             }
         }
-        if session.isFullyBound {
-            Button(action: onRun) { label }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.spitiAccent)
-                .controlSize(.small)
-                .disabled(isRefreshing)
-                .fixedSize()
-                .help("\(session.primaryActionTitle) (⌘↩)")
-                .accessibilityLabel(session.primaryActionTitle)
-                .accessibilityIdentifier("launcher-command-run-button")
-        } else {
-            Button(action: onRun) { label }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isRefreshing)
-                .fixedSize()
-                .help("Fill required options to \(session.footerVerb) (⌘↩)")
-                .accessibilityLabel(session.primaryActionTitle)
-                .accessibilityIdentifier("launcher-command-run-button")
-        }
+        return nil
     }
 
     @ViewBuilder
@@ -204,6 +234,7 @@ struct LauncherCommandPreviewBar: View {
                         .foregroundStyle(isActiveStep ? .primary : .secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
 
                 case .unboundRequired(let parameterID, let placeholder):
                     let isActive = activeParamID == parameterID
@@ -234,24 +265,31 @@ struct LauncherCommandPreviewBar: View {
 
                 case .boundValue(let parameterID, let text, let isOutput):
                     let isActive = activeParamID == parameterID
+                    let pillIcon = boundValueIcon(for: parameterID, in: step, isOutput: isOutput)
                     Button {
                         onFocusSlot(stepIndex, parameterID)
                     } label: {
-                        Text(text)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(isActive ? Color.spitiAccent : .primary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(
-                                        isActive
-                                            ? Color.spitiAccent.opacity(0.14)
-                                            : (isOutput ? Color.spitiAccent.opacity(0.08) : Color(uiColor: .secondarySystemFill))
-                                    )
-                            )
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                        HStack(spacing: 4) {
+                            if let pillIcon {
+                                LauncherIconView(icon: pillIcon, size: 13)
+                            }
+                            Text(text)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(isActive ? Color.spitiAccent : .primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .frame(maxWidth: Self.boundPillMaxWidth)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(
+                                    isActive
+                                        ? Color.spitiAccent.opacity(0.14)
+                                        : (isOutput ? Color.spitiAccent.opacity(0.08) : Color(uiColor: .secondarySystemFill))
+                                )
+                        )
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("launcher-preview-value-\(parameterID)")
@@ -353,6 +391,8 @@ struct LauncherCommandOptionsListView: View {
     let rows: [LauncherOptionRow]
     let selectedRowID: String?
     let isLoadingCompletions: Bool
+    var resolvePathIcon: ((LauncherItem) -> LauncherResolvedIcon?)? = nil
+    var resolveBreadcrumbs: (([QuickOpenBreadcrumb]) -> [LauncherResolvedBreadcrumb])? = nil
     let onSelectRow: (LauncherOptionRow) -> Void
     var onDrillInRow: ((LauncherOptionRow) -> Void)? = nil
 
@@ -418,30 +458,37 @@ struct LauncherCommandOptionsListView: View {
                                 onSelectRow(row)
                             } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: row.systemImage)
-                                        .font(.system(size: 14, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 22)
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(row.title)
+                                    if let pathItem = row.pathItem {
+                                        let resolvedIcon = resolvePathIcon?(pathItem) ?? .system("doc.text")
+                                        let resolvedCrumbs = resolveBreadcrumbs?(pathItem.breadcrumbs)
+                                            ?? pathItem.breadcrumbs.map { LauncherResolvedBreadcrumb(title: $0.title, icon: nil) }
+                                        PathRowView(
+                                            title: pathItem.displayTitle,
+                                            icon: resolvedIcon,
+                                            breadcrumbs: resolvedCrumbs,
+                                            matchedTitleIndices: pathItem.matchedTitleIndices,
+                                            isHidden: pathItem.isHidden
+                                        )
+                                    } else {
+                                        Image(systemName: row.systemImage)
                                             .font(.system(size: 14, weight: .medium))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        if let subtitle = row.subtitle, !subtitle.isEmpty {
-                                            Text(subtitle)
-                                                .font(.system(size: 11.5))
-                                                .foregroundStyle(.secondary)
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 22)
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(row.title)
+                                                .font(.system(size: 14, weight: .medium))
+                                                .foregroundStyle(.primary)
                                                 .lineLimit(1)
+                                            if let subtitle = row.subtitle, !subtitle.isEmpty {
+                                                Text(subtitle)
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
                                         }
-                                    }
 
-                                    Spacer(minLength: 8)
-
-                                    if row.isSelectedValue {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(Color.spitiAccent)
+                                        Spacer(minLength: 8)
                                     }
 
                                     if let badge = row.valueBadge, !badge.isEmpty {

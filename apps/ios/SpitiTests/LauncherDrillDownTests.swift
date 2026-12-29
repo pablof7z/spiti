@@ -474,17 +474,19 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(mailChoices.map(\.title), ["External Browser"])
     }
 
-    func testClearingFolderParameterResetsToDefaultWithoutAskRow() throws {
+    func testPathParameterShowsLeafTitleInitializesSelectionAndHasNoSyntheticResetRow() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
         _ = try store.createNote(atLogicalPath: "/projects/pod0/README", content: "# Pod0\n")
+        _ = try store.createNote(atLogicalPath: "/notes/standalone", content: "# Standalone Note\n")
 
         var session = LauncherCommandSession(
             commandID: CommandID.newNote,
-            title: "New Bug report in Projects › Pod0",
+            title: "New Note",
             systemImage: "square.and.pencil",
             footerVerb: "create",
+            parameterSummary: BuiltInExecutableCommands.newNote.parameterSummary,
             baseTarget: .command(id: CommandID.newNote),
             parameters: BuiltInExecutableCommands.newNote.parameters,
             boundArguments: [
@@ -494,26 +496,20 @@ final class LauncherDrillDownTests: XCTestCase {
         )
 
         let initialRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        let folderRow = try XCTUnwrap(initialRows.first(where: { $0.id == "option.param.\(NewNoteCommandArgs.directory)" }))
-        XCTAssertEqual(folderRow.valueBadge, "Projects › Pod0")
-        XCTAssertEqual(session.resolvedTitle(catalog: store.commandCatalog), "New Bug report in Projects › Pod0")
+        let pathRow = try XCTUnwrap(initialRows.first(where: { $0.id == "option.param.\(NewNoteCommandArgs.directory)" }))
+        XCTAssertEqual(pathRow.title, "Path")
+        XCTAssertEqual(pathRow.valueBadge, "Pod0")
+        XCTAssertEqual(session.resolvedTitle(catalog: store.commandCatalog), "New Bug report in Pod0")
 
-        XCTAssertEqual(session.activate(row: folderRow, via: .drillIn), .drilled)
-        let folderPickerRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        let clearRow = try XCTUnwrap(folderPickerRows.first(where: { $0.id == "param.clear.\(NewNoteCommandArgs.directory)" }))
-        XCTAssertEqual(clearRow.title, "Default")
-        XCTAssertEqual(session.activate(row: clearRow, via: .select), .updatedValue(refreshSelectorID: nil))
-
-        XCTAssertNil(session.boundArguments[NewNoteCommandArgs.directory])
-        XCTAssertEqual(session.resolvedTitle(catalog: store.commandCatalog), "New Bug report")
-        let updatedRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        let updatedFolderRow = try XCTUnwrap(updatedRows.first(where: { $0.id == "option.param.\(NewNoteCommandArgs.directory)" }))
-        XCTAssertEqual(updatedFolderRow.valueBadge, "Default")
-
-        // When unbound, drilling into folder again offers no spurious clear row.
-        XCTAssertEqual(session.activate(row: updatedFolderRow, via: .drillIn), .drilled)
-        let unboundPickerRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        XCTAssertNil(unboundPickerRows.first(where: { $0.id == "param.clear.\(NewNoteCommandArgs.directory)" }))
+        XCTAssertEqual(session.activate(row: pathRow, via: .drillIn), .drilled)
+        XCTAssertEqual(
+            session.selectedRowID,
+            LauncherCommandSession.choiceRowID(parameterID: NewNoteCommandArgs.directory, value: "/projects/pod0")
+        )
+        let pathPickerRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        XCTAssertFalse(pathPickerRows.contains(where: { $0.id.hasPrefix("param.clear.") }), "Synthetic reset row must not appear")
+        XCTAssertFalse(pathPickerRows.contains(where: { $0.title == "Workspace Root (/)" }))
+        XCTAssertTrue(pathPickerRows.contains(where: { $0.title == "Standalone Note" && $0.pathItem != nil }))
     }
 
     func testDispositionEncodesSplitSizeInlineInSingleToken() throws {
@@ -777,7 +773,7 @@ final class LauncherDrillDownTests: XCTestCase {
             .literal(" to "),
             .unboundRequired(parameterID: "agent", placeholder: "agent"),
         ])
-        XCTAssertEqual(partialSend.chips.map(\.text), ["/projects/spiti"])
+        XCTAssertEqual(partialSend.chips.map(\.text), ["Spiti"])
 
         // 2. Open {uri} evolves with URL and decomposes split disposition + size into separate chips.
         let openPreview = store.commandCatalog.commandPreview(
@@ -795,14 +791,14 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(openPreview.chips.map(\.text), ["Split Right", "25%"])
         XCTAssertEqual(openPreview.plainText, "Open google.com · Split Right · 25%")
 
-        // 3. Built-in optional templates format consistently without hardcoded formatTitle closures.
+        // 3. Built-in optional templates format consistently as leaf titles (never full breadcrumb chains).
         XCTAssertEqual(store.commandCatalog.formattedTitle(canonicalCommandID: CommandID.newNote, boundArguments: [:]), "New Note")
         XCTAssertEqual(
             store.commandCatalog.formattedTitle(
                 canonicalCommandID: CommandID.newNote,
                 boundArguments: [NewNoteCommandArgs.directory: .string("/projects/spiti")]
             ),
-            "New Note in Projects › Spiti+"
+            "New Note in Spiti+"
         )
         XCTAssertEqual(
             store.commandCatalog.formattedTitle(
@@ -820,7 +816,7 @@ final class LauncherDrillDownTests: XCTestCase {
                     CommandParameterID.disposition: .string("split-right:33%"),
                 ]
             ),
-            "New Bug Report in Projects › Spiti+ · Split Right · 33%"
+            "New Bug Report in Spiti+ · Split Right · 33%"
         )
         XCTAssertEqual(store.commandCatalog.formattedTitle(canonicalCommandID: CommandID.newTemplate, boundArguments: [:]), "New Template")
         XCTAssertEqual(
@@ -828,7 +824,7 @@ final class LauncherDrillDownTests: XCTestCase {
                 canonicalCommandID: CommandID.newTemplate,
                 boundArguments: [NewNoteCommandArgs.directory: .string("/projects/spiti")]
             ),
-            "New Template in Projects › Spiti+"
+            "New Template in Spiti+"
         )
         XCTAssertEqual(store.commandCatalog.formattedTitle(canonicalCommandID: CommandID.newContact, boundArguments: [:]), "New Contact")
         XCTAssertEqual(store.commandCatalog.formattedTitle(canonicalCommandID: CommandID.newView, boundArguments: [:]), "New View")
@@ -845,7 +841,7 @@ final class LauncherDrillDownTests: XCTestCase {
                     LauncherCommandArgs.query: .string("copy"),
                 ]
             ),
-            "Launcher: Paths · Projects › Spiti+ · “copy”"
+            "Launcher: Paths · Spiti+ · “copy”"
         )
     }
 
@@ -1347,5 +1343,461 @@ final class LauncherDrillDownTests: XCTestCase {
         field.handlers?.cancel()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         XCTAssertNil(state.commandSession, "Esc must cancel in-flight dynamic schema refresh and exit commandSession immediately")
+    }
+
+    func testTemporalBackStackRightThenLeftRestoresRootRecentsAndOriginalSelection() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("inbox.md", text: "# Inbox\n")
+        store.edit("projects/cauce/README.md", text: "# Cauce\n")
+        store.edit("projects/cauce/work/README.md", text: "# Work\n")
+        store.edit("projects/cauce/work/ui/README.md", text: "# UI\n")
+        store.edit("projects/cauce/work/ui/mac-app-workflow-visualizer.md", text: "# Mac App Workflow Visualizer\n")
+        try store.reload()
+
+        let inboxLogical = store.pathCatalog.canonicalLogicalPath(forStorage: "inbox.md")
+        let visualizerLogical = store.pathCatalog.canonicalLogicalPath(forStorage: "projects/cauce/work/ui/mac-app-workflow-visualizer.md")
+        let now = Date()
+        store.launcherHistory.recordUse(target: .openPath(inboxLogical), at: now)
+        store.launcherHistory.recordUse(target: .openPath(visualizerLogical), at: now.addingTimeInterval(-60))
+
+        var state = LauncherPresentationState(tab: .recent, pathScope: nil, query: "")
+        var dispatchedURIs: [String] = []
+        let host = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: Binding(get: { state }, set: { state = $0 }),
+                globalCommandsProvider: { [] },
+                scopedCommandsProvider: { scope in
+                    [
+                        LauncherCommand(
+                            descriptor: LauncherCommandDescriptor(
+                                target: .openURI(scope.authoredPath),
+                                title: "Open",
+                                category: .navigation,
+                                systemImage: "arrow.up.forward.app",
+                                footerVerb: "open"
+                            )
+                        )
+                    ]
+                },
+                resolveCommandForTarget: { _ in nil },
+                onDispatch: { request in
+                    if case .command(_, let args, _) = request, let uri = args["uri"]?.stringValue {
+                        dispatchedURIs.append(uri)
+                    }
+                    return .dismissed
+                },
+                onDismiss: {}
+            )
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findTextField(in root: UIView) -> QuickOpenTextField.KeyCommandTextField? {
+            if let match = root as? QuickOpenTextField.KeyCommandTextField { return match }
+            for sub in root.subviews {
+                if let found = findTextField(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let field = try XCTUnwrap(findTextField(in: host.view))
+        // Move down from Inbox (row 0) to Mac App Workflow Visualizer (row 1).
+        field.handlers?.moveDown()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+
+        // Press [right] to enter Actions for Mac App Workflow Visualizer.
+        field.handlers?.moveRightAtEnd()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(state.pathScope, visualizerLogical)
+        XCTAssertEqual(state.tab, .commands)
+        XCTAssertEqual(state.navigationStack.count, 1)
+
+        // Press [left] -> must pop straight back to root Recents (NOT parent folder UI) with Visualizer selected!
+        field.handlers?.moveLeftAtStart()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(state.pathScope, "[left] must return to root instead of unwinding to parent folder")
+        XCTAssertEqual(state.tab, .recent, "[left] must restore the original Recents tab")
+        XCTAssertTrue(state.navigationStack.isEmpty)
+
+        // Confirm Mac App Workflow Visualizer (row 1, not row 0 Inbox) is still the selected item by submitting!
+        field.handlers?.parent.onSubmit()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(dispatchedURIs, [visualizerLogical.authoredPath])
+    }
+
+    func testContinuousFirstResponderAndFixedHeaderHeightAcrossParameterListTransitions() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        try store.reload()
+
+        let newViewCmd = LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                target: .command(id: CommandID.newView),
+                title: "New View",
+                category: .views,
+                systemImage: "doc.text.magnifyingglass",
+                footerVerb: "create"
+            )
+        )
+
+        var state = LauncherPresentationState(tab: .commands, pathScope: nil, query: "")
+        let containerVC = UIViewController()
+        let bgEditor = UITextView(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
+        containerVC.view.addSubview(bgEditor)
+
+        let host = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: Binding(get: { state }, set: { state = $0 }),
+                globalCommandsProvider: { [newViewCmd] },
+                scopedCommandsProvider: { _ in [] },
+                resolveCommandForTarget: { _ in newViewCmd },
+                onDispatch: { _ in .dismissed },
+                onDismiss: {}
+            )
+        )
+        containerVC.addChild(host)
+        host.view.frame = CGRect(x: 0, y: 0, width: 640, height: 500)
+        containerVC.view.addSubview(host.view)
+        host.didMove(toParent: containerVC)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
+        window.rootViewController = containerVC
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        bgEditor.becomeFirstResponder()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findTextField(in root: UIView) -> QuickOpenTextField.KeyCommandTextField? {
+            if let match = root as? QuickOpenTextField.KeyCommandTextField { return match }
+            for sub in root.subviews {
+                if let found = findTextField(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let initialField = try XCTUnwrap(findTextField(in: host.view))
+        XCTAssertTrue(initialField.isFirstResponder, "QuickOpenTextField must own first responder at root")
+        XCTAssertFalse(bgEditor.isFirstResponder)
+
+        // Transition root -> .parameterList via [right] on New View.
+        initialField.handlers?.moveRightAtEnd()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(state.commandSession?.mode, .parameterList)
+        let paramListField = try XCTUnwrap(findTextField(in: host.view))
+        XCTAssertTrue(initialField === paramListField, "QuickOpenTextField must preserve single UIView identity into .parameterList")
+        XCTAssertTrue(paramListField.isFirstResponder, "QuickOpenTextField must never drop first responder in .parameterList")
+        XCTAssertFalse(bgEditor.isFirstResponder, "Underlying editor must never regain first responder")
+
+        // Very first [down] must immediately move from row 0 (directory) to row 1 (title).
+        let row0 = state.commandSession?.selectedRowID
+        XCTAssertEqual(row0, "option.param.\(NewNoteCommandArgs.directory)")
+        paramListField.handlers?.moveDown()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        XCTAssertEqual(
+            state.commandSession?.selectedRowID,
+            "option.param.\(NewNoteCommandArgs.title)",
+            "First [down] in .parameterList must immediately advance to row 1"
+        )
+
+        // Transition .parameterList -> .parameterValue (Target) -> back to .parameterList preserves identity & focus.
+        paramListField.handlers?.moveDown() // -> Target (disposition)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        paramListField.handlers?.moveRightAtEnd()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let pickerField = try XCTUnwrap(findTextField(in: host.view))
+        XCTAssertTrue(initialField === pickerField, "QuickOpenTextField must preserve single UIView identity into .parameterValue")
+        XCTAssertTrue(pickerField.isFirstResponder)
+
+        // Verify fixed chrome height (54pt) for both root search header and .parameterList preview header.
+        let rootHeaderHost = UIHostingController(rootView: LauncherSearchHeaderView(
+            hasActiveHeaderContext: false,
+            isCommandSessionHeader: false,
+            isImplicitFilterHidden: false,
+            showsBackButton: false,
+            scrollAnchorTrigger: 0,
+            selectedTab: .recent,
+            query: .constant(""),
+            placeholder: "Search…",
+            isSearchFocused: .constant(true),
+            querySelection: .end,
+            selectionToken: UUID(),
+            isEditingCompositionText: false,
+            isCompact: false,
+            onSelectTab: { _ in },
+            onMoveUp: {},
+            onMoveDown: {},
+            onTab: {},
+            onShiftTab: {},
+            onMoveRightAtEnd: {},
+            onMoveLeftAtStart: {},
+            onBackspaceWhenEmpty: {},
+            onSubmit: {},
+            onShiftSubmit: {},
+            onDispositionSubmit: { _ in },
+            onLauncherCommand: { _ in },
+            onClearQuery: {},
+            onTapBack: {},
+            onClearContext: {},
+            onCancel: {}
+        ) { EmptyView() })
+        let paramSession = try XCTUnwrap(state.commandSession)
+        var paramListOnlySession = paramSession
+        paramListOnlySession.mode = .parameterList
+        let previewHeaderHost = UIHostingController(rootView: LauncherSearchHeaderView(
+            hasActiveHeaderContext: true,
+            isCommandSessionHeader: true,
+            isImplicitFilterHidden: true,
+            showsBackButton: true,
+            scrollAnchorTrigger: 0,
+            selectedTab: .commands,
+            query: .constant(""),
+            placeholder: "",
+            isSearchFocused: .constant(true),
+            querySelection: .end,
+            selectionToken: UUID(),
+            isEditingCompositionText: false,
+            isCompact: false,
+            onSelectTab: { _ in },
+            onMoveUp: {},
+            onMoveDown: {},
+            onTab: {},
+            onShiftTab: {},
+            onMoveRightAtEnd: {},
+            onMoveLeftAtStart: {},
+            onBackspaceWhenEmpty: {},
+            onSubmit: {},
+            onShiftSubmit: {},
+            onDispositionSubmit: { _ in },
+            onLauncherCommand: { _ in },
+            onClearQuery: {},
+            onTapBack: {},
+            onClearContext: {},
+            onCancel: {}
+        ) {
+            LauncherCommandPreviewBar(
+                session: paramListOnlySession,
+                commandCatalog: store.commandCatalog,
+                onTapBack: {}
+            )
+        })
+        let rootHeight = rootHeaderHost.sizeThatFits(in: CGSize(width: 600, height: 200)).height
+        let previewHeight = previewHeaderHost.sizeThatFits(in: CGSize(width: 600, height: 200)).height
+        XCTAssertEqual(rootHeight, LauncherSearchHeaderView<EmptyView>.primaryBarHeight, accuracy: 0.5)
+        XCTAssertEqual(previewHeight, rootHeight, accuracy: 0.5, "Root search bar and command preview bar must keep identical height")
+    }
+
+    func testPickerInitializesSelectionToBoundValueWithoutDefaultResetRow() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        // 1. Bound to Split Right (with split size) -> picker starts highlighted on Split Right, with zero reset row.
+        let boundArgs: [String: CommandValue] = [
+            "uri": .string("https://example.com"),
+            CommandParameterID.disposition: .string("split-right:25%"),
+        ]
+        var boundSession = LauncherCommandSession(
+            commandID: CommandID.openURI,
+            title: "Open",
+            parameters: store.commandCatalog.parameters(forCommandID: CommandID.openURI, boundArguments: boundArgs),
+            boundArguments: boundArgs
+        )
+        let dispRow = try XCTUnwrap(
+            boundSession.rows(query: "", catalog: store.commandCatalog, completions: [])
+                .first(where: { $0.id == "option.param.\(CommandParameterID.disposition)" })
+        )
+        XCTAssertEqual(boundSession.activate(row: dispRow, via: .drillIn), .drilled)
+        XCTAssertEqual(
+            boundSession.selectedRowID,
+            LauncherCommandSession.choiceRowID(parameterID: CommandParameterID.disposition, value: DispositionKind.splitRight.wireValue),
+            "Picker must initialize selection directly to currently bound Split Right"
+        )
+        let rows = boundSession.rows(query: "", catalog: store.commandCatalog, completions: [])
+        XCTAssertFalse(rows.contains(where: { $0.title == "Default" || $0.id.hasPrefix("param.clear.") }), "No synthetic Default reset row")
+        XCTAssertEqual(rows.first(where: { $0.title == "New Tab" })?.valueBadge, "Default", "Inline Default badge remains on the default option")
+
+        // 2. Unbound Target on a web URL -> picker starts highlighted on the default option (New Tab).
+        let unboundArgs: [String: CommandValue] = ["uri": .string("https://example.com")]
+        var unboundSession = LauncherCommandSession(
+            commandID: CommandID.openURI,
+            title: "Open",
+            parameters: store.commandCatalog.parameters(forCommandID: CommandID.openURI, boundArguments: unboundArgs),
+            boundArguments: unboundArgs
+        )
+        let unboundDispRow = try XCTUnwrap(
+            unboundSession.rows(query: "", catalog: store.commandCatalog, completions: [])
+                .first(where: { $0.id == "option.param.\(CommandParameterID.disposition)" })
+        )
+        XCTAssertEqual(unboundSession.activate(row: unboundDispRow, via: .drillIn), .drilled)
+        XCTAssertEqual(
+            unboundSession.selectedRowID,
+            LauncherCommandSession.choiceRowID(parameterID: CommandParameterID.disposition, value: DispositionKind.newTab.wireValue),
+            "Unbound picker must initialize selection to the parameter's default option"
+        )
+    }
+
+    func testOpenURIParameterShowsLiveWorkspacePathsAndAcceptsTypedGoogleCom() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("projects/spiti/architecture.md", text: "# Architecture\n")
+        store.edit("notes/journal.md", text: "# Daily Journal\n")
+        try store.reload()
+
+        var session = LauncherCommandSession(
+            commandID: CommandID.openURI,
+            title: "Open",
+            parameterSummary: BuiltInExecutableCommands.openURI.parameterSummary,
+            parameters: BuiltInExecutableCommands.openURI.parameters,
+            mode: .parameterValue(parameterID: OpenURIArguments.Parameter.uri.rawValue, executeWhenReady: true)
+        )
+        XCTAssertFalse(session.isEditingTextParameter, "workspace.open-uri uri parameter must use the live path/URI picker, not text box")
+
+        let emptyRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        XCTAssertTrue(emptyRows.contains(where: { $0.title == "Architecture" && $0.pathItem != nil }))
+        XCTAssertTrue(emptyRows.contains(where: { $0.title == "Daily Journal" && $0.pathItem != nil }))
+
+        let googleRows = session.rows(query: "google.com", catalog: store.commandCatalog, completions: [])
+        let topGoogleRow = try XCTUnwrap(googleRows.first)
+        XCTAssertEqual(topGoogleRow.title, "google.com")
+        XCTAssertEqual(topGoogleRow.kind, .parameterCompletion(parameterID: "uri", value: "https://google.com"))
+        XCTAssertEqual(session.activate(row: topGoogleRow, via: .select), .execute(refreshSelectorID: nil))
+        XCTAssertEqual(session.boundArguments["uri"], .string("https://google.com"))
+
+        // Also supports custom URL schemes (e.g. tts29://).
+        let schemeSession = LauncherCommandSession(
+            commandID: CommandID.openURI,
+            title: "Open",
+            parameters: BuiltInExecutableCommands.openURI.parameters,
+            mode: .parameterValue(parameterID: OpenURIArguments.Parameter.uri.rawValue, executeWhenReady: true)
+        )
+        let schemeRows = schemeSession.rows(query: "tts29://inbox", catalog: store.commandCatalog, completions: [])
+        XCTAssertEqual(schemeRows.first?.kind, .parameterCompletion(parameterID: "uri", value: "tts29://inbox"))
+    }
+
+    func testNewViewPathParameterUsesPathLabelIncludesRegularNotesAndRichPathRows() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("books/journal/2026/12/2026-12-08.md", text: "# December Reflection\n")
+        store.edit("path1.md", text: "# Path One\n")
+        try store.reload()
+
+        var session = LauncherCommandSession(
+            commandID: CommandID.newView,
+            title: "New View",
+            parameterSummary: BuiltInExecutableCommands.newView.parameterSummary,
+            parameters: BuiltInExecutableCommands.newView.parameters
+        )
+        let rootRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        let pathParamRow = try XCTUnwrap(rootRows.first(where: { $0.id == "option.param.\(NewNoteCommandArgs.directory)" }))
+        XCTAssertEqual(pathParamRow.title, "Path", "New View directory parameter must be labeled Path, never Folder")
+
+        XCTAssertEqual(session.activate(row: pathParamRow, via: .drillIn), .drilled)
+        let pickerRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+
+        let reflectionRow = try XCTUnwrap(pickerRows.first(where: { $0.title == "December Reflection" }))
+        XCTAssertNotNil(reflectionRow.pathItem, "Path picker rows must carry canonical LauncherItem for PathRowView")
+        XCTAssertEqual(reflectionRow.kind, .parameterCompletion(parameterID: NewNoteCommandArgs.directory, value: "/books/journal/2026/12/2026-12-08"))
+
+        let path1Row = try XCTUnwrap(pickerRows.first(where: { $0.title == "Path One" }))
+        XCTAssertNotNil(path1Row.pathItem, "Regular .md notes must be valid selectable paths")
+        XCTAssertEqual(path1Row.kind, .parameterCompletion(parameterID: NewNoteCommandArgs.directory, value: "/path1"))
+
+        XCTAssertFalse(pickerRows.contains(where: { $0.title.hasPrefix("/") }), "Path picker must never render raw slash path titles")
+        XCTAssertFalse(pickerRows.contains(where: { $0.title == "Workspace Root (/)" }), "Path picker must never render Workspace Root (/)")
+    }
+
+    func testCommandPreviewFormatterFormatsBoundPathsAsLeafTitleOnly() {
+        let params: [CommandParameter] = [
+            CommandParameter(id: NewNoteCommandArgs.directory, placeholder: "path", kind: .path, semanticType: .path, isOptional: true),
+        ]
+        let fromBreadcrumb = CommandPreviewFormatter.format(
+            fallbackTitle: "New View",
+            parameterSummary: "New View in {directory}",
+            parameters: params,
+            arguments: [NewNoteCommandArgs.directory: .literal(.string("/projects/cauce/work/ui/mac-app-workflow-visualizer"))],
+            includeUnboundRequiredPlaceholders: true,
+            displayLiteral: { _, _ in "Projects › Cauce › Work › UI › Mac App Workflow Visualizer" }
+        )
+        XCTAssertEqual(fromBreadcrumb.segments, [
+            .literal("New View in "),
+            .boundValue(parameterID: NewNoteCommandArgs.directory, text: "Mac App Workflow Visualizer", isOutputBinding: false),
+        ])
+
+        let fromRawPath = CommandPreviewFormatter.format(
+            fallbackTitle: "New View",
+            parameterSummary: "New View in {directory}",
+            parameters: params,
+            arguments: [NewNoteCommandArgs.directory: .literal(.string("/projects/cauce/work/ui/mac-app-workflow-visualizer"))],
+            includeUnboundRequiredPlaceholders: true,
+            displayLiteral: { _, v in v.displayText }
+        )
+        XCTAssertEqual(fromRawPath.segments, [
+            .literal("New View in "),
+            .boundValue(parameterID: NewNoteCommandArgs.directory, text: "Mac app workflow visualizer", isOutputBinding: false),
+        ])
+
+        // Verify LauncherCommandPreviewBar renders a flat icon-only return button with no text CTA label.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-preview-bar-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        if let store = try? WorkspaceStore(rootDirectory: dir) {
+            let session = LauncherCommandSession(
+                commandID: CommandID.newView,
+                title: "New View",
+                footerVerb: "create",
+                parameterSummary: BuiltInExecutableCommands.newView.parameterSummary,
+                parameters: BuiltInExecutableCommands.newView.parameters
+            )
+            let barHost = UIHostingController(rootView: LauncherCommandPreviewBar(
+                session: session,
+                commandCatalog: store.commandCatalog,
+                onTapBack: {}
+            ))
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 60))
+            window.rootViewController = barHost
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+            barHost.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            func collectLabels(in root: UIView) -> [String] {
+                var result: [String] = []
+                if let label = root as? UILabel, let text = label.text {
+                    result.append(text)
+                }
+                for sub in root.subviews {
+                    result.append(contentsOf: collectLabels(in: sub))
+                }
+                return result
+            }
+            let labels = collectLabels(in: barHost.view)
+            XCTAssertFalse(labels.contains("Create"), "Flat icon-only submit button must not render variable text CTA labels")
+            XCTAssertFalse(labels.contains("Open"), "Flat icon-only submit button must not render variable text CTA labels")
+        }
     }
 }

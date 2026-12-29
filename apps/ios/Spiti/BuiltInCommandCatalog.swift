@@ -181,8 +181,9 @@ enum CommandRegistry {
                 ),
                 CommandParameter(
                     id: NewNoteCommandArgs.directory,
-                    placeholder: "folder",
+                    placeholder: "path",
                     kind: .path,
+                    semanticType: .path,
                     isOptional: true
                 ),
                 CommandParameter(
@@ -207,8 +208,9 @@ enum CommandRegistry {
             parameters: [
                 CommandParameter(
                     id: NewNoteCommandArgs.directory,
-                    placeholder: "folder",
+                    placeholder: "path",
                     kind: .path,
+                    semanticType: .path,
                     isOptional: true
                 ),
                 CommandParameter(
@@ -389,7 +391,7 @@ enum CommandRegistry {
                 ),
                 CommandParameter(
                     id: LauncherCommandArgs.scope,
-                    placeholder: "scope",
+                    placeholder: "path",
                     kind: .path,
                     semanticType: .path,
                     isOptional: true,
@@ -722,8 +724,9 @@ enum CommandRegistry {
             parameters: [
                 CommandParameter(
                     id: NewNoteCommandArgs.directory,
-                    placeholder: "folder",
+                    placeholder: "path",
                     kind: .path,
+                    semanticType: .path,
                     isOptional: true
                 ),
                 CommandParameter(
@@ -748,8 +751,9 @@ enum CommandRegistry {
             parameters: [
                 CommandParameter(
                     id: NewNoteCommandArgs.directory,
-                    placeholder: "folder",
+                    placeholder: "path",
                     kind: .path,
+                    semanticType: .path,
                     isOptional: true
                 ),
                 CommandParameter(

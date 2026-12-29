@@ -78,9 +78,13 @@ struct LauncherContextHeaderBar<Content: View>: View {
     }
 }
 
-/// Unified 2-tier Omnibar search header: Row 1 shared context strip (or live command preview bar)
-/// above Row 2 full-width native input.
+/// Unified Omnibar search header with fixed primary chrome height (`54pt`) across root search
+/// and live command preview, plus a single persistent `QuickOpenTextField` identity so first
+/// responder never drops across root <-> `.parameterList` <-> `.parameterValue` transitions.
 struct LauncherSearchHeaderView<Row1Content: View>: View {
+    static var primaryBarHeight: CGFloat { 54 }
+    static var secondaryInputRowHeight: CGFloat { 42 }
+
     let hasActiveHeaderContext: Bool
     let isCommandSessionHeader: Bool
     let isImplicitFilterHidden: Bool
@@ -115,124 +119,142 @@ struct LauncherSearchHeaderView<Row1Content: View>: View {
     let onCancel: () -> Void
     @ViewBuilder let row1Content: () -> Row1Content
 
+    private var showsSecondaryInputRow: Bool {
+        hasActiveHeaderContext && !isImplicitFilterHidden && !isEditingCompositionText
+    }
+
+    private var isQuickOpenInputVisible: Bool {
+        !hasActiveHeaderContext || showsSecondaryInputRow
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: isImplicitFilterHidden ? 0 : 6) {
-            if hasActiveHeaderContext {
-                if isCommandSessionHeader {
-                    row1Content()
-                } else {
-                    LauncherContextHeaderBar(
-                        showsBackButton: showsBackButton,
-                        scrollAnchorTrigger: scrollAnchorTrigger,
-                        onTapBack: onTapBack,
-                        onClear: onClearContext,
-                        content: row1Content
-                    )
-                }
-            }
-
-            if !isEditingCompositionText || (isCompact && !isImplicitFilterHidden) {
-                HStack(spacing: 8) {
-                    if !hasActiveHeaderContext {
-                        Menu {
-                            Picker("Launcher View", selection: Binding(
-                                get: { selectedTab },
-                                set: { newTab in
-                                    onSelectTab(newTab)
-                                    isSearchFocused = true
-                                }
-                            )) {
-                                ForEach(LauncherTab.allCases) { tab in
-                                    Label("\(tab.title) (\(tab.shortcutHint))", systemImage: tab.systemImage)
-                                        .tag(tab)
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: selectedTab.selectedSystemImage)
-                                    .font(.system(size: 14, weight: .medium))
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(Color(uiColor: .secondarySystemFill))
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .menuStyle(.button)
-                        .buttonStyle(.plain)
-                        .help("Switch Launcher view (\(selectedTab.title), \(selectedTab.shortcutHint))")
-                        .accessibilityLabel("Launcher view: \(selectedTab.title)")
-                        .accessibilityIdentifier("launcher-view-switcher")
-                    }
-
-                    if isEditingCompositionText {
-                        Spacer(minLength: 0)
+        ZStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 0) {
+                if hasActiveHeaderContext {
+                    if isCommandSessionHeader {
+                        row1Content()
+                            .padding(.horizontal, 16)
+                            .frame(height: Self.primaryBarHeight)
                     } else {
-                        if isCommandSessionHeader && !isImplicitFilterHidden && !query.isEmpty {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.tertiary)
-                                .accessibilityHidden(true)
-                        }
-                        QuickOpenTextField(
-                            text: $query,
-                            placeholder: placeholder,
-                            isFocused: $isSearchFocused,
-                            querySelection: querySelection,
-                            selectionToken: selectionToken,
-                            isCommandSessionActive: isCommandSessionHeader,
-                            isCollapsed: isImplicitFilterHidden,
-                            accessibilityIdentifier: "launcher-input",
-                            accessibilityLabel: "Search notes, commands, or actions",
-                            onMoveUp: onMoveUp,
-                            onMoveDown: onMoveDown,
-                            onTab: onTab,
-                            onShiftTab: onShiftTab,
-                            onMoveRightAtEnd: onMoveRightAtEnd,
-                            onMoveLeftAtStart: onMoveLeftAtStart,
-                            onBackspaceWhenEmpty: onBackspaceWhenEmpty,
-                            onPipe: onPipe,
-                            onSubmit: onSubmit,
-                            onCommandSubmit: onCommandSubmit,
-                            onShiftSubmit: onShiftSubmit,
-                            onDispositionSubmit: onDispositionSubmit,
-                            onLauncherCommand: onLauncherCommand,
-                            onSelectTab: onSelectTab,
-                            onCancel: onEscape ?? onCancel
+                        LauncherContextHeaderBar(
+                            showsBackButton: showsBackButton,
+                            scrollAnchorTrigger: scrollAnchorTrigger,
+                            onTapBack: onTapBack,
+                            onClear: onClearContext,
+                            content: row1Content
                         )
-                        .frame(minWidth: 140, maxWidth: .infinity)
-                        .layoutPriority(1)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 9)
+                        .padding(.bottom, 2)
                     }
-
-                    if !isEditingCompositionText, !query.isEmpty {
-                        Button(action: onClearQuery) {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear search")
-                    }
-
-                    if isCompact && !isImplicitFilterHidden {
-                        Button("Cancel", action: onCancel)
-                            .font(.body)
-                            .accessibilityIdentifier("launcher-compact-cancel")
-                    }
+                } else {
+                    Color.clear
+                        .frame(height: Self.primaryBarHeight)
                 }
-                .opacity(isImplicitFilterHidden ? 0.01 : 1)
-                .allowsHitTesting(!isImplicitFilterHidden)
+
+                if showsSecondaryInputRow {
+                    Color.clear
+                        .frame(height: Self.secondaryInputRowHeight)
+                }
             }
+
+            HStack(spacing: 8) {
+                if !hasActiveHeaderContext {
+                    Menu {
+                        Picker("Launcher View", selection: Binding(
+                            get: { selectedTab },
+                            set: { newTab in
+                                onSelectTab(newTab)
+                                isSearchFocused = true
+                            }
+                        )) {
+                            ForEach(LauncherTab.allCases) { tab in
+                                Label("\(tab.title) (\(tab.shortcutHint))", systemImage: tab.systemImage)
+                                    .tag(tab)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: selectedTab.selectedSystemImage)
+                                .font(.system(size: 14, weight: .medium))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color(uiColor: .secondarySystemFill))
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .help("Switch Launcher view (\(selectedTab.title), \(selectedTab.shortcutHint))")
+                    .accessibilityLabel("Launcher view: \(selectedTab.title)")
+                    .accessibilityIdentifier("launcher-view-switcher")
+                }
+
+                if isCommandSessionHeader && showsSecondaryInputRow && !query.isEmpty {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+
+                QuickOpenTextField(
+                    text: $query,
+                    placeholder: placeholder,
+                    isFocused: $isSearchFocused,
+                    querySelection: querySelection,
+                    selectionToken: selectionToken,
+                    isCommandSessionActive: isCommandSessionHeader,
+                    isVisuallyHidden: !isQuickOpenInputVisible,
+                    accessibilityIdentifier: "launcher-input",
+                    accessibilityLabel: "Search notes, commands, or actions",
+                    onMoveUp: onMoveUp,
+                    onMoveDown: onMoveDown,
+                    onTab: onTab,
+                    onShiftTab: onShiftTab,
+                    onMoveRightAtEnd: onMoveRightAtEnd,
+                    onMoveLeftAtStart: onMoveLeftAtStart,
+                    onBackspaceWhenEmpty: onBackspaceWhenEmpty,
+                    onPipe: onPipe,
+                    onSubmit: onSubmit,
+                    onCommandSubmit: onCommandSubmit,
+                    onShiftSubmit: onShiftSubmit,
+                    onDispositionSubmit: onDispositionSubmit,
+                    onLauncherCommand: onLauncherCommand,
+                    onSelectTab: onSelectTab,
+                    onCancel: onEscape ?? onCancel
+                )
+                .frame(minWidth: 140, maxWidth: .infinity)
+                .layoutPriority(1)
+                .fixedSize(horizontal: false, vertical: true)
+
+                if isQuickOpenInputVisible, !query.isEmpty {
+                    Button(action: onClearQuery) {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+
+                if isCompact && isQuickOpenInputVisible {
+                    Button("Cancel", action: onCancel)
+                        .font(.body)
+                        .accessibilityIdentifier("launcher-compact-cancel")
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(height: showsSecondaryInputRow ? Self.secondaryInputRowHeight : Self.primaryBarHeight)
+            .opacity(isQuickOpenInputVisible ? 1 : 0.01)
+            .allowsHitTesting(isQuickOpenInputVisible)
+            .accessibilityHidden(isEditingCompositionText)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, hasActiveHeaderContext ? 9 : 12)
-        .padding(.bottom, isImplicitFilterHidden ? 9 : 12)
         .fixedSize(horizontal: false, vertical: true)
     }
 }

@@ -384,9 +384,18 @@ enum LauncherDispatchOutcome: Equatable, Sendable {
 enum LauncherPopOutcome: Equatable, Sendable {
     case stayedInCommandSession(restoredSelection: String?)
     case exitedCommandSession(parentItemID: LauncherItem.ID?)
-    case poppedScope
+    case poppedScope(restoredSelection: LauncherItem.ID?)
     case clearedDefaultTarget
     case noop
+}
+
+/// Snapshot of a prior Omnibar navigation state pushed on drill-in (`→` / `Tab`)
+/// so `←` unwinds temporally back to the exact prior screen and selection.
+struct LauncherNavigationSnapshot: Equatable, Hashable, Sendable {
+    let tab: LauncherTab
+    let pathScope: CanonicalLogicalPath?
+    let query: String
+    let selectedItemID: LauncherItem.ID?
 }
 
 /// Ephemeral runtime presentation state owned by `LauncherSessionController` and bound into `LauncherView`.
@@ -400,6 +409,7 @@ struct LauncherPresentationState: Equatable, Sendable {
     /// Optional default target disposition (e.g. `⌘T` sets `.newTab`).
     var defaultTarget: Disposition?
     var invocationSnapshot: CommandPipelineRunner.SnapshotContext?
+    var navigationStack: [LauncherNavigationSnapshot]
 
     init(
         tab: LauncherTab = .recent,
@@ -409,7 +419,8 @@ struct LauncherPresentationState: Equatable, Sendable {
         selectionToken: UUID = UUID(),
         commandSession: LauncherCommandSession? = nil,
         defaultTarget: Disposition? = nil,
-        invocationSnapshot: CommandPipelineRunner.SnapshotContext? = nil
+        invocationSnapshot: CommandPipelineRunner.SnapshotContext? = nil,
+        navigationStack: [LauncherNavigationSnapshot] = []
     ) {
         self.tab = tab
         self.pathScope = pathScope.flatMap { $0.isRoot ? nil : $0 }
@@ -419,6 +430,16 @@ struct LauncherPresentationState: Equatable, Sendable {
         self.commandSession = commandSession
         self.defaultTarget = defaultTarget
         self.invocationSnapshot = invocationSnapshot
+        self.navigationStack = navigationStack
+    }
+
+    mutating func pushNavigationSnapshot(selectedItemID: LauncherItem.ID?) {
+        navigationStack.append(LauncherNavigationSnapshot(
+            tab: tab,
+            pathScope: pathScope,
+            query: query,
+            selectedItemID: selectedItemID
+        ))
     }
 
     /// Single source of truth for Row 1 context visibility and hiding the view switcher.
@@ -468,11 +489,17 @@ struct LauncherPresentationState: Equatable, Sendable {
                 return .exitedCommandSession(parentItemID: parentID)
             }
         }
+        if let snapshot = navigationStack.popLast() {
+            tab = snapshot.tab
+            pathScope = snapshot.pathScope
+            query = snapshot.query
+            return .poppedScope(restoredSelection: snapshot.selectedItemID)
+        }
         if let current = activeScope {
             let popped = current.popped(tab: tab, hasVisibleDescendants: hasVisibleDescendants)
             tab = popped.tab
             pathScope = popped.scope?.logicalPath
-            return .poppedScope
+            return .poppedScope(restoredSelection: nil)
         }
         if defaultTarget != nil {
             defaultTarget = nil

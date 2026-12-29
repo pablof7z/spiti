@@ -18,6 +18,13 @@ enum LauncherCaretBoundary {
     }
 }
 
+extension CommandParameter {
+    /// True when this parameter is edited in the multi-line inline text box rather than the picker list.
+    var usesInlineTextEditor: Bool {
+        kind == .text && semanticType != .disposition && semanticType != .uri
+    }
+}
+
 /// A single row rendered in the Omnibar command parameter surface.
 struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
     enum Kind: Equatable, Hashable, Sendable {
@@ -25,7 +32,6 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
         case saveAsCommand
         case parameterCompletion(parameterID: String, value: String)
         case splitSizeChoice(parameterID: String, direction: SplitDirection, size: SplitPaneSize?)
-        case clearParameter(parameterID: String)
     }
 
     let id: String
@@ -35,7 +41,30 @@ struct LauncherOptionRow: Identifiable, Equatable, Hashable, Sendable {
     let valueBadge: String?
     let hasChildren: Bool
     let isSelectedValue: Bool
+    let pathItem: LauncherItem?
     let kind: Kind
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String?,
+        systemImage: String,
+        valueBadge: String?,
+        hasChildren: Bool,
+        isSelectedValue: Bool,
+        pathItem: LauncherItem? = nil,
+        kind: Kind
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+        self.valueBadge = valueBadge
+        self.hasChildren = hasChildren
+        self.isSelectedValue = isSelectedValue
+        self.pathItem = pathItem
+        self.kind = kind
+    }
 }
 
 /// Unified Omnibar command-binding state machine covering single-command options (`→`),
@@ -131,14 +160,25 @@ struct LauncherCommandSession: Equatable, Sendable {
         self.snapshot = snapshot
         if let selectedRowID {
             self.selectedRowID = selectedRowID
-        } else if mode == .parameterList {
-            self.selectedRowID = Self.initialParameterListSelection(
-                steps: steps,
-                activeStepIndex: clamped,
-                canSaveAsCommand: canSaveAsCommand
-            )
         } else {
-            self.selectedRowID = nil
+            switch mode {
+            case .parameterList:
+                self.selectedRowID = Self.initialParameterListSelection(
+                    steps: steps,
+                    activeStepIndex: clamped,
+                    canSaveAsCommand: canSaveAsCommand
+                )
+            case .parameterValue(let parameterID, _):
+                self.selectedRowID = steps.indices.contains(clamped)
+                    ? Self.initialSelectionForParameterValue(parameterID: parameterID, in: steps[clamped])
+                    : nil
+            case .dispositionSplitSize(let parameterID, let direction, _):
+                self.selectedRowID = steps.indices.contains(clamped)
+                    ? Self.initialSelectionForSplitSize(parameterID: parameterID, direction: direction, in: steps[clamped])
+                    : nil
+            case .pipeCommandPicker, .saveTitle:
+                self.selectedRowID = nil
+            }
         }
     }
 
@@ -207,8 +247,9 @@ struct LauncherCommandSession: Equatable, Sendable {
         guard !missing.isEmpty else { return nil }
         if missing.count == 1 {
             session.activeStepIndex = missing[0].stepIndex
-            session.mode = .parameterValue(parameterID: missing[0].parameter.id, executeWhenReady: true)
-            session.selectedRowID = nil
+            let paramID = missing[0].parameter.id
+            session.mode = .parameterValue(parameterID: paramID, executeWhenReady: true)
+            session.selectedRowID = session.initialSelectionForParameterValue(parameterID: paramID)
         } else {
             session.activeStepIndex = missing[0].stepIndex
             session.mode = .parameterList
@@ -248,7 +289,7 @@ struct LauncherCommandSession: Equatable, Sendable {
 
     var isEditingTextParameter: Bool {
         guard case .parameterValue = mode, let param = activeParameter else { return false }
-        return param.kind == .text && param.semanticType != .disposition
+        return param.usesInlineTextEditor
     }
 
     var unboundRequiredSlots: [(stepIndex: Int, parameter: CommandParameter)] {
@@ -313,6 +354,46 @@ struct LauncherCommandSession: Equatable, Sendable {
             activeStepIndex: activeStepIndex,
             canSaveAsCommand: canSaveAsCommand
         )
+    }
+
+    static func initialSelectionForParameterValue(
+        parameterID: String,
+        in step: CommandBindingStep
+    ) -> String? {
+        guard let param = step.resolvedSchema.parameter(id: parameterID) else { return nil }
+        let rawValue = step.literalArguments[parameterID]?.stringValue ?? param.defaultValue?.stringValue
+        guard let rawValue, !rawValue.isEmpty else { return nil }
+        if param.semanticType == .disposition,
+           let disposition = Disposition(wireValue: rawValue) {
+            return choiceRowID(parameterID: parameterID, value: disposition.kind.wireValue)
+        }
+        return choiceRowID(parameterID: parameterID, value: rawValue)
+    }
+
+    func initialSelectionForParameterValue(parameterID: String) -> String? {
+        Self.initialSelectionForParameterValue(parameterID: parameterID, in: activeStep)
+    }
+
+    static func initialSelectionForSplitSize(
+        parameterID: String,
+        direction: SplitDirection,
+        in step: CommandBindingStep
+    ) -> String {
+        let currentDisposition = Disposition(wireValue: step.literalArguments[parameterID]?.stringValue)
+        if currentDisposition?.splitDirection == direction, let size = currentDisposition?.splitSize {
+            return "param.splitsize.\(parameterID).\(direction.rawValue).\(size.wireValue)"
+        }
+        return "param.splitsize.\(parameterID).\(direction.rawValue).default"
+    }
+
+    func initialSelectionForSplitSize(parameterID: String, direction: SplitDirection) -> String {
+        Self.initialSelectionForSplitSize(parameterID: parameterID, direction: direction, in: activeStep)
+    }
+
+    mutating func focusParameter(stepIndex: Int, parameterID: String) {
+        activeStepIndex = min(max(0, stepIndex), max(0, steps.count - 1))
+        mode = .parameterValue(parameterID: parameterID, executeWhenReady: false)
+        selectedRowID = initialSelectionForParameterValue(parameterID: parameterID)
     }
 
     /// All upstream output fields emitted by steps strictly before `stepIndex`.
@@ -445,8 +526,9 @@ struct LauncherCommandSession: Equatable, Sendable {
         activeStepIndex = steps.count - 1
         let missing = newStep.unboundRequiredParameters
         if missing.count == 1 {
-            mode = .parameterValue(parameterID: missing[0].id, executeWhenReady: false)
-            selectedRowID = nil
+            let paramID = missing[0].id
+            mode = .parameterValue(parameterID: paramID, executeWhenReady: false)
+            selectedRowID = initialSelectionForParameterValue(parameterID: paramID)
         } else {
             mode = .parameterList
             selectedRowID = missing.first.map { parameterRowID(stepIndex: activeStepIndex, parameterID: $0.id) }
@@ -461,7 +543,9 @@ struct LauncherCommandSession: Equatable, Sendable {
         query: String,
         catalog: ParameterizedCommandCatalog,
         completions: [PluginCommandCompletion],
-        liveTargets: LauncherLiveTargetsSnapshot = .empty
+        liveTargets: LauncherLiveTargetsSnapshot = .empty,
+        scopePath: CanonicalLogicalPath? = nil,
+        activeFolder: String? = nil
     ) -> [LauncherOptionRow] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch mode {
@@ -550,44 +634,27 @@ struct LauncherCommandSession: Equatable, Sendable {
 
         case .parameterValue(let paramID, _):
             guard let param = activeStep.resolvedSchema.parameter(id: paramID) else { return [] }
-            let isDisposition = param.semanticType == .disposition
-            if param.kind == .text && !isDisposition {
+            if param.usesInlineTextEditor {
                 return []
             }
-            var list: [LauncherOptionRow] = []
-            var effectiveCompletions: [PluginCommandCompletion]
-            if let typeCompletions = ParameterTypeRegistry.shared.completions(for: param, query: query) {
-                effectiveCompletions = typeCompletions
-                if isDisposition,
-                   activeStep.commandID == CommandID.openURI,
-                   !liveTargets.isEmpty,
-                   OpenTargetCapabilities(from: [param])?.supports(.currentPane) == true {
-                    effectiveCompletions.append(contentsOf: liveTargets.completions(query: query))
-                }
-            } else {
-                effectiveCompletions = completions
-            }
-
-            let isBound = activeStep.arguments[paramID] != nil
-            if isBound, q.isEmpty || "default".contains(q) || "clear".contains(q) {
-                let isResetToDefault = param.defaultValue != nil || param.isOptional
-                list.append(LauncherOptionRow(
-                    id: "param.clear.\(paramID)",
-                    title: isResetToDefault ? "Default" : "Clear",
-                    subtitle: isResetToDefault
-                        ? "Reset \(param.placeholder.lowercased()) to default"
-                        : "Clear \(param.placeholder.lowercased())",
-                    systemImage: isResetToDefault ? "arrow.counterclockwise" : "xmark.circle",
-                    valueBadge: nil,
-                    hasChildren: false,
-                    isSelectedValue: false,
-                    kind: .clearParameter(parameterID: paramID)
-                ))
-            }
+            let isDisposition = param.semanticType == .disposition
+            let effectiveScope = contextLogicalPath.map { CanonicalLogicalPath($0) } ?? scopePath
+            let resolvedOptions = catalog.pickerOptions(
+                forCommandID: activeStep.commandID,
+                parameter: param,
+                query: query,
+                scopePath: effectiveScope,
+                activeFolder: activeFolder,
+                liveTargets: liveTargets,
+                asyncCompletions: completions
+            )
 
             let currentRaw = activeStep.literalArguments[paramID]?.stringValue ?? param.defaultValue?.stringValue
             let currentDisposition = isDisposition ? Disposition(wireValue: currentRaw) : nil
-            for item in effectiveCompletions {
+            var list: [LauncherOptionRow] = []
+            list.reserveCapacity(resolvedOptions.count)
+            for option in resolvedOptions {
+                let item = option.completion
                 let splitDirection: SplitDirection? = isDisposition
                     ? DispositionKind(wireValue: item.id)?.splitDirection
                     : nil
@@ -607,6 +674,7 @@ struct LauncherCommandSession: Equatable, Sendable {
                     valueBadge: badge,
                     hasChildren: splitDirection != nil,
                     isSelectedValue: isSelected,
+                    pathItem: option.pathItem,
                     kind: .parameterCompletion(parameterID: paramID, value: item.id)
                 ))
             }
@@ -655,7 +723,7 @@ struct LauncherCommandSession: Equatable, Sendable {
         case .parameterOption(let stepIndex, let param):
             activeStepIndex = stepIndex
             mode = .parameterValue(parameterID: param.id, executeWhenReady: false)
-            selectedRowID = nil
+            selectedRowID = initialSelectionForParameterValue(parameterID: param.id)
             return .drilled
 
         case .saveAsCommand:
@@ -678,7 +746,7 @@ struct LauncherCommandSession: Equatable, Sendable {
                     direction: direction,
                     executeWhenReady: shouldAutoExec
                 )
-                selectedRowID = nil
+                selectedRowID = initialSelectionForSplitSize(parameterID: parameterID, direction: direction)
                 return .drilled
             }
             let effect = activeStep.setLiteral(.string(value), for: parameterID)
@@ -702,12 +770,6 @@ struct LauncherCommandSession: Equatable, Sendable {
                 refreshSelectorID: effect.refreshSelectorID,
                 executeWhenReady: shouldAutoExec
             )
-
-        case .clearParameter(let parameterID):
-            let effect = activeStep.setBinding(nil, for: parameterID)
-            mode = .parameterList
-            selectedRowID = parameterRowID(stepIndex: activeStepIndex, parameterID: parameterID)
-            return .updatedValue(refreshSelectorID: effect.refreshSelectorID)
         }
     }
 
@@ -722,11 +784,6 @@ struct LauncherCommandSession: Equatable, Sendable {
         case .splitSizeChoice(let parameterID, let direction, let size):
             let disposition = Disposition.split(direction, size)
             let effect = activeStep.setLiteral(.string(disposition.wireValue), for: parameterID)
-            mode = .parameterList
-            selectedRowID = parameterRowID(stepIndex: activeStepIndex, parameterID: parameterID)
-            return (true, effect.refreshSelectorID)
-        case .clearParameter(let parameterID):
-            let effect = activeStep.setBinding(nil, for: parameterID)
             mode = .parameterList
             selectedRowID = parameterRowID(stepIndex: activeStepIndex, parameterID: parameterID)
             return (true, effect.refreshSelectorID)
@@ -798,8 +855,9 @@ struct LauncherCommandSession: Equatable, Sendable {
             }
             if missing.count == 1 {
                 activeStepIndex = missing[0].stepIndex
-                mode = .parameterValue(parameterID: missing[0].parameter.id, executeWhenReady: true)
-                selectedRowID = nil
+                let nextParamID = missing[0].parameter.id
+                mode = .parameterValue(parameterID: nextParamID, executeWhenReady: true)
+                selectedRowID = initialSelectionForParameterValue(parameterID: nextParamID)
                 return .drilled
             }
             activeStepIndex = missing[0].stepIndex
@@ -868,8 +926,9 @@ struct LauncherCommandSession: Equatable, Sendable {
         }
         if missing.count == 1 {
             activeStepIndex = missing[0].stepIndex
-            mode = .parameterValue(parameterID: missing[0].parameter.id, executeWhenReady: true)
-            selectedRowID = nil
+            let nextParamID = missing[0].parameter.id
+            mode = .parameterValue(parameterID: nextParamID, executeWhenReady: true)
+            selectedRowID = initialSelectionForParameterValue(parameterID: nextParamID)
             return false
         }
         activeStepIndex = missing[0].stepIndex
@@ -919,8 +978,11 @@ struct LauncherCommandSession: Equatable, Sendable {
         if param.semanticType == .disposition {
             return "macwindow"
         }
+        if param.semanticType == .uri {
+            return "globe"
+        }
         switch param.kind {
-        case .path: return "folder"
+        case .path: return "doc.text"
         case .text: return "text.cursor"
         case .entity: return "list.bullet"
         }

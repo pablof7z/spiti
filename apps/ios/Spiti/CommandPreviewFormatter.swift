@@ -332,7 +332,7 @@ enum CommandPreviewFormatter {
             guard value.isBoundValue else { return nil }
             let text: String
             if let parameter {
-                text = displayLiteral(parameter, value)
+                text = leafDisplayText(for: parameter, displayText: displayLiteral(parameter, value))
             } else {
                 text = value.displayText
             }
@@ -396,7 +396,7 @@ enum CommandPreviewFormatter {
                 ]
             }
         }
-        let text = displayLiteral(parameter, value)
+        let text = leafDisplayText(for: parameter, displayText: displayLiteral(parameter, value))
         guard !text.isEmpty else { return [] }
         return [
             CommandPreview.Chip(
@@ -407,6 +407,31 @@ enum CommandPreviewFormatter {
                 isOutputBinding: false
             ),
         ]
+    }
+
+    /// Ensures bound path parameters always display their leaf title rather than
+    /// full breadcrumb chains (`A › B › C`) or raw slash paths (`/a/b/c`).
+    static func leafDisplayText(for parameter: CommandParameter, displayText: String) -> String {
+        let trimmed = displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        let isPathLike = parameter.kind == .path
+            || parameter.semanticType == .path
+            || (parameter.semanticType == .uri && CanonicalLogicalPath(absoluteReference: trimmed) != nil)
+        guard isPathLike else { return trimmed }
+
+        if trimmed.contains(" › ") {
+            if let last = trimmed.components(separatedBy: " › ").last?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !last.isEmpty {
+                return last
+            }
+        }
+        if trimmed.hasPrefix("/"), let canonical = CanonicalLogicalPath(absoluteReference: trimmed) {
+            if canonical.isRoot { return "Root" }
+            if let leaf = canonical.leaf, !leaf.isEmpty {
+                return WorkspacePath.displayName(forDirectory: leaf)
+            }
+        }
+        return trimmed
     }
 
     private static func parseTemplate(_ template: String) -> [TemplateToken] {

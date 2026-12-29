@@ -36,15 +36,18 @@ struct LauncherView: View {
         guard let session = presentation.commandSession,
               case .parameterValue = session.mode,
               let parameter = session.activeParameter,
-              parameter.kind != .text,
-              parameter.semanticType != .disposition else { return nil }
+              !session.isEditingTextParameter,
+              !store.commandCatalog.resolvesCompletionsSynchronously(
+                  commandID: session.activeStep.commandID,
+                  parameter: parameter
+              ) else { return nil }
         let scopePath = session.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.pathScope
         return CommandParameterBindingEngine.CompletionRequest(
             sessionID: presentation.selectionToken,
             stepID: session.activeStep.id,
             commandID: session.activeStep.commandID,
             parameter: parameter,
-            allowsFreeformPath: parameter.acceptsFreeformPath ?? true,
+            allowsFreeformPath: parameter.allowsFreeformPath,
             scopePath: scopePath,
             query: query,
             arguments: session.activeStep.literalArguments
@@ -92,7 +95,6 @@ struct LauncherView: View {
 
     @State private var cachedCommandsVersion: CommandsVersion? = nil
     @State private var urlFeedback: String?
-    @State private var parentSelectionStack: [(itemID: LauncherItem.ID, previousTab: LauncherTab)] = []
     @State private var pendingRestoredSelectionID: LauncherItem.ID?
     @State private var rankedInput: LauncherInput?
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
@@ -225,6 +227,9 @@ struct LauncherView: View {
                 if let param = session.activeStep.resolvedSchema.parameter(id: id) {
                     if param.semanticType == .disposition {
                         return "Choose target…"
+                    }
+                    if param.semanticType == .uri {
+                        return "Search paths or type a URI…"
                     }
                     switch param.kind {
                     case .entity: return "Choose \(param.placeholder)…"
@@ -368,9 +373,8 @@ struct LauncherView: View {
         .onChange(of: presentation.selectionToken) { _, _ in
             bindingEngine.reset()
             cachedComposableKey = nil
-            parentSelectionStack.removeAll()
             urlFeedback = nil
-            isSearchFocused = true
+            isSearchFocused = !(presentation.commandSession?.isEditingTextParameter == true)
             if let session = presentation.commandSession {
                 refreshComposableCommandsCacheIfNeeded(for: session)
                 refreshAllSessionDynamicSchemas(for: session)
@@ -663,14 +667,17 @@ struct LauncherView: View {
                         resolvedBreadcrumbs: resolvedBreadcrumbs(from: scope.breadcrumbs),
                         hasDescendants: cachedVisibleParentScopes.contains(scope.logicalPath),
                         onSelectIndex: { index in
+                            var next = presentation
+                            next.navigationStack.removeAll()
                             if let truncated = scope.truncated(to: index) {
-                                presentation.pathScope = truncated.logicalPath
+                                next.pathScope = truncated.logicalPath
                                 if selectedTab == .commands {
-                                    presentation.tab = .paths
+                                    next.tab = .paths
                                 }
                             } else {
-                                presentation.pathScope = nil
+                                next.pathScope = nil
                             }
+                            presentation = next
                             isSearchFocused = true
                         }
                     )
@@ -681,12 +688,14 @@ struct LauncherView: View {
 
     private func clearAllHeaderContext() {
         bindingEngine.reset()
-        parentSelectionStack.removeAll()
         pendingRestoredSelectionID = nil
-        presentation.commandSession = nil
-        presentation.pathScope = nil
-        presentation.defaultTarget = nil
-        presentation.query = ""
+        var next = presentation
+        next.navigationStack.removeAll()
+        next.commandSession = nil
+        next.pathScope = nil
+        next.defaultTarget = nil
+        next.query = ""
+        presentation = next
         isSearchFocused = true
     }
 
@@ -703,13 +712,14 @@ struct LauncherView: View {
             showsKeyboardHints: showsKeyboardHints,
             isCompact: horizontalSizeClass == .compact,
             isRefreshing: isRefreshingSession,
+            resolvePathIcon: { logicalPath in
+                rowDisplayCache.resolvedPathIcon(for: logicalPath, in: store)
+            },
             onTapBack: { popScopeLevel() },
             onFocusSlot: { stepIndex, paramID in
                 guard !isRefreshingSession else { return }
                 var updated = session
-                updated.activeStepIndex = stepIndex
-                updated.mode = .parameterValue(parameterID: paramID, executeWhenReady: false)
-                updated.selectedRowID = nil
+                updated.focusParameter(stepIndex: stepIndex, parameterID: paramID)
                 presentation.commandSession = updated
                 if updated.isEditingTextParameter {
                     presentation.query = updated.activeStep.literalArguments[paramID]?.stringValue ?? ""
@@ -789,8 +799,7 @@ struct LauncherView: View {
         }
         guard case .parameterValue(let paramID, _) = session.mode,
               let param = session.activeParameter,
-              param.kind == .text,
-              param.semanticType != .disposition else {
+              param.usesInlineTextEditor else {
             return false
         }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -817,8 +826,7 @@ struct LauncherView: View {
             refreshComposableCommandsCacheIfNeeded(for: session)
             if case .parameterValue(let paramID, _) = session.mode,
                let param = session.activeParameter,
-               param.kind == .text,
-               param.semanticType != .disposition {
+               param.usesInlineTextEditor {
                 let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty || param.isOptional else { return false }
                 if !trimmed.isEmpty {
@@ -982,6 +990,12 @@ struct LauncherView: View {
                 rows: rows,
                 selectedRowID: session.selectedRowID ?? rows.first?.id,
                 isLoadingCompletions: isLoadingCompletions,
+                resolvePathIcon: { item in
+                    rowDisplayCache.resolvedIcon(for: item, in: store)
+                },
+                resolveBreadcrumbs: { crumbs in
+                    rowDisplayCache.resolvedBreadcrumbs(from: crumbs, in: store)
+                },
                 onSelectRow: { row in
                     applyCommandOptionRow(row, activation: .select)
                 },
@@ -1494,6 +1508,9 @@ struct LauncherView: View {
         let nextPathScope = resolved.scope?.logicalPath
         guard presentation.tab != resolved.tab || presentation.pathScope != nextPathScope else { return }
         var next = presentation
+        if nextPathScope == nil {
+            next.navigationStack.removeAll()
+        }
         next.pathScope = nextPathScope
         next.tab = resolved.tab
         presentation = next
@@ -1542,17 +1559,21 @@ struct LauncherView: View {
         case .composeCommand:
             activate(item)
         case .enterSubtree(let logicalPath):
-            parentSelectionStack.append((item.id, selectedTab))
-            presentation.pathScope = logicalPath
-            if presentation.tab == .commands {
-                presentation.tab = .paths
+            var next = presentation
+            next.pushNavigationSnapshot(selectedItemID: item.id)
+            next.pathScope = logicalPath
+            if next.tab == .commands {
+                next.tab = .paths
             }
-            presentation.query = ""
+            next.query = ""
+            presentation = next
         case .lockTargetActions(let logicalPath):
-            parentSelectionStack.append((item.id, selectedTab))
-            presentation.pathScope = logicalPath
-            presentation.tab = .commands
-            presentation.query = ""
+            var next = presentation
+            next.pushNavigationSnapshot(selectedItemID: item.id)
+            next.pathScope = logicalPath
+            next.tab = .commands
+            next.query = ""
+            presentation = next
         case .fillQuery(let title):
             presentation.query = title
         case .none:
@@ -1564,7 +1585,6 @@ struct LauncherView: View {
         if isRefreshingSession {
             bindingEngine.reset()
         }
-        let hadScope = activeScope != nil
         let outcome = presentation.popTopContext(
             activeScope: activeScope,
             hasVisibleDescendants: activeScope.map { cachedVisibleParentScopes.contains($0.logicalPath) } ?? false
@@ -1579,13 +1599,11 @@ struct LauncherView: View {
                 pendingRestoredSelectionID = parentItemID
                 selectedItemID = parentItemID
             }
-        case .poppedScope:
-            if hadScope, let restored = parentSelectionStack.popLast() {
-                if presentation.pathScope == nil {
-                    presentation.tab = restored.previousTab
-                }
-                pendingRestoredSelectionID = restored.itemID
-                selectedItemID = restored.itemID
+        case .poppedScope(let restoredItemID):
+            isSearchFocused = true
+            if let restoredItemID {
+                pendingRestoredSelectionID = restoredItemID
+                selectedItemID = restoredItemID
             }
         case .clearedDefaultTarget, .noop:
             break
@@ -1599,7 +1617,9 @@ struct LauncherView: View {
             query: query,
             catalog: store.commandCatalog,
             completions: sessionCompletions,
-            liveTargets: liveTargets
+            liveTargets: liveTargets,
+            scopePath: presentation.pathScope,
+            activeFolder: activeFolder
         )
     }
 
@@ -1647,6 +1667,7 @@ struct LauncherView: View {
             refreshComposableCommandsCacheIfNeeded(for: session)
             presentation.commandSession = session
             presentation.query = ""
+            isSearchFocused = !session.isEditingTextParameter
             refreshAllSessionDynamicSchemas(for: session)
             return true
         }
@@ -1690,6 +1711,7 @@ struct LauncherView: View {
         refreshComposableCommandsCacheIfNeeded(for: session)
         presentation.commandSession = session
         presentation.query = ""
+        isSearchFocused = !session.isEditingTextParameter
         refreshAllSessionDynamicSchemas(for: session)
         return true
     }
@@ -1955,7 +1977,6 @@ struct LauncherView: View {
             let effectiveArgs = steps[0].literalArguments
             let commandID = steps[0].commandID
             if store.commandCatalog.command(id: commandID) != nil && !readySession.baseParameters.isEmpty {
-                isSearchFocused = false
                 dispatchRequest(.pipeline(
                     steps: steps,
                     snapshot: readySession.snapshot ?? presentation.invocationSnapshot,
@@ -1963,7 +1984,6 @@ struct LauncherView: View {
                 ))
                 return
             }
-            isSearchFocused = false
             dispatchRequest(.command(
                 target: readySession.baseTarget,
                 arguments: effectiveArgs,
@@ -1972,7 +1992,6 @@ struct LauncherView: View {
             return
         }
 
-        isSearchFocused = false
         let validate = readySession.savedPipelineID != nil || steps.count > 1
         dispatchRequest(.pipeline(
             steps: steps,
@@ -2050,12 +2069,10 @@ struct LauncherView: View {
         if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(createPath) == .orderedSame }) {
             let logical = store.pathCatalog.canonicalLogicalPath(forStorage: existing)
             historyStore.recordUse(target: .openPath(logical))
-            isSearchFocused = false
             dispatchOpenURI(logical.authoredPath, disposition: presentation.effectiveDisposition(modifierOverride: nil))
         } else {
             let logical = store.pathCatalog.canonicalLogicalPath(forStorage: createPath)
             clearMacKeyModifiers()
-            isSearchFocused = false
             dispatchOpenURI(logical.authoredPath, disposition: presentation.effectiveDisposition(modifierOverride: nil))
         }
     }
@@ -2069,6 +2086,7 @@ struct LauncherView: View {
             let outcome = await onDispatch(request)
             switch outcome {
             case .dismissed:
+                isSearchFocused = false
                 onDismiss()
             case .prompt(let nextPresentation):
                 presentation = nextPresentation
@@ -2130,18 +2148,15 @@ struct LauncherView: View {
         case .note(let path, _, _):
             let logical = store.pathCatalog.canonicalLogicalPath(forStorage: path)
             historyStore.recordUse(target: .openPath(logical))
-            isSearchFocused = false
             dispatchOpenURI(logical.authoredPath, disposition: resolvedDisposition)
         case .folder(let path):
             let dest = LauncherDispatchRequest.resolveFolderDestination(path: path, catalog: store.pathCatalog)
             if dest.clearsModifiers { clearMacKeyModifiers() }
             historyStore.recordUse(target: dest.historyTarget)
-            isSearchFocused = false
             dispatchOpenURI(dest.uri, disposition: resolvedDisposition)
         case .command(let descriptor):
             clearMacKeyModifiers()
             historyStore.recordUse(target: store.commandCatalog.reusableTarget(for: descriptor.target))
-            isSearchFocused = false
             dispatchRequest(.commandRequest(
                 target: descriptor.target,
                 presentation: presentation,
@@ -2157,457 +2172,15 @@ struct LauncherView: View {
 
     // MARK: - Icon & Breadcrumb Resolution
 
-    private func resolveNoteIcon(
-        path: String?,
-        frontmatterIcon: String?,
-        checkView: Bool = true
-    ) -> LauncherResolvedIcon? {
-        if let path {
-            if checkView, let view = store.view(at: path) {
-                if let emoji = view.emojiIcon { return .emoji(emoji) }
-                return .system(view.systemIcon)
-            }
-            if let image = store.noteIconImage(forPath: path, frontmatterIcon: frontmatterIcon) {
-                return .image(image)
-            }
-        }
-        if let frontmatterIcon, !frontmatterIcon.isEmpty, WorkspacePath.attachmentKind(for: frontmatterIcon) != .image {
-            return .emoji(frontmatterIcon)
-        }
-        if let path, let icon = store.index.entry(forPath: path)?.documentKind.typeSpecificSystemIcon {
-            return .system(icon)
-        }
-        return nil
-    }
-
     private func resolvedBreadcrumbs(from breadcrumbs: [QuickOpenBreadcrumb]) -> [LauncherResolvedBreadcrumb] {
-        breadcrumbs.map { crumb in
-            let icon = rowDisplayCache.resolve(.breadcrumb(crumb.directoryPath, crumb.icon), in: store) {
-                let ownerPath = store.pathCatalog.resolveStoragePath(forLogical: "/\(crumb.directoryPath)")
-                    ?? "\(crumb.directoryPath).md"
-                return resolveNoteIcon(path: ownerPath, frontmatterIcon: crumb.icon, checkView: false)
-            }
-            return LauncherResolvedBreadcrumb(title: crumb.title, icon: icon)
-        }
+        rowDisplayCache.resolvedBreadcrumbs(from: breadcrumbs, in: store)
     }
 
     private func resolvedTargetIcon(for target: LauncherBoundTarget?) -> LauncherResolvedIcon? {
-        guard let target else { return nil }
-        return rowDisplayCache.resolve(.target(target), in: store) {
-            if let icon = resolveNoteIcon(path: target.ownerNotePath, frontmatterIcon: target.icon) {
-                return icon
-            }
-            guard !target.directoryPath.isEmpty else { return nil }
-            return store.folderIconImage(forDirectory: target.directoryPath).map(LauncherResolvedIcon.image)
-        }
+        rowDisplayCache.resolvedTargetIcon(for: target, in: store)
     }
 
     private func resolvedIcon(for item: LauncherItem) -> LauncherResolvedIcon? {
-        switch item.kind {
-        case .note(let path, _, let rawIcon):
-            return rowDisplayCache.resolve(.note(path, rawIcon), in: store) {
-                resolveNoteIcon(path: path, frontmatterIcon: rawIcon)
-            }
-        case .folder(let path):
-            return rowDisplayCache.resolve(.folder(path), in: store) {
-                let directory = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                return store.folderIconImage(forDirectory: directory).map(LauncherResolvedIcon.image)
-            }
-        case .command(let descriptor):
-            return .system(descriptor.systemImage)
-        }
-    }
-}
-
-private final class LauncherRowDisplayCache {
-    enum Key: Hashable {
-        case breadcrumb(String, String?)
-        case target(LauncherBoundTarget)
-        case note(String, String?)
-        case folder(String)
-    }
-
-    private struct Version: Equatable {
-        let store: ObjectIdentifier
-        let group: UUID?
-        let revision: Int
-        let assetRevision: Int
-    }
-
-    private var version: Version?
-    private var icons: [Key: LauncherResolvedIcon?] = [:]
-
-    @MainActor
-    func resolve(
-        _ key: Key,
-        in store: WorkspaceStore,
-        makeIcon: () -> LauncherResolvedIcon?
-    ) -> LauncherResolvedIcon? {
-        let current = Version(
-            store: ObjectIdentifier(store),
-            group: store.groupID,
-            revision: store.revisionTick,
-            assetRevision: store.assetRevisionTick
-        )
-        if version != current {
-            version = current
-            icons.removeAll(keepingCapacity: true)
-        }
-        if let cached = icons[key] { return cached }
-        let icon = makeIcon()
-        icons.updateValue(icon, forKey: key)
-        return icon
-    }
-}
-
-// MARK: - Supporting Icon, Breadcrumb & Row Views
-
-enum LauncherResolvedIcon {
-    case image(UIImage)
-    case emoji(String)
-    case system(String)
-}
-
-struct LauncherResolvedBreadcrumb {
-    let title: String
-    let icon: LauncherResolvedIcon?
-}
-
-struct LauncherIconView: View {
-    let icon: LauncherResolvedIcon
-    let size: CGFloat
-    var tint: Color? = nil
-
-    var body: some View {
-        switch icon {
-        case .image(let uiImage):
-            Image(uiImage: uiImage)
-                .resizable()
-                .scaledToFill()
-                .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: max(3, size * 0.22), style: .continuous))
-                .accessibilityHidden(true)
-        case .emoji(let emoji):
-            Text(emoji)
-                .font(.system(size: size * 0.85))
-                .accessibilityHidden(true)
-        case .system(let symbol):
-            Image(systemName: symbol)
-                .font(.system(size: size * 0.78, weight: .medium))
-                .foregroundStyle(tint ?? .secondary)
-                .frame(width: size, height: size)
-                .accessibilityHidden(true)
-        }
-    }
-}
-
-private struct LauncherRowView: View {
-    let item: LauncherItem
-    let icon: LauncherResolvedIcon?
-    let boundTargetIcon: LauncherResolvedIcon?
-    let breadcrumbs: [LauncherResolvedBreadcrumb]
-    let isScoped: Bool
-    let showsKeyboardHints: Bool
-    let feedforwardSuffix: String?
-    let shortcutText: String?
-    let shortcutAccessibilityLabel: String?
-    let isRecordingHotkey: Bool
-    let recordingHint: String?
-    let isSelected: Bool
-    let onSelect: () -> Void
-    let onTogglePin: () -> Void
-    let onStartRecordHotkey: () -> Void
-    let onClearHotkey: () -> Void
-    let onRenameSavedCommand: (() -> Void)?
-    let onDeleteSavedCommand: (() -> Void)?
-
-    @State private var isHovered = false
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Button(action: onSelect) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        if let icon {
-                            LauncherIconView(
-                                icon: icon,
-                                size: 18,
-                                tint: item.commandDescriptor?.isDestructive == true ? .red : nil
-                            )
-                            .opacity(item.isHidden ? 0.55 : 1)
-                        }
-                        titleView
-
-                        if !isScoped, let target = item.boundTarget {
-                            Text("on")
-                                .font(.subheadline)
-                                .foregroundStyle(.tertiary)
-                                .fixedSize()
-                            HStack(spacing: 4) {
-                                if let boundTargetIcon {
-                                    LauncherIconView(icon: boundTargetIcon, size: 15)
-                                }
-                                Text(target.title)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                        }
-
-                        if item.isHidden {
-                            Image(systemName: "eye.slash")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .accessibilityLabel("Hidden")
-                        }
-
-                        if let feedforwardSuffix {
-                            Text(feedforwardSuffix)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(Color(uiColor: .tertiarySystemFill))
-                                )
-                                .fixedSize()
-                                .accessibilityIdentifier("launcher-row-feedforward-\(item.id)")
-                        }
-                    }
-
-                    subtitleRow
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            trailingAccessory
-        }
-        .padding(.horizontal, 12)
-        #if targetEnvironment(macCatalyst)
-        .padding(.vertical, 6)
-        .frame(minHeight: 42)
-        #else
-        .padding(.vertical, 8)
-        .frame(minHeight: 46)
-        #endif
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? Color(.secondarySystemFill) : Color.clear)
-        )
-        .onHover { isHovered = $0 }
-        .contextMenu {
-            if item.target != nil {
-                Button {
-                    onStartRecordHotkey()
-                } label: {
-                    Label("Record Shortcut", systemImage: "keyboard")
-                }
-
-                if shortcutText != nil {
-                    Button(role: .destructive) {
-                        onClearHotkey()
-                    } label: {
-                        Label("Clear Shortcut", systemImage: "xmark.circle")
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    onTogglePin()
-                } label: {
-                    Label(
-                        item.isLauncherPinned ? "Unpin from Launcher" : "Pin in Launcher",
-                        systemImage: item.isLauncherPinned ? "pin.slash" : "pin"
-                    )
-                }
-
-                if onRenameSavedCommand != nil || onDeleteSavedCommand != nil {
-                    Divider()
-
-                    if let onRenameSavedCommand {
-                        Button {
-                            onRenameSavedCommand()
-                        } label: {
-                            Label("Rename Command…", systemImage: "pencil")
-                        }
-                    }
-
-                    if let onDeleteSavedCommand {
-                        Button(role: .destructive) {
-                            onDeleteSavedCommand()
-                        } label: {
-                            Label("Delete Command", systemImage: "trash")
-                        }
-                    }
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityIdentifier(rowAccessibilityIdentifier)
-    }
-
-    private var rowAccessibilityIdentifier: String {
-        switch item.kind {
-        case .note: return "launcher-row-note"
-        case .folder: return "launcher-row-folder"
-        case .command: return "launcher-row-cmd:action"
-        }
-    }
-
-    @ViewBuilder
-    private var subtitleRow: some View {
-        if let command = item.commandDescriptor {
-            if let boundText = command.boundLauncherText, !boundText.isEmpty {
-                Text("Create “\(boundText)”")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            } else if let subtitle = command.subtitle, !subtitle.isEmpty, command.boundTarget == nil {
-                if !breadcrumbs.isEmpty {
-                    HStack(spacing: 4) {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .fixedSize()
-                        breadcrumbRowView
-                    }
-                } else {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-        } else if !breadcrumbs.isEmpty || item.isFolder {
-            HStack(spacing: 4) {
-                breadcrumbRowView
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var trailingAccessory: some View {
-        HStack(spacing: 6) {
-            if isRecordingHotkey {
-                HStack(spacing: 4) {
-                    Text(recordingHint ?? "Type shortcut…")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(recordingHint == nil ? Color.primary : Color.orange)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            recordingHint == nil
-                                ? Color(uiColor: .secondarySystemFill)
-                                : Color.orange.opacity(0.16)
-                        )
-                )
-                .accessibilityIdentifier("launcher-row-recording-pill")
-            } else if let shortcutText, !shortcutText.isEmpty {
-                Text(shortcutText)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color(uiColor: .tertiarySystemFill))
-                    )
-                    .accessibilityLabel(shortcutAccessibilityLabel ?? shortcutText)
-            }
-
-            if item.target != nil && !isRecordingHotkey && (item.isLauncherPinned || (showsKeyboardHints && (isSelected || isHovered))) {
-                Button(action: onTogglePin) {
-                    Image(systemName: item.isLauncherPinned ? "pin.fill" : "pin")
-                        .font(.subheadline)
-                        .foregroundStyle(item.isLauncherPinned ? Color.accentColor : Color.secondary.opacity(0.45))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help({
-                    let actionLabel = item.isLauncherPinned ? "Unpin from Launcher" : "Pin in Launcher"
-                    if showsKeyboardHints, let hint = KeymapStore.shared.displayString(forCommandID: CommandID.launcherTogglePin) {
-                        return "\(actionLabel) (\(hint))"
-                    }
-                    return actionLabel
-                }())
-                .accessibilityLabel(item.isLauncherPinned ? "Unpin from Launcher" : "Pin in Launcher")
-            }
-        }
-    }
-
-    private var titleView: some View {
-        let baseColor: Color = {
-            if item.commandDescriptor?.isDestructive == true { return .red }
-            return item.isHidden ? .secondary : .primary
-        }()
-        let titleText = attributedSegment(
-            item.displayTitle,
-            color: baseColor,
-            matches: item.matchedTitleIndices
-        )
-        return Text(titleText)
-            .font(.body)
-            .lineLimit(1)
-            .truncationMode(.tail)
-    }
-
-    @ViewBuilder
-    private var breadcrumbRowView: some View {
-        ForEach(Array(breadcrumbs.enumerated()), id: \.offset) { index, crumb in
-            if index > 0 {
-                Image(systemName: "chevron.forward")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .fixedSize()
-                    .accessibilityHidden(true)
-            }
-            HStack(spacing: 3) {
-                if let icon = crumb.icon {
-                    LauncherIconView(icon: icon, size: 12)
-                }
-                Text(crumb.title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .layoutPriority(index == breadcrumbs.count - 1 ? 1 : 0)
-        }
-    }
-
-    private func attributedSegment(
-        _ string: String,
-        color: Color,
-        matches: Set<Int>
-    ) -> AttributedString {
-        guard !string.isEmpty else { return AttributedString() }
-        var result = AttributedString(string)
-        result.foregroundColor = color
-        guard !matches.isEmpty else { return result }
-
-        let chars = Array(string)
-        for index in matches where index >= 0 && index < chars.count {
-            let start = string.index(string.startIndex, offsetBy: index)
-            let end = string.index(after: start)
-            if let attrStart = AttributedString.Index(start, within: result),
-               let attrEnd = AttributedString.Index(end, within: result) {
-                result[attrStart..<attrEnd].font = .body.weight(.semibold)
-                result[attrStart..<attrEnd].foregroundColor = .accentColor
-            }
-        }
-        return result
+        rowDisplayCache.resolvedIcon(for: item, in: store)
     }
 }

@@ -38,6 +38,11 @@ struct PipelineSchemaSnapshot {
 /// Workspace-dependent completions and labels for the shared command descriptors.
 @MainActor
 final class ParameterizedCommandCatalog {
+    struct ResolvedPickerOption: Equatable, Sendable {
+        let completion: PluginCommandCompletion
+        let pathItem: LauncherItem?
+    }
+
     private weak var store: WorkspaceStore?
 
     init(store: WorkspaceStore) {
@@ -153,12 +158,101 @@ final class ParameterizedCommandCatalog {
                 dependencyValues[depID] = value
             }
         }
-        return await pluginHost.completeLauncherArgument(
+        let pluginResults = await pluginHost.completeLauncherArgument(
             canonicalCommandID: canonicalCommandID,
             parameterID: parameter.id,
             query: query,
             dependencyValues: dependencyValues
         )
+        if !pluginResults.isEmpty {
+            return pluginResults
+        }
+        if parameter.semanticType == .uri, let store {
+            return OpenURIArguments.resolvedOptions(query: query, store: store).map(\.completion)
+        }
+        if parameter.kind == .path || parameter.semanticType == .path {
+            return WorkspacePathCompletionRanker.completions(query: query, store: store)
+        }
+        return []
+    }
+
+    /// True when this parameter's picker completions resolve synchronously on `@MainActor`
+    /// without needing an async plugin provider round-trip.
+    func resolvesCompletionsSynchronously(
+        commandID: String,
+        parameter: CommandParameter
+    ) -> Bool {
+        if parameter.semanticType == .disposition || parameter.semanticType == .uri {
+            return true
+        }
+        if parameter.kind == .path || parameter.semanticType == .path {
+            return true
+        }
+        return BuiltInExecutableCommands.definition(for: CommandID.normalize(commandID)) != nil
+    }
+
+    /// Unified option resolver for Omnibar parameter pickers.
+    /// Produces canonical `PathRowView`-backed `LauncherItem` payloads for every `.path` and `.uri`
+    /// picker while preserving plugin `.entity` async completions.
+    func pickerOptions(
+        forCommandID commandID: String,
+        parameter: CommandParameter,
+        query: String,
+        scopePath: CanonicalLogicalPath? = nil,
+        activeFolder: String? = nil,
+        liveTargets: LauncherLiveTargetsSnapshot = .empty,
+        asyncCompletions: [PluginCommandCompletion] = []
+    ) -> [ResolvedPickerOption] {
+        let normalizedID = CommandID.normalize(commandID)
+        if let typeCompletions = ParameterTypeRegistry.shared.completions(for: parameter, query: query) {
+            var list = typeCompletions
+            if parameter.semanticType == .disposition,
+               normalizedID == CommandID.openURI,
+               !liveTargets.isEmpty,
+               OpenTargetCapabilities(from: [parameter])?.supports(.currentPane) == true {
+                list.append(contentsOf: liveTargets.completions(query: query))
+            }
+            return list.map { ResolvedPickerOption(completion: $0, pathItem: nil) }
+        }
+
+        if parameter.semanticType == .uri, let store {
+            return OpenURIArguments.resolvedOptions(
+                query: query,
+                store: store,
+                scopePath: scopePath,
+                activeFolder: activeFolder
+            )
+        }
+
+        if parameter.kind == .path || parameter.semanticType == .path, let store {
+            if normalizedID == CommandID.newNote && parameter.id == NewNoteCommandArgs.template {
+                let templates = BuiltInExecutableCommands.newNoteDefinition.complete(parameter.id, query, store)
+                return templates.map { completion in
+                    ResolvedPickerOption(
+                        completion: completion,
+                        pathItem: WorkspacePathCompletionRanker.item(forLogicalPath: completion.id, in: store)
+                    )
+                }
+            }
+            return WorkspacePathCompletionRanker.resolvedOptions(
+                query: query,
+                store: store,
+                allowsFreeformPath: parameter.allowsFreeformPath,
+                scopePath: scopePath,
+                activeFolder: activeFolder
+            )
+        }
+
+        if !asyncCompletions.isEmpty {
+            return asyncCompletions.map { ResolvedPickerOption(completion: $0, pathItem: nil) }
+        }
+
+        if let definition = BuiltInExecutableCommands.definition(for: normalizedID) {
+            return definition.complete(parameter.id, query, store)
+                .map { ResolvedPickerOption(completion: $0, pathItem: nil) }
+        }
+
+        return []
     }
 
     func displayArgument(
@@ -594,7 +688,7 @@ final class ParameterizedCommandCatalog {
                 return .unavailable("The original note location is unavailable.")
             }
             guard let resolved = store.pathCatalog.resolveActionDirectory(target: rawDir, relativeTo: effectiveAnchor) else {
-                return .unavailable("Invalid destination folder: \(rawDir)")
+                return .unavailable("Invalid destination path: \(rawDir)")
             }
             return .directory(resolved)
         } else if let fallbackDirectory {

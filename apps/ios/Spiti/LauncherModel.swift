@@ -273,7 +273,7 @@ enum CommandPalettePathFormatter {
 
 // MARK: - Breadcrumbs, Scope & Bound Targets
 
-struct QuickOpenBreadcrumb: Equatable, Hashable {
+struct QuickOpenBreadcrumb: Equatable, Hashable, Sendable {
     let logicalPath: CanonicalLogicalPath
     let directoryPath: String
     let title: String
@@ -357,7 +357,7 @@ struct LauncherScope: Equatable, Hashable {
 /// Human-readable target for a bound or pinned command (e.g. `[pod0-icon] Pod0`).
 /// Rendered inline as `[action-icon] Action Title on [target-icon] Target` at root,
 /// and omitted inside a scope where the scope chip already displays the target.
-struct LauncherBoundTarget: Equatable, Hashable {
+struct LauncherBoundTarget: Equatable, Hashable, Sendable {
     let directoryPath: String
     let ownerNotePath: String?
     let title: String
@@ -394,7 +394,7 @@ enum LauncherCommandCategory: String, CaseIterable, Hashable, Sendable {
     }
 }
 
-struct LauncherCommandDescriptor: Equatable, Hashable {
+struct LauncherCommandDescriptor: Equatable, Hashable, Sendable {
     let target: CommandTarget
     let title: String
     /// Plain-language description only — NEVER a raw slash file path.
@@ -476,14 +476,14 @@ struct LauncherCommand: Equatable, Hashable {
     var target: CommandTarget { descriptor.target }
 }
 
-struct LauncherItem: Identifiable, Equatable {
+struct LauncherItem: Identifiable, Equatable, Hashable, Sendable {
     enum ID: Hashable, Sendable {
         case note(String)
         case folder(String)
         case command(CommandTarget)
     }
 
-    enum Kind: Equatable {
+    enum Kind: Equatable, Hashable, Sendable {
         case note(path: String, title: String, icon: String?)
         case folder(path: String)
         case command(descriptor: LauncherCommandDescriptor)

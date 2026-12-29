@@ -2518,7 +2518,7 @@ final class LauncherTests: XCTestCase {
                     LauncherCommandArgs.scope: .string("/projects/spiti"),
                 ]
             ),
-            "Launcher: Paths · Projects › Spiti"
+            "Launcher: Paths · Spiti"
         )
         XCTAssertEqual(
             store.commandCatalog.formattedTitle(
@@ -2529,7 +2529,7 @@ final class LauncherTests: XCTestCase {
                     LauncherCommandArgs.query: .string("copy"),
                 ]
             ),
-            "Launcher: Commands · Projects › Spiti · “copy”"
+            "Launcher: Commands · Spiti · “copy”"
         )
         XCTAssertEqual(
             store.commandCatalog.formattedTitle(

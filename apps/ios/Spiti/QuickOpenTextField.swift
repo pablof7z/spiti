@@ -11,7 +11,7 @@ struct QuickOpenTextField: UIViewRepresentable {
     var querySelection: LauncherQuerySelection = .end
     var selectionToken: UUID = UUID()
     var isCommandSessionActive: Bool = false
-    var isCollapsed: Bool = false
+    var isVisuallyHidden: Bool = false
     var accessibilityIdentifier: String = "launcher-input"
     var accessibilityLabel: String = "Search notes, commands, or actions"
     let onMoveUp: () -> Void
@@ -63,16 +63,27 @@ struct QuickOpenTextField: UIViewRepresentable {
         if textChanged {
             uiView.text = text
         }
+        let targetTint: UIColor? = isVisuallyHidden ? .clear : nil
+        if uiView.tintColor != targetTint {
+            uiView.tintColor = targetTint
+        }
 
         if isFocused, uiView.window != nil, !uiView.isInDismissingViewController, !uiView.isFirstResponder {
-            DispatchQueue.main.async {
-                guard self.isFocused, uiView.window != nil, !uiView.isInDismissingViewController else { return }
-                if !uiView.isFirstResponder {
-                    uiView.becomeFirstResponder()
+            if uiView.becomeFirstResponder() {
+                if context.coordinator.lastAppliedSelectionToken != selectionToken {
+                    context.coordinator.lastAppliedSelectionToken = selectionToken
+                    Self.applySelection(querySelection, to: uiView)
                 }
-                if context.coordinator.lastAppliedSelectionToken != self.selectionToken {
-                    context.coordinator.lastAppliedSelectionToken = self.selectionToken
-                    Self.applySelection(self.querySelection, to: uiView)
+            } else {
+                DispatchQueue.main.async {
+                    guard self.isFocused, uiView.window != nil, !uiView.isInDismissingViewController else { return }
+                    if !uiView.isFirstResponder {
+                        uiView.becomeFirstResponder()
+                    }
+                    if context.coordinator.lastAppliedSelectionToken != self.selectionToken {
+                        context.coordinator.lastAppliedSelectionToken = self.selectionToken
+                        Self.applySelection(self.querySelection, to: uiView)
+                    }
                 }
             }
         } else if !isFocused, uiView.isFirstResponder {
@@ -99,9 +110,6 @@ struct QuickOpenTextField: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: KeyCommandTextField, context: Context) -> CGSize? {
         let width = proposal.width ?? uiView.intrinsicContentSize.width
-        if isCollapsed {
-            return CGSize(width: max(width, 1), height: 1)
-        }
         let intrinsicHeight = uiView.sizeThatFits(CGSize(width: max(width, 1), height: .greatestFiniteMagnitude)).height
         let height = max(30, ceil(intrinsicHeight))
         return CGSize(width: width, height: height)
@@ -125,6 +133,26 @@ struct QuickOpenTextField: UIViewRepresentable {
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             parent.onSubmit()
             return false
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            guard parent.isFocused,
+                  let keyField = textField as? KeyCommandTextField,
+                  keyField.window != nil,
+                  !keyField.isInDismissingViewController else {
+                return
+            }
+            DispatchQueue.main.async { [weak self, weak keyField] in
+                guard let self,
+                      let keyField,
+                      self.parent.isFocused,
+                      keyField.window != nil,
+                      !keyField.isInDismissingViewController,
+                      !keyField.isFirstResponder else {
+                    return
+                }
+                keyField.becomeFirstResponder()
+            }
         }
 
         func textField(

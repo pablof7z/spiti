@@ -165,7 +165,9 @@ enum BuiltInExecutableCommands {
         launcherKeywords: ["url", "uri", "link", "open", "path", "browser", "web", "window"],
         launcherFooterVerb: "open",
         showsCreationLocation: false,
-        complete: { _, _, _ in [] },
+        complete: { parameter, query, store in
+            OpenURIArguments.completions(parameterID: parameter, query: query, store: store)
+        },
         display: { parameter, value, store in displayOpenURIArgument(parameterID: parameter, value: value, store: store) },
         dispatch: { dispatcher, input, canPrompt in
             await dispatcher.dispatchOpenURICommand(input, canPrompt: canPrompt)
@@ -521,37 +523,217 @@ private extension SwitchGroupCommandArgs {
 }
 
 @MainActor
+enum WorkspacePathCompletionRanker {
+    static func rankItems(
+        query: String,
+        store: WorkspaceStore,
+        activeFolder: String? = nil,
+        limit: Int = 50
+    ) -> [LauncherItem] {
+        let entries = store.index.entries.filter(\.isDiscoveryAdmitted)
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let input = LauncherInput(text: trimmed, query: trimmed, mode: .search)
+        let ranked = LauncherRanker.rank(
+            tab: .paths,
+            input: input,
+            entries: entries,
+            pinnedTargets: store.launcherPins.pinnedTargets(),
+            history: store.launcherHistory.allEntries(),
+            activeFolder: activeFolder,
+            limit: limit,
+            includeHidden: store.showHiddenPaths,
+            isHiddenFolder: { store.isHidden(in: $0) },
+            pathCatalog: store.pathCatalog
+        )
+        return ranked.filter { $0.notePath != nil || $0.isFolder }
+    }
+
+    static func completion(for item: LauncherItem) -> PluginCommandCompletion? {
+        guard let logical = item.target?.openLogicalPath else { return nil }
+        let subtitle = item.breadcrumbs.isEmpty
+            ? nil
+            : item.breadcrumbs.map(\.title).joined(separator: " › ")
+        return PluginCommandCompletion(
+            id: logical.authoredPath,
+            title: item.displayTitle,
+            subtitle: subtitle,
+            systemImage: "doc.text"
+        )
+    }
+
+    static func resolvedOptions(
+        query: String,
+        store: WorkspaceStore,
+        allowsFreeformPath: Bool = true,
+        scopePath: CanonicalLogicalPath? = nil,
+        activeFolder: String? = nil,
+        limit: Int = 50
+    ) -> [ParameterizedCommandCatalog.ResolvedPickerOption] {
+        let items = rankItems(query: query, store: store, activeFolder: activeFolder, limit: limit)
+        var options: [ParameterizedCommandCatalog.ResolvedPickerOption] = items.compactMap { item in
+            guard let completion = completion(for: item) else { return nil }
+            return ParameterizedCommandCatalog.ResolvedPickerOption(completion: completion, pathItem: item)
+        }
+        if allowsFreeformPath {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty,
+               let resolved = CanonicalLogicalPath.resolvedPromptPath(scopePath: scopePath, input: trimmed) {
+                let target = resolved.authoredPath
+                if !options.contains(where: { $0.completion.id.caseInsensitiveCompare(target) == .orderedSame }) {
+                    let displayTitle = resolved.isRoot
+                        ? "Root"
+                        : (resolved.leaf.map { WorkspacePath.displayName(forDirectory: $0) } ?? target)
+                    let freeform = PluginCommandCompletion(
+                        id: target,
+                        title: "Use “\(displayTitle)”",
+                        subtitle: target,
+                        systemImage: "doc.badge.plus"
+                    )
+                    options.append(ParameterizedCommandCatalog.ResolvedPickerOption(completion: freeform, pathItem: nil))
+                }
+            }
+        }
+        return options
+    }
+
+    static func completions(
+        query: String,
+        store: WorkspaceStore?,
+        activeFolder: String? = nil,
+        limit: Int = 50
+    ) -> [PluginCommandCompletion] {
+        guard let store else { return [] }
+        return rankItems(query: query, store: store, activeFolder: activeFolder, limit: limit)
+            .compactMap(completion(for:))
+    }
+
+    static func item(forLogicalPath raw: String, in store: WorkspaceStore) -> LauncherItem? {
+        guard let canonical = CanonicalLogicalPath(absoluteReference: raw) else { return nil }
+        guard let storagePath = store.pathCatalog.resolveStoragePath(for: canonical),
+              let entry = store.index.entry(forPath: storagePath) else {
+            return nil
+        }
+        let entries = store.index.entries.filter(\.isDiscoveryAdmitted)
+        let parentDir = WorkspacePath.parentDirectory(of: entry.path)
+        let parentScope: CanonicalLogicalPath? = parentDir.isEmpty
+            ? nil
+            : store.pathCatalog.scope(forStorageDirectory: parentDir)
+        let scope = LauncherRanker.scope(
+            for: parentScope,
+            entries: entries,
+            pathCatalog: store.pathCatalog
+        )
+        return LauncherItem(
+            kind: .note(path: entry.path, title: entry.title, icon: entry.icon),
+            target: .openPath(canonical),
+            breadcrumbs: scope?.breadcrumbs ?? [],
+            isHidden: entry.isHidden
+        )
+    }
+}
+
+@MainActor
+extension OpenURIArguments {
+    static func typedURICompletion(
+        for query: String,
+        store: WorkspaceStore
+    ) -> PluginCommandCompletion? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if case .workspace = WorkspaceURIAddress(trimmed).destination {
+            return PluginCommandCompletion(
+                id: trimmed,
+                title: trimmed,
+                subtitle: String(localized: "Open Spiti+ link"),
+                systemImage: "link"
+            )
+        }
+        guard let urlInput = LauncherRanker.classifyURL(trimmed),
+              let resolved = WorkspaceNavigator.resolveURL(
+                  urlInput.text,
+                  inferring: urlInput.browserAddress,
+                  pluginHost: store.pluginHost
+              ) else {
+            return nil
+        }
+        let urlString = resolved.url.absoluteString
+        switch resolved.destination {
+        case .browser:
+            let host = WorkspacePath.displayHost(for: resolved.url)
+            let path = resolved.url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let querySuffix = resolved.url.query.map { "?\($0)" } ?? ""
+            let display = (path.isEmpty && querySuffix.isEmpty) ? host : "\(host)/\(path)\(querySuffix)"
+            return PluginCommandCompletion(
+                id: urlString,
+                title: display,
+                subtitle: urlString,
+                systemImage: "globe"
+            )
+        case .plugin(let pane):
+            return PluginCommandCompletion(
+                id: urlString,
+                title: trimmed,
+                subtitle: pane.actionTitle,
+                systemImage: pane.descriptor.systemImage
+            )
+        case .system:
+            return PluginCommandCompletion(
+                id: urlString,
+                title: trimmed,
+                subtitle: String(localized: "Open with System"),
+                systemImage: "arrow.up.right.square"
+            )
+        }
+    }
+
+    static func resolvedOptions(
+        query: String,
+        store: WorkspaceStore,
+        scopePath: CanonicalLogicalPath? = nil,
+        activeFolder: String? = nil,
+        limit: Int = 50
+    ) -> [ParameterizedCommandCatalog.ResolvedPickerOption] {
+        let typedURI = typedURICompletion(for: query, store: store)
+        var options: [ParameterizedCommandCatalog.ResolvedPickerOption] = []
+        if let typedURI {
+            options.append(ParameterizedCommandCatalog.ResolvedPickerOption(completion: typedURI, pathItem: nil))
+        }
+        let pathOptions = WorkspacePathCompletionRanker.resolvedOptions(
+            query: query,
+            store: store,
+            allowsFreeformPath: typedURI == nil,
+            scopePath: scopePath,
+            activeFolder: activeFolder,
+            limit: limit
+        )
+        options.append(contentsOf: pathOptions)
+        return options
+    }
+
+    static func completions(
+        parameterID: String,
+        query: String,
+        store: WorkspaceStore?
+    ) -> [PluginCommandCompletion] {
+        guard parameterID == Parameter.uri.rawValue, let store else { return [] }
+        return resolvedOptions(query: query, store: store).map(\.completion)
+    }
+}
+
+@MainActor
 private extension PathActionCommandArgs {
     static func completions(
         parameterID: String, query: String, store: WorkspaceStore?
     ) -> [PluginCommandCompletion] {
-        guard parameterID == PathActionCommandArgs.path, let store else { return [] }
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return store.index.entries.compactMap { entry in
-            let logical = store.pathCatalog.canonicalLogicalPath(forStorage: entry.path)
-            let title = entry.title.isEmpty ? (logical.leaf ?? logical.authoredPath) : entry.title
-            if !q.isEmpty,
-               !title.lowercased().contains(q),
-               !logical.rawValue.lowercased().contains(q) {
-                return nil
-            }
-            return PluginCommandCompletion(
-                id: logical.authoredPath,
-                title: title,
-                subtitle: logical.authoredPath,
-                systemImage: "doc.text"
-            )
-        }
+        guard parameterID == PathActionCommandArgs.path else { return [] }
+        return WorkspacePathCompletionRanker.completions(query: query, store: store)
     }
 
     static func displayTitle(parameterID: String, value: String, store: WorkspaceStore?) -> String? {
         guard parameterID == PathActionCommandArgs.path else { return nil }
         let canonical = CanonicalLogicalPath(value)
-        if let store,
-           let storagePath = store.pathCatalog.resolveStoragePath(forLogical: canonical.authoredPath),
-           let entry = store.index.entry(forPath: storagePath),
-           !entry.title.isEmpty {
-            return entry.title
+        if let store {
+            return leafTitle(for: canonical, in: store)
         }
         return canonical.leaf ?? value
     }
@@ -574,36 +756,19 @@ private extension NewNoteCommandArgs {
                    !choice.logicalPath.rawValue.lowercased().contains(trimmedQuery) {
                     return nil
                 }
+                let item = WorkspacePathCompletionRanker.item(forLogicalPath: choice.logicalPath.authoredPath, in: store)
+                let subtitle = item.flatMap {
+                    $0.breadcrumbs.isEmpty ? nil : $0.breadcrumbs.map(\.title).joined(separator: " › ")
+                }
                 return PluginCommandCompletion(
                     id: choice.logicalPath.rawValue,
                     title: choice.label,
-                    subtitle: choice.displayPath,
+                    subtitle: subtitle,
                     systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon
                 )
             }
         case NewNoteCommandArgs.directory:
-            var dirs: [String] = ["/"]
-            var seen: Set<String> = ["/"]
-            for entry in store.index.entries {
-                let logical = store.pathCatalog.canonicalLogicalPath(forStorage: entry.path)
-                for ancestor in logical.ancestors {
-                    let key = ancestor.rawValue.lowercased()
-                    if seen.insert(key).inserted {
-                        dirs.append(ancestor.authoredPath)
-                    }
-                }
-            }
-            return dirs.sorted().compactMap { dir in
-                if !trimmedQuery.isEmpty, !dir.lowercased().contains(trimmedQuery) {
-                    return nil
-                }
-                return PluginCommandCompletion(
-                    id: dir,
-                    title: dir == "/" ? "Workspace Root (/)" : dir,
-                    subtitle: nil,
-                    systemImage: "folder"
-                )
-            }
+            return WorkspacePathCompletionRanker.completions(query: query, store: store)
         default:
             return []
         }
@@ -624,10 +789,7 @@ private extension NewNoteCommandArgs {
         case NewNoteCommandArgs.directory:
             let canonical = CanonicalLogicalPath(value)
             if canonical.isRoot { return "Root" }
-            if let title = breadcrumbTitle(for: canonical, in: store) {
-                return title
-            }
-            return canonical.leaf.map { WorkspacePath.displayName(forDirectory: $0) } ?? value
+            return leafTitle(for: canonical, in: store)
         default:
             return value
         }
@@ -693,29 +855,7 @@ private extension LauncherCommandArgs {
                 )
             }
         case LauncherCommandArgs.scope:
-            guard let store else { return [] }
-            var seen: Set<String> = []
-            var paths: [CanonicalLogicalPath] = []
-            for entry in store.index.entries where entry.isDiscoveryAdmitted {
-                let logical = store.pathCatalog.canonicalLogicalPath(forStorage: entry.path)
-                for candidate in logical.ancestors where !candidate.isRoot {
-                    if seen.insert(candidate.rawValue).inserted {
-                        paths.append(candidate)
-                    }
-                }
-            }
-            return paths
-                .sorted { $0.authoredPath.localizedCaseInsensitiveCompare($1.authoredPath) == .orderedAscending }
-                .compactMap { path in
-                    let authored = path.authoredPath
-                    if !q.isEmpty, !authored.lowercased().contains(q) { return nil }
-                    return PluginCommandCompletion(
-                        id: authored,
-                        title: authored,
-                        subtitle: nil,
-                        systemImage: "folder"
-                    )
-                }
+            return WorkspacePathCompletionRanker.completions(query: query, store: store)
         default:
             return []
         }
@@ -728,10 +868,10 @@ private extension LauncherCommandArgs {
         case LauncherCommandArgs.scope:
             let canonical = CanonicalLogicalPath(value)
             if canonical.isRoot { return "Root" }
-            if let store, let title = breadcrumbTitle(for: canonical, in: store) {
-                return title
+            if let store {
+                return leafTitle(for: canonical, in: store)
             }
-            return canonical.authoredPath
+            return canonical.leaf.map { WorkspacePath.displayName(forDirectory: $0) } ?? canonical.authoredPath
         case LauncherCommandArgs.query:
             return "“\(value)”"
         default:
@@ -741,16 +881,17 @@ private extension LauncherCommandArgs {
 }
 
 @MainActor
-private func breadcrumbTitle(for canonical: CanonicalLogicalPath, in store: WorkspaceStore) -> String? {
-    guard let canonicalDir = LauncherRanker.canonicalDirectory(for: canonical, pathCatalog: store.pathCatalog) else {
-        return nil
+private func leafTitle(for canonical: CanonicalLogicalPath, in store: WorkspaceStore) -> String {
+    if canonical.isRoot { return "Root" }
+    if let storagePath = store.pathCatalog.resolveStoragePath(forLogical: canonical.authoredPath),
+       let entry = store.index.entry(forPath: storagePath) {
+        let trimmed = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
     }
-    let ancestors = store.pathCatalog.scopeAncestors(forStorageDirectory: canonicalDir)
-    guard !ancestors.isEmpty else { return nil }
-    return ancestors.map { ancestor in
-        let entry = store.pathCatalog.resolveStoragePath(forLogical: ancestor.scope.authoredPath)
-            .flatMap { store.index.entry(forPath: $0) }
-        let rawTitle = entry?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return rawTitle.isEmpty ? WorkspacePath.displayName(forDirectory: ancestor.directory) : rawTitle
-    }.joined(separator: " › ")
+    if let leaf = canonical.leaf, !leaf.isEmpty {
+        return WorkspacePath.displayName(forDirectory: leaf)
+    }
+    return canonical.authoredPath
 }

@@ -908,7 +908,7 @@ final class CommandParameterBindingEngine {
             id: target,
             title: "Use \"\(target)\"",
             subtitle: "New or custom path",
-            systemImage: "folder.badge.plus"
+            systemImage: "doc.badge.plus"
         )
         return items + [freeform]
     }
