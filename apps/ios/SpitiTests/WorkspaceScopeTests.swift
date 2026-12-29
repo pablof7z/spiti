@@ -25,8 +25,8 @@ final class WorkspaceScopeTests: XCTestCase {
 
     func testScopeNormalizationAndContainsBoundary() {
         let catalog = LogicalPathCatalog(storagePaths: [
-            "README.md",
-            "projects/README.md",
+            "home.md",
+            "projects.md",
             "projects/house.md",
             "projects/house/electrical.md",
             "projects/house-construction.md",
@@ -38,17 +38,17 @@ final class WorkspaceScopeTests: XCTestCase {
         XCTAssertTrue(WorkspaceScope.home.isHome)
         XCTAssertTrue(WorkspaceScope(rootPath: "").isHome)
         XCTAssertTrue(WorkspaceScope(rootPath: "/").isHome)
-        XCTAssertTrue(WorkspaceScope(rootPath: "readme.md").isHome)
+        XCTAssertFalse(WorkspaceScope(rootPath: "home.md").isHome)
         XCTAssertTrue(WorkspaceScope.home.contains(path: "projects/house/electrical.md", in: catalog))
 
-        let projectsReadme = WorkspaceScope(rootPath: "projects/README.md")
+        let projectsReadme = WorkspaceScope(rootPath: "projects.md")
         XCTAssertFalse(projectsReadme.isHome)
         XCTAssertEqual(catalog.companionDirectory(forStorage: projectsReadme.rootPath), "projects")
-        XCTAssertTrue(projectsReadme.contains(path: "projects/README.md", in: catalog))
+        XCTAssertTrue(projectsReadme.contains(path: "projects.md", in: catalog))
         XCTAssertTrue(projectsReadme.contains(path: "PROJECTS/house.md", in: catalog))
         XCTAssertTrue(projectsReadme.contains(path: "projects/house/electrical.md", in: catalog))
         XCTAssertFalse(projectsReadme.contains(path: "projects-other/file.md", in: catalog))
-        XCTAssertFalse(projectsReadme.contains(path: "README.md", in: catalog))
+        XCTAssertFalse(projectsReadme.contains(path: "home.md", in: catalog))
 
         let houseNote = WorkspaceScope(rootPath: "projects/house-construction.md")
         XCTAssertEqual(catalog.companionDirectory(forStorage: houseNote.rootPath), "projects/house-construction")
@@ -60,7 +60,7 @@ final class WorkspaceScopeTests: XCTestCase {
 
     func testHeaderTitleUsesHeadingOrFilenameFallback() {
         let files: [String: String] = [
-            "README.md": "# Casa Fernandez\nWelcome",
+            "home.md": "# Casa Fernandez\nWelcome",
             "projects/house.md": "---\nicon: \"🏠\"\n---\n# House Construction\nDetails",
             "projects/scratch-pad.md": "---\ntags: [draft]\n---\n\n   ",
             "Archive/Journal/2026-12-09.md": "Last night I had my call with Stephen.\n\n- [ ] Need to book tickets for Nosara",
@@ -72,13 +72,21 @@ final class WorkspaceScopeTests: XCTestCase {
             modifiedAtForPath: { _ in now }
         )
 
-        let homeTitle = WorkspaceScope.home.headerTitle(in: index, textForPath: { files[$0] ?? "" })
+        let rootTitle = WorkspaceScope.home.headerTitle(in: index, textForPath: { files[$0] ?? "" })
+        XCTAssertEqual(rootTitle.title, "Notes")
+        XCTAssertFalse(rootTitle.isFilenameFallback)
+
+        let homeTitle = WorkspaceScope(rootPath: "home.md").headerTitle(in: index, textForPath: { files[$0] ?? "" })
         XCTAssertEqual(homeTitle.title, "Casa Fernandez")
         XCTAssertFalse(homeTitle.isFilenameFallback)
 
-        let untitledHome = WorkspaceScope.home.headerTitle(in: index, textForPath: { _ in "" })
+        let emptyHomeIndex = WorkspaceIndex.build(
+            paths: ["home.md"],
+            textForPath: { _ in "" },
+            modifiedAtForPath: { _ in now }
+        )
+        let untitledHome = WorkspaceScope(rootPath: "home.md").headerTitle(in: emptyHomeIndex, textForPath: { _ in "" })
         XCTAssertEqual(untitledHome.title, "Home")
-        XCTAssertFalse(untitledHome.isFilenameFallback)
 
         let noteTitle = WorkspaceScope(rootPath: "projects/house.md")
             .headerTitle(in: index, textForPath: { files[$0] ?? "" })
@@ -103,12 +111,12 @@ final class WorkspaceScopeTests: XCTestCase {
 
     func testRelativeBreadcrumbResolvesTitlesAndStripsActiveScopePrefix() {
         let files: [String: String] = [
-            "README.md": "# Home",
-            "projects/README.md": "# Projects",
+            "home.md": "# Home",
+            "projects.md": "# Projects",
             "projects/house-construction.md": "# House Construction",
             "projects/house-construction/electrical.md": "# Electrical",
             "projects/house-construction/electrical/panel.md": "# Main Panel",
-            "trips/athens/README.md": "# Athens",
+            "trips/athens.md": "# Athens",
             "groceries.md": "# Groceries",
         ]
         let now = makeDate(2026, 12, 10)
@@ -118,9 +126,9 @@ final class WorkspaceScopeTests: XCTestCase {
             modifiedAtForPath: { _ in now }
         )
 
-        XCTAssertNil(WorkspaceScope.home.relativeBreadcrumb(for: "README.md", in: index))
+        XCTAssertNil(WorkspaceScope.home.relativeBreadcrumb(for: "home.md", in: index))
         XCTAssertNil(WorkspaceScope.home.relativeBreadcrumb(for: "groceries.md", in: index))
-        XCTAssertNil(WorkspaceScope.home.relativeBreadcrumb(for: "projects/README.md", in: index))
+        XCTAssertNil(WorkspaceScope.home.relativeBreadcrumb(for: "projects.md", in: index))
         XCTAssertEqual(
             WorkspaceScope.home.relativeBreadcrumb(for: "projects/house-construction.md", in: index),
             "Projects"
@@ -130,12 +138,12 @@ final class WorkspaceScopeTests: XCTestCase {
             "Projects › House Construction"
         )
         XCTAssertEqual(
-            WorkspaceScope.home.relativeBreadcrumb(for: "trips/athens/README.md", in: index),
+            WorkspaceScope.home.relativeBreadcrumb(for: "trips/athens.md", in: index),
             "Trips"
         )
 
-        let projectsScope = WorkspaceScope(rootPath: "projects/README.md")
-        XCTAssertNil(projectsScope.relativeBreadcrumb(for: "projects/README.md", in: index))
+        let projectsScope = WorkspaceScope(rootPath: "projects.md")
+        XCTAssertNil(projectsScope.relativeBreadcrumb(for: "projects.md", in: index))
         XCTAssertNil(projectsScope.relativeBreadcrumb(for: "projects/house-construction.md", in: index))
         XCTAssertEqual(
             projectsScope.relativeBreadcrumb(for: "projects/house-construction/electrical.md", in: index),

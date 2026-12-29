@@ -13,9 +13,9 @@
   ],
   "linkedWorkspacePathCases": [
     {
-      "sourcePath": "path1/README.md",
-      "body": "Read this!\n* [item1.md]\n* [Sub](subdir/README.md)\n* [External](https://example.com)",
-      "expectedPaths": ["path1/item1.md", "path1/subdir/README.md"]
+      "sourcePath": "path1/overview.md",
+      "body": "Read this!\n* [item1.md]\n* [Sub](subdir/overview.md)\n* [External](https://example.com)",
+      "expectedPaths": ["path1/item1.md", "path1/subdir/overview.md"]
     }
   ],
   "formatLinkCases": [

@@ -193,10 +193,6 @@ fun SidebarTreeContent(
         )
     }
 
-    val rootHomeUnseen = remember(state.unseenPaths) {
-        WorkspacePath.ROOT_README.lowercase(Locale.ROOT) in state.unseenPaths
-    }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -222,7 +218,7 @@ fun SidebarTreeContent(
                 SidebarDestinationRow(
                     label = "Home",
                     selected = state.destination is WorkspaceDestination.Home,
-                    showUnseenDot = rootHomeUnseen,
+                    showUnseenDot = false,
                     leadingContent = {
                         Icon(
                             imageVector = Icons.Default.Home,
@@ -485,7 +481,11 @@ fun SidebarTreeContent(
                                         expanded = true,
                                         onDismissRequest = { contextNode = null },
                                     ) {
-                                val actionTarget = LayeredSettingsResolver.target(node.notePath, node.title)
+                                val actionTarget = LayeredSettingsResolver.target(
+                                    node.notePath,
+                                    node.title,
+                                    isDirectory = node.isDirectory || !node.children.isNullOrEmpty(),
+                                )
                                 val groupId = state.activeGroupId
                                 if (groupId != null && state.canMutateGroupSettings && onRunPinnedCommand != null) {
                                     for (resolved in store.resolveWorkspacePinnedCommands(actionTarget.scopePath).launchableInWorkspace()) {

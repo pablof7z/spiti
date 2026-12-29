@@ -374,7 +374,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
 
     func testSpec066NativeUIContractMountedHierarchies() throws {
         let store = try makeCommandPipelineTestStore()
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
         try store.reload()
 
         // 1. LauncherView + QuickOpenTextField + native bordered capsule defaultTarget pill ("New Tab")

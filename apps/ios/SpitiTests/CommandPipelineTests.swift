@@ -549,7 +549,7 @@ final class CommandPipelineTests: XCTestCase {
 
     func testPipelineCreationDirectoryResolvesTheInvokingPath() throws {
         let store = try makeCommandPipelineTestStore()
-        store.edit("projects/spiti/README.md", text: "# Spiti")
+        store.edit("projects/spiti.md", text: "# Spiti")
         store.edit("projects/spiti/plan.md", text: "# Plan")
         let workspace = WorkspaceRootView(
             store: store,
@@ -1118,9 +1118,9 @@ final class CommandPipelineTests: XCTestCase {
 
     func testBuiltInObjectCommandsReturnPopulatedTypedOutputsAndPruneClosedHandles() async throws {
         let store = try makeCommandPipelineTestStore()
-        store.edit("README.md", text: "# Home\n")
+        store.edit("home.md", text: "# Home\n")
         store.edit("notes/first.md", text: "# First\n")
-        try store.setStartPage(logicalPath: "/README")
+        try store.setStartPage(logicalPath: "/home")
         let workspace = WorkspaceRootView(
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
@@ -1132,7 +1132,7 @@ final class CommandPipelineTests: XCTestCase {
 
         let goHome = await workspace.dispatchCommandTargetAsync(.command(id: CommandID.goHome), input: .interactive())
         XCTAssertTrue(goHome.isExecuted)
-        XCTAssertEqual(goHome.returnedValue?.field("path"), .string("/readme"))
+        XCTAssertEqual(goHome.returnedValue?.field("path"), .string("/home"))
         XCTAssertNotNil(goHome.returnedValue?.field("uri")?.stringValue)
         XCTAssertNotNil(goHome.returnedValue?.field("pane")?.stringValue)
 
@@ -1144,7 +1144,7 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertTrue(tabPaneHandle.hasPrefix("pane:"))
 
         // Verify opaque tab/pane handle allocation and pruning when tabs close
-        let controller = WorkspaceLayoutController(initialSelection: .note(path: "README.md"))
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
         let createdTabID = controller.createTab(opening: .note(path: "notes/first.md"))
         let createdPaneID = controller.activePaneID
         let liveTabHandle = try XCTUnwrap(controller.tabHandle(for: createdTabID))
@@ -1425,7 +1425,7 @@ final class CommandPipelineTests: XCTestCase {
 
     func testSavedLauncherOpenCommandUpdatesLauncherInPlaceAndBareLauncherToggles() async throws {
         let store = try makeCommandPipelineTestStore()
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
         try store.reload()
         let workspace = WorkspaceRootView(
             store: store,

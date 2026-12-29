@@ -70,16 +70,16 @@ final class NoteChangesTests: XCTestCase {
         try store.notes.createGroup(name: "Household", displayName: "Alex", localFixture: true)
         try store.reload()
 
-        store.edit("README.md", text: "# Home\nOriginal line")
-        let initialChanges = store.noteChanges(for: "README.md")
+        store.edit("home.md", text: "# Home\nOriginal line")
+        let initialChanges = store.noteChanges(for: "home.md")
         XCTAssertEqual(initialChanges.count, 1)
         XCTAssertEqual(initialChanges[0].authorName, "Alex")
         XCTAssertTrue(initialChanges[0].isCurrent)
         XCTAssertTrue(initialChanges[0].isInitialCreation)
 
         // Restore with different content to ensure restore creates a separate non-coalesced entry.
-        try store.restoreVersion(of: "README.md", markdown: "# Home\nRestored line")
-        let afterRestore = store.noteChanges(for: "README.md")
+        try store.restoreVersion(of: "home.md", markdown: "# Home\nRestored line")
+        let afterRestore = store.noteChanges(for: "home.md")
         XCTAssertEqual(afterRestore.count, 2)
         XCTAssertTrue(afterRestore[0].isCurrent)
         XCTAssertTrue(afterRestore[0].isRestore)
@@ -88,7 +88,7 @@ final class NoteChangesTests: XCTestCase {
         XCTAssertEqual(afterRestore[0].previousMarkdown, "# Home\nOriginal line")
         XCTAssertEqual(afterRestore[0].addedLines, 1)
         XCTAssertEqual(afterRestore[0].removedLines, 1)
-        XCTAssertEqual(store.text(for: "README.md"), "# Home\nRestored line")
+        XCTAssertEqual(store.text(for: "home.md"), "# Home\nRestored line")
     }
 
     @MainActor

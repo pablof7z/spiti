@@ -82,15 +82,13 @@ class EditorAndHistoryUiTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun inlineFilterDirectoryUsesSharedUnicodeReadmeIdentity() {
-        val host = "STRASSE/README.md"
-        val paths = listOf("README.md", host)
-        val folder = LogicalPathResolver(paths, emptyList())
-        val collision = LogicalPathResolver(paths + "Straße.md", emptyList())
+    fun inlineFilterDirectoryUsesSharedUnicodeIdentity() {
+        val host = "STRASSE/notes.md"
+        val paths = listOf("home.md", host)
+        val resolver = LogicalPathResolver(paths, emptyList())
 
-        assertEquals("/", workspaceFilterDirectory("README.md", collision::logicalPathForStorage))
-        assertEquals("/", workspaceFilterDirectory(host, folder::logicalPathForStorage))
-        val directory = workspaceFilterDirectory(host, collision::logicalPathForStorage)
+        assertEquals("/", workspaceFilterDirectory("home.md", resolver::logicalPathForStorage))
+        val directory = workspaceFilterDirectory(host, resolver::logicalPathForStorage)
         assertEquals("/STRASSE", directory)
         assertEquals("/STRASSE/work", bindWorkspaceFilterPath("./work", directory))
         assertEquals(null, bindWorkspaceFilterPath("../../work", directory))
@@ -148,7 +146,7 @@ class EditorAndHistoryUiTest {
         val initialNotes = mapOf(
             "family-plan.md" to initialMarkdown,
             "groceries.md" to "# Groceries\n\n- [ ] Milk #shop\n",
-            "archived/README.md" to "---\narchived: true\n---\n# Archived\n",
+            "archived.md" to "---\narchived: true\n---\n# Archived\n",
             "archived/child.md" to "# Child\n",
         )
         val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.toPath()
@@ -412,18 +410,18 @@ class EditorAndHistoryUiTest {
     }
 
     @Test
-    fun iPhoneLogicalLinksOpenSoloAndShadowedReadmes() {
+    fun iPhoneLogicalLinksOpenNestedAndSiblingNotes() {
         val notes = mapOf(
-            "projects/README.md" to "# Projects landing page",
+            "projects.md" to "# Projects landing page",
             "today.md" to "# Today's note",
-            "today/README.md" to "# Today's README",
+            "today/notes.md" to "# Today's notes",
         )
         val opened = mutableListOf<String>()
         composeRule.setContent {
             SpitiTheme {
                 MarkdownReadContent(
-                    markdown = "- [[/projects]]\n- [[/today/README]]\n",
-                    sourcePath = "README.md",
+                    markdown = "- [[/projects]]\n- [[/today/notes]]\n",
+                    sourcePath = "home.md",
                     notesMap = notes,
                     roster = null,
                     assetRevision = 0,
@@ -438,7 +436,7 @@ class EditorAndHistoryUiTest {
         composeRule.onNodeWithTag("markdown-link-row-0").performClick()
         composeRule.onNodeWithTag("markdown-link-row-1").performClick()
         composeRule.runOnIdle {
-            assertEquals(listOf("projects/README.md", "today/README.md"), opened)
+            assertEquals(listOf("projects.md", "today/notes.md"), opened)
         }
     }
 

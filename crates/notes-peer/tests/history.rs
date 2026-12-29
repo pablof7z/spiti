@@ -20,7 +20,7 @@ async fn synced_edits_attribute_each_change_to_its_household_member_and_support_
     let alex = open("alex.sqlite")?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
     alex.synchronize().await?;
-    alex.save_note("README.md".into(), "# Home\n- [ ] Buy milk".into())?;
+    alex.save_note("home.md".into(), "# Home\n- [ ] Buy milk".into())?;
 
     let casey_invite = alex.issue_invite("Casey".into())?;
     let casey = open("casey.sqlite")?;
@@ -28,13 +28,13 @@ async fn synced_edits_attribute_each_change_to_its_household_member_and_support_
     casey.synchronize().await?;
 
     casey.save_note(
-        "README.md".into(),
+        "home.md".into(),
         "# Home\n- [ ] Buy milk\n- [ ] Call plumber".into(),
     )?;
     casey.synchronize().await?;
     alex.synchronize().await?;
 
-    let alex_changes = alex.note_changes("README.md".into())?;
+    let alex_changes = alex.note_changes("home.md".into())?;
     assert_eq!(alex_changes.len(), 2);
     assert_eq!(alex_changes[0].author_name.as_deref(), Some("Casey"));
     assert!(alex_changes[0].author_id.is_some());
@@ -62,19 +62,19 @@ async fn synced_edits_attribute_each_change_to_its_household_member_and_support_
     let folder = open("folder.sqlite")?;
     folder.enroll(folder_invite, true).await?;
     folder.synchronize().await?;
-    folder.save_note("README.md".into(), "# Home\n- [x] Buy milk".into())?;
+    folder.save_note("home.md".into(), "# Home\n- [x] Buy milk".into())?;
     folder.synchronize().await?;
     alex.synchronize().await?;
 
-    let after_folder = alex.note_changes("README.md".into())?;
+    let after_folder = alex.note_changes("home.md".into())?;
     assert_eq!(after_folder.len(), 3);
     assert_eq!(after_folder[0].author_name.as_deref(), Some("Folder sync"));
     assert!(after_folder[0].is_folder_sync);
     assert_eq!(after_folder[0].author_id, None);
 
     // Restoring Alex's original version rolls forward as a distinct restore commit.
-    alex.restore_note("README.md".into(), alex_changes[1].markdown.clone())?;
-    let after_restore = alex.note_changes("README.md".into())?;
+    alex.restore_note("home.md".into(), alex_changes[1].markdown.clone())?;
+    let after_restore = alex.note_changes("home.md".into())?;
     assert_eq!(after_restore.len(), 4);
     assert!(after_restore[0].is_restore);
     assert_eq!(after_restore[0].author_name.as_deref(), Some("Alex"));

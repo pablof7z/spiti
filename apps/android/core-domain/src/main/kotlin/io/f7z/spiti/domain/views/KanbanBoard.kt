@@ -127,10 +127,7 @@ object KanbanBoard {
         val owners = mutableMapOf<String, String>()
         for ((path, directory) in directories) {
             if (directory.isEmpty()) continue
-            val owner = owners[directory]
-            if (owner == null || (WorkspacePath.isReadme(owner) && !WorkspacePath.isReadme(path))) {
-                owners[directory] = path
-            }
+            owners.putIfAbsent(directory, path)
         }
         return buildMap {
             for ((path, directory) in directories) {

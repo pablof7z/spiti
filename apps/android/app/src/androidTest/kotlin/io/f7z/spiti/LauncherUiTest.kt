@@ -41,15 +41,15 @@ class LauncherUiTest {
         compose.runOnIdle { store.createGroup("Camp", "Ada") }
         compose.waitUntil(15_000) { store.uiState.value.activeGroupId != null }
         compose.runOnIdle {
-            store.createNoteAtPath("plans/README.md", "# Trip plans")
+            store.createNoteAtPath("plans.md", "# Trip plans")
             store.createNoteAtPath("plans/packing.md", "# Packing list\n\nRemember the weekendmap.")
             store.createNoteAtPath("errands.md", "# Local errands\n\nAlso mentions weekendmap.")
         }
         compose.waitUntil(10_000) {
-            store.uiState.value.notesMap.keys.containsAll(listOf("plans/README.md", "plans/packing.md", "errands.md"))
+            store.uiState.value.notesMap.keys.containsAll(listOf("plans.md", "plans/packing.md", "errands.md"))
         }
-        compose.runOnIdle { store.openNote("plans/README.md") }
-        compose.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == "plans/README.md" }
+        compose.runOnIdle { store.openNote("plans.md") }
+        compose.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == "plans.md" }
 
         compose.onNodeWithTag("shell-search-button").performClick()
         chooseMode("Search")

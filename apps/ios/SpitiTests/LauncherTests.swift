@@ -106,8 +106,8 @@ final class LauncherTests: XCTestCase {
 
         let pinStore = LauncherPinStore(namespace: "test-workspace", defaults: defaults)
         let entries = [
-            makeEntry(path: "projects/README.md", title: "Projects", icon: "🛠️"),
-            makeEntry(path: "projects/pod0/README.md", title: "Pod0", icon: "🎙️"),
+            makeEntry(path: "projects.md", title: "Projects", icon: "🛠️"),
+            makeEntry(path: "projects/pod0.md", title: "Pod0", icon: "🎙️"),
             makeEntry(path: "projects/pod0/ideas/agent.md", title: "Agent", icon: "🤖"),
             makeEntry(path: "groceries.md", title: "Groceries", isPinned: true), // sidebar-pinned, NOT launcher-pinned
         ]
@@ -213,7 +213,7 @@ final class LauncherTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_700_010_000)
         let entries = [
             makeEntry(path: "archive/old.md", title: "Old", updatedAt: now.addingTimeInterval(-1000)),
-            makeEntry(path: "projects/pod0/README.md", title: "Pod0", icon: "🎙️", updatedAt: now.addingTimeInterval(-500)),
+            makeEntry(path: "projects/pod0.md", title: "Pod0", icon: "🎙️", updatedAt: now.addingTimeInterval(-500)),
             makeEntry(path: "trips/crete.md", title: "Crete", updatedAt: now.addingTimeInterval(-100), isPinned: true),
         ]
 
@@ -226,7 +226,7 @@ final class LauncherTests: XCTestCase {
         )
         XCTAssertEqual(coldStart.compactMap(\.notePath), [
             "trips/crete.md",
-            "projects/pod0/README.md",
+            "projects/pod0.md",
             "archive/old.md",
         ])
 
@@ -341,10 +341,10 @@ final class LauncherTests: XCTestCase {
 
     func testPathsTabIsPathsOnlyAtRootAndShowsChildrenCommandsPinnedCommandsAndNewNoteInScope() {
         let entries = [
-            makeEntry(path: "projects/README.md", title: "Projects", icon: "🛠️"),
-            makeEntry(path: "projects/pod0/README.md", title: "Pod0", icon: "🎙️"),
-            makeEntry(path: "projects/pod0/ideas/README.md", title: "Ideas", icon: "💡"),
-            makeEntry(path: "projects/pod0/ideas/agent/README.md", title: "Agent", icon: "🤖"),
+            makeEntry(path: "projects.md", title: "Projects", icon: "🛠️"),
+            makeEntry(path: "projects/pod0.md", title: "Pod0", icon: "🎙️"),
+            makeEntry(path: "projects/pod0/ideas.md", title: "Ideas", icon: "💡"),
+            makeEntry(path: "projects/pod0/ideas/agent.md", title: "Agent", icon: "🤖"),
             makeEntry(path: "projects/pod0/ideas/agent/open-questions.md", title: "Open Questions"),
             makeEntry(path: "projects/pod0/ideas/other.md", title: "Other Idea"),
         ]
@@ -365,7 +365,7 @@ final class LauncherTests: XCTestCase {
         let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
         let visibleParents = LauncherRanker.visibleParentScopes(from: entries, includeHidden: false, pathCatalog: catalog)
         let agentSearch = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("Agent"), entries: entries, pathCatalog: catalog)
-        let agentItem = agentSearch.first(where: { $0.notePath == "projects/pod0/ideas/agent/README.md" })!
+        let agentItem = agentSearch.first(where: { $0.notePath == "projects/pod0/ideas/agent.md" })!
         let transition = LauncherRanker.tabTransition(
             for: agentItem,
             currentScope: nil,
@@ -491,12 +491,12 @@ final class LauncherTests: XCTestCase {
 
     func testFolderWithReadmeIsNotDuplicatedAndFolderLeafPrefixBeatsChildNote() {
         let readmeEntries = [
-            makeEntry(path: "projects/README.md", title: "Projects"),
-            makeEntry(path: "projects/spiti/README.md", title: "Spiti+", icon: "icon.png"),
+            makeEntry(path: "projects.md", title: "Projects"),
+            makeEntry(path: "projects/spiti.md", title: "Spiti+", icon: "icon.png"),
         ]
         let spitiRanked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("spiti"), entries: readmeEntries)
         XCTAssertFalse(spitiRanked.contains(where: \.isFolder))
-        XCTAssertEqual(spitiRanked.first?.notePath, "projects/spiti/README.md")
+        XCTAssertEqual(spitiRanked.first?.notePath, "projects/spiti.md")
 
         let readmeQuery = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("readme"), entries: readmeEntries)
         XCTAssertTrue(readmeQuery.compactMap(\.notePath).isEmpty)
@@ -553,8 +553,8 @@ final class LauncherTests: XCTestCase {
         let familyID = UUID()
         let familyAddr = SpitiWorkspaceAddress.forGroupID(familyID).hostString
         XCTAssertEqual(
-            CommandPalettePathFormatter.uri(for: "README.md", groupID: familyID),
-            "spiti://\(familyAddr)/"
+            CommandPalettePathFormatter.uri(for: "home.md", groupID: familyID),
+            "spiti://\(familyAddr)/home"
         )
         XCTAssertEqual(
             CommandPalettePathFormatter.uri(for: rawPath, groupID: nil),
@@ -741,8 +741,8 @@ final class LauncherTests: XCTestCase {
 
     func testCanonicalDirectoryPathPreservesMixedCasingForPinnedAndMRUKeys() {
         let entries = [
-            makeEntry(path: "Projects/Pod0/README.md", title: "Pod0", icon: "🟣"),
-            makeEntry(path: "Projects/Pod0/Ideas/Agent/README.md", title: "Agent", icon: "🤖"),
+            makeEntry(path: "Projects/Pod0.md", title: "Pod0", icon: "🟣"),
+            makeEntry(path: "Projects/Pod0/Ideas/Agent.md", title: "Agent", icon: "🤖"),
             makeEntry(path: "Archive/Former Contacts/n.md", title: "n"),
         ]
         let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
@@ -863,7 +863,7 @@ final class LauncherTests: XCTestCase {
 
     func testFolderBreadcrumbsExcludeOwnFolderName() {
         let entries = [
-            makeEntry(path: "Archive/README.md", title: "Archive"),
+            makeEntry(path: "Archive.md", title: "Archive"),
             makeEntry(path: "Archive/Former Contacts/_a.md", title: "_a"),
             makeEntry(path: "Archive/Former Contacts/n.md", title: "n"),
             makeEntry(path: "LooseFolder/item.md", title: "Item"),
@@ -902,10 +902,10 @@ final class LauncherTests: XCTestCase {
         pinStore.togglePin(folderTarget)
         XCTAssertTrue(pinStore.isPinned(folderTarget))
 
-        // Folder later gains a README.md owning note — canonical logical path `/projects/pod0` stays identical!
+        // Folder later gains a home.md owning note — canonical logical path `/projects/pod0` stays identical!
         let entries = [
-            makeEntry(path: "Projects/README.md", title: "Projects", icon: "🛠"),
-            makeEntry(path: "Projects/Pod0/README.md", title: "Pod0", icon: "🟣"),
+            makeEntry(path: "Projects.md", title: "Projects", icon: "🛠"),
+            makeEntry(path: "Projects/Pod0.md", title: "Pod0", icon: "🟣"),
             makeEntry(path: "Projects/Pod0/notes.md", title: "Notes"),
         ]
         let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
@@ -918,11 +918,11 @@ final class LauncherTests: XCTestCase {
             pathCatalog: catalog
         )
         XCTAssertEqual(pinnedBefore.count, 1)
-        XCTAssertEqual(pinnedBefore.first?.notePath, "Projects/Pod0/README.md")
+        XCTAssertEqual(pinnedBefore.first?.notePath, "Projects/Pod0.md")
         XCTAssertEqual(pinnedBefore.first?.isLauncherPinned, true)
         XCTAssertTrue(
             LauncherRanker.isPinnedNote(
-                path: "Projects/Pod0/README.md",
+                path: "Projects/Pod0.md",
                 in: pinStore.pinnedTargetSet(),
                 pathCatalog: catalog
             )
@@ -1069,7 +1069,7 @@ final class LauncherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = try WorkspaceStore(rootDirectory: tempDir)
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
         try store.reload()
 
         var state = LauncherPresentationState(
@@ -1346,7 +1346,7 @@ final class LauncherTests: XCTestCase {
             XCTAssertEqual(target?.isInferred, bare, input)
         }
         for query in [
-            "workout.md", "README.md", "plan.md", "v1.0", "1.2", "justaword", "hello world", "./plan.md",
+            "workout.md", "home.md", "plan.md", "v1.0", "1.2", "justaword", "hello world", "./plan.md",
             "Layout: New Layout…", "Budget: 2027",
         ] {
             XCTAssertNil(LauncherRanker.classifyURL(query), query)
@@ -1552,7 +1552,7 @@ final class LauncherTests: XCTestCase {
             let title: String
             switch bucket {
             case 0:
-                path = "projects/\(proj)/work/\(cat)/\(topic)-\(i)/README.md"
+                path = "projects/\(proj)/work/\(cat)/\(topic)-\(i)/home.md"
                 title = "\(proj.capitalized) \(topic.replacingOccurrences(of: "-", with: " ").capitalized) #\(i)"
             case 1, 2, 3, 4:
                 path = "projects/\(proj)/work/\(cat)/\(topic)-\(i)/implementation.md"
@@ -2012,7 +2012,7 @@ final class LauncherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = try WorkspaceStore(rootDirectory: tempDir)
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
         try store.reload()
 
         var state = LauncherPresentationState(
@@ -2167,12 +2167,12 @@ final class LauncherTests: XCTestCase {
 
     func testTabTransitionsAndHintsForFoldersSelfRowsAndLeaves() {
         let entries = [
-            makeEntry(path: "Projects/README.md", title: "Projects"),
-            makeEntry(path: "Projects/Spiti/README.md", title: "Spiti+"),
+            makeEntry(path: "Projects.md", title: "Projects"),
+            makeEntry(path: "Projects/Spiti.md", title: "Spiti+"),
             makeEntry(path: "Projects/Spiti/Spec.md", title: "Spec"),
-            makeEntry(path: "Projects/OnlyArchived/README.md", title: "OnlyArchived"),
+            makeEntry(path: "Projects/OnlyArchived.md", title: "OnlyArchived"),
             makeEntry(path: "Projects/OnlyArchived/old.md", title: "Old", isDiscoveryAdmitted: false),
-            makeEntry(path: "Projects/OnlyHidden/README.md", title: "OnlyHidden"),
+            makeEntry(path: "Projects/OnlyHidden.md", title: "OnlyHidden"),
             makeEntry(path: "Projects/OnlyHidden/secret.md", title: "Secret", isHidden: true),
             makeEntry(path: "Inbox/Leaf.md", title: "Leaf"),
         ]
@@ -2190,7 +2190,7 @@ final class LauncherTests: XCTestCase {
 
         let spitiPath = CanonicalLogicalPath("/Projects/Spiti")
         let spitiItem = LauncherItem(
-            kind: .note(path: "Projects/Spiti/README.md", title: "Spiti+", icon: nil),
+            kind: .note(path: "Projects/Spiti.md", title: "Spiti+", icon: nil),
             target: .openPath(spitiPath)
         )
         // Unscoped folder with visible descendant enters subtree.
@@ -2269,7 +2269,7 @@ final class LauncherTests: XCTestCase {
         // Note whose only child is archived has no visible descendants.
         let archivedParentPath = CanonicalLogicalPath("/Projects/OnlyArchived")
         let archivedParentItem = LauncherItem(
-            kind: .note(path: "Projects/OnlyArchived/README.md", title: "OnlyArchived", icon: nil),
+            kind: .note(path: "Projects/OnlyArchived.md", title: "OnlyArchived", icon: nil),
             target: .openPath(archivedParentPath)
         )
         XCTAssertEqual(
@@ -2286,7 +2286,7 @@ final class LauncherTests: XCTestCase {
         // Note whose only child is hidden locks actions when hidden paths are off, enters subtree when on.
         let hiddenParentPath = CanonicalLogicalPath("/Projects/OnlyHidden")
         let hiddenParentItem = LauncherItem(
-            kind: .note(path: "Projects/OnlyHidden/README.md", title: "OnlyHidden", icon: nil),
+            kind: .note(path: "Projects/OnlyHidden.md", title: "OnlyHidden", icon: nil),
             target: .openPath(hiddenParentPath)
         )
         XCTAssertEqual(
@@ -2353,7 +2353,7 @@ final class LauncherTests: XCTestCase {
 
     func testActionsModeRanksOnlyScopedCommandsAndIgnoresRootActionsScope() {
         let entries = [
-            makeEntry(path: "Projects/Spiti/README.md", title: "Spiti+"),
+            makeEntry(path: "Projects/Spiti.md", title: "Spiti+"),
             makeEntry(path: "Projects/Spiti/Roadmap.md", title: "Roadmap"),
         ]
         let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
@@ -2410,7 +2410,7 @@ final class LauncherTests: XCTestCase {
             scope: .root,
             pathCatalog: catalog
         )
-        XCTAssertTrue(rootPathsResults.contains(where: { $0.notePath == "Projects/Spiti/README.md" }))
+        XCTAssertTrue(rootPathsResults.contains(where: { $0.notePath == "Projects/Spiti.md" }))
         XCTAssertFalse(rootPathsResults.contains(where: \.isCommand))
     }
 
@@ -2609,10 +2609,10 @@ final class LauncherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = try WorkspaceStore(rootDirectory: tempDir)
-        store.edit("projects/README.md", text: "# Projects\n")
-        store.edit("projects/tools/README.md", text: "# Tools\n")
-        store.edit("projects/tools/work/README.md", text: "# Work\n")
-        store.edit("projects/tools/work/mosaico/README.md", text: "# Mosaico\n")
+        store.edit("projects.md", text: "# Projects\n")
+        store.edit("projects/tools.md", text: "# Tools\n")
+        store.edit("projects/tools/work.md", text: "# Work\n")
+        store.edit("projects/tools/work/mosaico.md", text: "# Mosaico\n")
         store.edit("projects/tools/work/mosaico/design.md", text: "# Design\n")
         try store.reload()
 
@@ -2699,16 +2699,16 @@ final class LauncherTests: XCTestCase {
         }
     }
 
-    func testTypedPathSearchRanksCurrentParentFolderFirstByTreeDistanceOverDistantReadmeFolder() {
+    func testTypedPathSearchRanksCurrentParentFolderFirstByTreeDistanceOverDistantFolder() {
         let now = Date(timeIntervalSince1970: 1_750_000_000)
         let entries = [
-            makeEntry(path: "projects/spiti/work/README.md", title: "Work", updatedAt: now),
+            makeEntry(path: "projects/spiti/work.md", title: "Work", updatedAt: now),
             makeEntry(path: "projects/pod0/work/full-screen-sheet-player.md", title: "Full screen sheet player", updatedAt: now),
             makeEntry(path: "projects/fava2/work/relay.md", title: "Relay", updatedAt: now),
             makeEntry(path: "projects/cauce/work/audit.md", title: "Audit", updatedAt: now),
         ]
         let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
-        // Even if projects/spiti/work has heavy history and a README.md, projects/pod0/work must rank #1
+        // Even if projects/spiti/work has heavy history and a home.md, projects/pod0/work must rank #1
         // when the active note is inside projects/pod0/work.
         let spitiWorkTarget = CommandTarget.openPath(CanonicalLogicalPath("/projects/spiti/work"))
         let favaWorkTarget = CommandTarget.openPath(CanonicalLogicalPath("/projects/fava2/work"))
@@ -2771,7 +2771,7 @@ final class LauncherTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_750_000_000)
         let entries = [
             makeEntry(path: "inbox.md", title: "Inbox", updatedAt: now),
-            makeEntry(path: "projects/mosaico/README.md", title: "Mosaico", updatedAt: now),
+            makeEntry(path: "projects/mosaico.md", title: "Mosaico", updatedAt: now),
             makeEntry(path: "projects/tts29-29er/work/mosaico.md", title: "Mosaico", updatedAt: now),
         ]
         let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
@@ -2793,8 +2793,8 @@ final class LauncherTests: XCTestCase {
     func testFieldWeightedRankingOrdersVisibleTitlesAboveSlugsAndCollapsesAncestorOnlyDescendants() {
         let now = Date(timeIntervalSince1970: 1_750_000_000)
         let entries = [
-            makeEntry(path: "projects/mosaico/README.md", title: "Mosaico", updatedAt: now),
-            makeEntry(path: "projects/mosaico/work/daemon/README.md", title: "Daemon", updatedAt: now),
+            makeEntry(path: "projects/mosaico.md", title: "Mosaico", updatedAt: now),
+            makeEntry(path: "projects/mosaico/work/daemon.md", title: "Daemon", updatedAt: now),
             makeEntry(path: "projects/mosaico/work/daemon/automatic-triage.md", title: "Automatic triage of reported Mosaico errors", updatedAt: now),
             makeEntry(path: "projects/mosaico/work/sessions/preserve-parent-resume-identity.md", title: "Preserve parent resume identity", updatedAt: now),
             makeEntry(path: "projects/spiti/work/plugins/mosaico-attribution.md", title: "Attribute Spiti edits to the acting agent", updatedAt: now),
@@ -2813,7 +2813,7 @@ final class LauncherTests: XCTestCase {
         let paths = results.compactMap(\.notePath)
 
         // 1. Exact project README #1, visible title prefix #2, visible title contains #3, hidden slug #4.
-        XCTAssertEqual(paths.first, "projects/mosaico/README.md")
+        XCTAssertEqual(paths.first, "projects/mosaico.md")
         let prefixIdx = paths.firstIndex(of: "projects/spiti/work/plugins/mosaico-for-spiti.md")
         let containsIdx = paths.firstIndex(of: "projects/mosaico/work/daemon/automatic-triage.md")
         let slugIdx = paths.firstIndex(of: "projects/spiti/work/plugins/mosaico-attribution.md")
@@ -2831,7 +2831,7 @@ final class LauncherTests: XCTestCase {
             "Ancestor-only descendant must collapse when /projects/mosaico is already matched"
         )
         XCTAssertFalse(
-            paths.contains("projects/mosaico/work/daemon/README.md"),
+            paths.contains("projects/mosaico/work/daemon.md"),
             "Ancestor-only child folder must collapse when /projects/mosaico is already matched"
         )
 
@@ -2844,7 +2844,7 @@ final class LauncherTests: XCTestCase {
             activeFolder: "",
             pathCatalog: catalog
         )
-        XCTAssertEqual(abbrevResults.first?.notePath, "projects/mosaico/README.md")
+        XCTAssertEqual(abbrevResults.first?.notePath, "projects/mosaico.md")
 
         let slashResults = LauncherRanker.rank(
             tab: .recent,
@@ -2854,7 +2854,7 @@ final class LauncherTests: XCTestCase {
             activeFolder: "",
             pathCatalog: catalog
         )
-        XCTAssertTrue(slashResults.contains(where: { $0.notePath == "projects/mosaico/work/daemon/README.md" }))
+        XCTAssertTrue(slashResults.contains(where: { $0.notePath == "projects/mosaico/work/daemon.md" }))
     }
 
     @MainActor

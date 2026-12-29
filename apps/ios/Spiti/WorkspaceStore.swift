@@ -2222,7 +2222,7 @@ final class WorkspaceStore {
             if node.notePath.caseInsensitiveCompare(writtenPath) == .orderedSame {
                 return true
             }
-            // Only virtual folders without a README/companion note roll up descendant updatedAt.
+            // Only virtual folders without a companion note roll up descendant updatedAt.
             guard node.id.hasPrefix("dir:") else { return false }
             let dir = node.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             guard !dir.isEmpty else { return false }
@@ -2232,7 +2232,7 @@ final class WorkspaceStore {
                 || writtenLower.hasPrefix("\(dir.lowercased())/")
         }) else {
             // Note is absent from this folder's sidebar children (e.g. hidden checklist leaf,
-            // contact, archived note, or inside a README/companion folder whose updatedAt does not roll up).
+            // contact, archived note, or inside a companion folder whose updatedAt does not roll up).
             return false
         }
 
@@ -2524,14 +2524,9 @@ final class WorkspaceStore {
             }
             return .text(trimmed)
         }
-        let dirKey: String
-        if pathCatalog.isFolderReadme(forStorage: path) {
-            dirKey = WorkspacePath.parentDirectory(of: path).lowercased()
-        } else {
-            let companion = pathCatalog.companionDirectory(forStorage: path)
-            guard !companion.isEmpty else { return nil }
-            dirKey = companion.lowercased()
-        }
+        let companion = pathCatalog.companionDirectory(forStorage: path)
+        guard !companion.isEmpty else { return nil }
+        let dirKey = companion.lowercased()
         guard let assetPath = folderIconAssetByDirectory[dirKey] else { return nil }
         return .imageAsset(assetPath)
     }
@@ -2642,6 +2637,8 @@ final class WorkspaceStore {
         guard let path = notePath(rawPath) else { return }
         reviewModifiedAtOverrides[path] = date
         modifiedAtByPath[path] = date
+        linkMetadataTick += 1
+        sidebarRevisionTick += 1
         todosRevisionTick += 1
         pinnedViewSummariesTick += 1
         bumpRevisionTick(notifyUI: true)
@@ -2974,9 +2971,9 @@ final class WorkspaceStore {
     /// Returns `true` when at least one live, unarchived note exists at or beneath `logicalPath`.
     func hasLiveLogicalPath(_ logicalPath: CanonicalLogicalPath) -> Bool {
         if logicalPath.isRoot {
-            return index.entries.contains { $0.isDiscoveryAdmitted }
+            return linkMetadata.entries.contains { $0.isDiscoveryAdmitted }
         }
-        return index.entries.contains { entry in
+        return linkMetadata.entries.contains { entry in
             entry.isDiscoveryAdmitted
                 && pathCatalog.canonicalLogicalPath(forStorage: entry.path).isEqualOrDescendant(of: logicalPath)
         }
@@ -3406,11 +3403,6 @@ final class WorkspaceStore {
                 let display = pathCatalog.displayLogicalPath(for: ancestor)
                 if seen.insert(ancestor.rawValue).inserted {
                     result.append(display)
-                }
-            }
-            if pathCatalog.isFolderReadme(forStorage: storagePath), !canonical.isRoot {
-                if seen.insert(canonical.rawValue).inserted {
-                    result.append(logical)
                 }
             }
         }

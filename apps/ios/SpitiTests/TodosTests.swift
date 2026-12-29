@@ -29,7 +29,7 @@ final class TodosTests: XCTestCase {
     func testExtractionHandlesUncheckedCheckedCodeFencesBlankAndFormatting() {
         let alexID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
         let files: [String: String] = [
-            "README.md": """
+            "home.md": """
             ---
             icon: "🏡"
             ---
@@ -73,7 +73,7 @@ final class TodosTests: XCTestCase {
         XCTAssertEqual(index.todos.groups.count, 2)
         XCTAssertFalse(index.todos.groups.contains(where: { $0.pagePath == "done-only.md" }))
 
-        let homeGroup = try! XCTUnwrap(index.todos.groups.first(where: { $0.pagePath == "README.md" }))
+        let homeGroup = try! XCTUnwrap(index.todos.groups.first(where: { $0.pagePath == "home.md" }))
         XCTAssertEqual(homeGroup.icon, "🏡")
         XCTAssertEqual(homeGroup.items.count, 3)
 

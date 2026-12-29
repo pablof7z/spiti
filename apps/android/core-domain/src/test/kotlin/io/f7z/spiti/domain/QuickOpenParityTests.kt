@@ -16,8 +16,8 @@ import java.time.ZoneOffset
 
 class QuickOpenParityTests {
     private val notes = mapOf(
-        "projects/README.md" to "---\nicon: 🗂️\n---\n# Projects and Plans\n",
-        "projects/former/readme.MD" to "---\nicon: 📦\n---\n# Former Contacts\n",
+        "projects.md" to "---\nicon: 🗂️\n---\n# Projects and Plans\n",
+        "projects/former.md" to "---\nicon: 📦\n---\n# Former Contacts\n",
         "projects/former/alex.md" to "---\nicon: 🧭\n---\n# Alex Expedition Log\n",
         "projects/child-notes/trip.md" to "# Packing List\n",
         "notes/unicode.md" to "# İstanbul Map\n",
@@ -41,9 +41,9 @@ class QuickOpenParityTests {
     }
 
     @Test
-    fun readmeIsTheOnlyOpenerForTheFolderAndKeepsItsHistory() {
+    fun folderNoteIsTheOnlyOpenerForTheFolderAndKeepsItsHistory() {
         val result = rank("/Projects/Former/").first()
-        assertEquals("projects/former/readme.MD", result.notePath)
+        assertEquals("projects/former.md", result.notePath)
         assertEquals("Former Contacts", result.displayTitle)
         assertEquals(listOf("Projects and Plans"), result.breadcrumbs.map { it.title })
         assertFalse(rank("former").any { it.kind == QuickOpenItem.Kind.Folder("projects/former/") })
@@ -51,29 +51,28 @@ class QuickOpenParityTests {
         val recent = QuickOpenRanker.rank(
             rawQuery = "",
             entries = index.entries,
-            history = mapOf("projects/former/readme.md" to QuickOpenHistoryEntry(3, 10)),
+            history = mapOf("projects/former.md" to QuickOpenHistoryEntry(3, 10)),
         )
-        assertEquals("projects/former/readme.MD", recent.first().notePath)
+        assertEquals("projects/former.md", recent.first().notePath)
         assertEquals(3, (recent.first().kind as QuickOpenItem.Kind.Note).openCount)
     }
 
     @Test
-    fun logicalNoteLinksResolveSoloAndShadowedReadmesWithoutBreakingStorageLinks() {
+    fun logicalNoteLinksResolveWithoutBreakingStorageLinks() {
         val existing = WorkspacePath.Catalog(listOf(
-            "README.md", "projects/README.md", "today.md", "today/README.md", "workout.md.md",
+            "home.md", "projects.md", "today.md", "today/notes.md", "workout.md.md",
         ))
-        assertEquals("README.md", existing.existingLink("/", "today/README.md"))
-        assertEquals("projects/README.md", existing.existingLink("/Projects", "today/README.md"))
-        assertEquals("today.md", existing.existingLink("today/", "README.md"))
-        assertEquals("today/README.md", existing.existingLink("/today/README", "README.md"))
-        assertEquals("today/README.md", existing.existingLink("/today/README.md", "README.md"))
-        assertEquals("workout.md.md", existing.existingLink("/workout.md", "README.md"))
-        assertEquals("today/README", existing.companionDirectory("today/README.md"))
+        assertEquals("projects.md", existing.existingLink("/Projects", "today/notes.md"))
+        assertEquals("today.md", existing.existingLink("today/", "home.md"))
+        assertEquals("today/notes.md", existing.existingLink("/today/notes", "home.md"))
+        assertEquals("today/notes.md", existing.existingLink("/today/notes.md", "home.md"))
+        assertEquals("workout.md.md", existing.existingLink("/workout.md", "home.md"))
+        assertEquals("today/notes", existing.companionDirectory("today/notes.md"))
         assertEquals("projects/workout.md.md", QuickOpenPathFormatting.normalizedCreatePath("projects/workout.md"))
     }
 
     @Test
-    fun foldersWithoutReadmeKeepTheirTargetAndUseReadableLabels() {
+    fun foldersWithoutNoteKeepTheirTargetAndUseReadableLabels() {
         val result = rank("child-notes").first { it.isFolder }
         assertEquals(QuickOpenItem.Kind.Folder("projects/child-notes/"), result.kind)
         assertEquals("Child notes", result.displayTitle)
@@ -96,10 +95,10 @@ class QuickOpenParityTests {
             val first = root.resolve("first").apply { mkdir() }
             val second = root.resolve("second").apply { mkdir() }
             val history = QuickOpenHistoryStore(first)
-            history.recordOpen("Projects/Former/README.md", 20)
-            history.recordOpen("projects/former/readme.MD", 10)
+            history.recordOpen("Projects/Former/Alex.md", 20)
+            history.recordOpen("projects/former/alex.MD", 10)
             assertEquals(
-                mapOf("projects/former/readme.md" to QuickOpenHistoryEntry(2, 20)),
+                mapOf("projects/former/alex.md" to QuickOpenHistoryEntry(2, 20)),
                 QuickOpenHistoryStore(first).entries,
             )
             assertTrue(QuickOpenHistoryStore(second).entries.isEmpty())

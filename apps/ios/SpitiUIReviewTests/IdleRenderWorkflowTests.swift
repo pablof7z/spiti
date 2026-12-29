@@ -53,7 +53,7 @@ final class IdleRenderWorkflowTests: XCTestCase {
         home.tap()
         XCTAssertTrue(link.waitForExistence(timeout: 5), app.debugDescription)
         link.tap()
-        let originalText = noteText("Opens directly from README.", in: app)
+        let originalText = noteText("Opens directly from Home.", in: app)
         let noteActions = app.buttons["note-actions"]
         XCTAssertTrue(originalText.waitForExistence(timeout: 5), app.debugDescription)
         let noteWindow = try await recordIdleWindow("note", in: app) {

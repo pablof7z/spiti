@@ -2884,7 +2884,7 @@ mod tests {
         let guest_path = directory.path().join("guest.sqlite");
         let founder = LocalNotes::open(founder_path.to_str().unwrap().into())?;
         founder.create_group("Download review".into(), "Alex".into(), true)?;
-        for path in ["Saved.md", "README.md", "Missing.md"] {
+        for path in ["Saved.md", "home.md", "Missing.md"] {
             founder.save_note(path.into(), path.into())?;
         }
         founder.start_presence().await?;
@@ -2914,11 +2914,7 @@ mod tests {
             target.save_all(&[(CATALOG_ROOM, &catalog), (&saved, &source.load(&saved)?)])?;
             let empty = target.load(&rooms["Missing.md"])?;
             target.save(&rooms["Missing.md"], &empty)?;
-            (
-                rooms["README.md"].clone(),
-                rooms["Missing.md"].clone(),
-                saved,
-            )
+            (rooms["home.md"].clone(), rooms["Missing.md"].clone(), saved)
         };
         founder.save_note("Saved.md".into(), "Edited while Casey was offline".into())?;
 
@@ -2950,7 +2946,7 @@ mod tests {
         let founder = open("founder.sqlite")?;
         founder.create_group("Household".into(), "Alex".into(), true)?;
         founder.synchronize().await?;
-        founder.save_note("README.md".into(), "From the first phone".into())?;
+        founder.save_note("home.md".into(), "From the first phone".into())?;
 
         let folder = open("folder.sqlite")?;
         folder.enroll(founder.issue_folder_invite()?, true).await?;
@@ -2980,7 +2976,7 @@ mod tests {
         phone.enroll(invite.encode()?, true).await?;
         phone.synchronize().await?;
         assert_eq!(phone.notes()?[0].markdown, "From the first phone");
-        phone.save_note("README.md".into(), "From the second phone".into())?;
+        phone.save_note("home.md".into(), "From the second phone".into())?;
         phone.synchronize().await?;
         assert_eq!(folder.notes()?[0].markdown, "From the second phone");
         assert!(folder.notes()?[0].updated_at_ms > 0);
@@ -2999,14 +2995,14 @@ mod tests {
 
         phone.start_presence().await?;
         phone.set_open_note(
-            Some("README.md".into()),
+            Some("home.md".into()),
             "Casey".into(),
             true,
             Some(5),
             Some(12),
         );
         folder.set_open_note(
-            Some("README.md".into()),
+            Some("home.md".into()),
             "Folder".into(),
             false,
             Some(0),
@@ -3132,7 +3128,7 @@ mod tests {
         let founder = open("founder.sqlite")?;
         founder.create_group("Household".into(), "Alex".into(), true)?;
         let original_id = founder.group_id()?.context("missing group id")?;
-        founder.save_note("README.md".into(), "Initial note".into())?;
+        founder.save_note("home.md".into(), "Initial note".into())?;
         founder.synchronize().await?;
         founder.start_presence().await?;
 
@@ -3145,14 +3141,14 @@ mod tests {
         assert_eq!(guest.group_name()?.as_deref(), Some("Household"));
 
         founder.set_open_note(
-            Some("README.md".into()),
+            Some("home.md".into()),
             "Alex".into(),
             false,
             Some(0),
             Some(0),
         );
         guest.set_open_note(
-            Some("README.md".into()),
+            Some("home.md".into()),
             "Casey".into(),
             false,
             Some(0),
@@ -3172,12 +3168,12 @@ mod tests {
         assert_eq!(guest.group_name()?.as_deref(), Some("Athens Home"));
         assert_eq!(guest.group_id()?.as_deref(), Some(original_id.as_str()));
 
-        guest.save_note("README.md".into(), "Edited after rename".into())?;
+        guest.save_note("home.md".into(), "Edited after rename".into())?;
         guest.synchronize().await?;
         assert_eq!(founder.notes()?[0].markdown, "Edited after rename");
 
         guest.set_open_note(
-            Some("README.md".into()),
+            Some("home.md".into()),
             "Casey".into(),
             true,
             Some(4),
@@ -3198,7 +3194,7 @@ mod tests {
         let a = open("a.sqlite")?;
         let b = open("b.sqlite")?;
         a.create_group("Presence experiment".into(), "Alex".into(), true)?;
-        a.save_note("README.md".into(), "Synthetic shared note".repeat(32))?;
+        a.save_note("home.md".into(), "Synthetic shared note".repeat(32))?;
         a.save_note("Other.md".into(), "Another synthetic note".into())?;
         a.start_presence().await?;
         let invite = a.issue_invite("Casey".into())?;
@@ -3206,7 +3202,7 @@ mod tests {
         b.synchronize().await?;
         b.start_presence().await?;
 
-        let note = || Some("README.md".to_owned());
+        let note = || Some("home.md".to_owned());
         a.set_open_note(note(), "Alex".into(), false, Some(0), Some(0));
         b.set_open_note(note(), "Casey".into(), false, Some(0), Some(0));
         wait_for_peer(&a, |peers| peers.len() == 1 && peers[0].name == "Casey").await?;
@@ -3369,7 +3365,7 @@ mod tests {
         let a_path = temp.path().join("a.sqlite");
         let a_notes = LocalNotes::open(a_path.to_string_lossy().into_owned())?;
         a_notes.create_group("Presence experiment".into(), "Alex".into(), false)?;
-        a_notes.save_note("README.md".into(), "Synthetic shared note".into())?;
+        a_notes.save_note("home.md".into(), "Synthetic shared note".into())?;
         let invite = GroupInvite::decode(&a_notes.issue_invite("Casey".into())?)?;
         let a_store = CheckpointStore::open(&a_path)?;
         let mut b_store = CheckpointStore::open(&temp.path().join("b.sqlite"))?;
@@ -3510,7 +3506,7 @@ mod tests {
         founder.create_group("Household".into(), "Alex".into(), false)?;
         founder.synchronize().await?;
         founder.save_note(
-            "README.md".into(),
+            "home.md".into(),
             "Available with the first phone offline".into(),
         )?;
 
@@ -3530,7 +3526,7 @@ mod tests {
             "Available with the first phone offline"
         );
 
-        phone.save_note("README.md".into(), "Accepted by an ordinary peer".into())?;
+        phone.save_note("home.md".into(), "Accepted by an ordinary peer".into())?;
         phone.synchronize().await?;
         assert_eq!(folder.notes()?[0].markdown, "Accepted by an ordinary peer");
         Ok(())
@@ -3572,7 +3568,7 @@ mod tests {
                 .into(),
         )?;
         founder.create_group("Persistent sync".into(), "Alex".into(), true)?;
-        founder.save_note("README.md".into(), "Initial home".into())?;
+        founder.save_note("home.md".into(), "Initial home".into())?;
         founder.start_sync().await?;
         guest
             .enroll(founder.issue_invite("Casey".into())?, true)
@@ -3601,13 +3597,13 @@ mod tests {
 
         // Guest edits a note -> pushed immediately over the warm connection without polling.
         guest.save_note(
-            "README.md".into(),
+            "home.md".into(),
             "Edited by Casey over persistent link".into(),
         )?;
         wait_until_sync(&founder, |_| {
             founder.notes().ok().is_some_and(|notes| {
                 notes.iter().any(|n| {
-                    n.path == "README.md" && n.markdown == "Edited by Casey over persistent link"
+                    n.path == "home.md" && n.markdown == "Edited by Casey over persistent link"
                 })
             })
         })
@@ -3639,7 +3635,7 @@ mod tests {
             .map(|n| (n.path, n.markdown))
             .collect();
         assert_eq!(
-            founder_notes.get("README.md").map(String::as_str),
+            founder_notes.get("home.md").map(String::as_str),
             Some("Edited by Casey over persistent link")
         );
         assert_eq!(
@@ -3663,7 +3659,7 @@ mod tests {
         let founder = LocalNotes::open(founder_path.to_str().unwrap().into())?;
         let guest = LocalNotes::open(guest_path.to_str().unwrap().into())?;
         founder.create_group("Zero-op note sync".into(), "Alex".into(), true)?;
-        founder.save_note("README.md".into(), "Initial home".into())?;
+        founder.save_note("home.md".into(), "Initial home".into())?;
 
         // Insert a genuine 0-op note into CATALOG_ROOM (no Loro ops in its note/<id> room).
         {
@@ -3771,7 +3767,7 @@ mod tests {
                 .into(),
         )?;
         founder.create_group("Reconnect sync".into(), "Alex".into(), true)?;
-        founder.save_note("README.md".into(), "Before pause".into())?;
+        founder.save_note("home.md".into(), "Before pause".into())?;
         founder.start_sync().await?;
         guest
             .enroll(founder.issue_invite("Casey".into())?, true)
@@ -3785,7 +3781,7 @@ mod tests {
 
         // Pause guest, make an edit while guest is offline, then resume guest.
         guest.pause().await;
-        founder.save_note("README.md".into(), "Updated while Casey paused".into())?;
+        founder.save_note("home.md".into(), "Updated while Casey paused".into())?;
 
         guest.start_sync().await?;
         wait_until_sync(&guest, |s| {

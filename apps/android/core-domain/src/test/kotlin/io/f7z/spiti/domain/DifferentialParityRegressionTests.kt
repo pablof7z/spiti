@@ -78,7 +78,7 @@ class DifferentialParityRegressionTests {
     @Test
     fun `workspace sidebar tree respects SegmentedDocumentCodec unclosed fence rules for checklist leaf visibility`() {
         val notes = mapOf(
-            "README.md" to "# Home\n",
+            "home.md" to "# Home\n",
             "parent.md" to """
                 # Parent
 

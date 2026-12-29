@@ -202,20 +202,8 @@ pub fn materialize_item_input(
 
 fn companion_dir_with_keys(
     parent: &WorkspacePath,
-    existing_keys: &std::collections::HashSet<String>,
+    _existing_keys: &std::collections::HashSet<String>,
 ) -> String {
     let raw = parent.as_str();
-    if let Some((dir, leaf)) = raw.rsplit_once('/')
-        && leaf.eq_ignore_ascii_case("readme.md")
-    {
-        let sibling_exists = WorkspacePath::parse(&format!("{dir}.md"))
-            .ok()
-            .is_some_and(|sibling| existing_keys.contains(&sibling.comparison_key()));
-        if !sibling_exists {
-            return dir.to_owned();
-        }
-        let leaf_stem = &leaf[..leaf.len() - 3];
-        return format!("{dir}/{leaf_stem}");
-    }
     raw[..raw.len() - 3].to_owned()
 }

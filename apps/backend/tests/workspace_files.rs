@@ -10,7 +10,7 @@ use uuid::Uuid;
 fn projects_real_markdown_and_retries_without_duplicating_files() -> Result<()> {
     let directory = tempdir()?;
     let root = MarkdownRoot::open(directory.path())?;
-    let path = WorkspacePath::parse("Trips/README.md")?;
+    let path = WorkspacePath::parse("Trips/home.md")?;
     let first = Uuid::new_v4();
     assert!(matches!(
         root.project(first, &path, None, "Oat milk")?,
@@ -37,9 +37,9 @@ fn projects_real_markdown_and_retries_without_duplicating_files() -> Result<()> 
 #[test]
 fn preserves_external_work_when_projection_is_stale() -> Result<()> {
     let directory = tempdir()?;
-    fs::write(directory.path().join("README.md"), "External editor")?;
+    fs::write(directory.path().join("home.md"), "External editor")?;
     let root = MarkdownRoot::open(directory.path())?;
-    let path = WorkspacePath::parse("README.md")?;
+    let path = WorkspacePath::parse("home.md")?;
     assert!(matches!(
         root.project(
             Uuid::new_v4(),
@@ -57,20 +57,20 @@ fn preserves_external_work_when_projection_is_stale() -> Result<()> {
 fn never_follows_a_symlink_in_the_markdown_tree() -> Result<()> {
     let directory = tempdir()?;
     let outside = tempdir()?;
-    fs::write(outside.path().join("README.md"), "Outside")?;
+    fs::write(outside.path().join("home.md"), "Outside")?;
     std::os::unix::fs::symlink(outside.path(), directory.path().join("Trips"))?;
     std::os::unix::fs::symlink(
-        outside.path().join("README.md"),
-        directory.path().join("README.md"),
+        outside.path().join("home.md"),
+        directory.path().join("home.md"),
     )?;
     let root = MarkdownRoot::open(directory.path())?;
-    for name in ["Trips/README.md", "README.md"] {
+    for name in ["Trips/home.md", "home.md"] {
         let path = WorkspacePath::parse(name)?;
         assert!(root.read(&path).is_err());
         assert!(root.project(Uuid::new_v4(), &path, None, "Inside").is_err());
     }
     assert_eq!(
-        fs::read_to_string(outside.path().join("README.md"))?,
+        fs::read_to_string(outside.path().join("home.md"))?,
         "Outside"
     );
     Ok(())
@@ -94,20 +94,20 @@ fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
     Catalog::load(&catalog.document)?.insert(
         &catalog.document,
         id,
-        &WorkspacePath::parse("README.md")?,
+        &WorkspacePath::parse("home.md")?,
     )?;
     store.persist_room(CATALOG_ROOM, &catalog)?;
     let room = format!("note/{id}");
     let note = store.load_room(&room)?;
     note.document.get_text("content").insert(0, "Oat milk")?;
     store.persist_room(&room, &note)?;
-    assert_eq!(fs::read_to_string(markdown.join("README.md"))?, "Oat milk");
+    assert_eq!(fs::read_to_string(markdown.join("home.md"))?, "Oat milk");
 
     drop(store);
     let mut store = FolderWorkspace::open(&checkpoint, &markdown)?;
     let note = store.load_room(&room)?;
     assert_eq!(note.document.get_text("content").to_string(), "Oat milk");
-    fs::write(markdown.join("README.md"), "External editor")?;
+    fs::write(markdown.join("home.md"), "External editor")?;
     note.document.get_text("content").insert(8, " + Apples")?;
     assert!(store.persist_room(&room, &note).is_err());
     drop(store);
@@ -115,11 +115,11 @@ fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
     let mut store = FolderWorkspace::open(&checkpoint, &markdown)?;
     assert!(store.load_room(&room).is_err());
     assert_eq!(
-        fs::read_to_string(markdown.join("README.md"))?,
+        fs::read_to_string(markdown.join("home.md"))?,
         "External editor"
     );
-    store.reconcile_external(&WorkspacePath::parse("README.md")?)?;
-    let merged = fs::read_to_string(markdown.join("README.md"))?;
+    store.reconcile_external(&WorkspacePath::parse("home.md")?)?;
+    let merged = fs::read_to_string(markdown.join("home.md"))?;
     assert!(merged.contains("External editor"), "{merged}");
     assert!(merged.contains("Apples"), "{merged}");
     let recovered = store.load_room(&room)?;
@@ -183,8 +183,8 @@ fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
     let markdown = directory.path().join("notes");
     fs::create_dir(&markdown)?;
     let checkpoint_path = directory.path().join("checkpoint.sqlite");
-    let file = markdown.join("README.md");
-    let path = WorkspacePath::parse("README.md")?;
+    let file = markdown.join("home.md");
+    let path = WorkspacePath::parse("home.md")?;
 
     fs::write(&file, "Before\nSecond line\n")?;
     let mut store = FolderWorkspace::open(&checkpoint_path, &markdown)?;
@@ -249,7 +249,7 @@ fn projects_the_shared_people_file_and_merges_external_changes() -> Result<()> {
     fs::write(&metadata, serde_json::to_vec(&file)?)?;
 
     peer.issue_invite("Jordan".into())?;
-    peer.save_note("README.md".into(), "Shared notes".into())?;
+    peer.save_note("home.md".into(), "Shared notes".into())?;
     folder.reconcile_files()?;
 
     let file: PeopleFile = serde_json::from_slice(&fs::read(metadata)?)?;
@@ -257,7 +257,7 @@ fn projects_the_shared_people_file_and_merges_external_changes() -> Result<()> {
     assert!(file.people.iter().any(|person| person.name == "Jordan"));
     assert_eq!(file.peers.len(), 2);
     assert_eq!(
-        fs::read_to_string(folder_path.join("README.md"))?,
+        fs::read_to_string(folder_path.join("home.md"))?,
         "Shared notes"
     );
     Ok(())

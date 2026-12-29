@@ -41,7 +41,7 @@ fn open_with_folder_imports_existing_markdown_and_projects_crdt_notes() -> Resul
     let state = fixture.path().join("workspace.sqlite");
     let folder = fixture.path().join("notes");
     fs::create_dir_all(folder.join("Trips"))?;
-    fs::write(folder.join("README.md"), "# Home\nPre-existing")?;
+    fs::write(folder.join("home.md"), "# Home\nPre-existing")?;
     fs::write(folder.join("Trips/packing.md"), "- Passport\n")?;
 
     // Seed one note in SQLite before opening with folder so both directions are exercised.
@@ -56,12 +56,12 @@ fn open_with_folder_imports_existing_markdown_and_projects_crdt_notes() -> Resul
         folder.to_string_lossy().into_owned(),
     )?;
 
-    // Pre-existing .md files were imported into CRDT (and root README.md migrated to home.md).
+    // Pre-existing .md files were imported into CRDT.
     let notes = local.notes()?;
     let by_path = |p: &str| notes.iter().find(|n| n.path == p);
-    let readme = by_path("home.md").expect("README.md migrated to home.md");
-    assert_eq!(readme.markdown, "# Home\nPre-existing");
-    assert!(readme.updated_at_ms > 0);
+    let home = by_path("home.md").expect("home.md imported");
+    assert_eq!(home.markdown, "# Home\nPre-existing");
+    assert!(home.updated_at_ms > 0);
     assert_eq!(
         by_path("Trips/packing.md")
             .expect("Trips/packing.md imported")
@@ -109,42 +109,42 @@ fn in_app_writes_and_deletes_immediately_update_disk_and_merge_concurrent_extern
     )?;
 
     // In-app save_note writes immediately to disk.
-    local.save_note("README.md".into(), "Line 1\nLine 2\n".into())?;
+    local.save_note("home.md".into(), "Line 1\nLine 2\n".into())?;
     assert_eq!(
-        fs::read_to_string(folder.join("README.md"))?,
+        fs::read_to_string(folder.join("home.md"))?,
         "Line 1\nLine 2\n"
     );
 
     // Move + delete via apply_workspace_changes immediately updates/deletes on disk.
     local.apply_workspace_changes(
         vec![PeerNoteWrite {
-            path: "archive/README.md".into(),
+            path: "archive/home.md".into(),
             markdown: "Line 1\nLine 2\n".into(),
         }],
-        vec!["README.md".into()],
+        vec!["home.md".into()],
     )?;
-    assert!(!folder.join("README.md").exists());
+    assert!(!folder.join("home.md").exists());
     assert_eq!(
-        fs::read_to_string(folder.join("archive/README.md"))?,
+        fs::read_to_string(folder.join("archive/home.md"))?,
         "Line 1\nLine 2\n"
     );
 
     // Concurrent external edit on disk right before an in-app save_note merges cleanly.
     fs::write(
-        folder.join("archive/README.md"),
+        folder.join("archive/home.md"),
         "Line 1\nLine 2\nExternal footer\n",
     )?;
     local.save_note(
-        "archive/README.md".into(),
+        "archive/home.md".into(),
         "App header\nLine 1\nLine 2\n".into(),
     )?;
-    let merged_disk = fs::read_to_string(folder.join("archive/README.md"))?;
+    let merged_disk = fs::read_to_string(folder.join("archive/home.md"))?;
     assert!(merged_disk.contains("App header"), "{merged_disk}");
     assert!(merged_disk.contains("External footer"), "{merged_disk}");
     let merged_crdt = local
         .notes()?
         .into_iter()
-        .find(|n| n.path == "archive/README.md")
+        .find(|n| n.path == "archive/home.md")
         .expect("note exists")
         .markdown;
     assert_eq!(merged_crdt, merged_disk);
@@ -165,7 +165,7 @@ async fn external_edit_updates_timestamp_and_pushes_to_second_peer_folder() -> R
         alex_folder.to_string_lossy().into_owned(),
     )?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
-    alex.save_note("README.md".into(), "Initial note\n".into())?;
+    alex.save_note("home.md".into(), "Initial note\n".into())?;
     alex.start_sync().await?;
 
     let invite = alex.issue_invite("Casey".into())?;
@@ -179,7 +179,7 @@ async fn external_edit_updates_timestamp_and_pushes_to_second_peer_folder() -> R
     // Wait for initial note to arrive at Casey over persistent sync and project it to Casey's disk.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if casey.notes()?.iter().any(|n| n.path == "README.md") {
+        if casey.notes()?.iter().any(|n| n.path == "home.md") {
             break;
         }
         assert!(
@@ -190,23 +190,23 @@ async fn external_edit_updates_timestamp_and_pushes_to_second_peer_folder() -> R
     }
     assert!(casey.reconcile_folder()?);
     assert_eq!(
-        fs::read_to_string(casey_folder.join("README.md"))?,
+        fs::read_to_string(casey_folder.join("home.md"))?,
         "Initial note\n"
     );
 
     let initial_ts = casey
         .notes()?
         .into_iter()
-        .find(|n| n.path == "README.md")
+        .find(|n| n.path == "home.md")
         .unwrap()
         .updated_at_ms;
 
     // Ensure wall-clock ms advances before external edit.
     tokio::time::sleep(Duration::from_millis(5)).await;
 
-    // External editor modifies Casey's README.md on disk.
+    // External editor modifies Casey's home.md on disk.
     fs::write(
-        casey_folder.join("README.md"),
+        casey_folder.join("home.md"),
         "Initial note\nEdited externally\n",
     )?;
     assert!(casey.reconcile_folder()?);
@@ -214,7 +214,7 @@ async fn external_edit_updates_timestamp_and_pushes_to_second_peer_folder() -> R
     let casey_note = casey
         .notes()?
         .into_iter()
-        .find(|n| n.path == "README.md")
+        .find(|n| n.path == "home.md")
         .unwrap();
     assert_eq!(casey_note.markdown, "Initial note\nEdited externally\n");
     assert!(
@@ -230,7 +230,7 @@ async fn external_edit_updates_timestamp_and_pushes_to_second_peer_folder() -> R
         let current = alex
             .notes()?
             .into_iter()
-            .find(|n| n.path == "README.md")
+            .find(|n| n.path == "home.md")
             .map(|n| n.markdown);
         if current.as_deref() == Some("Initial note\nEdited externally\n") {
             break;
@@ -245,7 +245,7 @@ async fn external_edit_updates_timestamp_and_pushes_to_second_peer_folder() -> R
     // Reconciling Alex's folder updates Alex's .md file on disk.
     assert!(alex.reconcile_folder()?);
     assert_eq!(
-        fs::read_to_string(alex_folder.join("README.md"))?,
+        fs::read_to_string(alex_folder.join("home.md"))?,
         "Initial note\nEdited externally\n"
     );
     assert!(!alex.reconcile_folder()?);
@@ -274,7 +274,7 @@ async fn concurrent_external_disk_edit_and_remote_edit_merge_via_crdt() -> Resul
 
     alex.create_group("Household".into(), "Alex".into(), true)?;
     alex.synchronize().await?;
-    alex.save_note("README.md".into(), "Title\nBody line\n".into())?;
+    alex.save_note("home.md".into(), "Title\nBody line\n".into())?;
 
     let invite = alex.issue_invite("Casey".into())?;
     let casey_folder = fixture.path().join("casey-notes");
@@ -292,19 +292,19 @@ async fn concurrent_external_disk_edit_and_remote_edit_merge_via_crdt() -> Resul
     casey.reconcile_folder()?;
 
     assert_eq!(
-        fs::read_to_string(casey_folder.join("README.md"))?,
+        fs::read_to_string(casey_folder.join("home.md"))?,
         "Title\nBody line\n"
     );
 
     // Offline / concurrent edits:
     // 1. External editor edits Alex's file on disk (appends at end).
     fs::write(
-        alex_folder.join("README.md"),
+        alex_folder.join("home.md"),
         "Title\nBody line\nAlex external edit\n",
     )?;
     // 2. Casey edits the same note in-app (prepends at top).
     casey.save_note(
-        "README.md".into(),
+        "home.md".into(),
         "Casey remote edit\nTitle\nBody line\n".into(),
     )?;
 
@@ -315,7 +315,7 @@ async fn concurrent_external_disk_edit_and_remote_edit_merge_via_crdt() -> Resul
 
     // Alex reconciles folder -> must merge disk edit + remote edit without losing either!
     assert!(alex.reconcile_folder()?);
-    let alex_merged = fs::read_to_string(alex_folder.join("README.md"))?;
+    let alex_merged = fs::read_to_string(alex_folder.join("home.md"))?;
     assert!(
         alex_merged.contains("Alex external edit"),
         "missing Alex external edit: {alex_merged}"
@@ -329,7 +329,7 @@ async fn concurrent_external_disk_edit_and_remote_edit_merge_via_crdt() -> Resul
     alex.synchronize().await?;
     casey.synchronize().await?;
     assert!(casey.reconcile_folder()?);
-    let casey_merged = fs::read_to_string(casey_folder.join("README.md"))?;
+    let casey_merged = fs::read_to_string(casey_folder.join("home.md"))?;
     assert_eq!(casey_merged, alex_merged);
 
     alex.pause().await;
@@ -354,7 +354,7 @@ async fn switching_folders_projects_crdt_instead_of_tombstoning_catalog() -> Res
     )?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
     alex.synchronize().await?;
-    alex.save_note("README.md".into(), "# Home\n".into())?;
+    alex.save_note("home.md".into(), "# Home\n".into())?;
     alex.save_note("groceries.md".into(), "- Milk\n".into())?;
     import_bytes(&alex, fixture.path(), "photo.bin", &[1, 2, 3, 4])?;
 
@@ -381,7 +381,7 @@ async fn switching_folders_projects_crdt_instead_of_tombstoning_catalog() -> Res
         folder_b.to_string_lossy().into_owned(),
     )?;
 
-    // Existing CRDT notes and assets must be projected into folder_b (with README.md migrated to home.md).
+    // Existing CRDT notes and assets must be projected into folder_b.
     assert_eq!(fs::read_to_string(folder_b.join("home.md"))?, "# Home\n");
     assert_eq!(
         fs::read_to_string(folder_b.join("groceries.md"))?,
@@ -436,7 +436,7 @@ async fn delete_and_recreate_same_path_note_and_asset_does_not_resurrect_stale_c
     )?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
     alex.synchronize().await?;
-    alex.save_note("README.md".into(), "Old stale note\n".into())?;
+    alex.save_note("home.md".into(), "Old stale note\n".into())?;
     import_bytes(&alex, fixture.path(), "logo.bin", b"old-bytes")?;
 
     let invite = alex.issue_invite("Casey".into())?;
@@ -454,16 +454,16 @@ async fn delete_and_recreate_same_path_note_and_asset_does_not_resurrect_stale_c
     casey.reconcile_folder()?;
 
     assert_eq!(
-        fs::read_to_string(casey_folder.join("README.md"))?,
+        fs::read_to_string(casey_folder.join("home.md"))?,
         "Old stale note\n"
     );
     assert_eq!(fs::read(casey_folder.join("logo.bin"))?, b"old-bytes");
 
     // Alex deletes both and recreates them at the exact same paths with new UUIDs.
-    fs::remove_file(alex_folder.join("README.md"))?;
+    fs::remove_file(alex_folder.join("home.md"))?;
     fs::remove_file(alex_folder.join("logo.bin"))?;
     assert!(alex.reconcile_folder()?);
-    alex.save_note("README.md".into(), "Fresh recreated note\n".into())?;
+    alex.save_note("home.md".into(), "Fresh recreated note\n".into())?;
     import_bytes(&alex, fixture.path(), "logo.bin", b"fresh-bytes")?;
 
     // Sync to Casey and reconcile Casey's folder.
@@ -472,14 +472,14 @@ async fn delete_and_recreate_same_path_note_and_asset_does_not_resurrect_stale_c
     assert!(casey.reconcile_folder()?);
 
     assert_eq!(
-        fs::read_to_string(casey_folder.join("README.md"))?,
+        fs::read_to_string(casey_folder.join("home.md"))?,
         "Fresh recreated note\n"
     );
     assert_eq!(
         casey
             .notes()?
             .into_iter()
-            .find(|n| n.path == "README.md")
+            .find(|n| n.path == "home.md")
             .unwrap()
             .markdown,
         "Fresh recreated note\n"
@@ -510,19 +510,19 @@ fn in_app_save_note_after_external_disk_delete_restores_file_instead_of_tombston
         folder.to_string_lossy().into_owned(),
     )?;
 
-    local.save_note("README.md".into(), "Version 1\n".into())?;
-    assert_eq!(fs::read_to_string(folder.join("README.md"))?, "Version 1\n");
+    local.save_note("home.md".into(), "Version 1\n".into())?;
+    assert_eq!(fs::read_to_string(folder.join("home.md"))?, "Version 1\n");
 
     // External process deletes the file on disk.
-    fs::remove_file(folder.join("README.md"))?;
+    fs::remove_file(folder.join("home.md"))?;
 
     // Explicit in-app save_note must recreate the file and keep the note alive in CRDT.
-    local.save_note("README.md".into(), "Version 2\n".into())?;
-    assert_eq!(fs::read_to_string(folder.join("README.md"))?, "Version 2\n");
+    local.save_note("home.md".into(), "Version 2\n".into())?;
+    assert_eq!(fs::read_to_string(folder.join("home.md"))?, "Version 2\n");
     let note = local
         .notes()?
         .into_iter()
-        .find(|n| n.path == "README.md")
+        .find(|n| n.path == "home.md")
         .expect("note must not be tombstoned");
     assert_eq!(note.markdown, "Version 2\n");
     assert!(!local.reconcile_folder()?);
@@ -547,7 +547,7 @@ async fn save_note_projection_failure_does_not_commit_to_sqlite_or_sync_to_peers
     )?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
     alex.synchronize().await?;
-    alex.save_note("README.md".into(), "Safe\n".into())?;
+    alex.save_note("home.md".into(), "Safe\n".into())?;
 
     let invite = alex.issue_invite("Casey".into())?;
     let casey = LocalNotes::open_with_folder(
@@ -630,7 +630,7 @@ async fn non_utf8_or_directory_at_tombstoned_path_does_not_brick_open_with_folde
     )?;
     alex.create_group("Household".into(), "Alex".into(), true)?;
     alex.synchronize().await?;
-    alex.save_note("README.md".into(), "Healthy\n".into())?;
+    alex.save_note("home.md".into(), "Healthy\n".into())?;
     alex.save_note("bad-dir.md".into(), "Will become dir\n".into())?;
     alex.save_note("bad-utf8.md".into(), "Will become binary\n".into())?;
 
@@ -661,12 +661,12 @@ async fn non_utf8_or_directory_at_tombstoned_path_does_not_brick_open_with_folde
         casey_state.to_string_lossy().into_owned(),
         casey_folder.to_string_lossy().into_owned(),
     )?;
-    let readme = casey
+    let home = casey
         .notes()?
         .into_iter()
         .find(|n| n.path == "home.md")
-        .expect("README.md migrated to home.md must remain accessible");
-    assert_eq!(readme.markdown, "Healthy\n");
+        .expect("home.md must remain accessible");
+    assert_eq!(home.markdown, "Healthy\n");
     assert!(casey_folder.join("bad-dir.md").is_dir());
     assert_eq!(
         fs::read(casey_folder.join("bad-utf8.md"))?,
@@ -860,7 +860,7 @@ fn displaced_external_edit_survives_remote_update_before_recovery() -> Result<()
 
     let mut store = CheckpointStore::open(&state_path)?;
     let root = MarkdownRoot::open(&folder)?;
-    let path = WorkspacePath::parse("README.md")?;
+    let path = WorkspacePath::parse("home.md")?;
 
     // Seed catalog + base note ("Base\n").
     let id = Uuid::new_v4();
@@ -899,7 +899,7 @@ fn displaced_external_edit_survives_remote_update_before_recovery() -> Result<()
         .update("App edit\nBase\n", Default::default())?;
     checkpoint.document.commit();
     let job_id = Uuid::new_v4();
-    fs::write(folder.join("README.md"), "App edit\nBase\n")?;
+    fs::write(folder.join("home.md"), "App edit\nBase\n")?;
     fs::write(
         folder.join(format!(".household-write-{job_id}")),
         "Base\nExternal edit\n",
@@ -921,7 +921,7 @@ fn displaced_external_edit_survives_remote_update_before_recovery() -> Result<()
     // preserve the remote edit, and unlink the staging file.
     assert!(FolderProjection::new(&mut store, &root).reconcile_external(&path)?);
 
-    let merged_disk = fs::read_to_string(folder.join("README.md"))?;
+    let merged_disk = fs::read_to_string(folder.join("home.md"))?;
     let merged_crdt = store.load(&room)?.document.get_text("content").to_string();
     assert_eq!(merged_disk, merged_crdt);
     assert!(merged_disk.contains("App edit"), "{merged_disk}");

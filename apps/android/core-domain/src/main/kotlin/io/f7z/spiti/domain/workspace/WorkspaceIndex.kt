@@ -303,15 +303,9 @@ class WorkspaceIndex(
             if (entry.isContact) return@filter false
             if (entry.path.lowercase(Locale.ROOT) in linkedLowerPaths) return@filter false
             val parent = WorkspacePath.parentDirectory(entry.path)
-            if (parent.equals(dir, ignoreCase = true)) return@filter true
-            notePaths.isFolderReadme(entry.path) && WorkspacePath.parentDirectory(parent).equals(dir, ignoreCase = true)
+            parent.equals(dir, ignoreCase = true)
         }
         return ItemSorter.sort(children, sort, sortContext.zone, sortContext::forEntry)
-    }
-
-    fun directoryCardsForReadme(readmePath: String): List<WorkspaceEntrySummary> {
-        if (!WorkspacePath.isReadme(readmePath)) return emptyList()
-        return directoryCards(readmePath)
     }
 
     fun search(
@@ -533,7 +527,7 @@ class WorkspaceIndex(
                 assignedMemberIds = setOfNotNull(pageMetadata.assignedToMemberId),
                 mentionedMemberIds = pageMetadata.bodyMentionedMemberIds,
                 isView = document.isView,
-                isDirectlyArchived = document.isArchived && !path.equals(WorkspacePath.ROOT_README, ignoreCase = true),
+                isDirectlyArchived = document.isArchived,
                 checklistPreview = twoLinePreview(previewBody, omittingTitle = explicitTitle)
             )
 

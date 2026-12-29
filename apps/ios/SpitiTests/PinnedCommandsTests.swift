@@ -120,7 +120,7 @@ final class PinnedCommandsTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: root)
         store.edit("templates/bug.md", text: "---\ntype: template\n---\n# Bug Report\n")
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
 
         let catalog = store.commandCatalog
         let newNoteDesc = try XCTUnwrap(catalog.command(id: CommandID.newNote))

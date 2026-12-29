@@ -90,7 +90,7 @@ class ViewsAndSearchUiTest {
         val pabloRef = testRoster().currentMember!!.reference
         val starterTodos = ViewDocument.starterViews.first()
         val notes = mutableMapOf(
-            "README.md" to "# Home\n",
+            "home.md" to "# Home\n",
             starterTodos.id to ViewDocument.serialize(starterTodos),
             "tasks/mine.md" to "---\n\"Assigned to\": \"$pabloRef\"\n---\n# My Chores\n\n- [ ] Pay electric bill\n",
             "tasks/unassigned.md" to "# Open Repairs\n\n- [ ] Fix hinge\n",
@@ -153,8 +153,8 @@ class ViewsAndSearchUiTest {
     fun todosScreenQuickAddShowCompletedAndUndoDelete() {
         val initialPacking = "# Packing\n\n- [ ] Milk\n- [x] Done Bread\n"
         val notes = mutableStateMapOf(
-            "README.md" to "# Home\n",
-            "trips/README.md" to "# Trips\n",
+            "home.md" to "# Home\n",
+            "trips.md" to "# Trips\n",
             "trips/packing.md" to initialPacking,
         )
 
@@ -213,8 +213,8 @@ class ViewsAndSearchUiTest {
     fun calendarMonthAndAgendaOnly() {
         val todayIso = NoteDocument.formatISODate(LocalDate.now())
         val notes = mutableStateMapOf(
-            "README.md" to "# Home\n",
-            "events/README.md" to "# Events\n",
+            "home.md" to "# Home\n",
+            "events.md" to "# Events\n",
             "events/picnic.md" to "---\ndate: $todayIso\n---\n# Family Picnic\n",
         )
         val view = WorkspaceView(
@@ -263,7 +263,7 @@ class ViewsAndSearchUiTest {
     @Test
     fun contactsSearchFilterAndCreateBlankContact() {
         val notes = mutableStateMapOf(
-            "README.md" to "# Home\n",
+            "home.md" to "# Home\n",
             "contacts/alice.md" to "---\ntype: contact\nphone: \"555-0100\"\n---\n# Alice Plumber\n\n#plumbing\n",
             "contacts/bob.md" to "---\ntype: contact\nrole: \"Painter\"\n---\n# Bob Painter\n\n#paint\n",
         )
@@ -328,8 +328,8 @@ class ViewsAndSearchUiTest {
         val recentStore = RecentSearchesStore(tempDir)
 
         val notes = mutableMapOf(
-            "README.md" to "# Home\n",
-            "trips/README.md" to "# Travel Plans\n",
+            "home.md" to "# Home\n",
+            "trips.md" to "# Travel Plans\n",
             "trips/packing.md" to "# Packing List\n\nBring sunblock #travel\n",
         )
         val launcher = WorkspaceLauncherSession()
@@ -386,8 +386,8 @@ class ViewsAndSearchUiTest {
 
         composeRule.onNodeWithTag("search-query-field").performTextReplacement("trips/")
         composeRule.onNodeWithTag("quick-open-folder-trips/").assertDoesNotExist()
-        composeRule.onNodeWithTag("quick-open-note-trips/README.md").performClick()
-        composeRule.runOnIdle { assertEquals("trips/README.md", openedPath) }
+        composeRule.onNodeWithTag("quick-open-note-trips.md").performClick()
+        composeRule.runOnIdle { assertEquals("trips.md", openedPath) }
     }
 
     @Test

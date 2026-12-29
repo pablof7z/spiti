@@ -4,10 +4,10 @@ import io.f7z.spiti.domain.markdown.NoteDocument
 
 data class WorkspaceScope(
     val rootPath: String,
-    val companionDirectory: String = WorkspacePath.companionDirectory(rootPath),
+    val companionDirectory: String = if (rootPath == WorkspacePath.ROOT_LOGICAL_PATH || rootPath.isEmpty()) "" else WorkspacePath.companionDirectory(rootPath),
 ) {
     val isHome: Boolean
-        get() = rootPath.equals(WorkspacePath.ROOT_README, ignoreCase = true)
+        get() = rootPath == WorkspacePath.ROOT_LOGICAL_PATH || rootPath.isEmpty()
 
     fun contains(path: String): Boolean {
         if (isHome) return true
@@ -22,11 +22,11 @@ data class WorkspaceScope(
         index: WorkspaceIndex,
         textForPath: (String) -> String
     ): Pair<String, Boolean> {
+        if (isHome) {
+            return "Home" to false
+        }
         val body = NoteDocument(textForPath(rootPath)).body
         val summary = DomainPlainSummary.summarize(body)
-        if (isHome) {
-            return (if (summary.isUntitled) "Home" else summary.title) to false
-        }
         if (!summary.isUntitled) {
             return summary.title to false
         }
@@ -36,15 +36,12 @@ data class WorkspaceScope(
 
     fun relativeBreadcrumb(forPath: String, inIndex: WorkspaceIndex): String? {
         val candidate = WorkspacePath.normalize(forPath) ?: forPath
-        if (candidate.equals(rootPath, ignoreCase = true) ||
-            candidate.equals(WorkspacePath.ROOT_README, ignoreCase = true)
-        ) {
+        if (candidate.equals(rootPath, ignoreCase = true)) {
             return null
         }
 
         val parts = candidate.split('/').filter { it.isNotEmpty() }
-        val dropCount = if (WorkspacePath.isReadme(candidate)) 2 else 1
-        val ancestorSegments = if (parts.size > dropCount) parts.dropLast(dropCount) else emptyList()
+        val ancestorSegments = if (parts.size > 1) parts.dropLast(1) else emptyList()
         if (ancestorSegments.isEmpty()) return null
 
         val scopeSegments = if (isHome) {
@@ -71,7 +68,6 @@ data class WorkspaceScope(
             runningPath = if (runningPath.isEmpty()) segment else "$runningPath/$segment"
             if (idx < prefixLength) continue
             val title = inIndex.entry("$runningPath.md")?.title
-                ?: inIndex.entry(WorkspacePath.folderReadmePath(runningPath))?.title
                 ?: WorkspacePath.displayName("$runningPath.md")
             titles.add(title)
         }
@@ -79,7 +75,7 @@ data class WorkspaceScope(
     }
 
     companion object {
-        val home: WorkspaceScope = WorkspaceScope(WorkspacePath.ROOT_README)
+        val home: WorkspaceScope = WorkspaceScope(WorkspacePath.ROOT_LOGICAL_PATH, "")
 
         fun fromLogicalPath(path: String?, catalog: WorkspacePath.Catalog): WorkspaceScope? =
             when (path) {
@@ -95,16 +91,10 @@ data class WorkspaceScope(
 
         fun create(rawRootPath: String): WorkspaceScope {
             val trimmed = rawRootPath.trim()
-            val normalized = if (trimmed.isEmpty()) {
-                WorkspacePath.ROOT_README
-            } else {
-                val n = WorkspacePath.normalize(trimmed)
-                when {
-                    n == null -> WorkspacePath.ROOT_README
-                    n.equals(WorkspacePath.ROOT_README, ignoreCase = true) -> WorkspacePath.ROOT_README
-                    else -> n
-                }
+            if (trimmed.isEmpty() || trimmed == WorkspacePath.ROOT_LOGICAL_PATH) {
+                return home
             }
+            val normalized = WorkspacePath.normalize(trimmed) ?: return home
             return WorkspaceScope(normalized)
         }
     }

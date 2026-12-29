@@ -16,7 +16,7 @@
       "content": "# Painter Quotes\n\n- [ ] Call Nikos for estimate\n- [ ] Compare priming bids\n"
     },
     {
-      "path": "README.md",
+      "path": "home.md",
       "updatedAtMs": 1765440000000,
       "content": "---\ndue: 2026-12-10\n---\n# Household\n\n- [ ] Pay water bill #bills\n- [ ] Check roof gutter #home\n- [ ] Renew passport #admin\n"
     }
@@ -34,11 +34,11 @@
     "22222222-2222-4222-8222-222222222222"
   ],
   "expectedSortOrders": {
-    "mostRecent": ["projects/kitchen.md", "projects/kitchen/painter-quotes.md", "README.md"],
-    "oldestFirst": ["README.md", "projects/kitchen/painter-quotes.md", "projects/kitchen.md"],
-    "dueDate": ["README.md", "projects/kitchen.md", "projects/kitchen/painter-quotes.md"],
-    "pageName": ["README.md", "projects/kitchen.md", "projects/kitchen/painter-quotes.md"],
-    "mostTodos": ["projects/kitchen.md", "README.md", "projects/kitchen/painter-quotes.md"]
+    "mostRecent": ["projects/kitchen.md", "projects/kitchen/painter-quotes.md", "home.md"],
+    "oldestFirst": ["home.md", "projects/kitchen/painter-quotes.md", "projects/kitchen.md"],
+    "dueDate": ["home.md", "projects/kitchen.md", "projects/kitchen/painter-quotes.md"],
+    "pageName": ["home.md", "projects/kitchen.md", "projects/kitchen/painter-quotes.md"],
+    "mostTodos": ["projects/kitchen.md", "home.md", "projects/kitchen/painter-quotes.md"]
   },
   "expectedOutlinePainterNoteNestedUnderKitchen": true
 }

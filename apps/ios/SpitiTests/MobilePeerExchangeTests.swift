@@ -20,7 +20,7 @@ final class MobilePeerExchangeTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: workspace)
         let notes = store.notes
 
-        let notePath = "Exchange/README.md"
+        let notePath = "Exchange.md"
         let viewPath = "Exchange/Priorities.md"
         let sortTokens = ["-property:priority", "-updatedAt", "title"]
         let originalView = """

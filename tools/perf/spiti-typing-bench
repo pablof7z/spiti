@@ -742,7 +742,7 @@ def main() -> int:
         env["SPITI_BENCHMARK_STORAGE_DIR"] = str(snapshot_dir)
         env["SPITI_BENCHMARK_SUITE_ID"] = review_id
         if args.mode == "editor":
-            env.setdefault("SPITI_BENCHMARK_OPEN_PATH", "README.md")
+            env.setdefault("SPITI_BENCHMARK_OPEN_PATH", "home.md")
     else:
         env["SPITI_UI_REVIEW_ID"] = review_id
         env["SPITI_UI_REVIEW_SCENARIO"] = args.scenario

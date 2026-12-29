@@ -127,19 +127,19 @@ final class EditorSelectionAndGapCursorTests: XCTestCase {
             return true
         }
         session.loadFromBody(body, preserveBlockIDs: false)
-        let topID = session.parsed.blocks[0].id
-        let bottomID = session.parsed.blocks[1].id
+        let topID = session.parsed.blocks[1].id
+        let bottomID = session.parsed.blocks[2].id
 
-        // Materialize unpersisted whitespace at leading gap (before topID).
+        // Materialize unpersisted whitespace at gap before topID.
         session.selectGapCursor(.before(blockID: topID))
         XCTAssertTrue(session.handleResponderInsertText(" "))
         XCTAssertEqual(editCount, 0, "Whitespace-only materialization must not persist or desync persistedDocument")
-        XCTAssertEqual(session.parsed.blocks.count, 3)
+        XCTAssertEqual(session.parsed.blocks.count, 4)
 
-        // Now tap the gap between topID and bottomID: synchronous prune removes the empty leading prose,
+        // Now tap the gap between topID and bottomID: synchronous prune removes the empty prose,
         // and UUID-anchored GapAnchor(.before(blockID: bottomID)) still lands cleanly between Top and Bottom.
         session.selectGapCursor(.before(blockID: bottomID))
-        XCTAssertEqual(session.parsed.blocks.count, 2)
+        XCTAssertEqual(session.parsed.blocks.count, 3)
         XCTAssertEqual(session.selection, .gapCursor(.before(blockID: bottomID)))
 
         XCTAssertTrue(session.handleResponderInsertText("Between"))
@@ -169,31 +169,31 @@ final class EditorSelectionAndGapCursorTests: XCTestCase {
         session.persistDebounceNanoseconds = 0
         session.onEdit = { _, _ in true }
         session.loadFromBody(body, preserveBlockIDs: false)
-        let bottomID = session.parsed.blocks[1].id
+        let bottomID = session.parsed.blocks[2].id
 
-        // Direct Heading 2 at GapCursor inserts at index 1 between the two views.
+        // Direct Heading 2 at GapCursor inserts at index 2 between the two views.
         session.selectGapCursor(.before(blockID: bottomID))
         XCTAssertTrue(session.performEditorCommand(.heading(.h2)))
-        XCTAssertEqual(session.parsed.blocks.count, 3)
-        if case .prose(_, let text) = session.parsed.blocks[1] {
+        XCTAssertEqual(session.parsed.blocks.count, 4)
+        if case .prose(_, let text) = session.parsed.blocks[2] {
             XCTAssertEqual(text, "## ")
         } else {
-            XCTFail("Expected Heading 2 prose at index 1, got \(session.parsed.blocks)")
+            XCTFail("Expected Heading 2 prose at index 2, got \(session.parsed.blocks)")
         }
 
-        // Materialize empty prose via Return, then blur (Command Palette), then run Heading 3: still inserts at index 1.
+        // Materialize empty prose via Return, then blur (Command Palette), then run Heading 3: still inserts at index 2.
         session.loadFromBody(body, preserveBlockIDs: false)
-        let bottomID2 = session.parsed.blocks[1].id
+        let bottomID2 = session.parsed.blocks[2].id
         session.selectGapCursor(.before(blockID: bottomID2))
         XCTAssertTrue(session.handleResponderReturn())
         session.setSelection(nil) // simulates Command Palette stealing focus (prunes empty prose & preserves GapAnchor)
-        XCTAssertEqual(session.parsed.blocks.count, 2)
-        XCTAssertTrue(session.performEditorCommand(.heading(.h3)))
         XCTAssertEqual(session.parsed.blocks.count, 3)
-        if case .prose(_, let text) = session.parsed.blocks[1] {
+        XCTAssertTrue(session.performEditorCommand(.heading(.h3)))
+        XCTAssertEqual(session.parsed.blocks.count, 4)
+        if case .prose(_, let text) = session.parsed.blocks[2] {
             XCTAssertEqual(text, "### ")
         } else {
-            XCTFail("Expected Heading 3 prose at index 1 after blur, got \(session.parsed.blocks)")
+            XCTFail("Expected Heading 3 prose at index 2 after blur, got \(session.parsed.blocks)")
         }
     }
 
@@ -254,7 +254,7 @@ final class EditorSelectionAndGapCursorTests: XCTestCase {
 
         let session = SegmentedEditorSession()
         session.store = store
-        session.path = "README.md"
+        session.path = "home.md"
         session.allowsEditing = true
         session.persistDebounceNanoseconds = 0
         var saved = "# Hub\n\n- [[work/a|A]]\n- [[work/b|B]]\n"
@@ -263,7 +263,8 @@ final class EditorSelectionAndGapCursorTests: XCTestCase {
             return true
         }
         session.loadFromBody(saved, preserveBlockIDs: false)
-        guard case .linkList(let listID, let items) = session.parsed.blocks.first else {
+        guard session.parsed.blocks.count > 1,
+              case .linkList(let listID, let items) = session.parsed.blocks[1] else {
             return XCTFail("Expected linkList")
         }
         let oldAID = items[0].id
@@ -273,7 +274,8 @@ final class EditorSelectionAndGapCursorTests: XCTestCase {
         let remoteReplaced = "# Hub\n\n- [[work/b|B]]\n- [[work/c|C]]\n"
         saved = remoteReplaced
         session.loadFromBody(remoteReplaced, preserveBlockIDs: true)
-        guard case .linkList(_, let afterRemoteItems) = session.parsed.blocks.first else {
+        guard session.parsed.blocks.count > 1,
+              case .linkList(_, let afterRemoteItems) = session.parsed.blocks[1] else {
             return XCTFail("Expected linkList after remote sync")
         }
         XCTAssertFalse(afterRemoteItems.contains(where: { $0.id == oldAID }))
@@ -313,19 +315,16 @@ final class EditorSelectionAndGapCursorTests: XCTestCase {
         """
         let session = SegmentedEditorSession()
         session.store = store
-        session.path = "README.md"
+        session.path = "home.md"
         session.allowsEditing = true
         session.loadFromBody(body, preserveBlockIDs: false)
-        XCTAssertEqual(session.parsed.blocks.count, 3)
+        XCTAssertEqual(session.parsed.blocks.count, 4)
 
-        // Invisible 0-displayed-row linkList at index 2 (after `# Title` prose block at 0 and table at 1)
-        // must NOT emit a gap around the invisible linkList.
-        let nonTitleCount = session.parsed.blocks.count
-        XCTAssertGreaterThanOrEqual(nonTitleCount, 3)
+        // Moving down from leading prose (`# Spiti+`) enters the first inlineView block cleanly.
         if case .prose(let firstID, _) = session.parsed.blocks[0] {
             session.setSelection(.prose(blockID: firstID))
             XCTAssertTrue(session.moveFocusAcrossBlocks(fromProseID: firstID, delta: 1))
-            XCTAssertEqual(session.selection, .gapCursor(.before(blockID: session.parsed.blocks[1].id)))
+            XCTAssertEqual(session.selection, .atomicBlock(blockID: session.parsed.blocks[1].id))
         } else {
             XCTFail("Expected leading prose block containing title")
         }

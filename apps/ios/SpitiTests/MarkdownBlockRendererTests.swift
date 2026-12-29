@@ -7,8 +7,8 @@ import XCTest
 final class MarkdownBlockRendererTests: XCTestCase {
     func testCardsBlockParsesLinksAndCyclesColors() throws {
         let code = """
-        - [Ideas](ideas/README.md)
-        - [Decisions](decisions/README.md)
+        - [Ideas](ideas.md)
+        - [Decisions](decisions.md)
         - [test3](test3.md)
 
         - colors:
@@ -23,9 +23,9 @@ final class MarkdownBlockRendererTests: XCTestCase {
 
         XCTAssertEqual(spec.items.count, 3)
         XCTAssertEqual(spec.items[0].label, "Ideas")
-        XCTAssertEqual(spec.items[0].target, "ideas/README.md")
+        XCTAssertEqual(spec.items[0].target, "ideas.md")
         XCTAssertEqual(spec.items[1].label, "Decisions")
-        XCTAssertEqual(spec.items[1].target, "decisions/README.md")
+        XCTAssertEqual(spec.items[1].target, "decisions.md")
         XCTAssertEqual(spec.items[2].label, "test3")
         XCTAssertEqual(spec.items[2].target, "test3.md")
 
@@ -89,8 +89,8 @@ final class MarkdownBlockRendererTests: XCTestCase {
 
     func testCardsBlockWithoutColorsReturnsNilColor() throws {
         let code = """
-        - [Ideas](ideas/README.md)
-        - [Plans](plans/README.md)
+        - [Ideas](ideas.md)
+        - [Plans](plans.md)
         """
 
         let resolved = MarkdownBlockRendererRegistry.resolve(language: "cards", code: code)
@@ -105,7 +105,7 @@ final class MarkdownBlockRendererTests: XCTestCase {
 
     func testRegistryFallsBackToNilForUnknownLanguageOrEmptyCards() {
         XCTAssertNil(MarkdownBlockRendererRegistry.resolve(language: "swift", code: "let x = 1"))
-        XCTAssertNil(MarkdownBlockRendererRegistry.resolve(language: nil, code: "- [Ideas](ideas/README.md)"))
+        XCTAssertNil(MarkdownBlockRendererRegistry.resolve(language: nil, code: "- [Ideas](ideas.md)"))
         XCTAssertNil(MarkdownBlockRendererRegistry.resolve(language: "cards", code: "just plain text"))
     }
 
@@ -126,9 +126,9 @@ final class MarkdownBlockRendererTests: XCTestCase {
     @MainActor
     func testMarkdownCardsGridViewRendersCardsBlockWithNonZeroHeight() throws {
         let code = """
-        - [Ideas](ideas/README.md)
-        - [Decisions](decisions/README.md)
-        - [Plans](plans/README.md)
+        - [Ideas](ideas.md)
+        - [Decisions](decisions.md)
+        - [Plans](plans.md)
 
         - colors:
           - hsl(210, 70%, 50%)
@@ -138,8 +138,8 @@ final class MarkdownBlockRendererTests: XCTestCase {
 
         let now = Date()
         let entries: [String: WorkspaceEntrySummary] = [
-            "ideas/README.md": WorkspaceEntrySummary(
-                path: "ideas/README.md",
+            "ideas.md": WorkspaceEntrySummary(
+                path: "ideas.md",
                 title: "Ideas",
                 preview: nil,
                 updatedAt: now,
@@ -150,8 +150,8 @@ final class MarkdownBlockRendererTests: XCTestCase {
                 isPinned: false,
                 shortDescription: "Exploratory features and ideas to consider"
             ),
-            "decisions/README.md": WorkspaceEntrySummary(
-                path: "decisions/README.md",
+            "decisions.md": WorkspaceEntrySummary(
+                path: "decisions.md",
                 title: "Decisions",
                 preview: nil,
                 updatedAt: now,
@@ -262,8 +262,8 @@ final class MarkdownBlockRendererTests: XCTestCase {
 
     func testCardsBlockParsesSameIndentAndTabIndentedColorsLists() throws {
         let unindentedYAML = """
-        - [Ideas](ideas/README.md)
-        - [Plans](plans/README.md)
+        - [Ideas](ideas.md)
+        - [Plans](plans.md)
 
         colors:
         - hsl(210, 70%, 50%)
@@ -273,18 +273,18 @@ final class MarkdownBlockRendererTests: XCTestCase {
         XCTAssertEqual(spec1.colors.count, 2)
 
         let sameIndentBulleted = """
-        - [Ideas](ideas/README.md)
+        - [Ideas](ideas.md)
         - colors:
         - hsl(210, 70%, 50%)
         - hsl(340, 70%, 50%)
-        - [Plans](plans/README.md)
+        - [Plans](plans.md)
         """
         let spec2 = try XCTUnwrap(CardsBlockParser.parse(sameIndentBulleted))
         XCTAssertEqual(spec2.colors.count, 2)
         XCTAssertEqual(spec2.items.count, 2)
 
         let tabUnderSpaces = """
-        - [Ideas](ideas/README.md)
+        - [Ideas](ideas.md)
           - colors:
         \t- hsl(210, 70%, 50%)
         \t- hsl(340, 70%, 50%)
@@ -295,20 +295,20 @@ final class MarkdownBlockRendererTests: XCTestCase {
 
     func testCardsBlockParsesMarkdownLinkTitlesAndAngleBracketParenDestinations() throws {
         let code = """
-        - [Ideas](ideas/README.md "Exploratory ideas")
+        - [Ideas](ideas.md "Exploratory ideas")
         - [Notes](<notes/a)b.md> 'Title with single quotes')
         """
         let spec = try XCTUnwrap(CardsBlockParser.parse(code))
         XCTAssertEqual(spec.items.count, 2)
-        XCTAssertEqual(spec.items[0].target, "ideas/README.md")
-        XCTAssertEqual(LogicalPathCatalog.empty.resolveNoteLink(spec.items[0].target, from: "README.md"), "ideas/README.md")
+        XCTAssertEqual(spec.items[0].target, "ideas.md")
+        XCTAssertEqual(LogicalPathCatalog.empty.resolveNoteLink(spec.items[0].target, from: "home.md"), "ideas.md")
         XCTAssertEqual(spec.items[1].target, "notes/a)b.md")
     }
 
     func testCardsBlockRejectsChecklistPrefixesLinkedImagesAndBracketPrefixedLines() {
         let code = """
-        - [ ] [Ideas](ideas/README.md)
-        - [x] [Plans](plans/README.md)
+        - [ ] [Ideas](ideas.md)
+        - [x] [Plans](plans.md)
         - [![Logo](logo.png)](target.md)
         - [Tag] [Tagged](tagged.md)
         """

@@ -8,7 +8,7 @@
           "action": "reconcile",
           "isInitialSyncComplete": false,
           "notes": [
-            { "noteId": "id-1", "path": "README.md", "remoteVersion": "2:1", "contentHash": "h1" }
+            { "noteId": "id-1", "path": "home.md", "remoteVersion": "2:1", "contentHash": "h1" }
           ],
           "expectedUnseenPaths": [],
           "expectedBootstrapped": false
@@ -17,7 +17,7 @@
           "action": "reconcile",
           "isInitialSyncComplete": true,
           "notes": [
-            { "noteId": "id-1", "path": "README.md", "remoteVersion": "2:1", "contentHash": "h1" },
+            { "noteId": "id-1", "path": "home.md", "remoteVersion": "2:1", "contentHash": "h1" },
             { "noteId": "id-2", "path": "path1/path2/path3.md", "remoteVersion": "2:4", "contentHash": "h2" }
           ],
           "expectedUnseenPaths": [],

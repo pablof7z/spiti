@@ -31,7 +31,7 @@
       "content": "# Errands\n\n- [ ] Outside project #option1\n"
     },
     {
-      "path": "path1/README.md",
+      "path": "path1/overview.md",
       "createdAtMs": 1796904000000,
       "updatedAtMs": 1765353600000,
       "content": "# Path 1\nNotes inside prefix\n"
@@ -45,7 +45,7 @@
   ],
   "prefixCases": [
     { "path": "path1.md", "prefix": "/path1", "expected": true },
-    { "path": "path1/README.md", "prefix": "/path1", "expected": true },
+    { "path": "path1/overview.md", "prefix": "/path1", "expected": true },
     { "path": "path1/path2.md", "prefix": "/path1", "expected": true },
     { "path": "projects/move-to-platy-gialos/packing.md", "prefix": "/projects/move-to-platy-gialos", "expected": true },
     { "path": "path10.md", "prefix": "/path1", "expected": false },

@@ -6,7 +6,7 @@ use notes_peer::{
 
 use super::patch::ListKind;
 
-/// Computes a POSIX relative path from `from_file` (e.g. `projects/spiti/work/README.md`) to
+/// Computes a POSIX relative path from `from_file` (e.g. `projects/spiti/work/index.md`) to
 /// `to_file` (e.g. `projects/spiti/ideas/templates.md` -> `../ideas/templates.md`).
 pub fn relative_posix_path(from_file: &str, to_file: &str) -> String {
     let from_dir: Vec<&str> = from_file

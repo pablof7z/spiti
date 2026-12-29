@@ -376,7 +376,7 @@ final class TemplateTests: XCTestCase {
             # Brief: {{project}}
             """
         )
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
         let standalone = try XCTUnwrap(store.resolveTemplateLaunch(
             templateLogicalPath: CanonicalLogicalPath("/templates/brief"),
             targetDirectory: "Projects/New"
@@ -411,15 +411,15 @@ final class TemplateTests: XCTestCase {
         let createdPath = try store.publishDraft(at: draftPath, preferredSlug: nil)
         XCTAssertEqual(createdPath, "projects/spiti/briefs/brief-templates.md")
         XCTAssertFalse(NoteDocument(store.text(for: createdPath)).isTemplate)
-        store.edit("templates/README.md", text: "---\narchived: |-\n  true\n---\n# Templates\n")
-        XCTAssertTrue(NoteDocument(store.text(for: "templates/README.md")).isArchived)
+        store.edit("templates.md", text: "---\narchived: |-\n  true\n---\n# Templates\n")
+        XCTAssertTrue(NoteDocument(store.text(for: "templates.md")).isArchived)
         XCTAssertNil(store.referencedTemplate(at: CanonicalLogicalPath("/templates/brief")))
         XCTAssertNil(store.resolveTemplateLaunch(
             templateLogicalPath: CanonicalLogicalPath("/templates/brief"),
             targetDirectory: "projects/spiti/briefs",
             explicitReference: true
         ))
-        store.edit("templates/README.md", text: "# Templates\n")
+        store.edit("templates.md", text: "# Templates\n")
         XCTAssertNotNil(store.referencedTemplate(at: CanonicalLogicalPath("/templates/brief")))
         XCTAssertNotNil(store.resolveTemplateLaunch(
             templateLogicalPath: CanonicalLogicalPath("/templates/brief"),

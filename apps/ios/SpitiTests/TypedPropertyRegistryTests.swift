@@ -60,8 +60,10 @@ final class TypedPropertyRegistryTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.createGroup(name: "Household", displayName: "Pablo", localFixture: true)
+        try store.reload()
         try store.setProfile(displayName: "Pablo", avatarData: nil)
-        let pabloID = store.roster?.currentMemberID ?? UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let pabloID = try XCTUnwrap(store.roster?.currentMemberID)
         try store.setPropertyType(.entityMember, forKey: "Reviewer")
 
         store.edit(
@@ -267,8 +269,10 @@ final class TypedPropertyRegistryTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.createGroup(name: "Household", displayName: "Pablo", localFixture: true)
+        try store.reload()
         try store.setProfile(displayName: "Pablo", avatarData: nil)
-        let pabloID = store.roster?.currentMemberID ?? UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let pabloID = try XCTUnwrap(store.roster?.currentMemberID)
         let marinaID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
         let roster = HouseholdRoster(
             currentMemberID: pabloID,

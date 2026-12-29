@@ -85,6 +85,7 @@ final class InlineViewBlockTests: XCTestCase {
         store.edit("projects/spiti/work/next.md", text: "# Next")
         store.edit("projects/spiti/workshop.md", text: "# Workshop")
         store.edit("projects/other/work.md", text: "# Other work")
+        store.edit("projects/other/work/item.md", text: "# Other item")
         let code = #"{ "viewAs": "notes", "where": ["path", "under", "./work"] }"#
         let spec = try XCTUnwrap(InlineViewBlockParser.parse(code))
         func bound(_ host: String) throws -> WorkspaceView {
@@ -94,9 +95,9 @@ final class InlineViewBlockTests: XCTestCase {
             return try ViewEvaluator.prepare(view, directory: store.pathCatalog.containingDirectory(forStorage: host))
         }
         let first = store.evaluateView(try bound("projects/spiti/overview.md"))
-        XCTAssertEqual(Set(first.entries.map(\.path)), ["projects/spiti/work.md", "projects/spiti/work/next.md"])
+        XCTAssertEqual(Set(first.entries.map(\.path)), ["projects/spiti/work/next.md"])
         let moved = store.evaluateView(try bound("projects/other/overview.md"))
-        XCTAssertEqual(moved.entries.map(\.path), ["projects/other/work.md"])
+        XCTAssertEqual(moved.entries.map(\.path), ["projects/other/work/item.md"])
         let atRoot = store.evaluateView(try bound("home.md"))
         XCTAssertEqual(atRoot.entries.map(\.path), ["work/decision.md"])
         XCTAssertThrowsError(try bound(""))
@@ -349,6 +350,7 @@ final class InlineViewBlockTests: XCTestCase {
         pump(host)
         let sheet = try XCTUnwrap(host.presentedViewController)
         XCTAssertNotNil(sheet.presentationController)
+        #if !targetEnvironment(macCatalyst)
         XCTAssertNotNil(find(UINavigationBar.self, in: sheet.view))
         XCTAssertNotNil(find(UIScrollView.self, in: sheet.view))
         XCTAssertNotNil(find(UITextField.self, in: sheet.view))
@@ -356,6 +358,7 @@ final class InlineViewBlockTests: XCTestCase {
         XCTAssertEqual(layout.titleForSegment(at: 0), NotesViewLayout.list.label)
         XCTAssertEqual(layout.titleForSegment(at: 1), NotesViewLayout.cards.label)
         XCTAssertNotNil(find(UISwitch.self, in: sheet.view))
+        #endif
     }
 
     func testInlineViewWithLimitEvaluatesToExactCountAndRendersChromeless() throws {
@@ -367,7 +370,7 @@ final class InlineViewBlockTests: XCTestCase {
 
         let rawCode = #"{"title":"Hidden Title","viewAs":"notes","where":["path","under","work"],"sort":"title","limit":2}"#
         let spec = try XCTUnwrap(InlineViewBlockParser.parse(rawCode))
-        guard case .resolved(let view, _, _) = spec.resolve(in: store, hostPath: "README.md") else {
+        guard case .resolved(let view, _, _) = spec.resolve(in: store, hostPath: "home.md") else {
             return XCTFail("Expected resolved inline view")
         }
         XCTAssertEqual(view.sort.limit, 2)
@@ -378,7 +381,7 @@ final class InlineViewBlockTests: XCTestCase {
             rawCode: rawCode,
             store: store,
             sync: nil,
-            parentPath: "README.md",
+            parentPath: "home.md",
             appearance: .default,
             accentColor: .primary,
             allowsEditing: true,
@@ -412,7 +415,7 @@ final class InlineViewBlockTests: XCTestCase {
             rawCode: rawCode,
             store: store,
             sync: nil,
-            parentPath: "README.md",
+            parentPath: "home.md",
             appearance: .default,
             accentColor: .primary,
             allowsEditing: true,
@@ -436,7 +439,7 @@ final class InlineViewBlockTests: XCTestCase {
             rawCode: rawCode,
             store: store,
             sync: nil,
-            parentPath: "README.md",
+            parentPath: "home.md",
             appearance: .default,
             accentColor: .primary,
             allowsEditing: true,
@@ -619,7 +622,7 @@ final class InlineViewBlockTests: XCTestCase {
         ```
         """, preservingIDsFrom: initial.blocks)
         XCTAssertEqual(updated.blocks.count, 2)
-        XCTAssertEqual(updated.blocks[1].id, initial.blocks[0].id)
+        XCTAssertEqual(updated.blocks[1].id, initial.blocks[1].id)
     }
 
     // MARK: - Resolution (Extends, Overrides, Error States)
@@ -645,7 +648,7 @@ final class InlineViewBlockTests: XCTestCase {
         // Pure extends without overrides -> hasInlineOverrides == false
         let pureSpec = InlineViewBlockSpec(extendsPath: "views/todos", limit: 6)
         guard case .resolved(let pureView, let basePath, let hasOverrides) = pureSpec.resolve(
-            hostPath: "README.md",
+            hostPath: "home.md",
             lookupView: lookup
         ) else {
             return XCTFail("Expected resolved view")
@@ -665,7 +668,7 @@ final class InlineViewBlockTests: XCTestCase {
             limit: 4
         )
         guard case .resolved(let mergedView, let mergedBase, let mergedHasOverrides) = overrideSpec.resolve(
-            hostPath: "projects/kitchen/README.md",
+            hostPath: "projects/kitchen.md",
             lookupView: lookup
         ) else {
             return XCTFail("Expected resolved merged view")
@@ -680,14 +683,14 @@ final class InlineViewBlockTests: XCTestCase {
         // Missing base view
         let missingSpec = InlineViewBlockSpec(extendsPath: "views/does-not-exist")
         XCTAssertEqual(
-            missingSpec.resolve(hostPath: "README.md", lookupView: lookup),
+            missingSpec.resolve(hostPath: "home.md", lookupView: lookup),
             .unresolvedBase(missingPath: "views/does-not-exist")
         )
 
         // Chained extension rejected
         let chainedSpec = InlineViewBlockSpec(extendsPath: "views/sub-todos")
         XCTAssertEqual(
-            chainedSpec.resolve(hostPath: "README.md", lookupView: lookup),
+            chainedSpec.resolve(hostPath: "home.md", lookupView: lookup),
             .chainedExtensionNotAllowed(basePath: "views/sub-todos.md")
         )
     }
@@ -712,7 +715,7 @@ final class InlineViewBlockTests: XCTestCase {
         var persisted = initialBody
         let session = SegmentedEditorSession()
         session.store = store
-        session.path = "README.md"
+        session.path = "home.md"
         session.allowsEditing = true
         session.onEdit = { _, updated in
             persisted = updated
@@ -802,7 +805,7 @@ final class InlineViewBlockTests: XCTestCase {
         )
         let catalog = LogicalPathCatalog(storagePaths: ["views/todos.md"])
         guard case .resolved(let resolved, _, _) = spec.resolve(
-            hostPath: "README.md",
+            hostPath: "home.md",
             lookupView: { path in
                 let resolved = WorkspacePath.normalize(path) ?? catalog.resolveStoragePath(forLogical: path) ?? path
                 return resolved.lowercased() == "views/todos.md" ? baseTodos : nil

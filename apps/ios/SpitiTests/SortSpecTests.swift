@@ -99,13 +99,13 @@ final class SortSpecTests: XCTestCase {
         let t2 = Date(timeIntervalSince1970: 1_700_001_000)
         let t3 = Date(timeIntervalSince1970: 1_700_002_000)
         let files: [String: String] = [
-            "work/README.md": "# Work\n",
+            "work.md": "# Work\n",
             "work/alpha.md": "# Alpha\n",
             "work/beta.md": "# Beta\n",
             "work/gamma.md": "# Gamma\n",
         ]
         let updated: [String: Date] = [
-            "work/README.md": t1,
+            "work.md": t1,
             "work/alpha.md": t1,
             "work/beta.md": t3,
             "work/gamma.md": t2,
@@ -150,7 +150,7 @@ final class SortSpecTests: XCTestCase {
                 currentMemberID: nil
             )
         )
-        XCTAssertEqual(viewEvalEnabled.entries.map(\.title), ["Alpha", "Beta", "Gamma", "Work"])
+        XCTAssertEqual(viewEvalEnabled.entries.map(\.title), ["Alpha", "Beta", "Gamma"])
 
         // Plugin disabled: plugin property is missing -> NULLS LAST -> falls cleanly to secondary updatedAt desc
         let sidebarDisabled = WorkspaceSidebarTree.build(
@@ -167,7 +167,7 @@ final class SortSpecTests: XCTestCase {
 
         // Folder directoryCards honors the exact same SortSpec
         let cardsEnabled = index.directoryCards(
-            forDocumentPath: "work/README.md",
+            forDocumentPath: "work.md",
             sort: spec,
             sortContext: enabledCtx
         )

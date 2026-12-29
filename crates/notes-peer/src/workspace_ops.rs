@@ -1205,9 +1205,9 @@ pub(crate) fn update_root_settings(
 }
 
 /// Resolves automatic folder icons (`<dir>/icon.<image-ext>`) across the workspace.
-/// Resolves each directory's owning note uniformly via `PathResolver` (whether `<dir>.md`
-/// or `<dir>/README.md`) and excludes `icon.<ext>` when that file is referenced as a body
-/// attachment in the owning note (preventing accidental icon hijacking).
+/// Resolves each directory's owning note (`<dir>.md`) via `PathResolver` and excludes
+/// `icon.<ext>` when that file is referenced as a body attachment in the owning note
+/// (preventing accidental icon hijacking).
 pub fn folder_icon_assets(
     store: &CheckpointStore,
     scope: &PathScope,

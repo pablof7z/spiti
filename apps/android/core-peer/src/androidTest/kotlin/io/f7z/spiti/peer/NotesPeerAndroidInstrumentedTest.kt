@@ -31,7 +31,7 @@ class NotesPeerAndroidInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         AndroidDnsInit.init(context)
 
-        assertEquals("README.md", normalizeNotePath("/README.md"))
+        assertEquals("home.md", normalizeNotePath("/home.md"))
         assertEquals("assets/photo.jpg", normalizeAssetPath("/assets/photo.jpg"))
 
         val testRoot = File(context.filesDir, "peer-test-${UUID.randomUUID()}").apply { mkdirs() }
@@ -43,7 +43,7 @@ class NotesPeerAndroidInstrumentedTest {
             val alice = LocalNotes.open(aliceDb.absolutePath)
             alice.createGroup("Test Household", "Alice", localFixture = true)
             alice.setDeviceMetadata(UUID.randomUUID().toString(), "Pixel Alice", "android")
-            alice.saveNote("README.md", "# Welcome\n\n- [ ] Buy milk #groceries\n")
+            alice.saveNote("home.md", "# Welcome\n\n- [ ] Buy milk #groceries\n")
             val assetBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
             val aliceAssetFile = File(aliceDb.parentFile, "deadbeef.jpg").apply { writeBytes(assetBytes) }
             alice.importAssetFromFile(aliceAssetFile.absolutePath, "assets/20261214-deadbeef.jpg")
@@ -63,7 +63,7 @@ class NotesPeerAndroidInstrumentedTest {
             repeat(50) {
                 val notes = bob.notes()
                 val assets = bob.listAssets()
-                if (notes.any { it.path == "README.md" && it.markdown.contains("Buy milk") } &&
+                if (notes.any { it.path == "home.md" && it.markdown.contains("Buy milk") } &&
                     assets.any { it.path == "assets/20261214-deadbeef.jpg" && it.localPath != null }
                 ) {
                     synced = true
@@ -71,12 +71,12 @@ class NotesPeerAndroidInstrumentedTest {
                 }
                 delay(100)
             }
-            assertTrue("Expected Bob to sync README.md and binary asset from Alice", synced)
+            assertTrue("Expected Bob to sync home.md and binary asset from Alice", synced)
             val bobLocalPath = bob.localAssetPath("assets/20261214-deadbeef.jpg")
             assertEquals(assetBytes.toList(), bobLocalPath?.let { File(it).readBytes().toList() })
 
             // Presence check
-            alice.setOpenNote("README.md", "Alice", true, 0u, 5u)
+            alice.setOpenNote("home.md", "Alice", true, 0u, 5u)
             delay(300)
             val presence = bob.collaborators()
             assertTrue("Expected non-empty collaborators or clean poll", presence.all { it.endpoint.isNotEmpty() })

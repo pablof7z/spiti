@@ -283,7 +283,7 @@ final class MosaicoPluginTests: XCTestCase {
             permanentAgents: []
         )
         let (w1, c1) = hostInWindow(
-            MosaicoRosterBlockView(noteLogicalPath: "/projects/spiti/README", context: ctx, initialRoster: roster)
+            MosaicoRosterBlockView(noteLogicalPath: "/projects/spiti", context: ctx, initialRoster: roster)
         )
         defer { w1.isHidden = true }
         XCTAssertGreaterThan(c1.view.bounds.width, 0)

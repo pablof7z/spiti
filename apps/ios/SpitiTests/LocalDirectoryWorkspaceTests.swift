@@ -54,7 +54,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         XCTAssertEqual(matchedNested?.1, "docs/plan.md")
 
         XCTAssertNil(loaded.matchEnclosingLocalFolder(for: "/Users/example/src2"))
-        XCTAssertNil(loaded.matchEnclosingLocalFolder(for: "/Users/example/src-extra/README.md"))
+        XCTAssertNil(loaded.matchEnclosingLocalFolder(for: "/Users/example/src-extra.md"))
     }
 
     func testOpenLocalFolderReusesSymlinkIdentitySkipsBlobsAndPromotesIdempotently() async throws {
@@ -71,7 +71,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         try FileManager.default.createDirectory(at: siblingDir, withIntermediateDirectories: true)
 
         try "# Repo\n![Hero](docs/hero.png)\n".write(
-            to: repoDir.appendingPathComponent("README.md"),
+            to: repoDir.appendingPathComponent("home.md"),
             atomically: true,
             encoding: .utf8
         )
@@ -79,12 +79,12 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
             to: docsDir.appendingPathComponent("hero.png")
         )
         try "# Dep\n".write(
-            to: nodeModules.appendingPathComponent("README.md"),
+            to: nodeModules.appendingPathComponent("home.md"),
             atomically: true,
             encoding: .utf8
         )
         try "# Sibling\n".write(
-            to: siblingDir.appendingPathComponent("README.md"),
+            to: siblingDir.appendingPathComponent("home.md"),
             atomically: true,
             encoding: .utf8
         )
@@ -104,7 +104,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
 
         // Ignored node_modules excluded, README indexed
         let notePaths = try opened1.session.store.notes.notes().map(\.path)
-        XCTAssertEqual(notePaths, ["README.md"])
+        XCTAssertEqual(notePaths, ["home.md"])
 
         // Direct on-disk asset resolution works with ZERO blob copies in metadata state dir
         let stateDir = opened1.location.directory(in: storageDir)
@@ -150,10 +150,10 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
     }
 
     func testFolderDeepLinkParsing() throws {
-        let url = try XCTUnwrap(URL(string: "spiti://folder?path=/Users/pablo/src&file=README.md&create=1&disposition=new-window"))
+        let url = try XCTUnwrap(URL(string: "spiti://folder?path=/Users/pablo/src&file=home.md&create=1&disposition=new-window"))
         let parsed = try XCTUnwrap(SpitiFolderDeepLink(url: url))
         XCTAssertEqual(parsed.folderPath, "/Users/pablo/src")
-        XCTAssertEqual(parsed.relativePath, "README.md")
+        XCTAssertEqual(parsed.relativePath, "home.md")
         XCTAssertTrue(parsed.createIfMissing)
         XCTAssertEqual(parsed.disposition, .newWindow)
     }

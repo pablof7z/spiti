@@ -210,7 +210,8 @@ final class NoteSummaryTests: XCTestCase {
         - [ ] [Kitchen](home/kitchen.md)
         - [ ] [[plumber]]
         """
-        let sig = WorkspaceSidebarTree.sidebarSignature(forPath: "home.md", markdown: md)
+        let catalog = LogicalPathCatalog(storagePaths: ["home.md", "home/kitchen.md", "home/plumber.md"])
+        let sig = WorkspaceSidebarTree.sidebarSignature(forPath: "home.md", markdown: md, pathCatalog: catalog)
         XCTAssertEqual(sig.title, "Home Tasks")
         XCTAssertEqual(sig.icon, "🏠")
         XCTAssertEqual(sig.documentKind, .note)

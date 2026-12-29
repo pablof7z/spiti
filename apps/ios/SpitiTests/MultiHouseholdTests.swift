@@ -134,11 +134,11 @@ final class MultiHouseholdTests: XCTestCase {
         let windowB = UUID()
 
         let sessionA = try await pool.createGroup(name: "Personal", displayName: "Alex", in: windowA)
-        sessionA.store.edit("README.md", text: "# Personal\n- [ ] Task A\n")
+        sessionA.store.edit("home.md", text: "# Personal\n- [ ] Task A\n")
         pool.registerWindow(windowA, location: sessionA.location, isActive: true)
 
         let sessionB = try await pool.createGroup(name: "Household", displayName: "Alex", in: windowB)
-        sessionB.store.edit("README.md", text: "# Household\n- [ ] Task B\n")
+        sessionB.store.edit("home.md", text: "# Household\n- [ ] Task B\n")
         pool.registerWindow(windowB, location: sessionB.location, isActive: true)
 
         XCTAssertEqual(pool.loadedLocations, Set([sessionA.location, sessionB.location]))
@@ -168,10 +168,15 @@ final class MultiHouseholdTests: XCTestCase {
         pool.setWindowActive(windowA, isActive: true)
         XCTAssertTrue(pool.hasActiveWindow)
 
-        // Memory pressure evicts only sessions not currently displayed in any open window.
+        // Memory pressure evicts only sessions not currently displayed in any open window (on iOS;
+        // on Mac Catalyst joined sessions stay warm so the embedded control host keeps serving CLI callers).
         pool.unregisterWindow(windowB)
         pool.evictUnusedSessions()
+        #if targetEnvironment(macCatalyst)
+        XCTAssertEqual(pool.loadedLocations, Set([sessionA.location, sessionB.location]))
+        #else
         XCTAssertEqual(pool.loadedLocations, Set([sessionA.location]))
+        #endif
     }
 
     func testWorkspaceStoreOpenAsyncAndPrewarmDerivedCaches() async throws {
@@ -179,7 +184,7 @@ final class MultiHouseholdTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let initial = try await WorkspaceStore.openAsync(rootDirectory: dir, cacheNamespace: "async-test")
-        initial.edit("README.md", text: "# Home\nHello #world\n")
+        initial.edit("home.md", text: "# Home\nHello #world\n")
         initial.edit("projects/plan.md", text: "# Plan\nDetails\n")
 
         let reopened = try await WorkspaceStore.openAsync(rootDirectory: dir, cacheNamespace: "async-test")

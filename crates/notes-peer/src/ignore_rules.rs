@@ -428,7 +428,7 @@ mod tests {
         assert!(stack.is_ignored("bazel-out", true));
         assert!(stack.is_ignored("DerivedData", true));
         assert!(stack.is_ignored("foo.xcresult", true));
-        assert!(!stack.is_ignored("README.md", false));
+        assert!(!stack.is_ignored("home.md", false));
         assert!(!stack.is_ignored("docs/architecture.md", false));
         // Directory-only rule `build/` does not ignore a regular file named `build`.
         assert!(!stack.is_ignored("build", false));

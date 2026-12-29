@@ -27,13 +27,13 @@ final class MarkdownBlocksTests: XCTestCase {
         XCTAssertEqual(blocks[4].displayText, "project2")
         XCTAssertNil(blocks[4].linkTarget)
 
-        let linked = MarkdownBlocks.extractLinkedWorkspacePaths(from: body, sourcePath: "README.md")
+        let linked = MarkdownBlocks.extractLinkedWorkspacePaths(from: body, sourcePath: "home.md")
         XCTAssertEqual(linked, Set(["flight-ticket.md", "project1.md"]))
     }
 
     func testRecognizesBareMarkdownLinks() {
         let body = "Read this!\n* [item1.md]\n* [item2.md]\nThank you!"
-        let linked = MarkdownBlocks.extractLinkedWorkspacePaths(from: body, sourcePath: "path1/README.md")
+        let linked = MarkdownBlocks.extractLinkedWorkspacePaths(from: body, sourcePath: "path1/index.md")
         XCTAssertEqual(linked, Set(["path1/item1.md", "path1/item2.md"]))
     }
 

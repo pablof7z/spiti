@@ -7,7 +7,6 @@ struct LogicalPathCatalog {
         let storagePath: String
         let logicalPath: String
         let companionDir: String
-        let isFolderReadme: Bool
         let canonicalLogicalPath: CanonicalLogicalPath
     }
 
@@ -45,13 +44,14 @@ struct LogicalPathCatalog {
     private let byExactStorage: [String: Entry]
     private let byLowerStorage: [String: Entry]
     private let storageByLowerLogical: [String: String]
+    private let populatedDirectories: Set<String>
     private let linkCache = LinkResolutionCache()
 
     init(snapshotMappings: [LogicalPathMapping]) throws {
         storagePaths = snapshotMappings.map(\.storagePath)
         assetPaths = []
         resolver = try LogicalPathResolver.fromMappings(mappings: snapshotMappings)
-        (byExactStorage, byLowerStorage, storageByLowerLogical) = Self.lookupTables(snapshotMappings)
+        (byExactStorage, byLowerStorage, storageByLowerLogical, populatedDirectories) = Self.lookupTables(snapshotMappings)
     }
 
     init(storagePaths: [String], assetPaths: [String] = []) {
@@ -62,13 +62,14 @@ struct LogicalPathCatalog {
             existingAssetPaths: assetPaths
         )
         self.resolver = resolver
-        (byExactStorage, byLowerStorage, storageByLowerLogical) = Self.lookupTables(resolver.mappings())
+        (byExactStorage, byLowerStorage, storageByLowerLogical, populatedDirectories) = Self.lookupTables(resolver.mappings())
     }
 
-    private static func lookupTables(_ mappings: [LogicalPathMapping]) -> ([String: Entry], [String: Entry], [String: String]) {
+    private static func lookupTables(_ mappings: [LogicalPathMapping]) -> ([String: Entry], [String: Entry], [String: String], Set<String>) {
         var byExact: [String: Entry] = [:]
         var byStorage: [String: Entry] = [:]
         var byLogical: [String: String] = [:]
+        var populatedDirs = Set<String>()
         byExact.reserveCapacity(mappings.count)
         byLogical.reserveCapacity(mappings.count)
         byStorage.reserveCapacity(mappings.count)
@@ -78,14 +79,25 @@ struct LogicalPathCatalog {
                 storagePath: m.storagePath,
                 logicalPath: m.logicalPath,
                 companionDir: m.companionDir,
-                isFolderReadme: m.isFolderReadme,
                 canonicalLogicalPath: canonical
             )
             byExact[m.storagePath] = entry
             byStorage[logicalPathComparisonKey(path: m.storagePath)] = entry
             byLogical[m.logicalPath.lowercased()] = m.storagePath
+            var dir = WorkspacePath.parentDirectory(of: m.storagePath)
+            while !dir.isEmpty {
+                let folded = logicalPathComparisonKey(path: dir)
+                if !populatedDirs.insert(folded).inserted { break }
+                dir = WorkspacePath.parentDirectory(of: dir)
+            }
         }
-        return (byExact, byStorage, byLogical)
+        return (byExact, byStorage, byLogical, populatedDirs)
+    }
+
+    func hasChildren(forStorage storagePath: String) -> Bool {
+        let dir = companionDirectory(forStorage: storagePath)
+        guard !dir.isEmpty else { return false }
+        return populatedDirectories.contains(logicalPathComparisonKey(path: dir))
     }
 
     func entry(forStorage storagePath: String) -> Entry? {
@@ -219,10 +231,6 @@ struct LogicalPathCatalog {
         }
         let logical = logicalPath(forStorage: storagePath)
         return logical == "/" ? "" : String(logical.dropFirst())
-    }
-
-    func isFolderReadme(forStorage storagePath: String) -> Bool {
-        entry(forStorage: storagePath)?.isFolderReadme ?? false
     }
 
     func resolveStoragePath(for path: CanonicalLogicalPath) -> String? {

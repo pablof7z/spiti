@@ -457,14 +457,14 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
             .unwrap(),
     );
 
-    // Seed a folder README note directly in SQLite.
+    // Seed a note directly in SQLite.
     let db_path = state.join("groups").join(&id).join("workspace.sqlite");
     let peer = LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
-    peer.save_note("projects/spiti/README.md".into(), "# Spiti\n".into())
+    peer.save_note("projects/spiti.md".into(), "# Spiti\n".into())
         .unwrap();
 
-    // `hook test` accepts folder path `projects/spiti`, matches `paths: ["projects/*"]`,
-    // and emits `"path": "/projects/spiti"` (never README.md).
+    // `hook test` accepts path `projects/spiti`, matches `paths: ["projects/*"]`,
+    // and emits `"path": "/projects/spiti"`.
     let out = success(
         Command::new(env!("CARGO_BIN_EXE_spiti"))
             .args([
@@ -487,7 +487,7 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
     assert_eq!(parsed["payload"]["path"], "/projects/spiti");
     assert_eq!(parsed["execution"]["path"], "/projects/spiti");
 
-    // Even if an older log entry recorded `projects/spiti/README.md`, `hook log` hides README.md.
+    // Even if an older log entry recorded `projects/spiti.md`, `hook log` normalizes to `/projects/spiti`.
     fs::write(
         &log_path,
         format!(
@@ -497,7 +497,7 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
                 "hook_id": "projects-hook",
                 "event": "note.updated",
                 "group": "household",
-                "path": "projects/spiti/README.md",
+                "path": "projects/spiti.md",
                 "status": "ok",
                 "exit_code": 0,
                 "duration_ms": 1
@@ -519,7 +519,6 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
     );
     let log_json: serde_json::Value = serde_json::from_str(&log_out).unwrap();
     assert_eq!(log_json["entries"][0]["path"], "/projects/spiti");
-    assert!(!log_out.contains("README.md"), "got: {log_out}");
 
     // Bare `--force` is rejected with scoped possible values inline.
     let bare_force = Command::new(env!("CARGO_BIN_EXE_spiti"))

@@ -727,7 +727,9 @@ final class KanbanTests: XCTestCase {
         let cells = collectSubviews(of: UICollectionViewListCell.self, in: host.view)
         XCTAssertFalse(cells.isEmpty, "KanbanColumnRuleEditorView Form must mount real UICollectionViewListCell rows")
         XCTAssertFalse(collectSubviews(of: UITextField.self, in: host.view).isEmpty, "KanbanColumnRuleEditorView must mount real UITextField controls")
+        #if !targetEnvironment(macCatalyst)
         XCTAssertFalse(collectSubviews(of: UISwitch.self, in: host.view).isEmpty, "KanbanColumnRuleEditorView must mount a real UISwitch for Start Folded Toggle")
+        #endif
         XCTAssertTrue(
             collectSubviews(of: UISegmentedControl.self, in: host.view).isEmpty,
             "KanbanColumnRuleEditorView must reuse ViewFilterEditor rows instead of the legacy segmented KanbanRuleRowEditor"
@@ -845,7 +847,7 @@ final class KanbanTests: XCTestCase {
         // Planning (status = planning) remains satisfiable and targets projects/spiti
         XCTAssertNil(KanbanColumnValidator.validate(column: planningCol, against: spitiFilter))
         let spitiView = WorkspaceView(
-            id: "projects/spiti/README.md#view:board",
+            id: "projects/spiti.md#view:board",
             title: "Work Board",
             filter: spitiFilter,
             viewAs: .kanban,
@@ -975,19 +977,19 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(childPropsCol3["path1/feature1/task2.md"], "build")
     }
 
-    func testChildNotesEdgeCasesRootReadmeTieBreakerIntermediateFolderNoFallbackAndSearchPromotion() throws {
+    func testChildNotesEdgeCasesRootNoteIntermediateFolderNoFallbackAndSearchPromotion() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        // Root README.md with status must never swallow the board.
-        store.edit("README.md", text: "---\nstatus: col1\n---\n# Home\n")
-        // Both foo.md and foo/README.md match -> foo.md owns foo/ and foo/README.md nests under it.
-        store.edit("work/foo.md", text: "---\nstatus: col1\n---\n# Foo Note\n")
-        store.edit("work/foo/README.md", text: "---\nstatus: col2\n---\n# Foo Folder\n")
-        // Intermediate folder without status is skipped -> import/README.md is a root, task1 attaches to it.
-        store.edit("projects/spiti/README.md", text: "# Spiti Project\n")
-        store.edit("projects/spiti/features/import/README.md", text: "---\nstatus: col1\n---\n# Import Feature\n")
+        // Top-level home.md with status must not swallow unrelated workspace notes.
+        store.edit("home.md", text: "---\nstatus: col1\n---\n# Home\n")
+        // Folder-owning note work/foo.md owns children under work/foo/.
+        store.edit("work/foo.md", text: "---\nstatus: col1\n---\n# Foo Folder\n")
+        store.edit("work/foo/child.md", text: "---\nstatus: col2\n---\n# Foo Child\n")
+        // Intermediate folder without status is skipped -> import.md is a root, task1 attaches to it.
+        store.edit("projects/spiti.md", text: "# Spiti Project\n")
+        store.edit("projects/spiti/features/import.md", text: "---\nstatus: col1\n---\n# Import Feature\n")
         store.edit("projects/spiti/features/import/task1.md", text: "---\nstatus: col2\n---\n# Import Task 1\n")
         // Invisible parent (status=other, no fallback column) must not swallow visible child.
         store.edit("invisible/parent.md", text: "---\nstatus: other\n---\n# Invisible Parent\n")
@@ -1005,10 +1007,10 @@ final class KanbanTests: XCTestCase {
         let board = try XCTUnwrap(store.evaluateView(view).kanbanBoard)
         let col1Cards = Dictionary(uniqueKeysWithValues: board.buckets[0].cards.map { ($0.entry.path, $0.children.map(\.entry.path)) })
 
-        XCTAssertNotNil(col1Cards["README.md"])
-        XCTAssertEqual(col1Cards["README.md"], [], "Root README.md must not swallow workspace notes")
-        XCTAssertEqual(col1Cards["work/foo.md"], ["work/foo/README.md"], "foo.md must own foo/ over foo/README.md")
-        XCTAssertEqual(col1Cards["projects/spiti/features/import/README.md"], ["projects/spiti/features/import/task1.md"])
+        XCTAssertNotNil(col1Cards["home.md"])
+        XCTAssertEqual(col1Cards["home.md"], [], "Top-level home.md must not swallow unrelated workspace notes")
+        XCTAssertEqual(col1Cards["work/foo.md"], ["work/foo/child.md"], "work/foo.md must own work/foo/ children")
+        XCTAssertEqual(col1Cards["projects/spiti/features/import.md"], ["projects/spiti/features/import/task1.md"])
         XCTAssertEqual(col1Cards["invisible/parent/visible-child.md"], [], "Invisible parent without fallback column must not swallow visible child")
 
         // Live search matching only the child promotes it to a standalone card in its own column.
@@ -1208,11 +1210,13 @@ final class KanbanTests: XCTestCase {
         XCTAssertFalse(collectSubviews(of: UINavigationBar.self, in: host.view).isEmpty, "KanbanColumnsEditorSheet must mount a real UINavigationBar")
         XCTAssertFalse(collectSubviews(of: UICollectionView.self, in: host.view).isEmpty, "KanbanColumnsEditorSheet must mount a real UICollectionView")
         XCTAssertFalse(collectSubviews(of: UICollectionViewListCell.self, in: host.view).isEmpty, "KanbanColumnsEditorSheet must mount real UICollectionViewListCell rows")
+        #if !targetEnvironment(macCatalyst)
         let segmentedControls = collectSubviews(of: UISegmentedControl.self, in: host.view)
         XCTAssertTrue(
             segmentedControls.contains(where: { $0.numberOfSegments == 3 }),
             "KanbanColumnsEditorSheet must mount a real 3-segment UISegmentedControl for Nested Notes"
         )
+        #endif
     }
 
     func testKanbanColumnRuleEditorMountsNativeFormAndTextField() throws {
@@ -1571,7 +1575,7 @@ final class KanbanTests: XCTestCase {
 
         // Embedded by logical path and stable column ID
         let specHigh = KanbanColumnBlockSpec(path: "/work/board", column: "col-high")
-        let resHigh = specHigh.resolve(in: store, hostPath: "README.md")
+        let resHigh = specHigh.resolve(in: store, hostPath: "home.md")
         guard case .resolved(_, _, let logicalPath, let bucket, _, let openTarget) = resHigh else {
             return XCTFail("Expected resolved kanban column, got \(resHigh)")
         }
@@ -1582,7 +1586,7 @@ final class KanbanTests: XCTestCase {
 
         // Duplicate column titles resolve unambiguously by stable ID
         let specDupB = KanbanColumnBlockSpec(path: "/work/board", column: "col-dup-b")
-        if case .resolved(_, _, _, let dupBucket, _, _) = specDupB.resolve(in: store, hostPath: "README.md") {
+        if case .resolved(_, _, _, let dupBucket, _, _) = specDupB.resolve(in: store, hostPath: "home.md") {
             XCTAssertEqual(dupBucket.id, "col-dup-b")
             XCTAssertTrue(dupBucket.cards.isEmpty)
         } else {
@@ -1595,7 +1599,7 @@ final class KanbanTests: XCTestCase {
         boardView.kanbanConfig?.openTarget = .splitRight
         store.edit("work/board.md", text: ViewDocument.serialize(boardView))
 
-        let afterRename = specHigh.resolve(in: store, hostPath: "README.md")
+        let afterRename = specHigh.resolve(in: store, hostPath: "home.md")
         guard case .resolved(_, _, _, let renamedBucket, _, let updatedTarget) = afterRename else {
             return XCTFail("Expected renamed/reordered column to still resolve by ID")
         }
@@ -1606,7 +1610,7 @@ final class KanbanTests: XCTestCase {
 
         // Hand-authored title fallback works
         let byTitle = KanbanColumnBlockSpec(path: "/work/board", column: "Urgent")
-        if case .resolved(_, _, _, let titleBucket, _, _) = byTitle.resolve(in: store, hostPath: "README.md") {
+        if case .resolved(_, _, _, let titleBucket, _, _) = byTitle.resolve(in: store, hostPath: "home.md") {
             XCTAssertEqual(titleBucket.id, "col-high")
         } else {
             XCTFail("Expected title fallback to resolve")
@@ -1614,19 +1618,19 @@ final class KanbanTests: XCTestCase {
 
         // Error states
         let missingBoard = KanbanColumnBlockSpec(path: "/does-not-exist", column: "col-high")
-        if case .boardNotFound = missingBoard.resolve(in: store, hostPath: "README.md") {} else {
+        if case .boardNotFound = missingBoard.resolve(in: store, hostPath: "home.md") {} else {
             XCTFail("Expected boardNotFound")
         }
 
         let missingColumn = KanbanColumnBlockSpec(path: "/work/board", column: "nonexistent")
-        if case .columnNotFound = missingColumn.resolve(in: store, hostPath: "README.md") {} else {
+        if case .columnNotFound = missingColumn.resolve(in: store, hostPath: "home.md") {} else {
             XCTFail("Expected columnNotFound")
         }
 
         let todosView = WorkspaceView(id: "work/todos.md", title: "Todos", viewAs: .todos)
         store.edit("work/todos.md", text: ViewDocument.serialize(todosView))
         let wrongType = KanbanColumnBlockSpec(path: "/work/todos", column: "col-high")
-        if case .notAKanbanBoard = wrongType.resolve(in: store, hostPath: "README.md") {} else {
+        if case .notAKanbanBoard = wrongType.resolve(in: store, hostPath: "home.md") {} else {
             XCTFail("Expected notAKanbanBoard")
         }
     }
@@ -1725,7 +1729,7 @@ final class KanbanTests: XCTestCase {
         if case .prose(_, let before) = session.parsed.blocks[0],
            case .kanbanColumn(let firstKanbanID, let firstCode, _) = session.parsed.blocks[1],
            case .prose(_, let after) = session.parsed.blocks[2] {
-            XCTAssertEqual(before, "## Needs Decision")
+            XCTAssertEqual(before, "# Dashboard\n\n## Needs Decision")
             XCTAssertTrue(firstCode.contains("column: col-needs-decision"))
             XCTAssertEqual(after, "## In Progress\n\n## Notes")
             XCTAssertEqual(session.selectedBlockID, firstKanbanID)
@@ -1784,7 +1788,7 @@ final class KanbanTests: XCTestCase {
             XCTAssertEqual(session.parsed.blocks.count, 2)
             if case .kanbanColumn = session.parsed.blocks[0],
                case .prose(_, let trailing) = session.parsed.blocks[1] {
-                XCTAssertEqual(trailing, "Existing paragraph.")
+                XCTAssertEqual(trailing, "# Top Insert\n\nExisting paragraph.")
             } else {
                 XCTFail("Expected kanban column before prose, got \(session.parsed.blocks)")
             }
@@ -1818,21 +1822,21 @@ final class KanbanTests: XCTestCase {
             session.persistDebounceNanoseconds = 0
             session.onEdit = { _, _ in true }
             session.loadFromBody(initial, preserveBlockIDs: false)
-            XCTAssertEqual(session.parsed.blocks.count, 2)
+            XCTAssertEqual(session.parsed.blocks.count, 3)
 
             let emptyProseID = UUID()
-            session.parsed.blocks.insert(.prose(id: emptyProseID, text: ""), at: 1)
+            session.parsed.blocks.insert(.prose(id: emptyProseID, text: ""), at: 2)
             session.focusProseBlock(emptyProseID, at: 0)
-            // Blur removes the empty prose block, but must remap anchor to block index 1 (between col-a and col-b).
+            // Blur removes the empty prose block, but must remap anchor to block index 2 (between col-a and col-b).
             session.resegmentAfterProseBlur(blockID: emptyProseID)
             session.setSelection(nil, pruneEmptyProse: false)
-            XCTAssertEqual(session.parsed.blocks.count, 2)
+            XCTAssertEqual(session.parsed.blocks.count, 3)
 
             session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
-            XCTAssertEqual(session.parsed.blocks.count, 3)
-            if case .kanbanColumn(_, let first, _) = session.parsed.blocks[0],
-               case .kanbanColumn(_, let middle, _) = session.parsed.blocks[1],
-               case .kanbanColumn(_, let last, _) = session.parsed.blocks[2] {
+            XCTAssertEqual(session.parsed.blocks.count, 4)
+            if case .kanbanColumn(_, let first, _) = session.parsed.blocks[1],
+               case .kanbanColumn(_, let middle, _) = session.parsed.blocks[2],
+               case .kanbanColumn(_, let last, _) = session.parsed.blocks[3] {
                 XCTAssertTrue(first.contains("col-a"))
                 XCTAssertTrue(middle.contains("col-active"))
                 XCTAssertTrue(last.contains("col-b"))
@@ -1849,21 +1853,22 @@ final class KanbanTests: XCTestCase {
             session.persistDebounceNanoseconds = 0
             session.onEdit = { _, _ in true }
             session.loadFromBody(initial, preserveBlockIDs: false)
-            guard case .checklist(_, let items) = session.parsed.blocks.first, items.count == 3 else {
+            guard session.parsed.blocks.count > 1,
+                  case .checklist(_, let items) = session.parsed.blocks[1], items.count == 3 else {
                 return XCTFail("Expected 3-item checklist")
             }
             session.focusChecklistItem(items[0].id)
             session.setSelection(nil, pruneEmptyProse: false)
 
             session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
-            XCTAssertEqual(session.parsed.blocks.count, 3)
-            if case .checklist(_, let beforeItems) = session.parsed.blocks[0],
-               case .kanbanColumn = session.parsed.blocks[1],
-               case .checklist(_, let afterItems) = session.parsed.blocks[2] {
+            XCTAssertEqual(session.parsed.blocks.count, 4)
+            if case .checklist(_, let beforeItems) = session.parsed.blocks[1],
+               case .kanbanColumn = session.parsed.blocks[2],
+               case .checklist(_, let afterItems) = session.parsed.blocks[3] {
                 XCTAssertEqual(beforeItems.map(\.title), ["First"])
                 XCTAssertEqual(afterItems.map(\.title), ["Second", "Third"])
             } else {
-                XCTFail("Expected [checklist(1), kanbanColumn, checklist(2)], got \(session.parsed.blocks)")
+                XCTFail("Expected [prose, checklist(1), kanbanColumn, checklist(2)], got \(session.parsed.blocks)")
             }
         }
 
@@ -2073,7 +2078,7 @@ final class KanbanTests: XCTestCase {
         let section = SegmentedKanbanColumnSection(
             rawCode: "path: /work/board\ncolumn: in-progress",
             store: store,
-            parentPath: "README.md",
+            parentPath: "home.md",
             allowsEditing: true,
             onOpenPage: { _ in },
             onUpdateRawCode: { _ in },

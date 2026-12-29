@@ -29,7 +29,7 @@ async fn exercise_daemon() -> Result<()> {
     creator.create_group("Household".into(), "Alex".into(), false)?;
     creator.synchronize().await?;
     creator.save_note(
-        "README.md".into(),
+        "home.md".into(),
         "Available while the creator is offline.".into(),
     )?;
 
@@ -65,7 +65,7 @@ async fn exercise_daemon() -> Result<()> {
 
     let markdown = state.join("groups").join("household").join("markdown");
     wait_for_file(
-        &markdown.join("README.md"),
+        &markdown.join("home.md"),
         "Available while the creator is offline.",
     )
     .await?;

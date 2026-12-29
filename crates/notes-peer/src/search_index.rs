@@ -121,31 +121,8 @@ pub fn canonical_property_key(raw: &str) -> String {
     normalize_property_key_str(raw)
 }
 
-fn has_sibling_note_for_dir_in_tx(tx: &Transaction<'_>, dir: &str) -> Result<bool> {
-    let Ok(logical) = LogicalPath::parse(dir) else {
-        return Ok(false);
-    };
-    let Ok(sibling) = logical.storage_path_for_create() else {
-        return Ok(false);
-    };
-    let key = sibling.comparison_key();
-    Ok(tx
-        .prepare_cached(
-            "SELECT 1 FROM search_catalog WHERE path_lower = ?1 AND is_draft = 0 LIMIT 1",
-        )?
-        .query_row([&key], |_| Ok(()))
-        .optional()?
-        .is_some())
-}
-
-fn companion_dir_for_storage_in_tx(tx: &Transaction<'_>, wp: &WorkspacePath) -> Result<String> {
-    if wp.is_subfolder_readme() {
-        let parent_dir = wp.parent_dir();
-        if has_sibling_note_for_dir_in_tx(tx, parent_dir)? {
-            return Ok(format!("{parent_dir}/README"));
-        }
-    }
-    Ok(wp.companion_dir().to_owned())
+fn companion_dir_for_storage_in_tx(_tx: &Transaction<'_>, wp: &WorkspacePath) -> Result<String> {
+    Ok(wp.companion_dir())
 }
 
 fn path_prefix_keys_for_companion(companion: &str) -> Vec<String> {
@@ -692,10 +669,10 @@ mod tests {
             .save_note("notes/other.md".into(), "# Outside\n".into())
             .unwrap();
 
-        // Archiving projects/app/README.md propagates is_archived to descendants!
+        // Archiving projects/app.md propagates is_archived to descendants!
         notes
             .save_note(
-                "projects/app/README.md".into(),
+                "projects/app.md".into(),
                 "---\narchived: true\n---\n# App\n".into(),
             )
             .unwrap();
@@ -710,7 +687,7 @@ mod tests {
         );
 
         notes
-            .save_note("projects/app/README.md".into(), "# App\n".into())
+            .save_note("projects/app.md".into(), "# App\n".into())
             .unwrap();
         let after_unarchive = notes.notes_for_search_request(None).unwrap();
         assert!(

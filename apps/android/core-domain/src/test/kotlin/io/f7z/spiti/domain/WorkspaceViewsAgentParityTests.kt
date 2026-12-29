@@ -95,12 +95,12 @@ class WorkspaceViewsAgentParityTests {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
-    fun `indexed path filters distinguish literal suffixes and shadowed readmes`() {
+    fun `indexed path filters distinguish literal suffixes`() {
         val notes = mapOf(
             "workout.md" to "# Workout",
             "workout.md.md" to "# Literal workout.md",
             "projects.md" to "# Projects",
-            "projects/README.md" to "# Projects README",
+            "projects/notes.md" to "# Projects Notes",
         )
         val index = WorkspaceIndex.build(notes.keys.toList(), textForPath = notes::getValue)
         val context = ViewEvaluator.Context(index, notes::getValue, currentMemberId = null)
@@ -113,7 +113,7 @@ class WorkspaceViewsAgentParityTests {
         }
 
         assertEquals(setOf("workout.md.md"), matches("/workout.md", FilterOperator.EQUALS))
-        assertEquals(setOf("projects/README.md".lowercase(Locale.ROOT)), matches("/projects/README", FilterOperator.EQUALS))
+        assertEquals(setOf("projects/notes.md".lowercase(Locale.ROOT)), matches("/projects/notes", FilterOperator.EQUALS))
         assertEquals(notes.keys.minus("workout.md.md").map { it.lowercase(Locale.ROOT) }.toSet(),
             matches("/workout.md", FilterOperator.NOT_EQUALS))
     }
@@ -823,7 +823,7 @@ class WorkspaceViewsAgentParityTests {
         }
 
         // WorkspaceScope tests
-        val tripsScope = WorkspaceScope("trips/README.md")
+        val tripsScope = WorkspaceScope("trips.md")
         assertTrue(tripsScope.contains("trips/athens.md"))
         assertFalse(tripsScope.contains("trips-old/x.md"))
         assertEquals("Athens", tripsScope.relativeBreadcrumb("trips/athens/hotels.md", index))
@@ -917,12 +917,12 @@ class WorkspaceViewsAgentParityTests {
     @Test
     fun `quick open ranking, two-line tag-skipping preview, and stores work cleanly`() {
         val texts = mapOf(
-            "README.md" to "# Home\n#tag-only\nActual welcome preview.",
+            "home.md" to "# Home\n#tag-only\nActual welcome preview.",
             "trips/athens.md" to "# Athens Plan\nBook ferry tickets.",
             "trips/crete.md" to "# Crete Summer\nChania harbor stay."
         )
         val modified = mapOf(
-            "README.md" to 100L,
+            "home.md" to 100L,
             "trips/athens.md" to 200L,
             "trips/crete.md" to 150L
         )
@@ -932,10 +932,10 @@ class WorkspaceViewsAgentParityTests {
             modifiedAtMsForPath = { p -> modified[p] ?: 0L },
             zoneId = ZoneOffset.UTC
         )
-        val readme = index.entry("README.md")!!
-        val readmePreview = readme.preview.orEmpty()
-        assertFalse(readmePreview.contains("#tag-only"))
-        assertTrue(readmePreview.contains("Actual welcome preview."))
+        val home = index.entry("home.md")!!
+        val homePreview = home.preview.orEmpty()
+        assertFalse(homePreview.contains("#tag-only"))
+        assertTrue(homePreview.contains("Actual welcome preview."))
 
         val ranked = QuickOpenRanker.rank(
             rawQuery = "ath",

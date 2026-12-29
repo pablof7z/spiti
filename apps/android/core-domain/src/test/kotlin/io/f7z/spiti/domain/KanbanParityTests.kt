@@ -70,9 +70,9 @@ class KanbanParityTests {
     @Test
     fun `nested Kanban uses matching on-board ancestors and the parent column badge`() {
         val notes = mapOf(
-            "README.md" to "---\nstatus: todo\n---\n# Home",
+            "home.md" to "---\nstatus: todo\n---\n# Home",
             "foo.md" to "---\nstatus: todo\n---\n# Foo owner",
-            "foo/README.md" to "---\nstatus: done\n---\n# Foo folder",
+            "foo/overview.md" to "---\nstatus: done\n---\n# Foo folder",
             "foo/bar.md" to "---\nstatus: done\n---\n# Bar task",
             "foo/bar/deep.md" to "---\nstatus: done\n---\n# Deep note",
             "invisible.md" to "# Invisible",
@@ -89,11 +89,11 @@ class KanbanParityTests {
         assertTrue(result.hasUnread)
         val roots = checkNotNull(result.kanbanBoard).buckets.flatMap { it.cards }
         val owner = roots.single { it.entry.path == "foo.md" }
-        assertEquals(setOf("foo/README.md", "foo/bar.md"), owner.children.map { it.entry.path }.toSet())
+        assertEquals(setOf("foo/overview.md", "foo/bar.md"), owner.children.map { it.entry.path }.toSet())
         assertEquals(listOf("done", "done"), owner.children.map { it.propertyValue })
-        assertEquals(setOf("readme.md", "foo.md", "invisible/child.md", "foo/readme.md", "foo/bar.md"), result.matchingNotePaths)
+        assertEquals(setOf("home.md", "foo.md", "invisible/child.md", "foo/overview.md", "foo/bar.md"), result.matchingNotePaths)
         val hidden = view.copy(kanbanConfig = view.effectiveKanbanConfig.copy(childNotes = KanbanChildNotesMode.HIDDEN))
-        assertEquals(setOf("readme.md", "foo.md", "invisible/child.md"),
+        assertEquals(setOf("home.md", "foo.md", "invisible/child.md"),
             ViewEvaluator.evaluate(hidden, context = context).matchingNotePaths)
         assertEquals(setOf("foo/bar.md"), ViewEvaluator.evaluate(view, "Bar task", context).matchingNotePaths)
         val archivedNotes = notes + ("foo/bar.md" to NoteDocument(notes.getValue("foo/bar.md")).settingArchived(true))

@@ -40,9 +40,9 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         )
         let projectsTree = [
             WorkspaceSidebarNode(
-                id: "projects/README.md",
+                id: "projects.md",
                 title: "Projects",
-                notePath: "projects/README.md",
+                notePath: "projects.md",
                 logicalPath: "/projects",
                 childDirectory: "projects",
                 isDirectory: true,
@@ -66,9 +66,9 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         )
         let imageOnlyTree = [
             WorkspaceSidebarNode(
-                id: "projects/README.md",
+                id: "projects.md",
                 title: "Projects",
-                notePath: "projects/README.md",
+                notePath: "projects.md",
                 logicalPath: "/projects",
                 childDirectory: "projects",
                 isDirectory: true,
@@ -127,9 +127,9 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
 
     func testMultiRootSidebarMountsNativeCollectionViewListCells() {
         let rootA = WorkspaceSidebarNode(
-            id: "projects/mosaico/README.md",
+            id: "projects/mosaico.md",
             title: "Mosaico",
-            notePath: "projects/mosaico/README.md",
+            notePath: "projects/mosaico.md",
             logicalPath: "/projects/mosaico",
             childDirectory: "projects/mosaico",
             isDirectory: true,
@@ -138,9 +138,9 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             children: nil
         )
         let rootB = WorkspaceSidebarNode(
-            id: "projects/fava/README.md",
+            id: "projects/fava.md",
             title: "Fava",
-            notePath: "projects/fava/README.md",
+            notePath: "projects/fava.md",
             logicalPath: "/projects/fava",
             childDirectory: "projects/fava",
             isDirectory: true,
@@ -271,7 +271,7 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
 
     func testFirstExistingNotePathDescendsIntoPureFolderRoot() {
         let catalog = LogicalPathCatalog(storagePaths: [
-            "README.md",
+            "home.md",
             "books/atomic-habits.md",
             "books/deep-work.md",
         ])
@@ -279,7 +279,7 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             WorkspaceSidebarNode(
                 id: "dir:books",
                 title: "Books",
-                notePath: "books/README.md",
+                notePath: "books.md",
                 logicalPath: "/books",
                 childDirectory: "books",
                 isDirectory: true,
@@ -599,22 +599,22 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
 
     func testMacBreadcrumbBarElidesAncestorsAboveActiveLayoutRoot() {
         let catalog = LogicalPathCatalog(storagePaths: [
-            "projects/README.md",
-            "projects/spiti/README.md",
-            "projects/spiti/work/README.md",
-            "projects/spiti/work/ui/README.md",
-            "recipes/README.md",
+            "projects.md",
+            "projects/spiti.md",
+            "projects/spiti/work.md",
+            "projects/spiti/work/ui.md",
+            "recipes.md",
             "recipes/pasta.md",
         ])
         let parents = [
-            WorkspaceHierarchyItem(target: .note(path: "projects/README.md"), title: "Projects", systemImage: "folder", icon: nil, isCurrent: false),
-            WorkspaceHierarchyItem(target: .note(path: "projects/spiti/README.md"), title: "Spiti+", systemImage: "folder", icon: nil, isCurrent: false),
-            WorkspaceHierarchyItem(target: .note(path: "projects/spiti/work/README.md"), title: "Work", systemImage: "folder", icon: nil, isCurrent: false),
+            WorkspaceHierarchyItem(target: .note(path: "projects.md"), title: "Projects", systemImage: "folder", icon: nil, isCurrent: false),
+            WorkspaceHierarchyItem(target: .note(path: "projects/spiti.md"), title: "Spiti+", systemImage: "folder", icon: nil, isCurrent: false),
+            WorkspaceHierarchyItem(target: .note(path: "projects/spiti/work.md"), title: "Work", systemImage: "folder", icon: nil, isCurrent: false),
         ]
 
         let inLayoutDescendant = MacBreadcrumbBar.hoistAdjustedParents(
             parents: parents,
-            currentPath: "projects/spiti/work/ui/README.md",
+            currentPath: "projects/spiti/work/ui.md",
             hoistRootPath: nil,
             layoutRootPaths: ["/projects/spiti"],
             pathCatalog: catalog
@@ -623,7 +623,7 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
 
         let onLayoutRoot = MacBreadcrumbBar.hoistAdjustedParents(
             parents: [parents[0]],
-            currentPath: "projects/spiti/README.md",
+            currentPath: "projects/spiti.md",
             hoistRootPath: nil,
             layoutRootPaths: ["/projects/spiti"],
             pathCatalog: catalog
@@ -632,7 +632,7 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
 
         let outOfScope = MacBreadcrumbBar.hoistAdjustedParents(
             parents: [
-                WorkspaceHierarchyItem(target: .note(path: "recipes/README.md"), title: "Recipes", systemImage: "folder", icon: nil, isCurrent: false),
+                WorkspaceHierarchyItem(target: .note(path: "recipes.md"), title: "Recipes", systemImage: "folder", icon: nil, isCurrent: false),
             ],
             currentPath: "recipes/pasta.md",
             hoistRootPath: nil,
@@ -641,7 +641,7 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         )
         XCTAssertEqual(outOfScope.map(\.title), ["Recipes"])
 
-        let destination = WorkspaceDestination.file(path: "projects/spiti/work/ui/README.md", autoFocus: false)
+        let destination = WorkspaceDestination.file(path: "projects/spiti/work/ui.md", autoFocus: false)
         let defaultID = MacBreadcrumbBar.targetIdentity(
             for: destination,
             showsSidebar: true,

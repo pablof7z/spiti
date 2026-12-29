@@ -107,7 +107,7 @@ final class HiddenPathsTests: XCTestCase {
     func testHiddenPathExclusionsAndShowHiddenToggleAcrossAllListingSurfaces() {
         let todayISO = NoteDocument.formatISODate(Date())
         let files: [String: String] = [
-            "README.md": "# Home\n",
+            "home.md": "# Home\n",
             "projects/alpha.md": "---\ndue: \(todayISO)\ndate: \(todayISO)\n---\n# Alpha\n\n- [ ] Ship feature #active\n",
             "views/todos.md": "---\ntype: view\nview_as: todos\n---\n# Todos\n",
             "views/work-board.md": "---\ntype: view\nview_as: kanban\n---\n# Work Board\n",
@@ -132,14 +132,14 @@ final class HiddenPathsTests: XCTestCase {
         )
 
         // Entry flags
-        XCTAssertFalse(index.entry(forPath: "README.md")!.isHidden)
+        XCTAssertFalse(index.entry(forPath: "home.md")!.isHidden)
         XCTAssertFalse(index.entry(forPath: "projects/alpha.md")!.isHidden)
         XCTAssertTrue(index.entry(forPath: "views/todos.md")!.isHidden)
         XCTAssertTrue(index.entry(forPath: "views/work-board.md")!.isHidden)
         XCTAssertTrue(index.entry(forPath: "views/work-board/item.md")!.isHidden)
         XCTAssertTrue(index.entry(forPath: "views/contact.md")!.isHidden)
 
-        // Sidebar tree omits /views (including folder without README.md) by default, reveals when includeHidden == true
+        // Sidebar tree omits /views (including folder without home.md) by default, reveals when includeHidden == true
         let defaultTree = WorkspaceSidebarTree.build(
             from: index.entries,
             textForPath: { files[$0] ?? "" },
@@ -200,10 +200,10 @@ final class HiddenPathsTests: XCTestCase {
         XCTAssertTrue(index.contacts.isEmpty)
         XCTAssertEqual(index.contacts(in: .home, includeHidden: true).map(\.path), ["views/contact.md"])
         XCTAssertFalse(index.allTags.contains(where: { $0.tag == "views-only" }))
-        // Default directory cards include non-hidden implicit directory projects/, while excluding hidden views/
-        XCTAssertEqual(index.directoryCards(forDocumentPath: "README.md").map(\.path), ["projects.md"])
-        let revealedRootCards = index.directoryCards(forDocumentPath: "README.md", includeHidden: true)
-        XCTAssertEqual(Set(revealedRootCards.map(\.path)), Set(["projects.md", "views.md"]))
+        // Default root directory cards include home.md and non-hidden implicit directory projects/, while excluding hidden views/
+        XCTAssertEqual(Set(index.directoryCards(forDocumentPath: "").map(\.path)), Set(["home.md", "projects.md"]))
+        let revealedRootCards = index.directoryCards(forDocumentPath: "", includeHidden: true)
+        XCTAssertEqual(Set(revealedRootCards.map(\.path)), Set(["home.md", "projects.md", "views.md"]))
         XCTAssertEqual(revealedRootCards.first(where: { $0.path == "views.md" })?.isHidden, true)
         XCTAssertEqual(revealedRootCards.first(where: { $0.path == "projects.md" })?.isHidden, false)
 
@@ -265,7 +265,7 @@ final class HiddenPathsTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        store.edit("README.md", text: "# Home\n")
+        store.edit("home.md", text: "# Home\n")
         store.edit("projects/spiti.md", text: "# Spiti\n")
         store.edit("views/todos.md", text: "---\ntype: view\nview_as: todos\n---\n# Todos\n")
         store.edit("views/work-board.md", text: "---\ntype: view\nview_as: kanban\n---\n# Work Board\n")
@@ -276,7 +276,7 @@ final class HiddenPathsTests: XCTestCase {
         XCTAssertFalse(store.hasAnyHiddenPaths)
 
         // Hide /views (shared .settings.json)
-        let target = LayeredSettingsResolver.target(forNotePath: "views/README.md", title: "Views", in: .empty)
+        let target = LayeredSettingsResolver.target(forNotePath: "views.md", title: "Views", in: store.pathCatalog)
         XCTAssertEqual(target.scopePath, "/views")
         XCTAssertTrue(target.isDirectory)
         try sync.setSharedPathHidden(true, for: target)
@@ -323,7 +323,7 @@ final class HiddenPathsTests: XCTestCase {
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
         store.edit("views/todos.md", text: "---\ntype: view\nview_as: todos\n---\n# Todos\n")
 
-        let target = LayeredSettingsResolver.target(forNotePath: "views/README.md", title: "Views", in: .empty)
+        let target = LayeredSettingsResolver.target(forNotePath: "views.md", title: "Views", in: .empty)
         let advancedVC = UIHostingController(
             rootView: NavigationStack {
                 PathAdvancedContentView(store: store, sync: sync, target: target)

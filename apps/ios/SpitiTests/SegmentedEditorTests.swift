@@ -1459,11 +1459,14 @@ final class SegmentedEditorTests: XCTestCase {
         // 9. Cards fence widens when rawCode contains backtick runs, and removing all items deletes ghost block
         session.onEdit = { _, updated in saved = updated; return true }
         session.loadFromBody("# Home\n\n```cards\ncolors:\n  - blue\n- [[notes/alpha|Alpha]]\n```")
-        guard case .cards(let cID, _, _) = session.parsed.blocks[0] else { return XCTFail("Expected .cards") }
+        guard case .cards(let cID, _, _) = session.parsed.blocks[1] else { return XCTFail("Expected .cards") }
         session.updateCardsBlock(blockID: cID, rawCode: "colors:\n  - blue\n```\n- [[notes/alpha|Alpha]]")
         XCTAssertTrue(saved.contains("````cards"), "Expected widened 4-backtick fence, got: \(saved)")
         session.updateCardsBlock(blockID: cID, rawCode: "colors:\n  - blue")
-        XCTAssertTrue(session.parsed.blocks.isEmpty, "Unparseable ghost .cards block should be removed")
+        XCTAssertFalse(
+            session.parsed.blocks.contains { if case .cards = $0 { return true }; return false },
+            "Unparseable ghost .cards block should be removed"
+        )
 
         // 10. Cross-block arrow navigation enters linkList and exits downward into trailing prose
         session.loadFromBody("# Nav\n\nIntro\n\n- [[notes/a|A]]\n- [[notes/b|B]]")
@@ -1559,8 +1562,8 @@ final class SegmentedEditorTests: XCTestCase {
         let body = """
         # Spitimas
 
-        - [Family](family/README.md)
-        - [Home](home/README.md)
+        - [Family](family.md)
+        - [Home](home.md)
         """
         let session = SegmentedEditorSession()
         session.allowsEditing = true
@@ -1651,7 +1654,7 @@ final class SegmentedEditorTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: tmp)
         let items = (1...8).map { idx in
             SegmentedLinkListItem(
-                target: "projects/item-\(idx)/README.md",
+                target: "projects/item-\(idx)/home.md",
                 label: "Project \(idx) with a descriptive title that may wrap across lines",
                 alias: nil,
                 usesWikilink: false
@@ -1664,7 +1667,7 @@ final class SegmentedEditorTests: XCTestCase {
                     items: items,
                     projection: LinkListProjection(displayed: items, collapsedCount: 0, appliesFolderOrdering: false),
                     store: store,
-                    parentPath: "projects/README.md",
+                    parentPath: "projects.md",
                     appearance: .default,
                     allowsEditing: true,
                     onOpenLink: { _, _ in },
@@ -1732,7 +1735,7 @@ final class SegmentedEditorTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: tmp)
         let firstItem = SegmentedLinkListItem(
-            target: "projects/alpha/README.md",
+            target: "projects/alpha.md",
             label: "Alpha Project",
             alias: nil,
             usesWikilink: false
@@ -1756,7 +1759,7 @@ final class SegmentedEditorTests: XCTestCase {
                         items: items,
                         projection: LinkListProjection(displayed: items, collapsedCount: 0, appliesFolderOrdering: false),
                         store: store,
-                        parentPath: "projects/README.md",
+                        parentPath: "projects.md",
                         appearance: .default,
                         allowsEditing: true,
                         isNoteActivelyEditing: isNoteActivelyEditing,
@@ -1857,12 +1860,12 @@ final class SegmentedEditorTests: XCTestCase {
     func testSegmentedLinkListReconfiguresSurvivingRowsWhenCountChangesAndFreshIDsOnPathSwitch() throws {
         // 1. Verify loadFromBody(preserveBlockIDs: false) produces fresh block and item UUIDs across note switches.
         let session = SegmentedEditorSession()
-        session.loadFromBody("# TTS29\n\n- [Features](features/README.md)\n- [Decisions](decisions/README.md)\n")
+        session.loadFromBody("# TTS29\n\n- [Features](features.md)\n- [Decisions](decisions.md)\n")
         guard case .linkList(let firstBlockID, let firstItems) = session.parsed.blocks[1] else {
             return XCTFail("Expected initial linkList block")
         }
         session.loadFromBody(
-            "# Projects\n\n- [Spiti+](spiti/README.md)\n- [Mosaico](mosaico/README.md)\n- [Fava2](fava/README.md)\n",
+            "# Projects\n\n- [Spiti+](spiti.md)\n- [Mosaico](mosaico.md)\n- [Fava2](fava.md)\n",
             preserveBlockIDs: false
         )
         guard case .linkList(let secondBlockID, let secondItems) = session.parsed.blocks[1] else {
@@ -1888,13 +1891,13 @@ final class SegmentedEditorTests: XCTestCase {
         let id2 = UUID()
 
         let initialItems = [
-            SegmentedLinkListItem(id: id0, target: "features/README.md", label: "Features", alias: nil, usesWikilink: false),
-            SegmentedLinkListItem(id: id1, target: "decisions/README.md", label: "Decisions", alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id0, target: "features.md", label: "Features", alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id1, target: "decisions.md", label: "Decisions", alias: nil, usesWikilink: false),
         ]
         let updatedItems = [
-            SegmentedLinkListItem(id: id0, target: "spiti/README.md", label: "Spiti+", alias: nil, usesWikilink: false),
-            SegmentedLinkListItem(id: id1, target: "mosaico/README.md", label: "Mosaico", alias: nil, usesWikilink: false),
-            SegmentedLinkListItem(id: id2, target: "fava/README.md", label: "Fava2", alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id0, target: "spiti.md", label: "Spiti+", alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id1, target: "mosaico.md", label: "Mosaico", alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id2, target: "fava.md", label: "Fava2", alias: nil, usesWikilink: false),
         ]
 
         func makeHostView(items: [SegmentedLinkListItem], parentPath: String) -> some View {
@@ -1937,7 +1940,7 @@ final class SegmentedEditorTests: XCTestCase {
             }
         }
 
-        let host = UIHostingController(rootView: makeHostView(items: initialItems, parentPath: "projects/tts29-29er/README.md"))
+        let host = UIHostingController(rootView: makeHostView(items: initialItems, parentPath: "projects/tts29-29er.md"))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 600))
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -1954,7 +1957,7 @@ final class SegmentedEditorTests: XCTestCase {
             "Decisions"
         )
 
-        host.rootView = makeHostView(items: updatedItems, parentPath: "projects/README.md")
+        host.rootView = makeHostView(items: updatedItems, parentPath: "projects.md")
         pump(host)
 
         XCTAssertEqual(cv.numberOfItems(inSection: 0), 3)
@@ -2001,15 +2004,15 @@ final class SegmentedEditorTests: XCTestCase {
 
         # Beta
         """
-        store.edit("projects/README.md", text: "# Projects\n\n- [Alpha](alpha/README.md)\n- [Beta](beta/README.md)\n")
-        store.edit("projects/alpha/README.md", text: alphaOriginal)
-        store.edit("projects/beta/README.md", text: betaOriginal)
+        store.edit("projects.md", text: "# Projects\n\n- [Alpha](projects/alpha.md)\n- [Beta](projects/beta.md)\n")
+        store.edit("projects/alpha.md", text: alphaOriginal)
+        store.edit("projects/beta.md", text: betaOriginal)
 
-        let alphaItem = SegmentedLinkListItem(target: "alpha/README.md", label: "Alpha", alias: nil, usesWikilink: false)
-        let betaItem = SegmentedLinkListItem(target: "beta/README.md", label: "Beta", alias: nil, usesWikilink: false)
+        let alphaItem = SegmentedLinkListItem(target: "projects/alpha.md", label: "Alpha", alias: nil, usesWikilink: false)
+        let betaItem = SegmentedLinkListItem(target: "projects/beta.md", label: "Beta", alias: nil, usesWikilink: false)
         let controller = SegmentedLinkListController()
         controller.store = store
-        controller.parentPath = "projects/README.md"
+        controller.parentPath = "projects.md"
         controller.items = [alphaItem, betaItem]
         controller.visibleItems = [alphaItem, betaItem]
         controller.allowsEditing = true
@@ -2019,13 +2022,13 @@ final class SegmentedEditorTests: XCTestCase {
 
         // 1. Unchanged short-description is a no-op (does not rewrite linked note)
         controller.beginInlineEdit(for: alphaItem, currentTitle: "Alpha", tapPoint: nil)
-        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/alpha/README.md")
+        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/alpha.md")
         XCTAssertEqual(controller.editShortDescriptionDraft, "Original summary")
         XCTAssertFalse(controller.isEditingTargetPath)
         XCTAssertEqual(controller.activeField, .editTitle(alphaItem.id))
         controller.commitInlineEditIfNeeded()
         XCTAssertEqual(saveCallCount, 0, "Unchanged short-description must not rewrite linked note")
-        XCTAssertEqual(store.text(for: "projects/alpha/README.md"), alphaOriginal)
+        XCTAssertEqual(store.text(for: "projects/alpha.md"), alphaOriginal)
 
         // 2. Editing line 2 persists short-description, preserves other frontmatter & body, and bumps linkMetadataTick
         let tickBeforeEdit = store.linkMetadataTick
@@ -2034,13 +2037,13 @@ final class SegmentedEditorTests: XCTestCase {
         controller.commitInlineEditIfNeeded()
         XCTAssertEqual(saveCallCount, 1)
         XCTAssertGreaterThan(store.linkMetadataTick, tickBeforeEdit)
-        let alphaAfterEdit = store.text(for: "projects/alpha/README.md")
+        let alphaAfterEdit = store.text(for: "projects/alpha.md")
         XCTAssertEqual(NoteDocument(alphaAfterEdit).linkedDescriptions.short, "Updated summary")
         XCTAssertTrue(alphaAfterEdit.contains("status: in-progress"))
         XCTAssertTrue(alphaAfterEdit.contains("owner: Pablo"))
         XCTAssertTrue(alphaAfterEdit.contains("Body text stays intact."))
         XCTAssertEqual(
-            store.index.checklistLinkedNote("alpha/README.md", from: "projects/README.md")?.shortDescription,
+            store.index.checklistLinkedNote("projects/alpha.md", from: "projects.md")?.shortDescription,
             "Updated summary"
         )
 
@@ -2050,25 +2053,25 @@ final class SegmentedEditorTests: XCTestCase {
         controller.editShortDescriptionDraft = "   "
         controller.commitInlineEditIfNeeded()
         XCTAssertEqual(saveCallCount, 2)
-        let alphaAfterClear = store.text(for: "projects/alpha/README.md")
+        let alphaAfterClear = store.text(for: "projects/alpha.md")
         XCTAssertFalse(alphaAfterClear.contains("short-description"))
         XCTAssertTrue(alphaAfterClear.contains("status: in-progress"))
         XCTAssertTrue(alphaAfterClear.contains("owner: Pablo"))
         XCTAssertTrue(alphaAfterClear.contains("Body text stays intact."))
-        XCTAssertNil(store.index.checklistLinkedNote("alpha/README.md", from: "projects/README.md")?.shortDescription)
+        XCTAssertNil(store.index.checklistLinkedNote("projects/alpha.md", from: "projects.md")?.shortDescription)
 
         // 4. Seeded from `description` fallback: unchanged is a no-op; editing writes `short-description` without clobbering `description`
         controller.beginInlineEdit(for: betaItem, currentTitle: "Beta", tapPoint: nil)
         XCTAssertEqual(controller.editShortDescriptionDraft, "Long fallback description")
         controller.commitInlineEditIfNeeded()
         XCTAssertEqual(saveCallCount, 2, "Unchanged fallback description must not rewrite linked note")
-        XCTAssertEqual(store.text(for: "projects/beta/README.md"), betaOriginal)
+        XCTAssertEqual(store.text(for: "projects/beta.md"), betaOriginal)
 
         controller.beginInlineEdit(for: betaItem, currentTitle: "Beta", tapPoint: nil)
         controller.editShortDescriptionDraft = "Concise beta"
         controller.commitInlineEditIfNeeded()
         XCTAssertEqual(saveCallCount, 3)
-        let betaAfterEdit = store.text(for: "projects/beta/README.md")
+        let betaAfterEdit = store.text(for: "projects/beta.md")
         let betaDescriptions = NoteDocument(betaAfterEdit).linkedDescriptions
         XCTAssertEqual(betaDescriptions.short, "Concise beta")
         XCTAssertEqual(betaDescriptions.long, "Long fallback description")
@@ -2084,17 +2087,17 @@ final class SegmentedEditorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let store = try WorkspaceStore(rootDirectory: tmp)
-        store.edit("projects/README.md", text: "# Projects\n")
-        store.edit("projects/alpha/README.md", text: "---\nshort-description: Alpha note\n---\n\n# Alpha\n")
-        store.edit("projects/beta/README.md", text: "---\nshort-description: Beta note\n---\n\n# Beta\n")
+        store.edit("projects.md", text: "# Projects\n")
+        store.edit("projects/alpha.md", text: "---\nshort-description: Alpha note\n---\n\n# Alpha\n")
+        store.edit("projects/beta.md", text: "---\nshort-description: Beta note\n---\n\n# Beta\n")
 
         let externalItem = SegmentedLinkListItem(target: "https://example.com", label: "Example", alias: nil, usesWikilink: false)
         let unresolvedItem = SegmentedLinkListItem(target: "missing/note.md", label: "Missing", alias: nil, usesWikilink: false)
-        let resolvedItem = SegmentedLinkListItem(target: "alpha/README.md", label: "Alpha", alias: nil, usesWikilink: false)
+        let resolvedItem = SegmentedLinkListItem(target: "projects/alpha.md", label: "Alpha", alias: nil, usesWikilink: false)
 
         let controller = SegmentedLinkListController()
         controller.store = store
-        controller.parentPath = "projects/README.md"
+        controller.parentPath = "projects.md"
         controller.items = [externalItem, unresolvedItem, resolvedItem]
         controller.visibleItems = controller.items
         controller.allowsEditing = true
@@ -2114,13 +2117,13 @@ final class SegmentedEditorTests: XCTestCase {
         controller.beginInlineEdit(for: unresolvedItem, currentTitle: "Missing", tapPoint: nil)
         XCTAssertNil(controller.editShortDescriptionTargetPath)
         XCTAssertTrue(controller.isEditingTargetPath)
-        controller.editTargetDraft = "alpha/README.md"
+        controller.editTargetDraft = "projects/alpha.md"
         controller.commitInlineEditIfNeeded()
-        XCTAssertEqual(updatedItems.last?.target, "alpha/README.md")
+        XCTAssertEqual(updatedItems.last?.target, "projects/alpha.md")
 
         // 3. Resolved internal link toggles link target editing on demand
         controller.beginInlineEdit(for: resolvedItem, currentTitle: "Alpha", tapPoint: nil)
-        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/alpha/README.md")
+        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/alpha.md")
         XCTAssertFalse(controller.isEditingTargetPath)
         XCTAssertEqual(controller.activeField, .editTitle(resolvedItem.id))
 
@@ -2128,21 +2131,21 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertTrue(controller.isEditingTargetPath)
         XCTAssertEqual(controller.activeField, .editTarget(resolvedItem.id))
 
-        let betaEntry = try XCTUnwrap(store.index.checklistLinkedNote("beta/README.md", from: "projects/README.md"))
+        let betaEntry = try XCTUnwrap(store.index.checklistLinkedNote("projects/beta.md", from: "projects.md"))
         controller.applyTargetSuggestion(betaEntry)
-        XCTAssertEqual(controller.editTargetDraft, "beta/README.md")
-        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/beta/README.md")
+        XCTAssertEqual(controller.editTargetDraft, "projects/beta.md")
+        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/beta.md")
         XCTAssertEqual(controller.editShortDescriptionDraft, "Beta note")
         controller.commitInlineEditIfNeeded()
-        XCTAssertEqual(updatedItems.last?.target, "beta/README.md")
+        XCTAssertEqual(updatedItems.last?.target, "projects/beta.md")
         XCTAssertEqual(
-            store.index.checklistLinkedNote("alpha/README.md", from: "projects/README.md")?.shortDescription,
+            store.index.checklistLinkedNote("projects/alpha.md", from: "projects.md")?.shortDescription,
             "Alpha note"
         )
 
         // 4. Context menu "Edit Link Target" entry point focuses target field immediately
         controller.beginInlineEdit(for: resolvedItem, currentTitle: "Alpha", tapPoint: nil, editingTargetPath: true)
-        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/alpha/README.md")
+        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/alpha.md")
         XCTAssertTrue(controller.isEditingTargetPath)
         XCTAssertEqual(controller.activeField, .editTarget(resolvedItem.id))
         controller.commitInlineEditIfNeeded()
@@ -2156,10 +2159,10 @@ final class SegmentedEditorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let store = try WorkspaceStore(rootDirectory: tmp)
-        store.edit("projects/README.md", text: "# Projects\n")
-        store.edit("projects/alpha/README.md", text: "---\nshort-description: Alpha summary\n---\n\n# Alpha\n")
+        store.edit("projects.md", text: "# Projects\n")
+        store.edit("projects/alpha.md", text: "---\nshort-description: Alpha summary\n---\n\n# Alpha\n")
 
-        let resolvedItem = SegmentedLinkListItem(target: "alpha/README.md", label: "Alpha", alias: nil, usesWikilink: false)
+        let resolvedItem = SegmentedLinkListItem(target: "projects/alpha.md", label: "Alpha", alias: nil, usesWikilink: false)
         let externalItem = SegmentedLinkListItem(target: "https://example.com", label: "Example", alias: nil, usesWikilink: false)
         let items = [resolvedItem, externalItem]
         let blockID = UUID()
@@ -2171,7 +2174,7 @@ final class SegmentedEditorTests: XCTestCase {
                         items: items,
                         projection: LinkListProjection(displayed: items, collapsedCount: 0, appliesFolderOrdering: false),
                         store: store,
-                        parentPath: "projects/README.md",
+                        parentPath: "projects.md",
                         appearance: .default,
                         allowsEditing: true,
                         isNoteActivelyEditing: true,
@@ -2260,11 +2263,11 @@ final class SegmentedEditorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let store = try WorkspaceStore(rootDirectory: tmp)
-        let sharedBody = "# Overview\n\n- [Decisions](decisions/README.md)\n"
-        store.edit("projects/alpha/README.md", text: sharedBody)
-        store.edit("projects/alpha/decisions/README.md", text: "---\nshort-description: Alpha decisions\n---\n\n# Decisions\n")
-        store.edit("projects/beta/README.md", text: sharedBody)
-        store.edit("projects/beta/decisions/README.md", text: "---\nshort-description: Beta decisions\n---\n\n# Decisions\n")
+        let sharedBody = "# Overview\n\n- [Decisions](decisions.md)\n"
+        store.edit("projects/alpha/overview.md", text: sharedBody)
+        store.edit("projects/alpha/decisions.md", text: "---\nshort-description: Alpha decisions\n---\n\n# Decisions\n")
+        store.edit("projects/beta/overview.md", text: sharedBody)
+        store.edit("projects/beta/decisions.md", text: "---\nshort-description: Beta decisions\n---\n\n# Decisions\n")
 
         var dismissCount = 0
         var edits: [(path: String?, updated: String)] = []
@@ -2329,7 +2332,7 @@ final class SegmentedEditorTests: XCTestCase {
         }
 
         // 1. Switch between two distinct notes with identical bodyText
-        let host = UIHostingController(rootView: makeEditor(path: "projects/alpha/README.md", body: sharedBody))
+        let host = UIHostingController(rootView: makeEditor(path: "projects/alpha/overview.md", body: sharedBody))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 600))
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -2341,7 +2344,7 @@ final class SegmentedEditorTests: XCTestCase {
         let idAlpha = try XCTUnwrap(row0Alpha.accessibilityIdentifier)
         XCTAssertEqual((row0Alpha.contentConfiguration as? UIListContentConfiguration)?.secondaryText, "Alpha decisions")
 
-        host.rootView = makeEditor(path: "projects/beta/README.md", body: sharedBody)
+        host.rootView = makeEditor(path: "projects/beta/overview.md", body: sharedBody)
         pump(host)
 
         let cvBeta = try XCTUnwrap(findCollectionView(in: host.view))
@@ -2352,14 +2355,14 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual((row0Beta.contentConfiguration as? UIListContentConfiguration)?.secondaryText, "Beta decisions")
         XCTAssertTrue(edits.isEmpty)
 
-        // 2. Navigating from an untouched new-note draft (path: nil) to projects/beta/README.md must dismiss editing
+        // 2. Navigating from an untouched new-note draft (path: nil) to projects/beta/overview.md must dismiss editing
         host.rootView = makeEditor(path: nil, body: sharedBody)
         pump(host)
         let cvDraft = try XCTUnwrap(findCollectionView(in: host.view))
         let idDraft = try XCTUnwrap(cvDraft.cellForItem(at: IndexPath(item: 0, section: 0))?.accessibilityIdentifier)
         dismissCount = 0
 
-        host.rootView = makeEditor(path: "projects/beta/README.md", body: sharedBody)
+        host.rootView = makeEditor(path: "projects/beta/overview.md", body: sharedBody)
         pump(host)
         let cvAfterDraft = try XCTUnwrap(findCollectionView(in: host.view))
         let idAfterDraft = try XCTUnwrap(cvAfterDraft.cellForItem(at: IndexPath(item: 0, section: 0))?.accessibilityIdentifier)
@@ -2395,9 +2398,9 @@ final class SegmentedEditorTests: XCTestCase {
         store.edit("projects/beta.md", text: "# Beta\n")
         let session = SegmentedEditorSession()
         session.store = store
-        session.path = "projects/README.md"
+        session.path = "projects.md"
         session.allowsEditing = true
-        session.loadFromBody("# Projects\n\n- [[alpha|Alpha]]\n- [[archived-mid|Archived Mid]]\n- [[beta|Beta]]\n")
+        session.loadFromBody("# Projects\n\n- [[projects/alpha|Alpha]]\n- [[projects/archived-mid|Archived Mid]]\n- [[projects/beta|Beta]]\n")
         guard case .linkList(let listID, _) = session.parsed.blocks[1] else {
             return XCTFail("Expected linkList block")
         }
@@ -2416,12 +2419,12 @@ final class SegmentedEditorTests: XCTestCase {
         let id1 = UUID()
         let longTitle = String(repeating: "Long wrapping link title ", count: 8)
         let tallItems = [
-            SegmentedLinkListItem(id: id0, target: "alpha.md", label: longTitle, alias: nil, usesWikilink: false),
-            SegmentedLinkListItem(id: id1, target: "beta.md", label: longTitle, alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id0, target: "projects/alpha.md", label: longTitle, alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id1, target: "projects/beta.md", label: longTitle, alias: nil, usesWikilink: false),
         ]
         let shortItems = [
-            SegmentedLinkListItem(id: id0, target: "alpha.md", label: "Alpha", alias: nil, usesWikilink: false),
-            SegmentedLinkListItem(id: id1, target: "beta.md", label: "Beta", alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id0, target: "projects/alpha.md", label: "Alpha", alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id1, target: "projects/beta.md", label: "Beta", alias: nil, usesWikilink: false),
         ]
 
         func makeSection(_ items: [SegmentedLinkListItem]) -> some View {
@@ -2431,7 +2434,7 @@ final class SegmentedEditorTests: XCTestCase {
                         items: items,
                         projection: LinkListProjection(displayed: items, collapsedCount: 0, appliesFolderOrdering: false),
                         store: store,
-                        parentPath: "projects/README.md",
+                        parentPath: "projects.md",
                         appearance: .default,
                         allowsEditing: true,
                         isNoteActivelyEditing: false,
@@ -2797,21 +2800,21 @@ final class SegmentedEditorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("README.md", text: "# Home\n\nSee [Alpha](alpha.md).\n\n- [ ] Keep task\n\nTail prose.\n")
+        store.edit("home.md", text: "# Home\n\nSee [Alpha](alpha.md).\n\n- [ ] Keep task\n\nTail prose.\n")
         store.edit("alpha.md", text: "# Alpha\n")
         store.edit("beta.md", text: "# Beta\n")
         store.edit("notes/gamma.md", text: "# Gamma\n")
 
         let session = SegmentedEditorSession()
         session.store = store
-        session.path = "README.md"
+        session.path = "home.md"
         session.allowsEditing = true
         session.persistDebounceNanoseconds = 0
         session.onEdit = { _, updated in
-            store.edit("README.md", text: updated)
+            store.edit("home.md", text: updated)
             return true
         }
-        session.loadFromBody(store.text(for: "README.md"), preserveBlockIDs: false)
+        session.loadFromBody(store.text(for: "home.md"), preserveBlockIDs: false)
 
         let baseIndexBuilds = store.indexBuildCount
         let basePageBuilds = store.indexPageBuildCount
@@ -2862,7 +2865,7 @@ final class SegmentedEditorTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
         let originalReadme = "# Projects\n\nLinked: [Alpha](alpha.md).\n"
-        store.edit("projects/README.md", text: originalReadme)
+        store.edit("projects.md", text: originalReadme)
         store.edit("projects/alpha.md", text: "# Alpha\n")
         store.edit("projects/beta.md", text: "---\nshort-description: Unlinked active child\n---\n# Beta\n")
         store.edit("projects/archived.md", text: "---\narchived: true\n---\n# Old Child\n")
@@ -2877,7 +2880,7 @@ final class SegmentedEditorTests: XCTestCase {
 
         let screen = NavigationStack {
             WorkspaceDocumentScreen(
-                path: "projects/README.md",
+                path: "projects.md",
                 autoFocus: false,
                 store: store,
                 sync: sync,
@@ -2914,10 +2917,10 @@ final class SegmentedEditorTests: XCTestCase {
         host.view.frame = window.bounds
         pump(host)
 
-        // 1. Opening projects/README.md must NEVER silently mutate Markdown or call store.edit/didSave.
+        // 1. Opening projects.md must NEVER silently mutate Markdown or call store.edit/didSave.
         XCTAssertEqual(saveCount, 0)
-        XCTAssertEqual(store.text(for: "projects/README.md"), originalReadme)
-        XCTAssertFalse(store.text(for: "projects/README.md").contains("beta.md"))
+        XCTAssertEqual(store.text(for: "projects.md"), originalReadme)
+        XCTAssertFalse(store.text(for: "projects.md").contains("beta.md"))
         XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
         XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
 
@@ -4901,7 +4904,7 @@ final class SegmentedEditorTests: XCTestCase {
             store.setReviewModifiedAt(idx == 30 ? recent : old, for: path)
             items.append(SegmentedLinkListItem(
                 id: UUID(),
-                target: "item-\(padded).md",
+                target: "work/item-\(padded).md",
                 label: "Item \(padded)",
                 alias: nil,
                 usesWikilink: false
@@ -4918,7 +4921,7 @@ final class SegmentedEditorTests: XCTestCase {
         let atFifty = LinkListDisplayProjection.project(
             items: Array(items.prefix(50)),
             store: store,
-            parentPath: "work/README.md",
+            parentPath: "work.md",
             options: options,
             isExpanded: false,
             now: now
@@ -4930,7 +4933,7 @@ final class SegmentedEditorTests: XCTestCase {
         let collapsed = LinkListDisplayProjection.project(
             items: items,
             store: store,
-            parentPath: "work/README.md",
+            parentPath: "work.md",
             options: options,
             isExpanded: false,
             now: now
@@ -4945,7 +4948,7 @@ final class SegmentedEditorTests: XCTestCase {
         let expanded = LinkListDisplayProjection.project(
             items: items,
             store: store,
-            parentPath: "work/README.md",
+            parentPath: "work.md",
             options: options,
             isExpanded: true,
             now: now

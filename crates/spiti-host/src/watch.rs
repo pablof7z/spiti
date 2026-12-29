@@ -1511,17 +1511,17 @@ mod tests {
             let tmp = tempfile::TempDir::new().unwrap();
             let db_path = tmp.path().join("state.db");
             let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
-            let (readme_id, task_id) = {
+            let (parent_id, task_id) = {
                 let mut guard = store.lock().unwrap();
-                let readme = create_note_in_store(
+                let parent = create_note_in_store(
                     &mut guard,
-                    "projects/plan/README.md",
+                    "projects/plan.md",
                     "---\narchived: true\n---\n# Plan\n",
                     None,
                 );
                 let task =
                     create_note_in_store(&mut guard, "projects/plan/sub/task.md", "# Task\n", None);
-                (readme, task)
+                (parent, task)
             };
 
             let (mut state, change_log, _rx, mut cursor) = {
@@ -1540,10 +1540,10 @@ mod tests {
             assert!(!state.known_notes.contains_key(&task_id));
             assert!(!state.known_visible.contains(&task_id));
 
-            // Unarchive ancestor README outside watched subtree.
+            // Unarchive ancestor outside watched subtree.
             {
                 let mut guard = store.lock().unwrap();
-                let room = format!("note/{readme_id}");
+                let room = format!("note/{parent_id}");
                 let cp = guard.load(&room).unwrap();
                 cp.document
                     .get_text("content")
@@ -1595,17 +1595,17 @@ mod tests {
             let tmp = tempfile::TempDir::new().unwrap();
             let db_path = tmp.path().join("state.db");
             let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
-            let (readme_id, task_id) = {
+            let (parent_id, task_id) = {
                 let mut guard = store.lock().unwrap();
-                let readme = create_note_in_store(
+                let parent = create_note_in_store(
                     &mut guard,
-                    "projects/plan/README.md",
+                    "projects/plan.md",
                     "---\narchived: true\n---\n# Plan\n",
                     None,
                 );
                 let task =
                     create_note_in_store(&mut guard, "projects/plan/sub/task.md", "# Task\n", None);
-                (readme, task)
+                (parent, task)
             };
 
             let (mut state, change_log, _rx, cursor) = {
@@ -1624,7 +1624,7 @@ mod tests {
 
             {
                 let mut guard = store.lock().unwrap();
-                let room = format!("note/{readme_id}");
+                let room = format!("note/{parent_id}");
                 let cp = guard.load(&room).unwrap();
                 cp.document
                     .get_text("content")

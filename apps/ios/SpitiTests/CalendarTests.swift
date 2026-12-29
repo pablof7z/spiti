@@ -20,7 +20,7 @@ final class CalendarTests: XCTestCase {
     func testExtractsDateDueAndDateRangeItemsIncludingMultipleOnSamePage() {
         let index = WorkspaceIndex.build(
             paths: [
-                "README.md",
+                "home.md",
                 "events/school-play.md",
                 "bills/electric.md",
                 "trips/kalymnos.md",
@@ -31,7 +31,7 @@ final class CalendarTests: XCTestCase {
             ],
             textForPath: { path in
                 switch path {
-                case "README.md":
+                case "home.md":
                     return "# Home\nPlain note without dates."
                 case "events/school-play.md":
                     return """

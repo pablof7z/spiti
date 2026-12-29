@@ -32,9 +32,9 @@ def exercise(cli, engine):
         hook = {"command": ["/usr/bin/true"], "ignore_local": False, "ignore_agent_edits": False}
         config.write_text(json.dumps({"hooks": [
             {**hook, "id": "marked-path", "where": {"all": [
-                ["path", "under", "/nest/README"], ["tags", "in", ["#marked"]],
+                ["path", "under", "/nest/index"], ["tags", "in", ["#marked"]],
             ]}},
-            {**hook, "id": "marked-view", "view_path": "views/marked-readme.md"},
+            {**hook, "id": "marked-view", "view_path": "views/marked-index.md"},
             {**hook, "id": "typed-hook", "frontmatter": {"created_by": "me", "Estimate": "5.0"}},
             {**hook, "id": "linked-todo-hook", "view_as": "todos",
              "where": ["property:priority", "=", "7"]},
@@ -108,8 +108,8 @@ def exercise_search(cli, socket, group, daemon_flags):
         ),
         "/projects/move-other/outside": note("# Outside\n\n- [ ] Wrong path #option1\n"),
         "/contacts/plumber": note("# Niki Plumber\n", type="contact"),
-        "/home": note("# Workspace Home\n\nRoot folder readme-token overview.\n"),
-        f"/{prefix}": note("# Move Overview\n\nFolder readme-token overview.\n"),
+        "/home": note("# Workspace Home\n\nRoot folder overview-token overview.\n"),
+        f"/{prefix}": note("# Move Overview\n\nFolder overview-token overview.\n"),
         "/views/move-overview": note(
             '# Move Overview View\n\n'
             '```spiti-view\n{"viewAs":"notes","where":["path","under","/projects/move"]}\n```\n',
@@ -117,9 +117,9 @@ def exercise_search(cli, socket, group, daemon_flags):
         ),
         "/typed-street": note("# Street\n", type="Straße"),
         "/nest": note("# Parent\n"),
-        "/nest/README": note("# Index\n\n#marked\n"),
-        "/views/marked-readme": note(
-            "# Marked Readme\n\n```spiti-view\n" + readme_query + "\n```\n",
+        "/nest/index": note("# Index\n\n#marked\n"),
+        "/views/marked-index": note(
+            "# Marked Index\n\n```spiti-view\n" + readme_query + "\n```\n",
             type="view",
         ),
         "/depth-check": note("# Scope"),
@@ -147,28 +147,28 @@ def exercise_search(cli, socket, group, daemon_flags):
     typed = search(["--view", "-"], json.dumps({"viewAs": "notes", "where": ["type", "=", "STRASSE"]}))
     assert typed["matchingNotePaths"] == ["/typed-street"], typed
 
-    for view_arg in ["/views/marked-readme", "-"]:
-        readme = search(["--view", view_arg], readme_query if view_arg == "-" else None)
-        assert readme["matchingNotePaths"] == ["/nest/README"], (view_arg, readme)
-        assert [entry["path"] for entry in readme["entries"]] == ["/nest/README"], (view_arg, readme)
+    for view_arg in ["/views/marked-index", "-"]:
+        marked = search(["--view", view_arg], readme_query if view_arg == "-" else None)
+        assert marked["matchingNotePaths"] == ["/nest/index"], (view_arg, marked)
+        assert [entry["path"] for entry in marked["entries"]] == ["/nest/index"], (view_arg, marked)
 
-    readme_board = search(["--view", "-"], json.dumps({
+    marked_board = search(["--view", "-"], json.dumps({
         **board, "where": ["tags", "in", ["#marked"]],
     }))
-    readme_card_paths = [
+    marked_card_paths = [
         card["path"]
-        for column in readme_board["kanbanBoard"]["columns"]
+        for column in marked_board["kanbanBoard"]["columns"]
         for card in column["cards"]
     ]
-    assert readme_card_paths == ["/nest/README"], readme_board
+    assert marked_card_paths == ["/nest/index"], marked_board
 
     for hook in ["marked-path", "marked-view"]:
         filtered = json.loads(run([
-            cli, "hook", "test", hook, "--path", "/nest/README", "--dry-run", "--json",
+            cli, "hook", "test", hook, "--path", "/nest/index", "--dry-run", "--json",
             "--group", group, *daemon_flags,
         ]).stdout)
         assert filtered["matched"], filtered
-        assert filtered["payload"]["path"] == "/nest/README", filtered
+        assert filtered["payload"]["path"] == "/nest/index", filtered
 
     for path, should_match in [("utilities", True), ("overdue", False)]:
         filtered = json.loads(run([
@@ -281,13 +281,11 @@ def exercise_search(cli, socket, group, daemon_flags):
         dt.datetime.combine(upcoming, dt.time(), ZoneInfo(zone)).timestamp() * 1000
     ), matching_calendar
     assert search(["--text", "unmatchable fixture string"])["matchingCount"] == 0
-    readme_hits = search(["--text", "readme-token"])
-    assert readme_hits["matchingNotePaths"] == ["/home", f"/{prefix}"], readme_hits
-    assert sorted(entry["path"] for entry in readme_hits["entries"]) == ["/home", f"/{prefix}"], readme_hits
-    assert "readme.md" not in json.dumps(readme_hits).lower(), readme_hits
+    overview_hits = search(["--text", "overview-token"])
+    assert overview_hits["matchingNotePaths"] == ["/home", f"/{prefix}"], overview_hits
+    assert sorted(entry["path"] for entry in overview_hits["entries"]) == ["/home", f"/{prefix}"], overview_hits
     folder_view_hits = search(["--view", "/views/move-overview"])
     assert f"/{prefix}" in folder_view_hits["matchingNotePaths"], folder_view_hits
-    assert "readme.md" not in json.dumps(folder_view_hits).lower(), folder_view_hits
     wrong_group = run([cli, "search", "--text", "Utilities", "--socket", socket,
                        "--group", "95f1e05a-c2ec-4d4e-9df5-6d3b8f5a25e5"], check=False)
     assert wrong_group.returncode != 0 and not wrong_group.stdout, wrong_group

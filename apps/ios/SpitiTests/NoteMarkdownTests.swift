@@ -551,7 +551,7 @@ final class NoteMarkdownTests: XCTestCase {
                 isPinned: false
             ),
             WorkspaceEntrySummary(
-                path: "path1/subdir/README.md",
+                path: "path1/subdir.md",
                 title: "Sub Folder",
                 preview: nil,
                 updatedAt: .now,
@@ -562,11 +562,11 @@ final class NoteMarkdownTests: XCTestCase {
                 isPinned: false
             ),
         ]
-        let body = NoteMarkdown.synthesizedDirectoryBody(forDocumentPath: "path1/README.md", descendants: entries)
-        XCTAssertEqual(body, "# Path1\n\n- [Child (Draft)](child.md)\n- [Sub Folder](subdir/README.md)")
+        let body = NoteMarkdown.synthesizedDirectoryBody(forDocumentPath: "path1.md", descendants: entries)
+        XCTAssertEqual(body, "# Path1\n\n- [Child (Draft)](path1/child.md)\n- [Sub Folder](path1/subdir.md)")
         XCTAssertEqual(
-            MarkdownBlocks.extractLinkedWorkspacePaths(from: body, sourcePath: "path1/README.md"),
-            Set(["path1/child.md", "path1/subdir/README.md"])
+            MarkdownBlocks.extractLinkedWorkspacePaths(from: body, sourcePath: "path1.md"),
+            Set(["path1/child.md", "path1/subdir.md"])
         )
     }
 

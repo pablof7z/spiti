@@ -273,7 +273,7 @@ fn pin_uses_live_settings_and_preserves_other_members_after_a_stale_read() {
         "unknown": {"preserve": [1, 2]},
         "pinned_by_person": {
             (&person): ["views/todos.md", "shopping.md"],
-            (&other): ["trips/README.md"],
+            (&other): ["trips/home.md"],
         },
     });
     peer.set_path_settings("/".into(), Some(received.to_string()))
@@ -288,7 +288,7 @@ fn pin_uses_live_settings_and_preserves_other_members_after_a_stale_read() {
     assert_eq!(settings["unknown"], received["unknown"]);
     assert_eq!(
         settings["pinned_by_person"][&other],
-        json!(["trips/README.md"])
+        json!(["trips/home.md"])
     );
     assert!(settings["pinned_by_person"].get(&person).is_none());
     let layouts = peer.person_layouts().unwrap();
@@ -324,7 +324,7 @@ fn folder_pins_use_local_identity_and_keep_an_explicit_empty_list() {
 
     peer.set_layout_note_pinned("default".into(), "views/todos.md".into(), true)
         .unwrap();
-    peer.set_layout_note_pinned("default".into(), "README.md".into(), true)
+    peer.set_layout_note_pinned("default".into(), "home.md".into(), true)
         .unwrap();
     let settings_path = folder.path().join(".settings.json");
     let read = || -> Value {
@@ -332,10 +332,10 @@ fn folder_pins_use_local_identity_and_keep_an_explicit_empty_list() {
     };
     assert_eq!(
         read()["layouts_by_person"]["local"]["default"]["pinned_paths"],
-        json!(["views/todos.md", "README.md"])
+        json!(["views/todos.md", "home.md"])
     );
 
-    peer.set_layout_note_pinned("default".into(), "README.md".into(), false)
+    peer.set_layout_note_pinned("default".into(), "home.md".into(), false)
         .unwrap();
     peer.set_layout_note_pinned("default".into(), "views/todos.md".into(), false)
         .unwrap();
@@ -361,9 +361,9 @@ fn person_layouts_upsert_delete_root_normalization_and_move_delete_reconciliatio
     )
     .unwrap();
 
-    peer.save_note("projects/mosaico/README.md".into(), "# Mosaico\n".into())
+    peer.save_note("projects/mosaico/home.md".into(), "# Mosaico\n".into())
         .unwrap();
-    peer.save_note("projects/fava/README.md".into(), "# Fava\n".into())
+    peer.save_note("projects/fava/home.md".into(), "# Fava\n".into())
         .unwrap();
 
     // Custom layout rejects "/" root path.
@@ -384,7 +384,7 @@ fn person_layouts_upsert_delete_root_normalization_and_move_delete_reconciliatio
         name: "Mosaico".into(),
         icon: Some("🧩".into()),
         root_paths: vec!["projects/mosaico".into(), "/projects/fava/".into()],
-        pinned_paths: vec!["projects/mosaico/README.md".into()],
+        pinned_paths: vec!["projects/mosaico/home.md".into()],
     };
     peer.upsert_person_layout(mosaico).unwrap();
     let layouts = peer.person_layouts().unwrap();
@@ -394,11 +394,11 @@ fn person_layouts_upsert_delete_root_normalization_and_move_delete_reconciliatio
         layouts[1].root_paths,
         vec!["/projects/mosaico", "/projects/fava"]
     );
-    assert_eq!(layouts[1].pinned_paths, vec!["projects/mosaico/README.md"]);
+    assert_eq!(layouts[1].pinned_paths, vec!["projects/mosaico/home.md"]);
 
     // Moving directory remaps both root_paths and pinned_paths in SETTINGS_ROOM.
     peer.move_note_tree(
-        "projects/mosaico/README.md".into(),
+        "projects/mosaico/home.md".into(),
         Some("projects/mosaico".into()),
         true,
         "archive".into(),
@@ -409,13 +409,10 @@ fn person_layouts_upsert_delete_root_normalization_and_move_delete_reconciliatio
         after_move[1].root_paths,
         vec!["/archive/mosaico", "/projects/fava"]
     );
-    assert_eq!(
-        after_move[1].pinned_paths,
-        vec!["archive/mosaico/README.md"]
-    );
+    assert_eq!(after_move[1].pinned_paths, vec!["archive/mosaico/home.md"]);
 
     // Deleting notes prunes vanished pinned_paths and emptied root_paths.
-    peer.delete_notes_with_assets(vec!["archive/mosaico/README.md".into()])
+    peer.delete_notes_with_assets(vec!["archive/mosaico/home.md".into()])
         .unwrap();
     let after_delete = peer.person_layouts().unwrap();
     assert_eq!(after_delete[1].root_paths, vec!["/projects/fava"]);

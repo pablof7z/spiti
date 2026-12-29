@@ -43,7 +43,7 @@ class MobilePeerExchangeTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         AndroidDnsInit.init(context)
 
-        val notePath = "Exchange/README.md"
+        val notePath = "Exchange/home.md"
         val viewPath = "Exchange/Priorities.md"
         val sortTokens = listOf("-property:priority", "-updatedAt", "title")
         val assetPath = "assets/20261216-c0ffee01.jpg"

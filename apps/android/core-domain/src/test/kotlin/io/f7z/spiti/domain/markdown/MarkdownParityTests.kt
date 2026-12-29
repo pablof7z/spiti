@@ -108,14 +108,14 @@ class MarkdownParityTests {
     fun cardsResolveWikiNamesAndCycleTheSharedPalette() {
         val code = """
             colors: [hsl(0 100% 50%), rgba(0, 0, 255, 0.5)]
-            - [[projects/spiti/README|Spiti+]]
-            - [[projects/pod0/README]] — Podcast player
+            - [[projects/spiti|Spiti+]]
+            - [[projects/pod0]] — Podcast player
             - [Plan [Q4]](plans/plan.md)
         """.trimIndent()
         val cards = requireNotNull(MarkdownCards.parse(code))
         assertEquals(3, cards.items.size)
         assertEquals("Spiti+", cards.items[0].label)
-        assertEquals("projects/pod0/README", cards.items[1].target)
+        assertEquals("projects/pod0", cards.items[1].target)
         assertEquals("Podcast player", cards.items[1].subtitle)
         assertEquals("Plan [Q4]", cards.items[2].label)
         assertEquals(MarkdownCardColor(1f, 0f, 0f), cards.colorAt(0))

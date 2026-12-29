@@ -102,7 +102,7 @@ class PluginHostTests {
             uiPlugins = listOf(crashingPlugin, healthyPlugin),
             scope = TestScope(StandardTestDispatcher()),
         )
-        assertTrue(host.editorDecorations("/README").isEmpty())
+        assertTrue(host.editorDecorations("/home").isEmpty())
         assertTrue(host.mentionEntities("").isEmpty())
         assertEquals(listOf("plugin.healthy.ping"), host.launcherCommands().map { it.canonicalCommandId })
     }

@@ -245,12 +245,7 @@ object QuickOpenPathFormatting {
 
     fun initialTitle(notePath: String): String {
         val split = splitNotePath(notePath)
-        val rawName = if (split.filename.equals("README", ignoreCase = true) && split.leafFolder.isNotEmpty()) {
-            split.leafFolder.dropLast(1)
-        } else {
-            split.filename
-        }
-        return rawName.replace('-', ' ').replace('_', ' ').trim()
+        return split.filename.replace('-', ' ').replace('_', ' ').trim()
     }
 }
 
@@ -296,10 +291,7 @@ data class QuickOpenItem(
 }
 
 private fun folderTitle(path: String): String =
-    WorkspacePath.displayName(readmePath(path.trimEnd('/')))
-
-private fun readmePath(directory: String): String =
-    if (directory.isEmpty()) WorkspacePath.ROOT_README else "$directory/${WorkspacePath.ROOT_README}"
+    WorkspacePath.displayName("${path.trimEnd('/')}.md")
 
 private fun WorkspaceEntrySummary.quickOpenTitle(): String =
     title.trim().ifEmpty { WorkspacePath.displayName(path) }
@@ -319,9 +311,9 @@ object QuickOpenRanker {
         val normalizedActiveFolder = activeFolder?.trim('/')?.lowercase(Locale.ROOT).orEmpty()
 
         val notePaths = WorkspacePath.Catalog(entries.asSequence().map { it.path }.asIterable())
-        val readmes = entries.associateBy { notePaths.logicalPath(it.path).trim('/').lowercase(Locale.ROOT) }
+        val notesByLogicalPath = entries.associateBy { notePaths.logicalPath(it.path).trim('/').lowercase(Locale.ROOT) }
         if (query.isEmpty()) {
-            return rankEmptyQuery(entries, history, normalizedActiveFolder, limit, readmes, notePaths)
+            return rankEmptyQuery(entries, history, normalizedActiveFolder, limit, notesByLogicalPath)
         }
 
         val foldedQuery = query.lowercase(Locale.ROOT)
@@ -345,7 +337,6 @@ object QuickOpenRanker {
 
         for (entry in entries) {
             val parent = WorkspacePath.parentDirectory(entry.path)
-            val isReadme = notePaths.isFolderReadme(entry.path)
             val displayPath = notePaths.logicalPath(entry.path).removePrefix("/").ifEmpty { "/" }
             val foldedPath = displayPath.lowercase(Locale.ROOT)
             val filename = displayPath.substringAfterLast('/')
@@ -374,18 +365,14 @@ object QuickOpenRanker {
                 }
                 foldedFilename == foldedStrippedQuery || foldedTitle == foldedQuery -> {
                     tier = 2
-                    fuzzyScore = when {
-                        foldedFilename != foldedStrippedQuery -> 9_000
-                        isReadme -> 9_100
-                        else -> 9_200
-                    }
+                    fuzzyScore = if (foldedFilename != foldedStrippedQuery) 9_000 else 9_200
                 }
                 foldedFilename.startsWith(foldedStrippedQuery) || foldedTitle.startsWith(foldedQuery) -> {
                     tier = 3
-                    fuzzyScore = when {
-                        !foldedFilename.startsWith(foldedStrippedQuery) -> 8_000 - (title.length - query.length)
-                        isReadme -> 8_100 - (filename.length - strippedQuery.length)
-                        else -> 8_200 - (filename.length - strippedQuery.length)
+                    fuzzyScore = if (!foldedFilename.startsWith(foldedStrippedQuery)) {
+                        8_000 - (title.length - query.length)
+                    } else {
+                        8_200 - (filename.length - strippedQuery.length)
                     }
                 }
                 foldedStrippedQuery in segments || foldedPath.startsWith(foldedStrippedQuery) -> {
@@ -423,7 +410,7 @@ object QuickOpenRanker {
                     openCount = hist?.openCount ?: 0,
                     icon = entry.quickOpenIcon()
                 ),
-                breadcrumbs = breadcrumbs(if (isReadme) WorkspacePath.parentDirectory(parent) else parent, readmes),
+                breadcrumbs = breadcrumbs(parent, notesByLogicalPath),
                 matchedTitleIndices = matchingTitleIndices(query, title, titleMatch)
             )
             scored.add(
@@ -451,7 +438,7 @@ object QuickOpenRanker {
         }
         for (folder in folders) {
             val directory = folder.trimEnd('/')
-            if (directory.lowercase(Locale.ROOT) in readmes) continue
+            if (directory.lowercase(Locale.ROOT) in notesByLogicalPath) continue
             if (foldedQuery.endsWith("/") && folder.lowercase(Locale.ROOT) == foldedQuery) continue
             val match = QuickOpenFuzzyMatcher.match(strippedQuery, directory) ?: continue
             val title = folderTitle(directory)
@@ -482,7 +469,7 @@ object QuickOpenRanker {
                 ScoredCandidate(
                     item = QuickOpenItem(
                         kind = QuickOpenItem.Kind.Folder(folder),
-                        breadcrumbs = breadcrumbs(WorkspacePath.parentDirectory(directory), readmes),
+                        breadcrumbs = breadcrumbs(WorkspacePath.parentDirectory(directory), notesByLogicalPath),
                         matchedTitleIndices = matchingTitleIndices(strippedQuery, title)
                     ),
                     tier = tier,
@@ -518,7 +505,7 @@ object QuickOpenRanker {
         ) {
             val createItem = QuickOpenItem(
                 kind = QuickOpenItem.Kind.Create(createPath),
-                breadcrumbs = breadcrumbs(WorkspacePath.parentDirectory(createPath), readmes)
+                breadcrumbs = breadcrumbs(WorkspacePath.parentDirectory(createPath), notesByLogicalPath)
             )
             val hasNoteMatch = results.any { !it.isFolder }
             if (!hasNoteMatch) {
@@ -538,8 +525,7 @@ object QuickOpenRanker {
         history: Map<String, QuickOpenHistoryEntry>,
         activeFolder: String,
         limit: Int,
-        readmes: Map<String, WorkspaceEntrySummary>,
-        notePaths: WorkspacePath.Catalog,
+        notesByLogicalPath: Map<String, WorkspaceEntrySummary>,
     ): List<QuickOpenItem> {
         val sorted = entries.sortedWith { lhs, rhs ->
             if (lhs.isPinned != rhs.isPinned) return@sortedWith if (lhs.isPinned) -1 else 1
@@ -560,8 +546,7 @@ object QuickOpenRanker {
             DomainCollator.compareCaseInsensitive(lhs.path, rhs.path)
         }
         return sorted.take(limit).map { entry ->
-            val parent = WorkspacePath.parentDirectory(entry.path)
-            val directory = if (notePaths.isFolderReadme(entry.path)) WorkspacePath.parentDirectory(parent) else parent
+            val directory = WorkspacePath.parentDirectory(entry.path)
             QuickOpenItem(
                 kind = QuickOpenItem.Kind.Note(
                     path = entry.path,
@@ -570,21 +555,21 @@ object QuickOpenRanker {
                     openCount = history[entry.path.lowercase(Locale.ROOT)]?.openCount ?: 0,
                     icon = entry.quickOpenIcon()
                 ),
-                breadcrumbs = breadcrumbs(directory, readmes)
+                breadcrumbs = breadcrumbs(directory, notesByLogicalPath)
             )
         }
     }
 
     private fun breadcrumbs(
         directory: String,
-        readmes: Map<String, WorkspaceEntrySummary>
+        notesByLogicalPath: Map<String, WorkspaceEntrySummary>
     ): List<QuickOpenBreadcrumb> {
         if (directory.isEmpty()) return emptyList()
         var path = ""
         return directory.split('/').map { component ->
             path = if (path.isEmpty()) component else "$path/$component"
-            val readme = readmes[path.lowercase(Locale.ROOT)]
-            QuickOpenBreadcrumb(readme?.quickOpenTitle() ?: folderTitle(path), readme?.quickOpenIcon())
+            val note = notesByLogicalPath[path.lowercase(Locale.ROOT)]
+            QuickOpenBreadcrumb(note?.quickOpenTitle() ?: folderTitle(path), note?.quickOpenIcon())
         }
     }
 

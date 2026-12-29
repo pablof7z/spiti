@@ -1795,7 +1795,7 @@ impl CheckpointStore {
         raw: &str,
     ) -> Result<Option<crate::view_definition::ViewDefinition>> {
         use crate::view_definition::ViewDefinition;
-        let root = WorkspacePath::parse("README.md")?;
+        let root = WorkspacePath::parse("home.md")?;
         let Some(entry) = catalog
             .resolver()
             .resolve_note_link(raw, &root)

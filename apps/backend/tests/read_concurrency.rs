@@ -169,34 +169,34 @@ fn repro_list_live_notes_diverges_from_read_when_sibling_note_lacks_checkpoint()
     fs::create_dir_all(&notes_dir)?;
 
     let folder_md_uuid = Uuid::new_v4();
-    let folder_readme_uuid = Uuid::new_v4();
+    let child_uuid = Uuid::new_v4();
     let folder_md = WorkspacePath::parse("projects.md")?;
-    let folder_readme = WorkspacePath::parse("projects/README.md")?;
+    let child_path = WorkspacePath::parse("projects/index.md")?;
 
     {
         let mut store = CheckpointStore::open(&db_path)?;
         let cat_cp = store.load(CATALOG_ROOM)?;
         let cat = Catalog::load(&cat_cp.document)?;
         cat.insert(&cat_cp.document, folder_md_uuid, &folder_md)?;
-        cat.insert(&cat_cp.document, folder_readme_uuid, &folder_readme)?;
+        cat.insert(&cat_cp.document, child_uuid, &child_path)?;
 
-        let readme_cp = RoomCheckpoint {
+        let child_cp = RoomCheckpoint {
             document: LoroDoc::new(),
             confirmed_coverage: None,
         };
-        readme_cp
+        child_cp
             .document
             .get_text("content")
-            .insert(0, "# Projects README\n")?;
-        readme_cp
+            .insert(0, "# Projects Index\n")?;
+        child_cp
             .document
             .get_map("note")
             .insert("updated_at_ms", 1_700_000_000_000_i64)?;
-        readme_cp.document.commit();
+        child_cp.document.commit();
 
         store.save_all(&[
             (CATALOG_ROOM, &cat_cp),
-            (&format!("note/{folder_readme_uuid}"), &readme_cp),
+            (&format!("note/{child_uuid}"), &child_cp),
         ])?;
     }
 
@@ -210,11 +210,11 @@ fn repro_list_live_notes_diverges_from_read_when_sibling_note_lacks_checkpoint()
         workspace.read_note_by_logical_path(&listed_path, None, None, false, &workspace.peer()?)?;
     match outcome {
         ReadNoteOutcome::Found { text, .. } => {
-            assert!(text.contains("Projects README"));
+            assert!(text.contains("Projects Index"));
         }
         ReadNoteOutcome::Missing { logical, .. } => {
             panic!(
-                "BUG: list_live_notes advertised logical path {listed_path:?} for `projects/README.md`, but read_note_by_logical_path({logical}) returned Missing because list_live_notes built PathResolver without `projects.md` (no checkpoint yet) while read_note_by_logical_path included `projects.md`!"
+                "BUG: list_live_notes advertised logical path {listed_path:?} for `projects/index.md`, but read_note_by_logical_path({logical}) returned Missing!"
             );
         }
         ReadNoteOutcome::InvalidPath(e) => panic!("invalid path: {e}"),
@@ -489,7 +489,7 @@ fn repro_torn_read_structured_json_misses_atomically_created_child() -> Result<(
     let workspace = Arc::new(FolderWorkspace::open(&db_path, &notes_dir)?);
     let peer = Arc::new(workspace.peer()?);
     peer.create_group("Personal".into(), "Alex".into(), false)?;
-    peer.save_note("parent/README.md".into(), "# Parent\n".into())?;
+    peer.save_note("parent/index.md".into(), "# Parent\n".into())?;
 
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop_w = Arc::clone(&stop);
@@ -504,7 +504,7 @@ fn repro_torn_read_structured_json_misses_atomically_created_child() -> Result<(
             let _ = peer_w.apply_workspace_changes(
                 vec![
                     PeerNoteWrite {
-                        path: "parent/README.md".into(),
+                        path: "parent/index.md".into(),
                         markdown: parent_md,
                     },
                     PeerNoteWrite {

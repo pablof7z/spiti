@@ -169,7 +169,7 @@ final class PerformanceDiagnosticsTests: XCTestCase {
           "breadcrumbs": [
             {
               "category": "navigation",
-              "detail": "Opened README.md",
+              "detail": "Opened home.md",
               "timestamp": "2026-12-19T15:00:00.000Z"
             }
           ],
@@ -209,7 +209,7 @@ final class PerformanceDiagnosticsTests: XCTestCase {
         XCTAssertEqual(loaded.count, 2)
         XCTAssertEqual(loaded[0].buildNumber, "26")
         XCTAssertEqual(loaded[0].breadcrumbs?.count, 1)
-        XCTAssertEqual(loaded[0].breadcrumbs?.first?.detail, "Opened README.md")
+        XCTAssertEqual(loaded[0].breadcrumbs?.first?.detail, "Opened home.md")
         XCTAssertEqual(loaded[1].buildNumber, "25")
         XCTAssertNil(loaded[1].breadcrumbs)
     }

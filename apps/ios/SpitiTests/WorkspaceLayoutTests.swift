@@ -37,7 +37,7 @@ final class WorkspaceLayoutTests: XCTestCase {
               "root": {
                 "kind": "leaf",
                 "id": "\(paneID.uuidString)",
-                "selection": { "kind": "note", "path": "projects/mosaico/README.md" }
+                "selection": { "kind": "note", "path": "projects/mosaico.md" }
               }
             }
           ]
@@ -110,11 +110,11 @@ final class WorkspaceLayoutTests: XCTestCase {
         }
 
         let mosaicoID = WorkspaceLayoutID(rawValue: "mosaico")
-        controller.switchLayout(to: mosaicoID, fallbackSelection: .note(path: "projects/mosaico/README.md"))
+        controller.switchLayout(to: mosaicoID, fallbackSelection: .note(path: "projects/mosaico.md"))
         XCTAssertEqual(controller.activeLayoutID, mosaicoID)
         XCTAssertTrue(closedEvents.isEmpty, "Switching layouts must NOT fire onPanesClosed")
 
-        controller.splitActivePane(axis: .vertical, opening: .note(path: "projects/fava/README.md"))
+        controller.splitActivePane(axis: .vertical, opening: .note(path: "projects/fava.md"))
         let mosaicoPaneIDs = Set(controller.tabs.flatMap { $0.root.allLeaves.map(\.id) })
         XCTAssertEqual(mosaicoPaneIDs.count, 2)
         controller.setExpandedNodeIDs(["dir:projects/mosaico"])
@@ -145,9 +145,9 @@ final class WorkspaceLayoutTests: XCTestCase {
             children: nil
         )
         let mosaicoNode = WorkspaceSidebarNode(
-            id: "projects/mosaico/README.md",
+            id: "projects/mosaico.md",
             title: "Mosaico",
-            notePath: "projects/mosaico/README.md",
+            notePath: "projects/mosaico.md",
             logicalPath: "/projects/mosaico",
             childDirectory: "projects/mosaico",
             isDirectory: true,
@@ -156,9 +156,9 @@ final class WorkspaceLayoutTests: XCTestCase {
             children: [mosaicoChild]
         )
         let favaNode = WorkspaceSidebarNode(
-            id: "projects/fava/README.md",
+            id: "projects/fava.md",
             title: "Fava",
-            notePath: "projects/fava/README.md",
+            notePath: "projects/fava.md",
             logicalPath: "/projects/fava",
             childDirectory: "projects/fava",
             isDirectory: true,
@@ -167,9 +167,9 @@ final class WorkspaceLayoutTests: XCTestCase {
             children: nil
         )
         let spitiNode = WorkspaceSidebarNode(
-            id: "projects/spiti/README.md",
+            id: "projects/spiti.md",
             title: "Spiti",
-            notePath: "projects/spiti/README.md",
+            notePath: "projects/spiti.md",
             logicalPath: "/projects/spiti",
             childDirectory: "projects/spiti",
             isDirectory: true,
@@ -178,9 +178,9 @@ final class WorkspaceLayoutTests: XCTestCase {
             children: nil
         )
         let projectsNode = WorkspaceSidebarNode(
-            id: "projects/README.md",
+            id: "projects.md",
             title: "Projects",
-            notePath: "projects/README.md",
+            notePath: "projects.md",
             logicalPath: "/projects",
             childDirectory: "projects",
             isDirectory: true,
@@ -192,7 +192,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         let singleRootProjection = WorkspaceSidebarTree.project(
             tree: [projectsNode],
             rootPaths: ["/projects", "/projects/"],
-            hoistState: WorkspaceSidebarHoistState(hoistRootPath: "projects/README.md")
+            hoistState: WorkspaceSidebarHoistState(hoistRootPath: "projects.md")
         )
         XCTAssertTrue(singleRootProjection.isCustomScoped)
         XCTAssertFalse(singleRootProjection.isMissingAllConfiguredRoots)
@@ -228,7 +228,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         let projection = WorkspaceSidebarTree.project(
             tree: [projectsNode],
             rootPaths: ["/projects/mosaico", "/projects/fava"],
-            hoistState: WorkspaceSidebarHoistState(hoistRootPath: "projects/spiti/README.md")
+            hoistState: WorkspaceSidebarHoistState(hoistRootPath: "projects/spiti.md")
         )
         XCTAssertEqual(projection.kind, .multiRoot)
         XCTAssertTrue(projection.isCustomScoped)
@@ -249,23 +249,23 @@ final class WorkspaceLayoutTests: XCTestCase {
 
         let catalog = LogicalPathCatalog(storagePaths: [
             "projects/mosaico/spec.md",
-            "projects/fava/README.md",
-            "projects/spiti/README.md",
+            "projects/fava.md",
+            "projects/spiti.md",
         ])
         let scope = WorkspaceLayoutScope(
             layoutID: WorkspaceLayoutID(rawValue: "mosaico"),
             rootPaths: ["/projects/mosaico", "/projects/fava"]
         )
         XCTAssertTrue(scope.contains(path: "projects/mosaico/spec.md", in: catalog))
-        XCTAssertTrue(scope.contains(path: "projects/fava/README.md", in: catalog))
-        XCTAssertFalse(scope.contains(path: "projects/spiti/README.md", in: catalog))
+        XCTAssertTrue(scope.contains(path: "projects/fava.md", in: catalog))
+        XCTAssertFalse(scope.contains(path: "projects/spiti.md", in: catalog))
 
-        let input = ["projects/spiti/README.md", "projects/fava/README.md", "projects/mosaico/spec.md"]
+        let input = ["projects/spiti.md", "projects/fava.md", "projects/mosaico/spec.md"]
         let boosted = scope.applySearchOrdering(input, pathOf: { $0 }, in: catalog, strictOnly: false)
-        XCTAssertEqual(boosted, ["projects/fava/README.md", "projects/mosaico/spec.md", "projects/spiti/README.md"])
+        XCTAssertEqual(boosted, ["projects/fava.md", "projects/mosaico/spec.md", "projects/spiti.md"])
 
         let strict = scope.applySearchOrdering(input, pathOf: { $0 }, in: catalog, strictOnly: true)
-        XCTAssertEqual(strict, ["projects/fava/README.md", "projects/mosaico/spec.md"])
+        XCTAssertEqual(strict, ["projects/fava.md", "projects/mosaico/spec.md"])
     }
 
     func testKeymapDynamicLayoutCommandsSurviveRenameAndPruneOnDelete() {
@@ -303,10 +303,10 @@ final class WorkspaceLayoutTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("projects/mosaico/README.md", text: "# Mosaico\n")
-        store.edit("projects/spiti/README.md", text: "# Spiti\n")
+        store.edit("projects/mosaico.md", text: "# Mosaico\n")
+        store.edit("projects/spiti.md", text: "# Spiti\n")
 
-        try store.setPinned(true, path: "projects/spiti/README.md", in: .default)
+        try store.setPinned(true, path: "projects/spiti.md", in: .default)
         let mosaicoID = WorkspaceLayoutID(rawValue: "mosaico")
         let mosaico = WorkspaceLayoutDefinition(
             id: mosaicoID,
@@ -317,12 +317,12 @@ final class WorkspaceLayoutTests: XCTestCase {
             pinnedPaths: []
         )
         try store.upsertLayout(mosaico)
-        try store.setPinned(true, path: "projects/mosaico/README.md", in: mosaicoID)
+        try store.setPinned(true, path: "projects/mosaico.md", in: mosaicoID)
 
-        XCTAssertEqual(store.pinnedPaths(for: .default), ["projects/spiti/README.md"])
-        XCTAssertEqual(store.pinnedPaths(for: mosaicoID), ["projects/mosaico/README.md"])
-        XCTAssertTrue(store.isPinned(path: "projects/mosaico/README.md", in: mosaicoID))
-        XCTAssertFalse(store.isPinned(path: "projects/mosaico/README.md", in: .default))
+        XCTAssertEqual(store.pinnedPaths(for: .default), ["projects/spiti.md"])
+        XCTAssertEqual(store.pinnedPaths(for: mosaicoID), ["projects/mosaico.md"])
+        XCTAssertTrue(store.isPinned(path: "projects/mosaico.md", in: mosaicoID))
+        XCTAssertFalse(store.isPinned(path: "projects/mosaico.md", in: .default))
     }
 
     func testClosingLastTabClearsToEmptyAndReusesEmptySlotOnNextOpen() throws {
@@ -332,7 +332,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         let layoutStore = WorkspaceLayoutStore(rootDirectory: dir)
         let controller = WorkspaceLayoutController(
             layoutStore: layoutStore,
-            initialSelection: .note(path: "projects/spiti/README.md")
+            initialSelection: .note(path: "projects/spiti.md")
         )
         let initialPaneID = controller.activePaneID
         var flushed = false

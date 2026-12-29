@@ -1895,9 +1895,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             let hasDirectHiddenChildUnseen = hasDirectHiddenUnseenChild(for: node, lowerNotePath: lowerNotePath)
             let hasAnyDescendantUnseen = hasVisibleChildUnseen || hasDirectHiddenChildUnseen
 
+            let isNodeExpandedInView = !isFlatForestMode && expandedNodeIDs.contains(nodeID)
             if isDirect {
                 unseenKindByNodeID[nodeID] = .direct
-            } else if hasDirectHiddenChildUnseen || (hasAnyDescendantUnseen && !expandedNodeIDs.contains(nodeID)) {
+            } else if hasDirectHiddenChildUnseen || (hasAnyDescendantUnseen && !isNodeExpandedInView) {
                 unseenKindByNodeID[nodeID] = .descendant
             } else {
                 unseenKindByNodeID.removeValue(forKey: nodeID)

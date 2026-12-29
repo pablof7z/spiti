@@ -56,9 +56,9 @@ fn glob_matches_single_double_star_and_question_mark() {
     assert!(glob_matches("notes/day-?.md", "notes/day-1.md"));
     assert!(!glob_matches("notes/day-?.md", "notes/day-12.md"));
 
-    assert!(glob_matches("**/*.md", "readme.md"));
-    assert!(glob_matches("**/*.md", "a/b/c/readme.md"));
-    assert!(glob_matches("**.md", "a/b/readme.md"));
+    assert!(glob_matches("**/*.md", "notes.md"));
+    assert!(glob_matches("**/*.md", "a/b/c/notes.md"));
+    assert!(glob_matches("**.md", "a/b/notes.md"));
 }
 
 fn sample_hook(id: &str, command: Vec<String>) -> HookConfig {
@@ -917,7 +917,7 @@ async fn evaluate_search_query_where_match_and_non_match() -> Result<()> {
     write_executable(
         &mock_engine,
         &format!(
-            "#!/bin/sh\ncat > '{}'\nprintf '{{\"matchingNotePaths\":[\"PROJECTS/SPITI/IDEAS/HOOKS/README.MD\"]}}'\n",
+            "#!/bin/sh\ncat > '{}'\nprintf '{{\"matchingNotePaths\":[\"PROJECTS/SPITI/IDEAS/HOOKS/INDEX.MD\"]}}'\n",
             captured_path.display()
         ),
     )?;
@@ -934,8 +934,8 @@ async fn evaluate_search_query_where_match_and_non_match() -> Result<()> {
     hook.as_member = Some("11111111-2222-3333-4444-555555555555".into());
 
     let mut ctx = sample_ctx(false, None);
-    ctx.path = "projects/spiti/ideas/hooks/README.md".into();
-    ctx.logical_path = Some("/projects/spiti/ideas/hooks/README".into());
+    ctx.path = "projects/spiti/ideas/hooks/index.md".into();
+    ctx.logical_path = Some("/projects/spiti/ideas/hooks/index".into());
     let scope = || HookSearchScope {
         catalog_mappings: {
             let paths = [
@@ -1756,7 +1756,7 @@ fn deleted_descendant_rechecks_surviving_archive_ancestors() -> Result<()> {
     let workspace = FolderWorkspace::open(&dir.path().join("workspace.sqlite"), &root)?;
     let peer = workspace.peer()?;
     let child = WorkspacePath::parse("project/child.md")?;
-    peer.save_note("project/README.md".into(), "# Project".into())?;
+    peer.save_note("project/index.md".into(), "# Project".into())?;
     peer.save_note(child.as_str().into(), "# Child".into())?;
     let (uuid, mut known) = workspace.with_checkpoint(|store, _| {
         let uuid = store
@@ -1769,7 +1769,7 @@ fn deleted_descendant_rechecks_surviving_archive_ancestors() -> Result<()> {
     assert!(!known[&uuid].archived);
 
     peer.save_note(
-        "project/README.md".into(),
+        "project.md".into(),
         "---\narchived: true\n---\n# Project".into(),
     )?;
     peer.delete_notes_with_assets(vec![child.as_str().into()])?;

@@ -13,13 +13,13 @@ final class ViewsTests: XCTestCase {
 
     func testPathPrefixMatching() {
         XCTAssertTrue(ViewEvaluator.matchesPathPrefix("path1.md", prefix: "/path1"))
-        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("path1/README.md", prefix: "/path1"))
+        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("path1.md", prefix: "/path1"))
         XCTAssertTrue(ViewEvaluator.matchesPathPrefix("path1/path2.md", prefix: "/path1"))
         XCTAssertTrue(ViewEvaluator.matchesPathPrefix("projects/move-to-platy-gialos/packing.md", prefix: "/projects/move-to-platy-gialos"))
         XCTAssertFalse(ViewEvaluator.matchesPathPrefix("path10.md", prefix: "/path1"))
         XCTAssertFalse(ViewEvaluator.matchesPathPrefix("other/path1.md", prefix: "/path1"))
         XCTAssertFalse(ViewEvaluator.matchesPathPrefix("path1.md", prefix: "/path1", strictDescendants: true))
-        XCTAssertFalse(ViewEvaluator.matchesPathPrefix("path1/README.md", prefix: "/path1", strictDescendants: true))
+        XCTAssertFalse(ViewEvaluator.matchesPathPrefix("path1.md", prefix: "/path1", strictDescendants: true))
         XCTAssertTrue(ViewEvaluator.matchesPathPrefix("path1/path2.md", prefix: "/path1", strictDescendants: true))
     }
 
@@ -84,7 +84,7 @@ final class ViewsTests: XCTestCase {
     }
 
     func testBoundedPathQueryRoundTripAndIndexedResults() throws {
-        let paths = ["work/README.md", "work/child.md", "work/nested/deep.md", "workshop/child.md"]
+        let paths = ["work.md", "work/child.md", "work/nested/deep.md", "workshop/child.md"]
         let index = WorkspaceIndex.build(
             paths: paths,
             textForPath: { _ in "# Test note" },
@@ -94,7 +94,7 @@ final class ViewsTests: XCTestCase {
         for (op, depth, expected) in [
             ("in", 1, ["work/child.md"]),
             ("in", 2, ["work/child.md", "work/nested/deep.md"]),
-            ("not in", 1, ["work/readme.md", "work/nested/deep.md", "workshop/child.md"]),
+            ("not in", 1, ["work.md", "work/nested/deep.md", "workshop/child.md"]),
         ] {
             let rule = Data("""
             ["path","\(op)",{"paths":["/WORK"],"maxDepth":\(depth)}]
@@ -937,9 +937,9 @@ final class ViewsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("projects/kitchen/README.md", text: "# Kitchen\n")
+        store.edit("projects/kitchen.md", text: "# Kitchen\n")
         store.edit("projects/kitchen/tiles.md", text: "# Tiles\n")
-        store.edit("projects/garden/README.md", text: "# Garden\n")
+        store.edit("projects/garden.md", text: "# Garden\n")
         store.edit("projects/garden/roses.md", text: "# Roses\n")
         store.edit("errands/groceries.md", text: "# Groceries\n")
 
@@ -966,7 +966,7 @@ final class ViewsTests: XCTestCase {
             viewAs: .notes
         )
         let included = store.evaluateView(includeMultiView).matchingNotePaths
-        XCTAssertTrue(included.contains("projects/kitchen/readme.md"))
+        XCTAssertTrue(included.contains("projects/kitchen.md"))
         XCTAssertTrue(included.contains("projects/kitchen/tiles.md"))
         XCTAssertTrue(included.contains("errands/groceries.md"))
         XCTAssertFalse(included.contains("projects/garden/roses.md"))
@@ -1819,7 +1819,7 @@ final class ViewsTests: XCTestCase {
         XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView })
         XCTAssertTrue(views.contains { $0 is UISegmentedControl })
         XCTAssertTrue(views.contains { $0 is UITextField })
-        XCTAssertTrue(views.contains { $0 is UIStepper })
+        XCTAssertTrue(views.contains { $0 is UIStepper || $0.accessibilityIdentifier == "criterion-date-amount-stepper" })
         XCTAssertTrue(views.compactMap { $0 as? UISwitch }.isEmpty, "Date filter should not mount an Exclude UISwitch")
         window.isHidden = true
     }

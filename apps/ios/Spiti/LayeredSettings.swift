@@ -674,7 +674,7 @@ enum LayeredSettingsResolver {
         in catalog: LogicalPathCatalog
     ) -> SettingsPathTarget {
         let scope = scopePath(forNotePath: notePath, in: catalog)
-        let isDir = scope == "/" || catalog.isFolderReadme(forStorage: notePath)
+        let isDir = scope == "/" || catalog.hasChildren(forStorage: notePath)
         let label = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle: String
         if scope == "/" {

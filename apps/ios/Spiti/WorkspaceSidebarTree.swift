@@ -216,7 +216,6 @@ enum WorkspaceSidebarTree {
     private final class FolderBucket {
         let segment: String
         let fullDirPath: String
-        var readmeEntry: WorkspaceEntrySummary?
         var leafFiles: [WorkspaceEntrySummary] = []
         var subfolders: [String: FolderBucket] = [:]
 
@@ -344,11 +343,7 @@ enum WorkspaceSidebarTree {
                 }
             }
 
-            if catalog.isFolderReadme(forStorage: entry.path) {
-                current.readmeEntry = entry
-            } else {
-                current.leafFiles.append(entry)
-            }
+            current.leafFiles.append(entry)
         }
 
         return buildNodes(
@@ -1210,7 +1205,7 @@ enum WorkspaceSidebarTree {
             let stemKey = WorkspacePath.fileStem(for: leaf.path, in: pathCatalog).lowercased()
             let companion = bucket.subfolders[stemKey]
             let hasChildren = companion.map {
-                $0.readmeEntry != nil || !$0.leafFiles.isEmpty || !$0.subfolders.isEmpty
+                !$0.leafFiles.isEmpty || !$0.subfolders.isEmpty
             } ?? false
             let cachedSig = signatureForPath?(leaf.path)
             let icon: WorkspaceSidebarIconKind
@@ -1283,34 +1278,19 @@ enum WorkspaceSidebarTree {
         }
 
         for (key, subfolder) in bucket.subfolders where !absorbedSubfolders.contains(key) {
-            let fallbackNotePath = "\(subfolder.fullDirPath).md"
-            let notePath = subfolder.readmeEntry?.path ?? fallbackNotePath
-            let title = subfolder.readmeEntry?.title ?? WorkspacePath.displayName(forDirectory: subfolder.fullDirPath)
-            let nodeID = subfolder.readmeEntry?.path ?? "dir:\(subfolder.fullDirPath)"
-            let cachedSig = subfolder.readmeEntry.flatMap { signatureForPath?($0.path) }
+            let notePath = "\(subfolder.fullDirPath).md"
+            let title = WorkspacePath.displayName(forDirectory: subfolder.fullDirPath)
+            let nodeID = "dir:\(subfolder.fullDirPath)"
             let hasChildren = !subfolder.leafFiles.isEmpty || !subfolder.subfolders.isEmpty
-            let icon: WorkspaceSidebarIconKind
-            if let sig = cachedSig, contactPaths.isEmpty || sig.internalLinkTargets.isDisjoint(with: contactPaths) {
-                icon = sig.iconKind(isDirectory: true, hasChildren: hasChildren)
-            } else {
-                let readmeMarkdown = subfolder.readmeEntry.flatMap { textForPath?($0.path) }
-                icon = classifyIcon(
-                    forPath: notePath,
-                    markdown: readmeMarkdown,
-                    isDirectory: true,
-                    hasChildren: hasChildren,
-                    contactPaths: contactPaths,
-                    pathCatalog: pathCatalog
-                )
-            }
+            let icon = classifyIcon(
+                forPath: notePath,
+                markdown: nil,
+                isDirectory: true,
+                hasChildren: hasChildren,
+                contactPaths: contactPaths,
+                pathCatalog: pathCatalog
+            )
             let childInsideChecklist = insideChecklist || (icon == .checklist)
-            let subParentChecklistLinks = cachedSig?.checklistLinkedTargets
-                ?? checklistLinkedTargetPaths(
-                    in: subfolder.readmeEntry.flatMap { textForPath?($0.path) },
-                    from: notePath,
-                    companionDirectory: subfolder.fullDirPath,
-                    pathCatalog: pathCatalog
-                )
             let subChildren = buildNodes(
                 in: subfolder,
                 pathCatalog: pathCatalog,
@@ -1318,19 +1298,15 @@ enum WorkspaceSidebarTree {
                 signatureForPath: signatureForPath,
                 contactPaths: contactPaths,
                 insideChecklist: childInsideChecklist,
-                parentChecklistLinks: subParentChecklistLinks,
+                parentChecklistLinks: [],
                 isHiddenDirectory: isHiddenDirectory,
                 sortForDirectory: sortForDirectory,
                 entryByLowerPath: entryByLowerPath,
                 sortContext: sortContext
             )
-            let folderIsHidden = subfolder.readmeEntry?.isHidden
-                ?? (isHiddenDirectory?(subfolder.fullDirPath) ?? false)
-            let folderIsArchived = subfolder.readmeEntry?.isArchived ?? false
-            let folderCreatedAt = subfolder.readmeEntry?.createdAt
-                ?? subChildren.compactMap(\.createdAt).min()
-            let folderUpdatedAt = subfolder.readmeEntry?.updatedAt
-                ?? subChildren.compactMap(\.updatedAt).max()
+            let folderIsHidden = isHiddenDirectory?(subfolder.fullDirPath) ?? false
+            let folderCreatedAt = subChildren.compactMap(\.createdAt).min()
+            let folderUpdatedAt = subChildren.compactMap(\.updatedAt).max()
 
             nodes.append(
                 WorkspaceSidebarNode(
@@ -1341,10 +1317,10 @@ enum WorkspaceSidebarTree {
                     childDirectory: subfolder.fullDirPath,
                     isDirectory: true,
                     iconKind: icon,
-                    icon: subfolder.readmeEntry?.icon,
+                    icon: nil,
                     isInsideChecklist: insideChecklist,
                     isHidden: folderIsHidden,
-                    isArchived: folderIsArchived,
+                    isArchived: false,
                     createdAt: folderCreatedAt,
                     updatedAt: folderUpdatedAt,
                     children: subChildren.isEmpty ? nil : subChildren

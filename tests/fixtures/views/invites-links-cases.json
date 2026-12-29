@@ -80,16 +80,16 @@
     },
     {
       "groupId": null,
-      "path": "/README.md",
+      "path": "/home.md",
       "itemId": null,
-      "expectedUrl": "spiti://local/README.md"
+      "expectedUrl": "spiti://local/home.md"
     },
     {
-      "rawUrl": "spiti://note?group=local&path=README.md",
+      "rawUrl": "spiti://note?group=local&path=home.md",
       "expectedValid": false
     },
     {
-      "rawUrl": "spiti://not-a-uuid/README.md",
+      "rawUrl": "spiti://not-a-uuid/home.md",
       "expectedValid": false
     },
     {
@@ -101,7 +101,7 @@
       "expectedValid": false
     },
     {
-      "rawUrl": "https://example.com/note?path=README.md",
+      "rawUrl": "https://example.com/note?path=home.md",
       "expectedValid": false
     }
   ],

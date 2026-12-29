@@ -107,11 +107,11 @@ class PadUIPluginTests {
             override val editor = fakeEditor
         }
 
-        val loaded = plugin.refreshThreads("/README", context)
+        val loaded = plugin.refreshThreads("/home", context)
         assertEquals(1, loaded.size)
-        assertEquals("/README", invalidatedPath)
+        assertEquals("/home", invalidatedPath)
 
-        val decorations = plugin.editorDecorations("/README", context)
+        val decorations = plugin.editorDecorations("/home", context)
         assertEquals(1, decorations.size)
         assertEquals("t-1", decorations[0].id)
         assertEquals(0, decorations[0].utf16Start)

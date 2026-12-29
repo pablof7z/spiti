@@ -283,11 +283,11 @@ fun SearchAndQuickOpenScreen(
             is QuickOpenItem.Kind.Note -> onOpenNote(k.path)
             is QuickOpenItem.Kind.Folder -> {
                 val dir = k.path.trimEnd('/')
-                val readmePath = WorkspacePath.folderReadmePath(dir)
+                val folderNotePath = "$dir.md"
                 val existing = index.entries.firstOrNull {
-                    it.path.equals(readmePath, ignoreCase = true)
+                    it.path.equals(folderNotePath, ignoreCase = true)
                 }?.path
-                if (existing != null) onOpenNote(existing) else if (canMutateHouseholdViews) onCreateNote(readmePath)
+                if (existing != null) onOpenNote(existing) else if (canMutateHouseholdViews) onCreateNote(folderNotePath)
             }
             is QuickOpenItem.Kind.Create -> onCreateNote(k.path)
         }
@@ -805,7 +805,7 @@ private fun QuickOpenResultRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val noteKind = item.kind as? QuickOpenItem.Kind.Note
-            val showFolder = item.isFolder || noteKind?.path?.let(WorkspacePath::isReadme) == true
+            val showFolder = item.isFolder
             val fallback = when {
                 item.kind is QuickOpenItem.Kind.Create -> Icons.Default.AddCircleOutline
                 showFolder -> Icons.Default.Folder

@@ -1,8 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use notes_peer::{
@@ -82,7 +78,7 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
     founder.create_group("Personal".into(), "Alex".into(), true)?;
 
     // Notes: in-scope (including case-variant `/Journal/...`) and out-of-scope (root, sibling `/journal-old`, `/secret`).
-    founder.save_note("README.md".into(), "# Home\nRoot note".into())?;
+    founder.save_note("home.md".into(), "# Home\nRoot note".into())?;
     founder.save_note(
         "Journal/2026-12-21.md".into(),
         "# Dec 21\nMorning walk".into(),
@@ -186,7 +182,7 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
     );
 
     // Out-of-scope note rooms, settings rooms, plugin rooms, and blobs NEVER arrived on disk.
-    let root_id = note_id_for_path(&founder_db, "README.md")?;
+    let root_id = note_id_for_path(&founder_db, "home.md")?;
     let in_scope_id = note_id_for_path(&founder_db, "Journal/2026-12-21.md")?;
     let sibling_id = note_id_for_path(&founder_db, "journal-old/2025-01-01.md")?;
     let secret_id = note_id_for_path(&founder_db, "secret/plan.md")?;
@@ -317,7 +313,7 @@ async fn scoped_peer_enforces_own_scope_across_local_reads_and_writes() -> Resul
 
     let founder = LocalNotes::open(founder_db.to_string_lossy().into_owned())?;
     founder.create_group("Personal".into(), "Alex".into(), true)?;
-    founder.save_note("README.md".into(), "# Home".into())?;
+    founder.save_note("home.md".into(), "# Home".into())?;
     founder.save_note(
         "journal/day1.md".into(),
         "# Day 1\n![pic](day1/shared.jpg)".into(),
@@ -408,7 +404,7 @@ async fn scoped_peer_enforces_own_scope_across_local_reads_and_writes() -> Resul
         Err(WorkspaceError::Save)
     ));
     assert!(matches!(
-        scoped.save_note("README.md".into(), "nope".into()),
+        scoped.save_note("home.md".into(), "nope".into()),
         Err(WorkspaceError::Save)
     ));
     assert!(matches!(
@@ -764,95 +760,6 @@ async fn blob_server_rejects_unauthorized_get_and_put() -> Result<()> {
     drop(conn);
     server_task.abort();
     client_ep.close().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn live_coexisting_dir_md_remapping_readme_into_scope_transfers_without_stall() -> Result<()>
-{
-    let temp = tempdir()?;
-    let scoped_db = temp.path().join("scoped.sqlite");
-    let full_db = temp.path().join("full.sqlite");
-
-    // `scoped` is restricted to `/journal/README`; `full` pushes live edits over a warm link.
-    let scoped = LocalNotes::open(scoped_db.to_string_lossy().into_owned())?;
-    scoped.create_group("Coexist".into(), "Alex".into(), true)?;
-    scoped.set_path_scope(vec!["/journal/README".into()])?;
-    scoped.start_sync().await?;
-    let invite = scoped.issue_invite("Desktop".into())?;
-
-    let full = LocalNotes::open(full_db.to_string_lossy().into_owned())?;
-    full.enroll(invite, true).await?;
-    full.start_sync().await?;
-
-    wait_until_sync(&full, |s| {
-        s.phase == PeerSyncPhase::Synced && s.connected_peers == 1
-    })
-    .await?;
-
-    // 1. Solo `journal/README.md` resolves to `/journal` (out of scope for `/journal/README`).
-    full.save_note("journal/README.md".into(), "# Important README".into())?;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        scoped.note_download()?,
-        Some(PeerNoteDownload {
-            received: 0,
-            total: 0
-        })
-    );
-    assert!(scoped.notes()?.is_empty());
-
-    // 2. Creating `journal.md` while live-connected remaps unmodified `journal/README.md` into
-    //    `/journal/README` (in scope). Live sync must deliver it automatically without stalling.
-    full.save_note("journal.md".into(), "# Journal Index".into())?;
-
-    wait_until_sync(&scoped, |s| {
-        s.is_initial_sync_complete
-            && s.download
-                == Some(PeerNoteDownload {
-                    received: 1,
-                    total: 1,
-                })
-            && scoped.notes().ok().is_some_and(|notes| {
-                notes
-                    .iter()
-                    .any(|n| n.path == "journal/README.md" && n.markdown == "# Important README")
-            })
-    })
-    .await?;
-
-    // 3. Removing `journal.md` drops `journal/README.md` back out of scope; edits made while out
-    //    of scope arrive live when `journal.md` is later recreated.
-    full.apply_workspace_changes(vec![], vec!["journal.md".into()])?;
-    wait_until_sync(&scoped, |s| {
-        s.download
-            == Some(PeerNoteDownload {
-                received: 0,
-                total: 0,
-            })
-    })
-    .await?;
-    full.save_note(
-        "journal/README.md".into(),
-        "# Important README\nEdited while out of scope".into(),
-    )?;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(scoped.notes()?.is_empty());
-
-    full.save_note("journal.md".into(), "# Journal Index v2".into())?;
-    wait_until_sync(&scoped, |s| {
-        s.is_initial_sync_complete
-            && scoped.notes().ok().is_some_and(|notes| {
-                notes.iter().any(|n| {
-                    n.path == "journal/README.md"
-                        && n.markdown == "# Important README\nEdited while out of scope"
-                })
-            })
-    })
-    .await?;
-
-    full.pause().await;
-    scoped.pause().await;
     Ok(())
 }
 

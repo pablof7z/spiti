@@ -96,7 +96,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
             "javascript:alert(1)",
             "data:text/html,<h1>hi</h1>",
             "mailto:family@example.com",
-            "spiti://open/README.md",
+            "spiti://open.md",
             "ftp://example.com/file",
         ]
         for candidate in rejected {
@@ -390,7 +390,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
         XCTAssertEqual(ContactMessagingURL.web("example.com")?.absoluteString, "https://example.com")
         XCTAssertEqual(ContactMessagingURL.web("https://example.com/a")?.absoluteString, "https://example.com/a")
         XCTAssertNil(ContactMessagingURL.web("file:///etc/hosts.txt"))
-        XCTAssertNil(ContactMessagingURL.web("spiti://open/README.md"))
+        XCTAssertNil(ContactMessagingURL.web("spiti://open.md"))
         XCTAssertNil(ContactMessagingURL.web("mailto:alice@example.com"))
         XCTAssertNil(ContactMessagingURL.web("tel:+15551234567"))
         XCTAssertNil(ContactMessagingURL.web("javascript:alert(1)"))
@@ -848,7 +848,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
             try? FileManager.default.removeItem(at: tempDir)
         }
         let store = try WorkspaceStore(rootDirectory: tempDir)
-        let controller = WorkspaceLayoutController(initialSelection: .note(path: "README.md"))
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
         controller.createTab(opening: .web(url: "https://example.com"))
 
         let bar = MacWorkspaceTabStripBar(

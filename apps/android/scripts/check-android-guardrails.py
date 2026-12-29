@@ -196,21 +196,26 @@ def check_no_new_legacy_compat(errors: list[str]) -> None:
 
 
 def check_path_layer_guardrails(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
-    readme_re = re.compile(r"README\.md|\bfun\s+isReadme\b")
+    deleted_readme_re = re.compile(
+        r"readme"
+        + r"\.md"
+        + r"|\b(?:ROOT_README|folderReadmePath|isFolderReadme|isReadme)\b",
+        re.IGNORECASE,
+    )
     remove_md_re = re.compile(r"\.removeSuffix\(\s*\"\.md\"\s*\)")
     path_owner = root / "apps/android/core-domain/src/main/kotlin/io/f7z/spiti/domain/workspace/WorkspacePath.kt"
     for kt in iter_kotlin_files(root / "apps/android", *plugin_source_roots(root)):
-        if kt == path_owner:
-            continue
         rel = kt.relative_to(root).as_posix()
         lines = kt.read_text(encoding="utf-8").splitlines()
         for idx, line in enumerate(lines):
             code = line.split("//", 1)[0]
-            if readme_re.search(code):
+            if deleted_readme_re.search(code):
                 errors.append(
-                    f"[no-readme-outside-path-layer] {rel}:{idx + 1}: keep README.md special-casing strictly inside "
-                    "WorkspacePath.kt; use WorkspacePath.ROOT_README, WorkspacePath.folderReadmePath(...), or WorkspacePath.Catalog instead"
+                    f"[no-readme-special-casing] {rel}:{idx + 1}: folder index special-casing was removed; "
+                    "treat every note path uniformly through WorkspacePath.Catalog"
                 )
+            if kt == path_owner:
+                continue
             if remove_md_re.search(code):
                 errors.append(
                     f"[no-manual-md-stripping] {rel}:{idx + 1}: do not manually strip '.md' via .removeSuffix(\".md\"); "

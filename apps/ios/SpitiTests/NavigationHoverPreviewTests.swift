@@ -13,7 +13,7 @@ final class NavigationHoverPreviewTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("projects/spiti/architecture.md", text: "# Architecture\n\nBody.")
-        store.edit("README.md", text: "# Home\n")
+        store.edit("home.md", text: "# Home\n")
         return (dir, store)
     }
 
@@ -53,7 +53,7 @@ final class NavigationHoverPreviewTests: XCTestCase {
 
         let noteClassified = WorkspaceNavigator.classifyWorkspaceLink(
             "/projects/spiti/architecture",
-            from: "README.md",
+            from: "home.md",
             store: store
         )
         XCTAssertEqual(noteClassified, .note(storagePath: "projects/spiti/architecture.md"))
@@ -61,7 +61,7 @@ final class NavigationHoverPreviewTests: XCTestCase {
         let noteTarget = NavigationHoverTarget.workspaceLink(
             id: "link-1",
             rawTarget: "/projects/spiti/architecture",
-            from: "README.md",
+            from: "home.md",
             store: store,
             surface: .note
         )
@@ -70,17 +70,17 @@ final class NavigationHoverPreviewTests: XCTestCase {
 
         let homeTarget = NavigationHoverTarget.note(
             id: "home-1",
-            storagePath: "README.md",
+            storagePath: "home.md",
             catalog: store.pathCatalog,
             surface: .sidebar,
             visibility: .modifiersOnly
         )
-        XCTAssertEqual(homeTarget.destinationLabel, store.pathCatalog.logicalPath(forStorage: "README.md"))
+        XCTAssertEqual(homeTarget.destinationLabel, store.pathCatalog.logicalPath(forStorage: "home.md"))
 
         let webTarget = NavigationHoverTarget.workspaceLink(
             id: "web-1",
             rawTarget: "https://example.com/docs",
-            from: "README.md",
+            from: "home.md",
             store: store,
             surface: .note
         )
@@ -96,7 +96,7 @@ final class NavigationHoverPreviewTests: XCTestCase {
         let noteLink = NavigationHoverTarget.workspaceLink(
             id: "prose-note",
             rawTarget: "/projects/spiti/architecture",
-            from: "README.md",
+            from: "home.md",
             store: store,
             surface: .note,
             visibility: .always
@@ -209,7 +209,7 @@ final class NavigationHoverPreviewTests: XCTestCase {
         )
         let targetB = NavigationHoverTarget.note(
             id: "row-b",
-            storagePath: "README.md",
+            storagePath: "home.md",
             catalog: store.pathCatalog,
             surface: .note,
             visibility: .always

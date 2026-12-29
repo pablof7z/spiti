@@ -396,7 +396,7 @@ struct WorkspaceSearchIndex {
     }
 
     static func pathComparisonKey(_ path: String) -> String {
-        logicalPathComparisonKey(path: path)
+        CanonicalLogicalPath(path).rawValue
     }
 
     static func normalizedPathPrefixQuery(_ rawPrefix: String) -> String {

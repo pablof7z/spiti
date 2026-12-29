@@ -22,14 +22,14 @@ final class SeenChangeStoreTests: XCTestCase {
 
         // Partial download (still incomplete) must not lock in bootstrap.
         let partial = [
-            SeenNoteFingerprint(noteID: "id-1", path: "README.md", remoteVersion: "2:1", contentHash: "h1")
+            SeenNoteFingerprint(noteID: "id-1", path: "home.md", remoteVersion: "2:1", contentHash: "h1")
         ]
         XCTAssertTrue(store.reconcile(notes: partial, isInitialSyncComplete: false).isEmpty)
         XCTAssertFalse(store.snapshot.bootstrapped)
 
         // Once initial sync completes, all pre-existing notes baseline as seen (zero false positives).
         let full = [
-            SeenNoteFingerprint(noteID: "id-1", path: "README.md", remoteVersion: "2:1", contentHash: "h1"),
+            SeenNoteFingerprint(noteID: "id-1", path: "home.md", remoteVersion: "2:1", contentHash: "h1"),
             SeenNoteFingerprint(noteID: "id-2", path: "path1/path2/path3.md", remoteVersion: "2:4", contentHash: "h2")
         ]
         XCTAssertTrue(store.reconcile(notes: full, isInitialSyncComplete: true).isEmpty)

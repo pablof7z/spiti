@@ -14,12 +14,12 @@ async fn main() -> Result<()> {
     let notes = LocalNotes::open(dir.join("notes.sqlite").to_string_lossy().into_owned())?;
     notes.create_group("Presence review".into(), "Alex".into(), true)?;
     notes.save_note(
-        "README.md".into(),
+        "home.md".into(),
         "Presence review\nPick up oranges and a loaf of bread.\n".into(),
     )?;
     notes.start_presence().await?;
     notes.set_open_note(
-        Some("README.md".into()),
+        Some("home.md".into()),
         "Alex".into(),
         true,
         Some(11),

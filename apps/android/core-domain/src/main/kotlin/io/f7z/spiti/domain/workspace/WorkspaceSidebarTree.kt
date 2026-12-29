@@ -75,7 +75,6 @@ object WorkspaceSidebarTree {
         val segment: String,
         val fullDirPath: String
     ) {
-        var readmeEntry: WorkspaceEntrySummary? = null
         val leafFiles = mutableListOf<WorkspaceEntrySummary>()
         val subfolders = mutableMapOf<String, FolderBucket>()
     }
@@ -179,11 +178,7 @@ object WorkspaceSidebarTree {
         val doc = NoteDocument(markdown)
         val summary = DomainPlainSummary.summarize(doc.body)
         val title = if (summary.isUntitled) WorkspacePath.displayName(path) else summary.title
-        val companionDir = if (WorkspacePath.isReadme(path)) {
-            WorkspacePath.parentDirectory(path)
-        } else {
-            WorkspacePath.companionDirectory(path)
-        }
+        val companionDir = WorkspacePath.companionDirectory(path)
         val links = checklistLinkedTargetPaths(markdown, fromPath = path, companionDirectory = companionDir)
         val blocks = MarkdownBlocks.parse(doc.body)
         val hasChecklist = blocks.any { it.isChecklist }
@@ -210,7 +205,6 @@ object WorkspaceSidebarTree {
                 contactPaths.add(entry.path.lowercase(Locale.ROOT))
                 continue
             }
-            if (entry.path.equals(WorkspacePath.ROOT_README, ignoreCase = true)) continue
 
             val parts = entry.path.split('/').filter { it.isNotEmpty() }
             if (parts.isEmpty()) continue
@@ -226,29 +220,19 @@ object WorkspaceSidebarTree {
                 }
             }
 
-            if (WorkspacePath.isReadme(entry.path)) {
-                current.readmeEntry = entry
-            } else {
-                current.leafFiles.add(entry)
-            }
+            current.leafFiles.add(entry)
         }
 
-        val rootChecklistLinks = checklistLinkedTargetPaths(
-            markdown = textForPath?.invoke(WorkspacePath.ROOT_README),
-            fromPath = WorkspacePath.ROOT_README,
-            companionDirectory = ""
-        )
         return buildNodes(
             bucket = root,
             textForPath = textForPath,
             contactPaths = contactPaths,
             insideChecklist = false,
-            parentChecklistLinks = rootChecklistLinks
+            parentChecklistLinks = emptySet()
         )
     }
 
     fun canMove(node: WorkspaceSidebarNode, toDirectory: String): Boolean {
-        if (node.notePath.equals(WorkspacePath.ROOT_README, ignoreCase = true)) return false
         val destination = toDirectory.trim('/')
         val currentParent = if (node.isDirectory) {
             WorkspacePath.parentDirectory(node.childDirectory)
@@ -467,9 +451,6 @@ object WorkspaceSidebarTree {
         sidebarTree: List<WorkspaceSidebarNode>? = null
     ): WorkspaceNavigationHierarchy {
         if (forPath != null) {
-            if (forPath.equals(WorkspacePath.ROOT_README, ignoreCase = true)) {
-                return WorkspaceNavigationHierarchy(emptyList(), emptyList())
-            }
             if (inIndex.isContact(forPath)) {
                 val parent = WorkspaceHierarchyItem(
                     target = WorkspaceHierarchyTarget.ContactsRoot,
@@ -512,12 +493,8 @@ object WorkspaceSidebarTree {
         }
 
         val fallbackDirectory = when {
-            forPath != null && WorkspacePath.isReadme(forPath) ->
-                WorkspacePath.parentDirectory(WorkspacePath.parentDirectory(forPath))
-            forPath != null ->
-                WorkspacePath.parentDirectory(forPath)
-            else ->
-                draftDirectory.orEmpty()
+            forPath != null -> WorkspacePath.parentDirectory(forPath)
+            else -> draftDirectory.orEmpty()
         }
 
         val normalizedDir = fallbackDirectory.trim('/')
@@ -610,7 +587,7 @@ object WorkspaceSidebarTree {
             val stemKey = WorkspacePath.fileStem(leaf.path).lowercase(Locale.ROOT)
             val companion = bucket.subfolders[stemKey]
             val hasChildren = companion != null &&
-                (companion.readmeEntry != null || companion.leafFiles.isNotEmpty() || companion.subfolders.isNotEmpty())
+                (companion.leafFiles.isNotEmpty() || companion.subfolders.isNotEmpty())
             val iconKind = classifyIcon(
                 path = leaf.path,
                 markdown = textForPath?.invoke(leaf.path),
@@ -628,28 +605,6 @@ object WorkspaceSidebarTree {
                     fromPath = leaf.path,
                     companionDirectory = companion.fullDirPath
                 )
-                companion.readmeEntry?.let { extraReadme ->
-                    val extraIcon = classifyIcon(
-                        path = extraReadme.path,
-                        markdown = textForPath?.invoke(extraReadme.path),
-                        isDirectory = false,
-                        hasChildren = false,
-                        contactPaths = contactPaths
-                    )
-                    childNodes.add(
-                        WorkspaceSidebarNode(
-                            id = extraReadme.path,
-                            title = extraReadme.title,
-                            notePath = extraReadme.path,
-                            childDirectory = companion.fullDirPath,
-                            isDirectory = false,
-                            iconKind = extraIcon,
-                            icon = extraReadme.icon,
-                            isInsideChecklist = childInsideChecklist,
-                            children = null
-                        )
-                    )
-                }
                 childNodes.addAll(
                     buildNodes(
                         bucket = companion,
@@ -689,31 +644,24 @@ object WorkspaceSidebarTree {
 
         for ((key, subfolder) in bucket.subfolders) {
             if (key in absorbedSubfolders) continue
-            val fallbackReadmePath = WorkspacePath.folderReadmePath(subfolder.fullDirPath)
-            val notePath = subfolder.readmeEntry?.path ?: fallbackReadmePath
-            val title = subfolder.readmeEntry?.title ?: WorkspacePath.displayName(fallbackReadmePath)
-            val nodeId = subfolder.readmeEntry?.path ?: "dir:${subfolder.fullDirPath}"
-            val readmeMarkdown = subfolder.readmeEntry?.let { textForPath?.invoke(it.path) }
+            val notePath = "${subfolder.fullDirPath}.md"
+            val title = WorkspacePath.displayName(notePath)
+            val nodeId = "dir:${subfolder.fullDirPath}"
             val hasChildren = subfolder.leafFiles.isNotEmpty() || subfolder.subfolders.isNotEmpty()
             val iconKind = classifyIcon(
                 path = notePath,
-                markdown = readmeMarkdown,
+                markdown = null,
                 isDirectory = true,
                 hasChildren = hasChildren,
                 contactPaths = contactPaths
             )
             val childInsideChecklist = insideChecklist || (iconKind == WorkspaceSidebarIconKind.CHECKLIST)
-            val subParentLinks = checklistLinkedTargetPaths(
-                markdown = readmeMarkdown,
-                fromPath = notePath,
-                companionDirectory = subfolder.fullDirPath
-            )
             val subChildren = buildNodes(
                 bucket = subfolder,
                 textForPath = textForPath,
                 contactPaths = contactPaths,
                 insideChecklist = childInsideChecklist,
-                parentChecklistLinks = subParentLinks
+                parentChecklistLinks = emptySet()
             )
             nodes.add(
                 WorkspaceSidebarNode(
@@ -723,7 +671,7 @@ object WorkspaceSidebarTree {
                     childDirectory = subfolder.fullDirPath,
                     isDirectory = true,
                     iconKind = iconKind,
-                    icon = subfolder.readmeEntry?.icon,
+                    icon = null,
                     isInsideChecklist = insideChecklist,
                     children = if (subChildren.isEmpty()) null else subChildren
                 )

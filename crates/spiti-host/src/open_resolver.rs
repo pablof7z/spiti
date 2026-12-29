@@ -35,7 +35,7 @@ pub enum ResolvedOpenTarget {
     /// Open a local filesystem directory as a workspace (optionally focusing a file/draft path).
     LocalDirectory {
         canonical_dir: PathBuf,
-        /// Optional relative path inside `canonical_dir` (e.g. `README.md` or `docs/draft.md`).
+        /// Optional relative path inside `canonical_dir` (e.g. `home.md` or `docs/draft.md`).
         relative_path: Option<String>,
         /// `true` when the target file does not yet exist on disk and should open as a draft buffer.
         create_if_missing: bool,

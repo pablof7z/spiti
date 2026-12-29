@@ -42,7 +42,7 @@ fn local_directory_ignores_build_artifacts_skips_blob_copying_and_reads_assets_f
     fs::write(repo.join("sub/.gitignore"), "ignored_dir/\n*.draft.md\n")?;
 
     // Tracked markdown & image
-    fs::write(repo.join("README.md"), "# Repo\n![Hero](docs/hero.png)\n")?;
+    fs::write(repo.join("home.md"), "# Repo\n![Hero](docs/hero.png)\n")?;
     fs::write(repo.join("docs/guide.md"), "# Guide\nHello world\n")?;
     fs::write(repo.join("docs/hero.png"), b"\x89PNG\r\n\x1a\nhero-bytes")?;
     fs::write(repo.join("src_code.rs"), "fn main() {}\n")?;
@@ -51,7 +51,7 @@ fn local_directory_ignores_build_artifacts_skips_blob_copying_and_reads_assets_f
     fs::write(repo.join("secret.md"), "# Secret\n")?;
     fs::create_dir_all(repo.join("generated"))?;
     fs::write(repo.join("generated/out.md"), "# Generated\n")?;
-    fs::write(repo.join("node_modules/pkg/README.md"), "# Dep\n")?;
+    fs::write(repo.join("node_modules/pkg/home.md"), "# Dep\n")?;
     fs::write(repo.join("node_modules/pkg/logo.png"), b"\x89PNG\r\n\x1a\n")?;
     fs::write(repo.join("target/debug/notes.md"), "# Target\n")?;
     fs::write(repo.join("sub/ignored_dir/deep.md"), "# Deep ignored\n")?;
@@ -70,10 +70,7 @@ fn local_directory_ignores_build_artifacts_skips_blob_copying_and_reads_assets_f
     // Only non-ignored markdown files are indexed (no node_modules, target, .gitignore, symlinks)
     let mut note_paths: Vec<String> = local.notes()?.into_iter().map(|n| n.path).collect();
     note_paths.sort();
-    assert_eq!(
-        note_paths,
-        vec!["README.md", "docs/guide.md", "sub/keep.md"]
-    );
+    assert_eq!(note_paths, vec!["docs/guide.md", "home.md", "sub/keep.md"]);
 
     // Zero blob copies in state_dir/blobs while unlinked
     assert!(blob_files_in(&state_dir).is_empty());
@@ -142,7 +139,7 @@ fn promoting_local_directory_to_sync_preserves_edits_and_keeps_ignored_and_symli
     symlink(&outside, repo.join("escape.md"))?;
 
     fs::write(repo.join(".gitignore"), "ignored.md\nignored.png\n")?;
-    fs::write(repo.join("README.md"), "# Repo\nInitial\n")?;
+    fs::write(repo.join("home.md"), "# Repo\nInitial\n")?;
     fs::write(repo.join("docs/hero.png"), b"\x89PNG\r\n\x1a\nhero-bytes")?;
     fs::write(repo.join("ignored.md"), "# Ignored\n")?;
     fs::write(repo.join("ignored.png"), b"\x89PNG\r\n\x1a\nignored")?;
@@ -152,7 +149,7 @@ fn promoting_local_directory_to_sync_preserves_edits_and_keeps_ignored_and_symli
         state_path.to_string_lossy().into_owned(),
         repo.to_string_lossy().into_owned(),
     )?;
-    local.save_note("README.md".to_owned(), "# Repo\nLocal edit\n".to_owned())?;
+    local.save_note("home.md".to_owned(), "# Repo\nLocal edit\n".to_owned())?;
     assert!(blob_files_in(&state_dir).is_empty());
 
     // Promote in place to a synced workspace
@@ -166,7 +163,7 @@ fn promoting_local_directory_to_sync_preserves_edits_and_keeps_ignored_and_symli
 
     let mut note_paths: Vec<String> = local.notes()?.into_iter().map(|n| n.path).collect();
     note_paths.sort();
-    assert_eq!(note_paths, vec!["README.md"]);
+    assert_eq!(note_paths, vec!["home.md"]);
     assert_eq!(local.notes()?[0].markdown, "# Repo\nLocal edit\n");
 
     let asset_paths: Vec<String> = local.list_assets()?.into_iter().map(|a| a.path).collect();
@@ -181,7 +178,7 @@ fn promoting_local_directory_to_sync_preserves_edits_and_keeps_ignored_and_symli
     )?;
     assert_eq!(reopened.group_id()?, Some(group_id));
     let reopened_notes: Vec<String> = reopened.notes()?.into_iter().map(|n| n.path).collect();
-    assert_eq!(reopened_notes, vec!["README.md"]);
+    assert_eq!(reopened_notes, vec!["home.md"]);
 
     Ok(())
 }
@@ -207,7 +204,7 @@ async fn promoted_local_directory_syncs_notes_and_attachments_to_second_client_a
     symlink(&outside_asset, alex_repo.join("docs/escape.png"))?;
 
     fs::write(alex_repo.join(".gitignore"), "secret.md\nsecret.png\n")?;
-    fs::write(alex_repo.join("README.md"), "# Local Repo\nInitial\n")?;
+    fs::write(alex_repo.join("home.md"), "# Local Repo\nInitial\n")?;
     fs::write(
         alex_repo.join("docs/hero.png"),
         b"\x89PNG\r\n\x1a\nreal-hero",
@@ -222,7 +219,7 @@ async fn promoted_local_directory_syncs_notes_and_attachments_to_second_client_a
         alex_repo.to_string_lossy().into_owned(),
     )?;
     alex.save_note(
-        "README.md".into(),
+        "home.md".into(),
         "# Local Repo\nEdited locally before sync\n".into(),
     )?;
 
@@ -253,7 +250,7 @@ async fn promoted_local_directory_syncs_notes_and_attachments_to_second_client_a
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let has_note = casey.notes()?.iter().any(|n| {
-            n.path == "README.md" && n.markdown == "# Local Repo\nEdited locally before sync\n"
+            n.path == "home.md" && n.markdown == "# Local Repo\nEdited locally before sync\n"
         });
         let has_asset = casey.local_asset_path("docs/hero.png".into())?.is_some();
         if has_note && has_asset {
@@ -274,7 +271,7 @@ async fn promoted_local_directory_syncs_notes_and_attachments_to_second_client_a
 
     // Verify ignored notes, ignored assets, node_modules, and out-of-root symlinks stay ABSENT
     let casey_notes: Vec<String> = casey.notes()?.into_iter().map(|n| n.path).collect();
-    assert_eq!(casey_notes, vec!["README.md"]);
+    assert_eq!(casey_notes, vec!["home.md"]);
     let casey_assets: Vec<String> = casey.list_assets()?.into_iter().map(|a| a.path).collect();
     assert_eq!(casey_assets, vec!["docs/hero.png"]);
 

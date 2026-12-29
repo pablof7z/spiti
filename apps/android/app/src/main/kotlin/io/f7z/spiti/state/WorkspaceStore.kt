@@ -153,7 +153,7 @@ sealed interface WorkspaceDestination {
 
     val activeNotePath: String?
         get() = when (this) {
-            Home -> WorkspacePath.ROOT_README
+            Home -> null
             is Note -> path
             is Draft -> persistedPath
             is PluginPath -> null
@@ -299,7 +299,7 @@ data class WorkspaceUiState(
         return if (extras.isEmpty()) base else base + extras
     }
 
-    fun viewDefinition(path: String, fromSourcePath: String = WorkspacePath.ROOT_README): WorkspaceView? =
+    fun viewDefinition(path: String, fromSourcePath: String = ""): WorkspaceView? =
         index.notePaths.existingDocumentReference(path, fromSourcePath)?.let(::viewDefinitionForStorage)
 
     fun viewDefinitionForStorage(storagePath: String): WorkspaceView? =
@@ -440,7 +440,7 @@ class WorkspaceStore(
     @Volatile
     private var cachedResolver: LogicalPathResolver? = null
     private var isForeground: Boolean = false
-    private var openPathForPresence: String? = WorkspacePath.ROOT_README
+    private var openPathForPresence: String? = null
     private var editingForPresence: Boolean = false
 
     init {
@@ -787,7 +787,7 @@ class WorkspaceStore(
         folderIconsByDir.clear()
         latestFingerprints = emptyMap()
         indexCache = warm?.indexCache ?: WorkspaceIndex.PageCache()
-        openPathForPresence = WorkspacePath.ROOT_README
+        openPathForPresence = null
         editingForPresence = false
 
         if (warm?.snapshot != null) {
@@ -815,7 +815,6 @@ class WorkspaceStore(
                     if (activeNotes !== notes) return@withLock
                     runCatching {
                         reloadActiveStateLocked(notes, entry.id, entry.name)
-                        markNoteSeenLocked(WorkspacePath.ROOT_README)
                     }.onFailure { setError("Couldn't refresh this workspace. Try again.") }
                 }
             }
@@ -824,7 +823,6 @@ class WorkspaceStore(
 
         reconcileProfileWithGroupRosterLocked(notes)
         reloadActiveStateLocked(notes, entry.id, entry.name)
-        markNoteSeenLocked(WorkspacePath.ROOT_README)
         attachActiveCoordinatorLocked(warm?.coordinator ?: coordinatorFor(notes))
     }
 
@@ -1325,7 +1323,7 @@ class WorkspaceStore(
                 .mapNotNull { entry -> ViewDocument.parseForExecution(entry.path, notesMap[entry.path].orEmpty()) }
                 .associateBy { it.id.lowercase(Locale.ROOT) }
         }
-        fun lookupFileView(wanted: String, fromSourcePath: String = WorkspacePath.ROOT_README): WorkspaceView? {
+        fun lookupFileView(wanted: String, fromSourcePath: String = ""): WorkspaceView? {
             val resolved = builtIndex.notePaths.existingDocumentReference(wanted, fromSourcePath) ?: return null
             return allFileViews[resolved.lowercase(Locale.ROOT)]
         }
@@ -1529,7 +1527,6 @@ class WorkspaceStore(
                             if (existingAvatar != null) {
                                 runCatching { notes.setAvatar(existingAvatar) }
                             }
-                            notes.saveNote(WorkspacePath.ROOT_README, "# $trimmedGroup\n")
                             notes.applyWorkspaceChanges(
                                 ViewDocument.starterViews.map { view ->
                                     PeerNoteWrite(view.id, ViewDocument.serialize(view))
@@ -2465,12 +2462,7 @@ class WorkspaceStore(
 
     fun openNote(path: String, startInEditing: Boolean = false) {
         val normalized = normalizeNotePath(path) ?: WorkspacePath.normalize(path) ?: path
-        val dest = if (normalized.equals(WorkspacePath.ROOT_README, ignoreCase = true)) {
-            WorkspaceDestination.Home
-        } else {
-            WorkspaceDestination.Note(normalized, startInEditing = startInEditing)
-        }
-        selectDestination(dest)
+        selectDestination(WorkspaceDestination.Note(normalized, startInEditing = startInEditing))
     }
 
     fun setEditingMode(editing: Boolean, onFinished: () -> Unit = {}) {
@@ -2905,7 +2897,6 @@ class WorkspaceStore(
     }
 
     fun setArchived(path: String, archived: Boolean) {
-        if (archived && path.equals(WorkspacePath.ROOT_README, ignoreCase = true)) return
         val groupId = _uiState.value.activeGroupId ?: return
         scope.launch {
             try {
@@ -2939,8 +2930,7 @@ class WorkspaceStore(
     }
 
     fun canDeleteNote(path: String, state: WorkspaceUiState = _uiState.value): Boolean =
-        state.canMutateGroupSettings && !path.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
-            state.notesMap.containsKey(path)
+        state.canMutateGroupSettings && state.notesMap.containsKey(path)
 
     fun deleteNotes(rawPaths: List<String>) {
         val state = _uiState.value

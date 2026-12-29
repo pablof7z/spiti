@@ -46,7 +46,7 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     let tmp = TempDir::new().unwrap();
     let work = tmp.path().join("my-repo");
     fs::create_dir_all(&work).unwrap();
-    fs::write(work.join("README.md"), "# Repo\n").unwrap();
+    fs::write(work.join("home.md"), "# Repo\n").unwrap();
     let canonical_work = fs::canonicalize(&work).unwrap();
 
     let sock_path = tmp.path().join("mac-app.sock");
@@ -85,19 +85,19 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     assert_eq!(parsed1.relative_path, None);
     assert!(!parsed1.create_if_missing);
 
-    // 2. `spiti open README.md` (existing file in cwd)
+    // 2. `spiti open home.md` (existing file in cwd)
     let out = Command::new(spiti_bin())
         .current_dir(&work)
         .env("SPITI_APP_SOCKET", &sock_path)
         .env("SPITI_PEER_SOCKET", &daemon_sock)
         .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
         .env("SPITI_NO_AUTOSTART", "1")
-        .args(["open", "README.md"])
+        .args(["open", "home.md"])
         .output()
         .unwrap();
     assert!(
         out.status.success(),
-        "spiti open README.md failed: {}",
+        "spiti open home.md failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     let msg2 = rx.recv().unwrap();
@@ -111,7 +111,7 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         panic!("expected valid folder URI, got {uri2}");
     };
     assert_eq!(parsed2.folder_path, canonical_work.to_string_lossy());
-    assert_eq!(parsed2.relative_path.as_deref(), Some("README.md"));
+    assert_eq!(parsed2.relative_path.as_deref(), Some("home.md"));
     assert!(!parsed2.create_if_missing);
 
     // 3. `spiti open ./draft.md --new-window`
@@ -164,14 +164,14 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     assert_eq!(msg4["params"]["id"], "workspace.open-uri");
     assert_eq!(msg4["params"]["arguments"]["uri"], "spiti://local/");
 
-    // 5. `spiti open README.md --split=right:33%`
+    // 5. `spiti open home.md --split=right:33%`
     let out = Command::new(spiti_bin())
         .current_dir(&work)
         .env("SPITI_APP_SOCKET", &sock_path)
         .env("SPITI_PEER_SOCKET", &daemon_sock)
         .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
         .env("SPITI_NO_AUTOSTART", "1")
-        .args(["open", "README.md", "--split=right:33%"])
+        .args(["open", "home.md", "--split=right:33%"])
         .output()
         .unwrap();
     assert!(
@@ -190,18 +190,18 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
 
     handle.join().unwrap();
 
-    // 6. `--print-url` prints canonical `spiti://folder?path=...&file=README.md`
+    // 6. `--print-url` prints canonical `spiti://folder?path=...&file=home.md`
     let out = Command::new(spiti_bin())
         .current_dir(&work)
         .env("SPITI_PEER_SOCKET", &daemon_sock)
         .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
-        .args(["open", "README.md", "--print-url"])
+        .args(["open", "home.md", "--print-url"])
         .output()
         .unwrap();
     assert!(out.status.success());
     let printed = String::from_utf8(out.stdout).unwrap();
     assert!(
-        printed.trim().starts_with("spiti://folder?path=") && printed.contains("&file=README.md"),
+        printed.trim().starts_with("spiti://folder?path=") && printed.contains("&file=home.md"),
         "unexpected --print-url output: {printed}"
     );
 }

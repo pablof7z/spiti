@@ -17,7 +17,7 @@
     {"input": "", "absolute": false}
   ],
   "normalizeCases": [
-    { "input": "README.md", "expected": "README.md" },
+    { "input": "home.md", "expected": "home.md" },
     { "input": "/trips/athens.md", "expected": "trips/athens.md" },
     { "input": "cafe\u0301/plan.md", "expected": "caf\u00e9/plan.md" },
     { "input": "../secret.md", "expected": null },
@@ -28,8 +28,8 @@
     { "input": "no-ext", "expected": null }
   ],
   "companionDirectoryCases": [
-    { "path": "README.md", "expected": "" },
-    { "path": "trips/README.md", "expected": "trips" },
+    { "path": "home.md", "expected": "home" },
+    { "path": "trips/index.md", "expected": "trips/index" },
     { "path": "project1.md", "expected": "project1" },
     { "path": "trips/athens.md", "expected": "trips/athens" }
   ],
@@ -39,16 +39,16 @@
     { "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "expectedMaxLength": 64 }
   ],
   "assetLinkCases": [
-    { "from": "README.md", "asset": "assets/photo.png", "expectedRelative": "assets/photo.png", "expectedResolved": "assets/photo.png" },
+    { "from": "home.md", "asset": "assets/photo.png", "expectedRelative": "assets/photo.png", "expectedResolved": "assets/photo.png" },
     { "from": "trips/athens.md", "asset": "assets/photo.png", "expectedRelative": "../assets/photo.png", "expectedResolved": "assets/photo.png" },
     { "from": "trips/2026/a.md", "asset": "assets/photo.heic", "expectedRelative": "../../assets/photo.heic", "expectedResolved": "assets/photo.heic" },
-    { "from": "README.md", "rawTarget": "../assets/photo.png", "expectedResolved": null },
+    { "from": "home.md", "rawTarget": "../assets/photo.png", "expectedResolved": null },
     { "from": "trips/athens.md", "rawTarget": "../../assets/photo.png", "expectedResolved": null },
     { "from": "trips/athens.md", "rawTarget": "../assets/script.js", "expectedResolved": null }
   ],
   "sidebarTreeCase": {
     "notes": {
-      "README.md": "# Home\n",
+      "home.md": "# Home\n",
       "trips/athens.md": "# Athens\n- [ ] [Pack chargers](athens/pack-chargers.md)\n",
       "trips/athens/pack-chargers.md": "# Pack chargers\nUSB-C and EU plug.\n",
       "trips/athens/hotels.md": "# Hotels\nPlaka boutique stay.\n"

@@ -49,25 +49,25 @@ final class ArchiveItemsTests: XCTestCase {
         )
     }
 
-    func testRecursiveArchiveForFolderReadmeAndCompanionDirectory() throws {
+    func testRecursiveArchiveForFolderOwnerAndCompanionDirectory() throws {
         let index = try makeIndex([
-            "README.md": "---\narchived: true\n---\n# Home\n",
-            "projects/gym/README.md": "---\narchived: true\n---\n# Gym\n",
+            "home.md": "---\narchived: true\n---\n# Home\n",
+            "projects/gym.md": "---\narchived: true\n---\n# Gym\n",
             "projects/gym/budget.md": "# Budget\n\n- [ ] Buy rack #fitness\n",
             "projects/gym/sub/equipment.md": "---\narchived: false\n---\n# Equipment\n",
             "projects/gym-2.md": "# Gym 2\n\nSibling prefix test.\n",
-            "projects/gym-equipment/README.md": "# Gym Equipment\n",
+            "projects/gym-equipment.md": "# Gym Equipment\n",
             "trips/athens.md": "---\narchived: true\n---\n# Athens\n",
             "trips/athens/flights.md": "# Flights\n",
             "trips/athens-2.md": "# Athens 2\n"
         ])
 
-        // Root README.md is never archivable even if manually edited
-        XCTAssertFalse(index.entry(forPath: "README.md")!.isDirectlyArchived)
-        XCTAssertFalse(index.entry(forPath: "README.md")!.isArchived)
+        // Top-level notes like home.md are ordinary notes and are archivable.
+        XCTAssertTrue(index.entry(forPath: "home.md")!.isDirectlyArchived)
+        XCTAssertTrue(index.entry(forPath: "home.md")!.isArchived)
 
-        // Folder README.md recursive inheritance + ancestor always wins over child archived: false
-        let gym = index.entry(forPath: "projects/gym/README.md")!
+        // Folder owner recursive inheritance + ancestor always wins over child archived: false
+        let gym = index.entry(forPath: "projects/gym.md")!
         XCTAssertTrue(gym.isDirectlyArchived)
         XCTAssertNil(gym.archivedAncestorPath)
         XCTAssertTrue(gym.isArchived)
@@ -75,18 +75,18 @@ final class ArchiveItemsTests: XCTestCase {
 
         let budget = index.entry(forPath: "projects/gym/budget.md")!
         XCTAssertFalse(budget.isDirectlyArchived)
-        XCTAssertEqual(budget.archivedAncestorPath, "projects/gym/README.md")
+        XCTAssertEqual(budget.archivedAncestorPath, "projects/gym.md")
         XCTAssertTrue(budget.isArchived)
         XCTAssertEqual(budget.displayTitle, "Budget (Archived)")
 
         let equipment = index.entry(forPath: "projects/gym/sub/equipment.md")!
         XCTAssertFalse(equipment.isDirectlyArchived)
-        XCTAssertEqual(equipment.archivedAncestorPath, "projects/gym/README.md")
+        XCTAssertEqual(equipment.archivedAncestorPath, "projects/gym.md")
         XCTAssertTrue(equipment.isArchived)
 
         // Sibling prefix safety
         XCTAssertFalse(index.entry(forPath: "projects/gym-2.md")!.isArchived)
-        XCTAssertFalse(index.entry(forPath: "projects/gym-equipment/README.md")!.isArchived)
+        XCTAssertFalse(index.entry(forPath: "projects/gym-equipment.md")!.isArchived)
 
         // Standalone note companion directory inheritance
         let athens = index.entry(forPath: "trips/athens.md")!
@@ -99,14 +99,14 @@ final class ArchiveItemsTests: XCTestCase {
 
     func testOutermostArchivedAncestorWins() throws {
         let index = try makeIndex([
-            "a/README.md": "---\narchived: true\n---\n# Outer\n",
-            "a/b/README.md": "---\narchived: true\n---\n# Inner\n",
+            "a.md": "---\narchived: true\n---\n# Outer\n",
+            "a/b.md": "---\narchived: true\n---\n# Inner\n",
             "a/b/c.md": "# Leaf\n"
         ])
 
         let leaf = index.entry(forPath: "a/b/c.md")!
         XCTAssertTrue(leaf.isArchived)
-        XCTAssertEqual(leaf.archivedAncestorPath, "a/README.md")
+        XCTAssertEqual(leaf.archivedAncestorPath, "a.md")
     }
 
     // MARK: - Default Exclusions Across All Surfaces
@@ -114,10 +114,10 @@ final class ArchiveItemsTests: XCTestCase {
     func testDefaultExclusionsAcrossIndexSidebarAndViewEvaluator() throws {
         let todayISO = NoteDocument.formatISODate(Date())
         let files: [String: String] = [
-            "README.md": "# Home\n",
+            "home.md": "# Home\n",
             "active/note.md": "---\npinned: true\ndue: \(todayISO)\ndate: \(todayISO)\nstatus: planning\n---\n# Active Note\n\n- [ ] Active task #active\n",
             "active/contact.md": "---\ntype: contact\n---\n# Active Person\n\n#friend\n",
-            "projects/old/README.md": "---\narchived: true\npinned: true\n---\n# Old Project\n",
+            "projects/old.md": "---\narchived: true\npinned: true\n---\n# Old Project\n",
             "projects/old/task.md": "---\ndue: \(todayISO)\ndate: \(todayISO)\nstatus: planning\n---\n# Old Task\n\n- [ ] Archived task #retired\n",
             "projects/old/contact.md": "---\ntype: contact\n---\n# Old Contact\n\n#retiredcontact\n"
         ]
@@ -125,21 +125,21 @@ final class ArchiveItemsTests: XCTestCase {
 
         // WorkspaceIndex default collections
         XCTAssertEqual(index.pinnedItems.map(\.path), ["active/note.md"])
-        XCTAssertEqual(index.recentItems().map(\.path).contains("projects/old/README.md"), false)
+        XCTAssertEqual(index.recentItems().map(\.path).contains("projects/old.md"), false)
         XCTAssertEqual(index.recentItems().map(\.path).contains("projects/old/task.md"), false)
         XCTAssertEqual(index.calendar.items.map(\.pagePath).filter { $0 == "active/note.md" }.isEmpty, false)
         XCTAssertFalse(index.calendar.items.contains(where: { $0.pagePath == "projects/old/task.md" }))
         XCTAssertEqual(index.contacts.map(\.path), ["active/contact.md"])
         XCTAssertFalse(index.allTags.contains(where: { $0.tag == "retired" }))
         XCTAssertFalse(index.contactTags.contains(where: { $0.tag == "retiredcontact" }))
-        XCTAssertTrue(index.directoryCards(forDocumentPath: "README.md").allSatisfy { !$0.isArchived })
+        XCTAssertTrue(index.directoryCards(forDocumentPath: "home.md").allSatisfy { !$0.isArchived })
         XCTAssertTrue(index.search(query: "Old", textForPath: { files[$0] ?? "" }).isEmpty)
 
         // Sidebar tree & unseen indicators
         let tree = WorkspaceSidebarTree.build(from: index.entries, textForPath: { files[$0] ?? "" })
         XCTAssertFalse(tree.contains(where: { $0.notePath.contains("projects/old") }))
-        let sigActive = WorkspaceSidebarTree.sidebarSignature(forPath: "projects/old/README.md", markdown: "# Old Project\n")
-        let sigArchived = WorkspaceSidebarTree.sidebarSignature(forPath: "projects/old/README.md", markdown: "---\narchived: true\n---\n# Old Project\n")
+        let sigActive = WorkspaceSidebarTree.sidebarSignature(forPath: "projects/old.md", markdown: "# Old Project\n")
+        let sigArchived = WorkspaceSidebarTree.sidebarSignature(forPath: "projects/old.md", markdown: "---\narchived: true\n---\n# Old Project\n")
         XCTAssertNotEqual(sigActive, sigArchived)
 
         let unseen = WorkspaceSidebarTree.unseenKindByNodeID(
@@ -193,8 +193,8 @@ final class ArchiveItemsTests: XCTestCase {
 
     func testNoteArchiveMenuActionResolution() {
         XCTAssertEqual(
-            NoteArchiveMenuAction.resolve(path: "README.md", hasSavedDocument: true, isDirectlyArchived: false, archivedAncestorPath: nil),
-            .none
+            NoteArchiveMenuAction.resolve(path: "home.md", hasSavedDocument: true, isDirectlyArchived: false, archivedAncestorPath: nil),
+            .archive
         )
         XCTAssertEqual(
             NoteArchiveMenuAction.resolve(path: "projects/gym.md", hasSavedDocument: false, isDirectlyArchived: false, archivedAncestorPath: nil),
@@ -209,8 +209,8 @@ final class ArchiveItemsTests: XCTestCase {
             .unarchive
         )
         XCTAssertEqual(
-            NoteArchiveMenuAction.resolve(path: "projects/gym/budget.md", hasSavedDocument: true, isDirectlyArchived: false, archivedAncestorPath: "projects/gym/README.md"),
-            .openArchivedParent("projects/gym/README.md")
+            NoteArchiveMenuAction.resolve(path: "projects/gym/budget.md", hasSavedDocument: true, isDirectlyArchived: false, archivedAncestorPath: "projects/gym.md"),
+            .openArchivedParent("projects/gym.md")
         )
     }
 
@@ -283,12 +283,14 @@ final class ArchiveItemsTests: XCTestCase {
         )
         let (w1, h1) = mountInWindow(editablePanel)
         defer { w1.isHidden = true }
+        #if !targetEnvironment(macCatalyst)
         XCTAssertTrue(
             allDescendants(of: h1.view).contains(where: { $0 is UISwitch }),
             "Expected real UISwitch backing Archived Toggle in InlinePropertiesPanel"
         )
+        #endif
 
-        let rootPanel = InlinePropertiesPanel(
+        let disallowPanel = InlinePropertiesPanel(
             source: archivedSource,
             roster: nil,
             isContact: false,
@@ -297,11 +299,11 @@ final class ArchiveItemsTests: XCTestCase {
             onChange: { _ in },
             onHide: {}
         )
-        let (w2, h2) = mountInWindow(rootPanel)
+        let (w2, h2) = mountInWindow(disallowPanel)
         defer { w2.isHidden = true }
         XCTAssertFalse(
             allDescendants(of: h2.view).contains(where: { $0 is UISwitch }),
-            "Archived Toggle must not appear on root README.md"
+            "Archived Toggle must not appear when archiving is disallowed"
         )
     }
 

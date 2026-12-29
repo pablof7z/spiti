@@ -23,6 +23,7 @@ import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.views.WorkspaceTodoItem
+import io.f7z.spiti.state.WorkspaceDestination
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
@@ -93,7 +94,7 @@ class OnboardingAndShellUiTest {
         openSidebarIfCompact()
         composeRule.onNodeWithTag("sidebar-home").performClick()
         composeRule.onNodeWithTag("note-edit-toggle").assertDoesNotExist()
-        composeRule.onNodeWithTag("note-reading-title").assertIsDisplayed()
+        composeRule.onNodeWithText("New Note").assertIsDisplayed()
     }
 
     @Test
@@ -142,7 +143,7 @@ class OnboardingAndShellUiTest {
         composeRule.onNodeWithTag("note-reading-title").assertIsDisplayed()
         composeRule.onNodeWithTag("toolbar-done").performClick()
         composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
-        composeRule.waitUntil(5_000) { store.uiState.value.destination.activeNotePath == "README.md" }
+        composeRule.waitUntil(5_000) { store.uiState.value.destination == WorkspaceDestination.Home }
         assertEquals(original, store.uiState.value.notesMap)
 
         fun openCreateFromQuickOpen() {
@@ -153,7 +154,7 @@ class OnboardingAndShellUiTest {
         }
         openCreateFromQuickOpen()
         composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
-        composeRule.waitUntil(5_000) { store.uiState.value.destination.activeNotePath == "README.md" }
+        composeRule.waitUntil(5_000) { store.uiState.value.destination == WorkspaceDestination.Home }
         assertEquals(original, store.uiState.value.notesMap)
 
         openCreateFromQuickOpen()
@@ -169,23 +170,29 @@ class OnboardingAndShellUiTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SpitiApplication
         val store = app.workspaceStore
         val firstGroup = requireNotNull(store.uiState.value.activeGroupId)
+        store.createNoteAtPath("home.md", "# First Group\n")
+        composeRule.waitUntil(10_000) { "home.md" in store.uiState.value.notesMap }
         store.createGroup("Second Group", "Elena")
         composeRule.waitUntil(10_000) { store.uiState.value.activeGroupName == "Second Group" }
         val secondGroup = requireNotNull(store.uiState.value.activeGroupId)
-        val secondOriginal = store.uiState.value.notesMap["README.md"]
+        store.createNoteAtPath("home.md", "# Second Group\n")
+        composeRule.waitUntil(10_000) { "home.md" in store.uiState.value.notesMap }
+        val secondOriginal = store.uiState.value.notesMap["home.md"]
         store.switchGroup(firstGroup)
         composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == firstGroup }
+        store.openNote("home.md")
+        composeRule.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == "home.md" }
 
         composeRule.onNodeWithTag("empty-note-edit-button").performClick()
         val draft = "Edited in the first group"
         composeRule.onNodeWithTag("note-editor-field").performTextReplacement(draft)
         composeRule.runOnIdle { store.switchGroup(secondGroup) }
         composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == secondGroup }
-        assertEquals(secondOriginal, store.uiState.value.notesMap["README.md"])
+        assertEquals(secondOriginal, store.uiState.value.notesMap["home.md"])
 
         store.switchGroup(firstGroup)
         composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == firstGroup }
-        assertTrue(store.uiState.value.notesMap["README.md"].orEmpty().contains(draft))
+        assertTrue(store.uiState.value.notesMap["home.md"].orEmpty().contains(draft))
     }
 
     @Test
@@ -227,8 +234,8 @@ class OnboardingAndShellUiTest {
         }
         composeRule.onNodeWithTag("markdown-link-display-title-0").performClick()
         composeRule.onNodeWithTag("markdown-link-edit-title-0").performTextReplacement("New linked title")
-        store.openNote("README.md")
-        composeRule.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == "README.md" }
+        store.openNote("existing.md")
+        composeRule.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == "existing.md" }
         assertEquals("# Plan\n\n- [[existing.md|New linked title]]\n", store.uiState.value.notesMap[parent])
     }
 
@@ -241,14 +248,15 @@ class OnboardingAndShellUiTest {
         val path = "plan.md"
         val base = "# Plan\n\nOriginal.\n"
         val draft = "# Plan\n\nDraft to recover.\n"
+        store.createNoteAtPath("home.md", "# Home\n")
         store.createNoteAtPath(path, base)
-        composeRule.waitUntil(10_000) { path in store.uiState.value.notesMap }
+        composeRule.waitUntil(10_000) { "home.md" in store.uiState.value.notesMap && path in store.uiState.value.notesMap }
         store.openNote(path)
         composeRule.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == path }
         composeRule.runOnIdle {
             store.stageEditorDraft(group, path, base, draft)
             requireNotNull(store.activeLocalNotesOrNull()).applyWorkspaceChanges(emptyList(), listOf(path))
-            store.openNote("README.md")
+            store.openNote("home.md")
         }
         composeRule.waitUntil(10_000) { store.uiState.value.editorSaveIssue != null }
         assertEquals(path, store.uiState.value.destination.activeNotePath)
@@ -257,7 +265,7 @@ class OnboardingAndShellUiTest {
         composeRule.onNodeWithText("Discard draft").performClick()
         composeRule.waitUntil(10_000) {
             store.uiState.value.editorSaveIssue == null &&
-                store.uiState.value.destination.activeNotePath == "README.md"
+                store.uiState.value.destination.activeNotePath == "home.md"
         }
         assertTrue(path !in store.uiState.value.notesMap)
     }
@@ -268,18 +276,20 @@ class OnboardingAndShellUiTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SpitiApplication
         val store = app.workspaceStore
         val targetGroup = requireNotNull(store.uiState.value.activeGroupId)
+        store.createNoteAtPath("home.md", "# Linked Group\n")
+        composeRule.waitUntil(10_000) { "home.md" in store.uiState.value.notesMap }
         store.createGroup("Other Group", "Elena")
         composeRule.waitUntil(10_000) { store.uiState.value.activeGroupName == "Other Group" }
 
         runBlocking { store.resetForTest(localFixture = true) }
-        val link = requireNotNull(NotesInviteLinkParser.buildNoteUrl(targetGroup, "README.md"))
+        val link = requireNotNull(NotesInviteLinkParser.buildNoteUrl(targetGroup, "home.md"))
         composeRule.runOnIdle {
             store.handleIncomingLink(link)
             assertNull(store.uiState.value.errorMessage)
         }
         runBlocking { store.reloadAfterTestReset() }
         composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == targetGroup }
-        assertEquals("# Linked Group\n", store.uiState.value.notesMap["README.md"])
+        assertEquals("# Linked Group\n", store.uiState.value.notesMap["home.md"])
     }
 
     @Test

@@ -265,7 +265,7 @@ enum CommandPalettePathFormatter {
         groupID: UUID?
     ) -> String? {
         let relative = relativePath(for: rawPath)
-        let logical = relative.lowercased() == "readme.md" ? "/" : catalog.logicalPath(forStorage: relative)
+        let logical = catalog.logicalPath(forStorage: relative)
         let address: SpitiWorkspaceAddress = groupID.map(SpitiWorkspaceAddress.forGroupID) ?? .defaultLocal
         return SpitiNoteDeepLink(workspaceAddress: address, path: logical)?.uri.absoluteString
     }
@@ -806,11 +806,11 @@ enum LauncherRanker {
         guard let pathScope, !pathScope.isRoot else { return nil }
         let catalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
         guard let canonicalDir = canonicalDirectory(for: pathScope, pathCatalog: catalog) else { return nil }
-        let readmeByDir = makeReadmeDirectoryMap(from: entries, catalog: catalog)
+        let ownerByDir = makeDirectoryOwnerMap(from: entries, catalog: catalog)
         return LauncherScope(
             logicalPath: pathScope,
             directoryPath: canonicalDir,
-            breadcrumbs: makeBreadcrumbs(forDirectory: canonicalDir, readmeByDir: readmeByDir, pathCatalog: catalog)
+            breadcrumbs: makeBreadcrumbs(forDirectory: canonicalDir, ownerByDir: ownerByDir, pathCatalog: catalog)
         )
     }
 
@@ -986,7 +986,7 @@ enum LauncherRanker {
         let allEntries: [WorkspaceEntrySummary]
         let visibleEntries: [WorkspaceEntrySummary]
         let pathCatalog: LogicalPathCatalog
-        let readmeByDir: [CanonicalLogicalPath: WorkspaceEntrySummary]
+        let ownerByDir: [CanonicalLogicalPath: WorkspaceEntrySummary]
         let history: [CommandTarget: LauncherHistoryEntry]
         let pinnedSet: Set<CommandTarget>
         let globalCommands: [LauncherCommandDescriptor]
@@ -1042,7 +1042,7 @@ enum LauncherRanker {
             allEntries: entries,
             visibleEntries: includeHidden ? entries : entries.filter { !$0.isHidden },
             pathCatalog: pathCatalog,
-            readmeByDir: makeReadmeDirectoryMap(from: entries, catalog: pathCatalog),
+            ownerByDir: makeDirectoryOwnerMap(from: entries, catalog: pathCatalog),
             history: history,
             pinnedSet: Set(pinnedTargets),
             globalCommands: globalCommands,
@@ -1120,7 +1120,7 @@ enum LauncherRanker {
     ) -> LauncherItem {
         let resolvedBreadcrumbs = breadcrumbs ?? makeBreadcrumbs(
             forDirectory: WorkspacePath.parentDirectory(of: entry.path),
-            readmeByDir: context.readmeByDir,
+            ownerByDir: context.ownerByDir,
             pathCatalog: context.pathCatalog
         )
         let target = pathTarget(forStoragePath: entry.path, pathCatalog: context.pathCatalog)
@@ -1152,7 +1152,7 @@ enum LauncherRanker {
             return LauncherItem(
                 kind: .folder(path: casedDir + "/"),
                 target: target,
-                breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: context.readmeByDir, pathCatalog: context.pathCatalog),
+                breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, ownerByDir: context.ownerByDir, pathCatalog: context.pathCatalog),
                 isLauncherPinned: context.pinnedSet.contains(target),
                 isHidden: folderHidden
             )
@@ -1404,7 +1404,7 @@ enum LauncherRanker {
         let scopedEntries = context.visibleEntries.filter { resolvedScope.contains(storagePath: $0.path) }
 
         if query.isEmpty {
-            let scopeBreadcrumbs = makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: context.readmeByDir, pathCatalog: context.pathCatalog)
+            let scopeBreadcrumbs = makeBreadcrumbs(forDirectory: scopeDirectory, ownerByDir: context.ownerByDir, pathCatalog: context.pathCatalog)
             var results: [LauncherItem] = []
             var excludedLowerPath: String?
 
@@ -1516,7 +1516,6 @@ enum LauncherRanker {
 
         // 1. Score matching notes (defer LauncherItem, breadcrumbs, and title highlights until top-N selection)
         for entry in visibleEntries {
-            let isFolderIndex = context.pathCatalog.isFolderReadme(forStorage: entry.path)
             let parentDir = WorkspacePath.parentDirectory(of: entry.path)
             let displayPath = context.pathCatalog.displayPath(forStorage: entry.path, relativeTo: scope)
 
@@ -1530,18 +1529,13 @@ enum LauncherRanker {
             guard exactStoragePathMatch || pathMatch != nil || titleMatch != nil else { continue }
 
             let foldedPath = displayPath.lowercased()
-            let filename = isFolderIndex ? "" : WorkspacePath.fileStem(for: entry.path, in: context.pathCatalog)
+            let filename = WorkspacePath.fileStem(for: entry.path, in: context.pathCatalog)
             let foldedFilename = filename.lowercased()
             let foldedTitle = entry.title.lowercased()
             let hasExplicitTitle = !foldedTitle.isEmpty
-            let leafFolderSub = parentDir.split(separator: "/").last ?? ""
-            let foldedLeafFolder = leafFolderSub.lowercased()
-            let filenameMatch = (isFolderIndex || pathMatch == nil)
+            let filenameMatch = pathMatch == nil
                 ? nil
                 : QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: filename)
-            let leafFolderMatch = (!isFolderIndex || foldedLeafFolder.isEmpty || pathMatch == nil)
-                ? nil
-                : QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: String(leafFolderSub))
 
             let leafStartOffset: Int = {
                 guard let lastSlash = displayPath.lastIndex(of: "/") else { return 0 }
@@ -1551,7 +1545,6 @@ enum LauncherRanker {
             let isAncestorOnly = !exactStoragePathMatch
                 && titleMatch == nil
                 && filenameMatch == nil
-                && leafFolderMatch == nil
                 && pathMatch != nil
                 && !pathReachesLeaf
 
@@ -1565,25 +1558,19 @@ enum LauncherRanker {
                 band = .exactPath
                 fuzzyScore = 9_500
             } else if (!hasExplicitTitle && foldedFilename == foldedStrippedQuery)
-                        || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery)
                         || (hasExplicitTitle && foldedTitle == foldedQuery) {
                 band = .exactLeafOrTitle
-                let leafExact = (!hasExplicitTitle && foldedFilename == foldedStrippedQuery)
-                    || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery)
+                let leafExact = foldedFilename == foldedStrippedQuery
                 fuzzyScore = leafExact ? 9_200 : 9_150
             } else if (!hasExplicitTitle && foldedFilename.hasPrefix(foldedStrippedQuery))
-                        || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery))
                         || (hasExplicitTitle && foldedTitle.hasPrefix(foldedQuery)) {
                 band = .prefixVisible
                 if hasExplicitTitle && foldedTitle.hasPrefix(foldedQuery) {
                     fuzzyScore = 8_200 - (entry.title.count - query.count)
-                } else if isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery) {
-                    fuzzyScore = 8_200 - (leafFolderSub.count - strippedQuery.count)
                 } else {
                     fuzzyScore = 8_200 - (filename.count - strippedQuery.count)
                 }
             } else if (!hasExplicitTitle && foldedFilename.contains(foldedStrippedQuery))
-                        || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder.contains(foldedStrippedQuery))
                         || (hasExplicitTitle && foldedTitle.contains(foldedQuery)) {
                 band = .containsVisible
                 fuzzyScore = 7_200 - min(displayPath.count, 100)
@@ -1607,10 +1594,16 @@ enum LauncherRanker {
 
             let target = pathTarget(forStoragePath: entry.path, pathCatalog: context.pathCatalog)
             let hist = context.history[target]
-            let proximity = LauncherPathProximity.compute(anchorSegments: anchorSegments, candidateDir: parentDir, isFolderCandidate: isFolderIndex)
+            let companionDir = context.pathCatalog.companionDirectory(forStorage: entry.path)
+            let isContainerNote = !companionDir.isEmpty && context.pathCatalog.hasChildren(forStorage: entry.path)
+            let proximity = LauncherPathProximity.compute(
+                anchorSegments: anchorSegments,
+                candidateDir: isContainerNote ? companionDir : parentDir,
+                isFolderCandidate: isContainerNote
+            )
             let isPinnedInLauncher = context.pinnedSet.contains(target)
-            let containerDir = isFolderIndex && !parentDir.isEmpty ? parentDir.lowercased() : nil
-            let ancestorDir = isFolderIndex ? WorkspacePath.parentDirectory(of: parentDir).lowercased() : parentDir.lowercased()
+            let containerDir = !companionDir.isEmpty ? companionDir.lowercased() : nil
+            let ancestorDir = parentDir.lowercased()
             scored.append(ScoredCandidate(
                 payload: .note(entry: entry, titleMatch: titleMatch, isPinnedInLauncher: isPinnedInLauncher),
                 band: band,
@@ -1626,7 +1619,7 @@ enum LauncherRanker {
             ))
         }
 
-        // 2. Score matching folders (without owning note/README)
+        // 2. Score matching folders (without owning note)
         var folders = Set<String>()
         for entry in visibleEntries {
             var dir = WorkspacePath.parentDirectory(of: entry.path)
@@ -1783,7 +1776,7 @@ enum LauncherRanker {
         // Materialize LauncherItem + breadcrumbs + title highlight indices ONLY for the top `limit` winners.
         let scopeBreadcrumbs = scopeDirectory.isEmpty
             ? []
-            : makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: context.readmeByDir, pathCatalog: context.pathCatalog)
+            : makeBreadcrumbs(forDirectory: scopeDirectory, ownerByDir: context.ownerByDir, pathCatalog: context.pathCatalog)
 
         var results: [LauncherItem] = []
         results.reserveCapacity(min(scored.count, context.limit) + 2)
@@ -1828,7 +1821,7 @@ enum LauncherRanker {
                 results.append(LauncherItem(
                     kind: .folder(path: folder),
                     target: target,
-                    breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: context.readmeByDir, pathCatalog: context.pathCatalog),
+                    breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, ownerByDir: context.ownerByDir, pathCatalog: context.pathCatalog),
                     matchedTitleIndices: folderTitleIndices,
                     isLauncherPinned: context.pinnedSet.contains(target),
                     isHidden: folderHidden
@@ -1867,7 +1860,7 @@ enum LauncherRanker {
            !context.allEntries.contains(where: { $0.path.caseInsensitiveCompare(createPath) == .orderedSame }),
            context.pathCatalog.resolveStoragePath(forLogical: LogicalPathCatalog.empty.logicalPath(forStorage: createPath)) == nil {
             let createDir = WorkspacePath.parentDirectory(of: createPath)
-            let createBreadcrumbs = makeBreadcrumbs(forDirectory: createDir, readmeByDir: context.readmeByDir, pathCatalog: context.pathCatalog)
+            let createBreadcrumbs = makeBreadcrumbs(forDirectory: createDir, ownerByDir: context.ownerByDir, pathCatalog: context.pathCatalog)
             let logical = context.pathCatalog.canonicalLogicalPath(forStorage: createPath)
             let createTitle = QuickOpenPathFormatting.initialTitle(forNotePath: createPath)
             let createDescriptor = LauncherCommandDescriptor(
@@ -2004,7 +1997,7 @@ enum LauncherRanker {
 
     // MARK: - Breadcrumb Helpers
 
-    private static func makeReadmeDirectoryMap(
+    private static func makeDirectoryOwnerMap(
         from entries: [WorkspaceEntrySummary],
         catalog: LogicalPathCatalog
     ) -> [CanonicalLogicalPath: WorkspaceEntrySummary] {
@@ -2017,12 +2010,12 @@ enum LauncherRanker {
 
     private static func makeBreadcrumbs(
         forDirectory directory: String,
-        readmeByDir: [CanonicalLogicalPath: WorkspaceEntrySummary],
+        ownerByDir: [CanonicalLogicalPath: WorkspaceEntrySummary],
         pathCatalog: LogicalPathCatalog
     ) -> [QuickOpenBreadcrumb] {
         pathCatalog.scopeAncestors(forStorageDirectory: directory).map { ancestor in
-            let readme = readmeByDir[ancestor.scope]
-            let rawTitle = readme?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let owner = ownerByDir[ancestor.scope]
+            let rawTitle = owner?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let title = rawTitle.isEmpty
                 ? WorkspacePath.displayName(forDirectory: ancestor.directory)
                 : rawTitle
@@ -2030,7 +2023,7 @@ enum LauncherRanker {
                 logicalPath: ancestor.scope,
                 directoryPath: ancestor.directory,
                 title: title,
-                icon: readme?.icon
+                icon: owner?.icon
             )
         }
     }

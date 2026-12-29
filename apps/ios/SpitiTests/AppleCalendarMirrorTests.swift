@@ -214,16 +214,16 @@ final class AppleCalendarMirrorTests: XCTestCase {
     }
 
     func testNoteDeepLinkLocalGroupAndInvalidURLRejection() {
-        let link = SpitiNoteDeepLink(groupID: nil, path: "README.md")
+        let link = SpitiNoteDeepLink(groupID: nil, path: "home.md")
         XCTAssertNotNil(link)
         let parsed = SpitiNoteDeepLink(url: link!.url)
         XCTAssertEqual(parsed?.workspaceAddress, .defaultLocal)
-        XCTAssertEqual(parsed?.path, "/README.md")
+        XCTAssertEqual(parsed?.path, "/home.md")
 
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://pair#abc")!))
-        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "https://example.com/note?path=README.md")!))
-        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=local&path=README.md")!))
-        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://not-a-uuid/README.md")!))
+        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "https://example.com/note?path=home.md")!))
+        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=local&path=home.md")!))
+        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://not-a-uuid.md")!))
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://local/../secret.md")!))
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://local/a?disposition=bogus")!))
     }
@@ -298,7 +298,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let dir = try makeTempDir()
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("views/todos.md", text: "---\ntitle: Todos\n---\n")
-        store.edit("projects/spiti/README.md", text: "# Spiti\n")
+        store.edit("projects/spiti.md", text: "# Spiti\n")
 
         XCTAssertEqual(store.resolveSelection(forDeepLinkPath: "/"), store.startPageSelection())
         XCTAssertEqual(
@@ -307,7 +307,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         )
         XCTAssertEqual(
             store.resolveSelection(forDeepLinkPath: "/projects/spiti"),
-            WorkspaceSidebarSelection.note(path: "projects/spiti/README.md")
+            WorkspaceSidebarSelection.note(path: "projects/spiti.md")
         )
 
         // Non-existent path opens an empty unpersisted draft buffer without creating a file.
@@ -321,12 +321,6 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertEqual(draft.initialMarkdown, "")
         XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: ""))
         XCTAssertTrue(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: "Hello"))
-
-        // Solo folder README collision: /projects/spiti/README opens existing projects/spiti/README.md instead of forking.
-        XCTAssertEqual(
-            store.resolveSelection(forDeepLinkPath: "/projects/spiti/README"),
-            WorkspaceSidebarSelection.note(path: "projects/spiti/README.md")
-        )
 
         // Unprefixed legacy storage path resolves to exact storage file even when literal .md sibling exists.
         store.edit("projects/workout.md", text: "# Workout\n")

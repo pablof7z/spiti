@@ -432,9 +432,13 @@ object LayeredSettingsResolver {
     fun scopePath(forNotePath: String): String =
         normalizePath(WorkspacePath.companionDirectory(forNotePath))
 
-    fun target(forNotePath: String, title: String? = null): SettingsPathTarget {
+    fun target(
+        forNotePath: String,
+        title: String? = null,
+        isDirectory: Boolean = false,
+    ): SettingsPathTarget {
         val scope = scopePath(forNotePath)
-        val isDir = scope == "/" || WorkspacePath.isReadme(forNotePath)
+        val isDir = scope == "/" || isDirectory
         val label = title?.trim()
         val displayTitle = when {
             scope == "/" -> "Group Root (/)"

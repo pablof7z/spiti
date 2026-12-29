@@ -180,7 +180,7 @@ impl LogicalPath {
     /// Canonical storage path used when creating a brand new note at this logical address.
     ///
     /// - `"/"` -> error (workspace root is a forest namespace, not a note)
-    /// - `"/path1"` -> `"path1.md"` (never `"path1/README.md"`)
+    /// - `"/path1"` -> `"path1.md"`
     /// - `"/path1/path2"` -> `"path1/path2.md"`
     /// - `"/projects/workout.md"` -> `"projects/workout.md.md"`
     pub fn storage_path_for_create(&self) -> Result<WorkspacePath> {
@@ -252,12 +252,8 @@ impl fmt::Display for LogicalPath {
 pub struct LogicalPathInfo {
     pub storage_path: WorkspacePath,
     pub logical_path: LogicalPath,
-    /// Directory where child notes of this page live (`""` for root, `"path1"` for `/path1`,
-    /// `"path1/README"` for `/path1/README` when `path1.md` also exists).
+    /// Directory where child notes of this page live (`"path1"` for `/path1`).
     pub companion_dir: String,
-    /// True only when this storage file is root `README.md` or a solo `<dir>/README.md`
-    /// (i.e. `<dir>.md` does NOT exist). False when `path1.md` and `path1/README.md` coexist.
-    pub is_folder_readme: bool,
     /// Another file claims this logical address when it is written as a Markdown storage link.
     pub logical_matches_storage_path: bool,
 }
@@ -398,11 +394,7 @@ impl PathResolver {
             }
         }
 
-        let mut resolver = Self::from_resolved_paths(
-            ordered
-                .iter()
-                .map(|storage| compute_info(storage, &storage_by_key)),
-        );
+        let mut resolver = Self::from_resolved_paths(ordered.iter().map(compute_info));
         resolver.storage_by_key = storage_by_key;
         resolver.storage_order = ordered;
         resolver
@@ -415,7 +407,7 @@ impl PathResolver {
             .storage_to_info
             .get(&storage.comparison_key())
             .cloned()
-            .unwrap_or_else(|| compute_info(storage, &self.storage_by_key));
+            .unwrap_or_else(|| compute_info(storage));
         info.logical_matches_storage_path =
             WorkspacePath::parse_normalized(info.logical_path.inner()).is_ok_and(|candidate| {
                 self.storage_by_key
@@ -432,11 +424,6 @@ impl PathResolver {
     /// Returns the companion directory for child notes of `storage`.
     pub fn companion_dir_for_storage(&self, storage: &WorkspacePath) -> String {
         self.info_for_storage(storage).companion_dir
-    }
-
-    /// True iff `storage` is root `README.md` or a solo `<dir>/README.md` (not shadowed by `<dir>.md`).
-    pub fn is_folder_readme(&self, storage: &WorkspacePath) -> bool {
-        self.info_for_storage(storage).is_folder_readme
     }
 
     /// Bijective lookup of an existing storage path by its canonical logical address.
@@ -519,9 +506,8 @@ impl PathResolver {
     /// Resolves a logical path for write/create.
     ///
     /// - If the logical path already exists in the catalog, returns `ResolvedWrite::Existing`.
-    /// - Otherwise returns `ResolvedWrite::Create(<inner>.md)` (or `README.md` for `/`),
-    ///   failing loudly if that storage file already backs a different logical address
-    ///   (e.g. targeting `/path1/README` when solo `path1/README.md` already backs `/path1`).
+    /// - Otherwise returns `ResolvedWrite::Create(<inner>.md)`, failing if that storage file
+    ///   already backs a different logical address.
     pub fn resolve_for_write(
         &self,
         logical: &LogicalPath,
@@ -553,42 +539,22 @@ impl PathResolver {
     }
 
     /// When `resolve_existing(logical)` returns `None`, checks whether the caller likely passed a
-    /// storage `.md` suffix or hidden `README` segment and returns the canonical `LogicalPath`
-    /// of the existing note they probably meant.
+    /// storage `.md` suffix and returns the canonical `LogicalPath` of the existing note.
     pub fn suggest_hint_for_missing(&self, logical: &LogicalPath) -> Option<LogicalPath> {
         if self.resolve_existing(logical).is_some() {
             return None;
         }
 
-        // 1. Strip `.md` first so coexisting `projects/README.md` suggests `/projects/README`
-        //    rather than `/projects`.
         if logical.ends_with_md_extension() {
             let s = logical.as_str();
             let without_md = &s[..s.len() - 3];
-            if let Ok(candidate) = LogicalPath::parse(without_md) {
-                if let Some(found) = self.resolve_existing(&candidate) {
-                    return Some(self.logical_for_storage(&found));
-                }
-                if let Some(parent_hint) = self.suggest_readme_parent(&candidate) {
-                    return Some(parent_hint);
-                }
+            if let Ok(candidate) = LogicalPath::parse(without_md)
+                && let Some(found) = self.resolve_existing(&candidate)
+            {
+                return Some(self.logical_for_storage(&found));
             }
         }
 
-        // 2. Check `/README` or `/<dir>/README` when solo `README.md` backs `/` or `/<dir>`.
-        self.suggest_readme_parent(logical)
-    }
-
-    fn suggest_readme_parent(&self, candidate: &LogicalPath) -> Option<LogicalPath> {
-        if candidate
-            .leaf()
-            .is_some_and(|leaf| leaf.eq_ignore_ascii_case("README"))
-            && let Some(parent) = candidate.parent()
-            && let Some(found) = self.resolve_existing(&parent)
-            && self.is_folder_readme(&found)
-        {
-            return Some(self.logical_for_storage(&found));
-        }
         None
     }
 
@@ -735,46 +701,13 @@ fn join_path_segments(base: &str, target: &str) -> Option<Vec<String>> {
     Some(segments)
 }
 
-fn compute_info(
-    storage: &WorkspacePath,
-    storage_by_key: &HashMap<String, WorkspacePath>,
-) -> LogicalPathInfo {
+fn compute_info(storage: &WorkspacePath) -> LogicalPathInfo {
     let raw = storage.as_str();
-    if storage.is_subfolder_readme() {
-        let dir = storage.parent_dir();
-        let sibling_exists = WorkspacePath::parse(&format!("{dir}.md"))
-            .ok()
-            .is_some_and(|sibling| storage_by_key.contains_key(&sibling.comparison_key()));
-
-        if !sibling_exists {
-            return LogicalPathInfo {
-                storage_path: storage.clone(),
-                logical_path: LogicalPath(format!("/{dir}")),
-                companion_dir: dir.to_owned(),
-                is_folder_readme: true,
-                logical_matches_storage_path: false,
-            };
-        }
-
-        // Coexisting `<dir>.md` + `<dir>/README.md`: treat `<dir>/README.md` as an ordinary child note.
-        let leaf = raw.rsplit_once('/').map_or(raw, |(_, l)| l);
-        let leaf_stem = &leaf[..leaf.len() - 3];
-        let full_stem = format!("{dir}/{leaf_stem}");
-        return LogicalPathInfo {
-            storage_path: storage.clone(),
-            logical_path: LogicalPath(format!("/{full_stem}")),
-            companion_dir: full_stem,
-            is_folder_readme: false,
-            logical_matches_storage_path: false,
-        };
-    }
-
     let stem = &raw[..raw.len() - 3];
     LogicalPathInfo {
         storage_path: storage.clone(),
         logical_path: LogicalPath(format!("/{stem}")),
         companion_dir: stem.to_owned(),
-        is_folder_readme: false,
         logical_matches_storage_path: false,
     }
 }

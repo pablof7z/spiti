@@ -81,116 +81,49 @@ fn subtree_membership_uses_casefolded_path_segments() {
 }
 
 #[test]
-fn solo_readme_maps_to_parent_and_bijection_holds() {
-    let existing = vec![wp("README.md"), wp("path1/README.md"), wp("path1/child.md")];
+fn logical_path_bijection_maps_storage_paths_one_to_one() {
+    let existing = vec![
+        wp("home.md"),
+        wp("path1.md"),
+        wp("path1/overview.md"),
+        wp("path1/child.md"),
+    ];
     let resolver = PathResolver::new(&existing);
 
+    assert_eq!(resolver.logical_for_storage(&wp("home.md")), lp("/home"));
+    assert_eq!(resolver.logical_for_storage(&wp("path1.md")), lp("/path1"));
     assert_eq!(
-        resolver.logical_for_storage(&wp("README.md")),
-        lp("/README")
-    );
-    assert_eq!(
-        resolver.logical_for_storage(&wp("path1/README.md")),
-        lp("/path1")
+        resolver.logical_for_storage(&wp("path1/overview.md")),
+        lp("/path1/overview")
     );
     assert_eq!(
         resolver.logical_for_storage(&wp("path1/child.md")),
         lp("/path1/child")
     );
-
-    assert!(!resolver.is_folder_readme(&wp("README.md")));
-    assert!(resolver.is_folder_readme(&wp("path1/README.md")));
-    assert!(!resolver.is_folder_readme(&wp("path1/child.md")));
-    assert_eq!(
-        resolver.companion_dir_for_storage(&wp("path1/README.md")),
-        "path1"
-    );
-
-    // Bijection: /path1 resolves to path1/README.md, root README.md is an ordinary peer /README,
-    // and "/" is the forest namespace (not a note).
-    assert_eq!(resolver.resolve_existing(&lp("/")), None);
-    assert_eq!(
-        resolver.resolve_existing(&lp("/README")),
-        Some(wp("README.md"))
-    );
-    assert_eq!(
-        resolver.resolve_existing(&lp("/path1")),
-        Some(wp("path1/README.md"))
-    );
-    assert_eq!(resolver.resolve_existing(&lp("/path1/README")), None);
-
-    // Hints for missing .md / README paths.
-    assert_eq!(
-        resolver.suggest_hint_for_missing(&lp("/path1/README.md")),
-        Some(lp("/path1"))
-    );
-    assert_eq!(
-        resolver.suggest_hint_for_missing(&lp("/path1/README")),
-        Some(lp("/path1"))
-    );
-    assert_eq!(
-        resolver.suggest_hint_for_missing(&lp("/README.md")),
-        Some(lp("/README"))
-    );
-    assert_eq!(
-        resolver.suggest_hint_for_missing(&lp("/path1/child.md")),
-        Some(lp("/path1/child"))
-    );
-
-    // Writing to /path1/README when solo path1/README.md backs /path1 fails clearly.
-    let err = resolver
-        .resolve_for_write(&lp("/path1/README"))
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("/path1"), "unexpected error: {err}");
-}
-
-#[test]
-fn coexisting_path1_and_path1_readme_disambiguate_cleanly() {
-    let existing = vec![
-        wp("README.md"),
-        wp("path1.md"),
-        wp("path1/README.md"),
-        wp("path1/README/nested.md"),
-        wp("path1/child.md"),
-    ];
-    let resolver = PathResolver::new(&existing);
-
-    assert_eq!(resolver.logical_for_storage(&wp("path1.md")), lp("/path1"));
-    assert_eq!(
-        resolver.logical_for_storage(&wp("path1/README.md")),
-        lp("/path1/README")
-    );
-    assert_eq!(
-        resolver.logical_for_storage(&wp("path1/README/nested.md")),
-        lp("/path1/README/nested")
-    );
-
-    assert!(!resolver.is_folder_readme(&wp("path1.md")));
-    assert!(!resolver.is_folder_readme(&wp("path1/README.md")));
     assert_eq!(resolver.companion_dir_for_storage(&wp("path1.md")), "path1");
     assert_eq!(
-        resolver.companion_dir_for_storage(&wp("path1/README.md")),
-        "path1/README"
+        resolver.companion_dir_for_storage(&wp("path1/overview.md")),
+        "path1/overview"
     );
 
+    assert_eq!(resolver.resolve_existing(&lp("/")), None);
+    assert_eq!(resolver.resolve_existing(&lp("/home")), Some(wp("home.md")));
     assert_eq!(
         resolver.resolve_existing(&lp("/path1")),
         Some(wp("path1.md"))
     );
     assert_eq!(
-        resolver.resolve_existing(&lp("/path1/README")),
-        Some(wp("path1/README.md"))
+        resolver.resolve_existing(&lp("/path1/overview")),
+        Some(wp("path1/overview.md"))
     );
 
-    // Hint for /path1/README.md points to /path1/README (NOT /path1).
     assert_eq!(
-        resolver.suggest_hint_for_missing(&lp("/path1/README.md")),
-        Some(lp("/path1/README"))
+        resolver.suggest_hint_for_missing(&lp("/home.md")),
+        Some(lp("/home"))
     );
     assert_eq!(
-        resolver.suggest_hint_for_missing(&lp("/path1.md")),
-        Some(lp("/path1"))
+        resolver.suggest_hint_for_missing(&lp("/path1/child.md")),
+        Some(lp("/path1/child"))
     );
 }
 
@@ -212,14 +145,14 @@ fn create_always_uses_direct_md_even_when_dir_has_children() {
 #[test]
 fn markdown_link_resolution_supports_storage_and_logical_targets() {
     let existing = vec![
-        wp("README.md"),
-        wp("solo/README.md"),
+        wp("home.md"),
+        wp("solo.md"),
         wp("both.md"),
-        wp("both/README.md"),
+        wp("both/index.md"),
         wp("projects/workout.md.md"),
     ];
     let resolver = PathResolver::new(&existing);
-    let root = wp("README.md");
+    let root = wp("home.md");
 
     let empty_assets = std::collections::HashMap::new();
     let resolve_note = |raw: &str, from: &WorkspacePath| -> Option<WorkspacePath> {
@@ -230,20 +163,17 @@ fn markdown_link_resolution_supports_storage_and_logical_targets() {
     };
 
     // Portable on-disk .md links
+    assert_eq!(resolve_note("solo.md", &root), Some(wp("solo.md")));
     assert_eq!(
-        resolve_note("solo/README.md", &root),
-        Some(wp("solo/README.md"))
-    );
-    assert_eq!(
-        resolve_note("both/README.md", &root),
-        Some(wp("both/README.md"))
+        resolve_note("both/index.md", &root),
+        Some(wp("both/index.md"))
     );
     // Extensionless logical links
-    assert_eq!(resolve_note("/solo", &root), Some(wp("solo/README.md")));
+    assert_eq!(resolve_note("/solo", &root), Some(wp("solo.md")));
     assert_eq!(resolve_note("/both", &root), Some(wp("both.md")));
     assert_eq!(
-        resolve_note("/both/README", &root),
-        Some(wp("both/README.md"))
+        resolve_note("/both/index", &root),
+        Some(wp("both/index.md"))
     );
     // Literal .md note
     assert_eq!(
@@ -256,7 +186,7 @@ fn markdown_link_resolution_supports_storage_and_logical_targets() {
 
 #[test]
 fn absolute_uri_scheme_contract_matches_workspace_resolution() {
-    let source = wp("README.md");
+    let source = wp("home.md");
     let resolver = PathResolver::new(std::slice::from_ref(&source));
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/views/workspace-path-and-tree-cases.json"
@@ -324,7 +254,7 @@ fn absolute_uris_must_be_openable_before_mobile_dispatch() {
 
 #[test]
 fn absolute_links_resolve_externally_with_or_without_a_source_note() {
-    let source = wp("README.md");
+    let source = wp("home.md");
     let resolver = PathResolver::new(std::slice::from_ref(&source));
     for target in [
         "tts29://transport-first",
@@ -374,7 +304,7 @@ fn contentless_directory_ancestors_create_zero_files_and_merge_conflict_free() {
         None
     );
 
-    // Materializing any content-less ancestor later resolves to canonical `<path>.md` (never README.md).
+    // Materializing any content-less ancestor later resolves to canonical `<path>.md`.
     assert_eq!(
         resolver
             .resolve_for_write(&lp("/projects/spiti/Product"))
@@ -390,31 +320,9 @@ fn contentless_directory_ancestors_create_zero_files_and_merge_conflict_free() {
 }
 
 #[test]
-fn resolve_for_write_returns_typed_storage_collision_and_ffi_enum() {
-    use notes_peer::logical_path::ResolveWriteError;
+fn resolve_for_write_ffi_enum_handles_create_existing_and_invalid() {
     use notes_peer::{FfiWritePathResolution, LogicalPathResolver};
 
-    let paths = vec![wp("projects/README.md")];
-    let resolver = PathResolver::new(&paths);
-
-    // Solo projects/README.md owns /projects; targeting /projects/README collides.
-    let err = resolver
-        .resolve_for_write(&lp("/projects/README"))
-        .unwrap_err();
-    match err {
-        ResolveWriteError::StorageCollision {
-            occupied_storage_path,
-            owner_logical_path,
-            detail,
-        } => {
-            assert_eq!(occupied_storage_path, "projects/README.md");
-            assert_eq!(owner_logical_path, "/projects");
-            assert!(detail.contains("/projects"));
-        }
-        other => panic!("expected StorageCollision, got {other:?}"),
-    }
-
-    // FFI resolver works even on an empty workspace and maps all 4 cases cleanly.
     let empty_ffi = LogicalPathResolver::new(vec![], vec![]);
     assert_eq!(
         empty_ffi.resolve_for_write("/notes/first".to_owned()),
@@ -427,21 +335,13 @@ fn resolve_for_write_returns_typed_storage_collision_and_ffi_enum() {
         FfiWritePathResolution::InvalidPath { .. }
     ));
 
-    let ffi = LogicalPathResolver::new(vec!["projects/README.md".to_owned()], vec![]);
+    let ffi = LogicalPathResolver::new(vec!["projects.md".to_owned()], vec![]);
     assert_eq!(
         ffi.resolve_for_write("/projects".to_owned()),
         FfiWritePathResolution::Existing {
-            storage_path: "projects/README.md".to_owned()
+            storage_path: "projects.md".to_owned()
         }
     );
-    assert!(matches!(
-        ffi.resolve_for_write("/projects/README".to_owned()),
-        FfiWritePathResolution::StorageCollision {
-            occupied_storage_path,
-            owner_logical_path,
-            ..
-        } if occupied_storage_path == "projects/README.md" && owner_logical_path == "/projects"
-    ));
 }
 
 #[test]

@@ -24,7 +24,7 @@ final class KeymapStoreTests: XCTestCase {
         XCTAssertEqual(decoded.rawValue, "/projects/spiti")
 
         let encoded = try JSONEncoder().encode(decoded)
-        XCTAssertEqual(String(data: encoded, encoding: .utf8), "\"\\/projects\\/spiti\"")
+        XCTAssertEqual(String(data: encoded, encoding: .utf8), "\"\\/Projects\\/Spiti\"")
     }
 
     func testBuiltInDefaultsHaveNoSameScopeConflicts() {

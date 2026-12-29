@@ -474,15 +474,11 @@ final class PluginHostTests: XCTestCase {
         )
         let commentSelectionAction = try XCTUnwrap(rangeActions.first { $0.title == "Comment on Selection" })
         commentSelectionAction.perform()
-        XCTAssertEqual(
-            presentedOverlay,
-            PluginEditorOverlay(
-                id: "pad.new",
-                pluginID: "pad",
-                logicalPath: logicalPath,
-                anchorRange: targetRange.location..<NSMaxRange(targetRange)
-            )
-        )
+        let overlay = try XCTUnwrap(presentedOverlay)
+        XCTAssertEqual(overlay.id, "pad.new")
+        XCTAssertEqual(overlay.pluginID, "pad")
+        XCTAssertEqual(overlay.logicalPath, logicalPath)
+        XCTAssertEqual(overlay.anchorRange, targetRange.location..<NSMaxRange(targetRange))
 
         let caretActions = store.pluginHost.editorSelectionActions(
             for: PluginEditorSelection(
@@ -2224,7 +2220,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("README.md", text: "# Home\n")
+        store.edit("home.md", text: "# Home\n")
         let ws = store.pluginHost.workspace
 
         var hostObjectWillChangeCount = 0
@@ -2268,10 +2264,10 @@ final class PluginHostTests: XCTestCase {
         let searchHits = ws.searchNotes(query: "alpha", limit: 10)
         XCTAssertEqual(searchHits.map(\.logicalPath), ["/projects/alpha"])
 
-        // Root cannot be archived; non-root can
+        // Root has no backing note and cannot be archived; non-root can
         XCTAssertFalse(ws.canArchive("/"))
         XCTAssertThrowsError(try ws.setArchived(true, for: "/")) { error in
-            XCTAssertEqual(error as? PluginWorkspaceError, .cannotArchive("/"))
+            XCTAssertEqual(error as? PluginWorkspaceError, .noteNotFound("/"))
         }
         XCTAssertTrue(ws.canArchive("/projects/alpha"))
         try ws.setArchived(true, for: "/projects/alpha")
@@ -2281,7 +2277,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(hostObjectWillChangeCount, 0)
 
         // Interrogate regressions: unslashed literal .md deep-link opens existing workout.md.md;
-        // pathExists("/") is true even without README.md, and invalid virtual traversal is false.
+        // pathExists("/") is true even without home.md, and invalid virtual traversal is false.
         store.edit("projects/workout.md.md", text: "# Workout\n")
         XCTAssertEqual(
             store.resolveSelection(forDeepLinkPath: "projects/workout.md"),
@@ -2445,18 +2441,18 @@ final class PluginHostTests: XCTestCase {
         store.pluginHost.attach(store: store)
 
         // Internal note with explicit emoji icon
-        let books = try XCTUnwrap(store.linkPresentation(for: "books", from: "README.md"))
+        let books = try XCTUnwrap(store.linkPresentation(for: "books", from: "home.md"))
         XCTAssertEqual(books.title, "Books")
         XCTAssertEqual(books.subtitle, "Reading list")
         XCTAssertEqual(books.icon, .text("📚"))
 
         // Plain note without explicit icon -> nil icon (no doc.text clutter)
-        let plain = try XCTUnwrap(store.linkPresentation(for: "plain", from: "README.md"))
+        let plain = try XCTUnwrap(store.linkPresentation(for: "plain", from: "home.md"))
         XCTAssertEqual(plain.title, "Plain Note")
         XCTAssertNil(plain.icon)
 
         // spiti:// link to missing/other-group note -> Spiti brand icon
-        let spitiPres = try XCTUnwrap(store.linkPresentation(for: "spiti://other/note", from: "README.md"))
+        let spitiPres = try XCTUnwrap(store.linkPresentation(for: "spiti://other/note", from: "home.md"))
         XCTAssertNil(spitiPres.title)
         XCTAssertNotNil(spitiPres.icon)
 
@@ -2476,7 +2472,7 @@ final class PluginHostTests: XCTestCase {
                 if target.hasPrefix("tts29:") {
                     return customHost.linkPresentation(for: URL(string: target)!)
                 }
-                return store.linkPresentation(for: target, from: "README.md")
+                return store.linkPresentation(for: target, from: "home.md")
             }
         )
         XCTAssertEqual(styled.links.count, 3)

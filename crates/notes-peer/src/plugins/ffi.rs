@@ -1962,11 +1962,8 @@ mod tests {
             .save_note("Projects/Alpha.md".to_string(), "# Alpha\n".to_string())
             .expect("save note");
         notes
-            .save_note(
-                "Projects/Beta/README.md".to_string(),
-                "# Beta\n".to_string(),
-            )
-            .expect("save folder readme");
+            .save_note("Projects/Beta.md".to_string(), "# Beta\n".to_string())
+            .expect("save nested note");
 
         let (_, canonical_alpha, _) = notes
             .resolve_note_for_plugin_action("/projects/alpha", false)
@@ -1975,7 +1972,7 @@ mod tests {
 
         let (_, canonical_beta, _) = notes
             .resolve_note_for_plugin_action("/projects/beta", false)
-            .expect("resolve folder readme");
+            .expect("resolve nested note");
         assert_eq!(canonical_beta, "/Projects/Beta");
     }
 

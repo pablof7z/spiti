@@ -442,7 +442,7 @@ enum SpitiReviewFixtures {
             for idx in 0..<8 {
                 let status = statuses[(idx + 1) % statuses.count]
                 let icon = icons[(idx + 3) % icons.count]
-                store.edit("unlinked-\(idx).md", text: """
+                store.edit("home/unlinked-\(idx).md", text: """
                 ---
                 icon: "\(icon)"
                 status: \(status)
@@ -570,7 +570,7 @@ enum SpitiReviewFixtures {
             - [ ] Send sink photo
             """)
 
-            // Distinct recency timestamps: Maria (newest) > README (middle) > Kitchen (oldest)
+            // Distinct recency timestamps: Maria (newest) > Home (middle) > Kitchen (oldest)
             store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 48), for: "projects/kitchen.md")
             store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 6), for: "home.md")
             store.setReviewModifiedAt(now.addingTimeInterval(-120), for: "contacts/maria-garcia.md")
@@ -934,7 +934,7 @@ enum SpitiReviewFixtures {
             due: \(inThreeDays)
             ---
             Linked note
-            Opens directly from README. #errands
+            Opens directly from Home. #errands
 
             ![Kitchen renovation](assets/sample-kitchen.jpg)
             """)
@@ -1021,7 +1021,7 @@ enum SpitiReviewFixtures {
             due: \(inThreeDays)
             ---
             # Linked note
-            Opens directly from README. #errands
+            Opens directly from Home. #errands
             """)
             store.edit("projects/project1.md", text: """
             ---

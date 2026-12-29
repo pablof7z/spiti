@@ -8,20 +8,20 @@ import XCTest
 final class WorkspaceSidebarTreeTests: XCTestCase {
     func testPinsAndIconsIncludeDirectoryNotesAndContacts() throws {
         let fixtures = [
-            "README.md": "---\npinned: true\n---\n# Household",
-            "build/README.md": "---\nicon: 🏗️\npinned: true\n---\n# House Construction",
+            "home.md": "---\npinned: true\n---\n# Household",
+            "build.md": "---\nicon: 🏗️\npinned: true\n---\n# House Construction",
             "people/casey.md": "---\ntype: contact\nicon: 👤\npinned: true\n---\n# Casey",
             "build/permits.md": "---\nicon: 📦\n---\n# Permits",
         ]
         let index = WorkspaceIndex.build(paths: Array(fixtures.keys), textForPath: { fixtures[$0] ?? "" },
                                          modifiedAtForPath: { _ in .distantPast })
-        XCTAssertEqual(Set(index.pinnedItems.map(\.path)), ["README.md", "build/README.md", "people/casey.md"])
+        XCTAssertEqual(Set(index.pinnedItems.map(\.path)), ["home.md", "build.md", "people/casey.md"])
         XCTAssertEqual(index.recentItems(excludingPinned: true).map(\.path), ["build/permits.md"])
         XCTAssertEqual(index.contacts.first?.icon, "👤")
         let directory = try XCTUnwrap(WorkspaceSidebarTree.build(from: index.entries).first)
         XCTAssertEqual(directory.icon, "🏗️")
         XCTAssertEqual(directory.children?.first?.icon, "📦")
-        XCTAssertEqual(index.iconsByPath["build/readme.md"], "🏗️")
+        XCTAssertEqual(index.iconsByPath["build.md"], "🏗️")
     }
 
     private func makeEntry(path: String, title: String, isContact: Bool = false) -> WorkspaceEntrySummary {
@@ -40,11 +40,11 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
     func testBuildsNestedFoldersAndCompanionNoteHierarchyAndExcludesRootAndContacts() {
         let entries = [
-            makeEntry(path: "README.md", title: "Household Home"),
+            makeEntry(path: "home.md", title: "Household Home"),
             makeEntry(path: "contacts/maria-garcia.md", title: "Maria Garcia", isContact: true),
             makeEntry(path: "projects/plumber.md", title: "Local Plumber", isContact: true),
-            makeEntry(path: "crm/README.md", title: "CRM Notes"),
-            makeEntry(path: "projects/README.md", title: "Projects"),
+            makeEntry(path: "crm.md", title: "CRM Notes"),
+            makeEntry(path: "projects.md", title: "Projects"),
             makeEntry(path: "projects/project-1.md", title: "Project 1"),
             makeEntry(path: "something-else.md", title: "Something else"),
             makeEntry(path: "something-else/child-1.md", title: "Child 1"),
@@ -56,16 +56,16 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(tree.map(\.title), ["CRM Notes", "Household Home", "Projects", "Something else"])
 
         let crmFolder = tree[0]
-        XCTAssertTrue(crmFolder.isDirectory)
-        XCTAssertEqual(crmFolder.notePath, "crm/README.md")
+        XCTAssertFalse(crmFolder.isDirectory)
+        XCTAssertEqual(crmFolder.notePath, "crm.md")
 
         let homeNote = tree[1]
         XCTAssertFalse(homeNote.isDirectory)
-        XCTAssertEqual(homeNote.notePath, "README.md")
+        XCTAssertEqual(homeNote.notePath, "home.md")
 
         let projects = tree[2]
-        XCTAssertTrue(projects.isDirectory)
-        XCTAssertEqual(projects.notePath, "projects/README.md")
+        XCTAssertFalse(projects.isDirectory)
+        XCTAssertEqual(projects.notePath, "projects.md")
         XCTAssertEqual(projects.childDirectory, "projects")
         XCTAssertEqual(projects.children?.map(\.title), ["Project 1"])
         XCTAssertEqual(projects.children?.first?.notePath, "projects/project-1.md")
@@ -120,12 +120,12 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
     func testNavigationHierarchyReturnsParentsAndSiblingsForNestedNote() {
         let entries = [
-            makeEntry(path: "README.md", title: "Household Home"),
+            makeEntry(path: "home.md", title: "Household Home"),
             makeEntry(path: "house-construction.md", title: "House construction"),
             makeEntry(path: "house-construction/budget.md", title: "Budget"),
             makeEntry(path: "house-construction/excavation-calls.md", title: "Excavation calls"),
             makeEntry(path: "house-construction/permits.md", title: "Permits"),
-            makeEntry(path: "trips/README.md", title: "Trips"),
+            makeEntry(path: "trips.md", title: "Trips"),
             makeEntry(path: "contacts/maria-garcia.md", title: "Maria Garcia", isContact: true),
         ]
         let index = WorkspaceIndex(entries: entries, allTags: [], contactTags: [])
@@ -158,7 +158,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
     func testNavigationHierarchyHandlesRootTopLevelDraftAndContacts() {
         let entries = [
-            makeEntry(path: "README.md", title: "Household Home"),
+            makeEntry(path: "home.md", title: "Household Home"),
             makeEntry(path: "3.md", title: "Kitchen renovation"),
             makeEntry(path: "house-construction.md", title: "House construction"),
             makeEntry(path: "house-construction/excavation-calls.md", title: "Excavation calls"),
@@ -169,7 +169,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
         // Top-level peer notes have no parent and list other top-level notes as siblings
         let homeHierarchy = WorkspaceSidebarTree.navigationHierarchy(
-            forPath: "README.md",
+            forPath: "home.md",
             draftDirectory: nil,
             in: index
         )
@@ -341,7 +341,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = try WorkspaceStore(rootDirectory: tempDir)
-        store.edit("README.md", text: "# Home\n- [Manual test](manual-test.md)\n")
+        store.edit("home.md", text: "# Home\n- [Manual test](manual-test.md)\n")
         store.edit("family.md", text: "# Family\n- [ ] Buy dress\n")
         store.edit("crm/pantelis.md", text: "# Pantelis\n")
         store.edit("manual-test.md", text: """
@@ -364,7 +364,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         // Links inside moved notes and linking notes stay valid
         XCTAssertTrue(store.text(for: "family/manual-test.md").contains("[Pantelis](../crm/pantelis.md)"))
         XCTAssertTrue(store.text(for: "family/manual-test.md").contains("![Photo](../assets/sample.jpg)"))
-        XCTAssertTrue(store.text(for: "README.md").contains("[Manual test](family/manual-test.md)"))
+        XCTAssertTrue(store.text(for: "home.md").contains("[Manual test](family/manual-test.md)"))
 
         // Survives reload from SQLite/Loro checkpoint store
         try store.reload()
@@ -532,18 +532,18 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
     func testChecklistChildrenOmitDefaultSidebarIconsUnlessExplicitIconIsSet() throws {
         let fixtures: [String: String] = [
-            "projects/README.md": """
+            "projects.md": """
             ---
             icon: 🏠
             ---
             # Projects
-            - [Spiti+](spiti/README.md)
+            - [Spiti+](spiti.md)
             """,
-            "projects/spiti/README.md": """
+            "projects/spiti.md": """
             # Spiti+
-            - [Work items](work-items/README.md)
+            - [Work items](work-items.md)
             """,
-            "projects/spiti/work-items/README.md": """
+            "projects/spiti/work-items.md": """
             # Work items
             - [Property editor](property-editor.md)
             """,
@@ -618,7 +618,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
     @MainActor
     func testSidebarOutlineUsesContinuousVerticalGuidesTrailingCaretsAndHidesChecklistChildDefaultIcons() throws {
         let fixtures: [String: String] = [
-            "projects/README.md": "# Projects\n- [Checklist](checklist.md)\n",
+            "projects.md": "# Projects\n- [Checklist](checklist.md)\n",
             "projects/checklist.md": "# Checklist\n- [ ] Plain child\n- [ ] Icon child\n",
             "projects/checklist/plain-child.md": "# Plain child\nDetails.\n",
             "projects/checklist/icon-child.md": "---\nicon: 🎨\n---\n# Icon child\nDetails.\n",
@@ -636,12 +636,12 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         var expanded: Set<String> = ["projects/checklist.md"]
         controller.onExpandedChange = { expanded = $0 }
         let hoistedProjects = try XCTUnwrap(
-            WorkspaceSidebarTree.topLevelHoistContainer(forNotePath: "projects/README.md", in: tree)
+            WorkspaceSidebarTree.topLevelHoistContainer(forNotePath: "projects.md", in: tree)
         )
         controller.update(
             tree: tree,
             pinnedItems: [],
-            selection: .note(path: "projects/README.md"),
+            selection: .note(path: "projects.md"),
             expandedNodeIDs: expanded,
             hoistRootPath: hoistedProjects.notePath
         )
@@ -711,7 +711,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         controller.update(
             tree: tree,
             pinnedItems: [],
-            selection: .note(path: "projects/README.md"),
+            selection: .note(path: "projects.md"),
             expandedNodeIDs: expanded,
             hoistRootPath: hoistedProjects.notePath
         )
@@ -801,7 +801,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let parent = WorkspaceSidebarNode(
             id: "dir:projects",
             title: "Projects",
-            notePath: "projects/README.md",
+            notePath: "projects.md",
             logicalPath: "/projects",
             childDirectory: "projects",
             isDirectory: true,
@@ -851,9 +851,9 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
     func testFilteredMatchesFolderAbbreviationsWithQuickOpenFuzzyMatcher() {
         let entries = [
-            makeEntry(path: "projects/kitchen/README.md", title: "Kitchen"),
+            makeEntry(path: "projects/kitchen.md", title: "Kitchen"),
             makeEntry(path: "projects/kitchen/tiles.md", title: "Tiles"),
-            makeEntry(path: "projects/garden/README.md", title: "Garden"),
+            makeEntry(path: "projects/garden.md", title: "Garden"),
             makeEntry(path: "errands/groceries.md", title: "Groceries"),
         ]
         let tree = WorkspaceSidebarTree.build(from: entries)
@@ -987,19 +987,19 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let t2 = Date(timeIntervalSince1970: 1_700_001_000)
         let t3 = Date(timeIntervalSince1970: 1_700_002_000)
         let files: [String: String] = [
-            "work/README.md": "# Work\n",
+            "work.md": "# Work\n",
             "work/zeta.md": "# Zeta\n",
             "work/alpha.md": "# Alpha\n",
             "work/old.md": "---\narchived: true\n---\n# Old\n",
         ]
         let createdDates: [String: Date] = [
-            "work/README.md": t1,
+            "work.md": t1,
             "work/zeta.md": t3,
             "work/alpha.md": t1,
             "work/old.md": t2,
         ]
         let updatedDates: [String: Date] = [
-            "work/README.md": t1,
+            "work.md": t1,
             "work/zeta.md": t1,
             "work/alpha.md": t3,
             "work/old.md": t2,
@@ -1023,7 +1023,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(workChildrenNoArch.map(\.title), ["Zeta", "Alpha"])
 
         let cardsWithoutArchived = index.directoryCards(
-            forDocumentPath: "work/README.md",
+            forDocumentPath: "work.md",
             excludingLinkedInBody: nil,
             sort: createdDesc
         )
@@ -1052,9 +1052,9 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         }
 
         let staleFolder = WorkspaceSidebarNode(
-            id: "work/stale-sub/README.md",
+            id: "work/stale-sub.md",
             title: "StaleSubfolder",
-            notePath: "work/stale-sub/README.md",
+            notePath: "work/stale-sub.md",
             logicalPath: "/work/stale-sub",
             childDirectory: "work/stale-sub",
             isDirectory: true,
@@ -1065,9 +1065,9 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         )
 
         let activeChildFolder = WorkspaceSidebarNode(
-            id: "work/active-sub/README.md",
+            id: "work/active-sub.md",
             title: "ActiveSubfolder",
-            notePath: "work/active-sub/README.md",
+            notePath: "work/active-sub.md",
             logicalPath: "/work/active-sub",
             childDirectory: "work/active-sub",
             isDirectory: true,
@@ -1216,9 +1216,9 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             children: nil
         )
         let child1 = WorkspaceSidebarNode(
-            id: "projects/spiti/child-1/README.md",
+            id: "projects/spiti/child-1.md",
             title: "Child 1",
-            notePath: "projects/spiti/child-1/README.md",
+            notePath: "projects/spiti/child-1.md",
             logicalPath: "/projects/spiti/child-1",
             childDirectory: "projects/spiti/child-1",
             isDirectory: true,
@@ -1228,9 +1228,9 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             children: [targetLeaf]
         )
         let projects = WorkspaceSidebarNode(
-            id: "projects/README.md",
+            id: "projects.md",
             title: "Projects",
-            notePath: "projects/README.md",
+            notePath: "projects.md",
             logicalPath: "/projects",
             childDirectory: "projects",
             isDirectory: true,
@@ -1312,11 +1312,11 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
     private func makeNestedHoistFixtureTree() -> [WorkspaceSidebarNode] {
         let entries = [
             makeHoistEntry(path: "home.md", title: "Home"),
-            makeHoistEntry(path: "books/README.md", title: "Books"),
+            makeHoistEntry(path: "books.md", title: "Books"),
             makeHoistEntry(path: "books/journal.md", title: "Journal"),
-            makeHoistEntry(path: "books/reading/README.md", title: "Reading"),
+            makeHoistEntry(path: "books/reading.md", title: "Reading"),
             makeHoistEntry(path: "books/reading/tools.md", title: "Tools for conviviality"),
-            makeHoistEntry(path: "projects/README.md", title: "Projects"),
+            makeHoistEntry(path: "projects.md", title: "Projects"),
             makeHoistEntry(path: "projects/spiti.md", title: "Spiti"),
             makeHoistEntry(path: "solo-leaf.md", title: "Solo Leaf", isPinned: true),
         ]
@@ -1338,22 +1338,22 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let tree = makeNestedHoistFixtureTree()
 
         let matchContainerSelf = WorkspaceSidebarTree.topLevelHoistContainer(
-            forNotePath: "books/README.md",
+            forNotePath: "books.md",
             in: tree
         )
-        XCTAssertEqual(matchContainerSelf?.notePath, "books/README.md")
+        XCTAssertEqual(matchContainerSelf?.notePath, "books.md")
 
         let matchDeep = WorkspaceSidebarTree.topLevelHoistContainer(
             forNotePath: "books/reading/tools.md",
             in: tree
         )
-        XCTAssertEqual(matchDeep?.notePath, "books/README.md")
+        XCTAssertEqual(matchDeep?.notePath, "books.md")
 
         let matchOtherContainer = WorkspaceSidebarTree.topLevelHoistContainer(
             forNotePath: "projects/spiti.md",
             in: tree
         )
-        XCTAssertEqual(matchOtherContainer?.notePath, "projects/README.md")
+        XCTAssertEqual(matchOtherContainer?.notePath, "projects.md")
 
         XCTAssertNil(
             WorkspaceSidebarTree.topLevelHoistContainer(
@@ -1370,34 +1370,34 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
         let context = try XCTUnwrap(
             WorkspaceSidebarTree.hoistContext(
-                forRootNotePath: "books/README.md",
+                forRootNotePath: "books.md",
                 in: tree,
                 groupTitle: "Personal"
             )
         )
         XCTAssertEqual(context.groupTitle, "Personal")
-        XCTAssertEqual(context.rootNode.notePath, "books/README.md")
-        XCTAssertEqual(context.children.map(\.notePath), ["books/journal.md", "books/reading/README.md"])
+        XCTAssertEqual(context.rootNode.notePath, "books.md")
+        XCTAssertEqual(context.children.map(\.notePath), ["books/journal.md", "books/reading.md"])
     }
 
     func testHoistFollowsNavigationAcrossTopLevelContainersAndDeHoistsOnLeaves() {
         let tree = makeNestedHoistFixtureTree()
         var state = WorkspaceSidebarHoistState()
 
-        state.applyNavigation(selection: .note(path: "books/README.md"), origin: .sidebar, tree: tree)
-        XCTAssertEqual(state.hoistRootPath, "books/README.md")
+        state.applyNavigation(selection: .note(path: "books.md"), origin: .sidebar, tree: tree)
+        XCTAssertEqual(state.hoistRootPath, "books.md")
 
         state.applyNavigation(selection: .note(path: "books/reading/tools.md"), origin: .detailNavigation, tree: tree)
-        XCTAssertEqual(state.hoistRootPath, "books/README.md")
+        XCTAssertEqual(state.hoistRootPath, "books.md")
 
         state.applyNavigation(selection: .note(path: "projects/spiti.md"), origin: .detailNavigation, tree: tree)
-        XCTAssertEqual(state.hoistRootPath, "projects/README.md")
+        XCTAssertEqual(state.hoistRootPath, "projects.md")
 
         state.applyNavigation(selection: .note(path: "home.md"), origin: .detailNavigation, tree: tree)
         XCTAssertNil(state.hoistRootPath)
 
         state.applyNavigation(selection: .note(path: "books/reading/tools.md"), origin: .detailNavigation, tree: tree)
-        XCTAssertEqual(state.hoistRootPath, "books/README.md")
+        XCTAssertEqual(state.hoistRootPath, "books.md")
 
         state.applyNavigation(selection: .note(path: "solo-leaf.md"), origin: .sidebar, tree: tree)
         XCTAssertNil(state.hoistRootPath)
@@ -1408,7 +1408,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         var state = WorkspaceSidebarHoistState()
 
         state.applyNavigation(selection: .note(path: "books/reading/tools.md"), origin: .detailNavigation, tree: tree)
-        XCTAssertEqual(state.hoistRootPath, "books/README.md")
+        XCTAssertEqual(state.hoistRootPath, "books.md")
 
         // Tapping the workspace name de-hoists back to the flat forest.
         state.applyNavigation(selection: .note(path: "books/reading/tools.md"), origin: .breadcrumbOverride(nil), tree: tree)
@@ -1420,18 +1420,18 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
         // Jumping to a different top-level container re-hoists to it.
         state.applyNavigation(selection: .note(path: "projects/spiti.md"), origin: .detailNavigation, tree: tree)
-        XCTAssertEqual(state.hoistRootPath, "projects/README.md")
+        XCTAssertEqual(state.hoistRootPath, "projects.md")
 
         // Re-entering Books from sidebar clears suppression and hoists Books.
-        state.applyNavigation(selection: .note(path: "books/README.md"), origin: .sidebar, tree: tree)
-        XCTAssertEqual(state.hoistRootPath, "books/README.md")
+        state.applyNavigation(selection: .note(path: "books.md"), origin: .sidebar, tree: tree)
+        XCTAssertEqual(state.hoistRootPath, "books.md")
 
         // If all children of Books are deleted, reconcile gracefully de-hoists.
         let emptyBooksTree = WorkspaceSidebarTree.build(from: [
             makeHoistEntry(path: "home.md", title: "Home"),
-            makeHoistEntry(path: "books/README.md", title: "Books"),
+            makeHoistEntry(path: "books.md", title: "Books"),
         ])
-        state.reconcile(tree: emptyBooksTree, currentSelectionNotePath: "books/README.md")
+        state.reconcile(tree: emptyBooksTree, currentSelectionNotePath: "books.md")
         XCTAssertNil(state.hoistRootPath)
     }
 
@@ -1444,11 +1444,11 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             target: .notesEmptyArea,
             pinnedPathsLower: [],
             notesRootDirectory: "books",
-            notesRootNodeID: "books/README.md"
+            notesRootNodeID: "books.md"
         )
         XCTAssertEqual(
             emptyAreaDecision,
-            .move(node: deepNode, toDirectory: "books", targetNodeID: "books/README.md")
+            .move(node: deepNode, toDirectory: "books", targetNodeID: "books.md")
         )
     }
 
@@ -1475,8 +1475,8 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             tree: tree,
             pinnedItems: pinnedEntries,
             selection: .note(path: "books/reading/tools.md"),
-            expandedNodeIDs: ["books/reading/README.md"],
-            hoistRootPath: "books/README.md"
+            expandedNodeIDs: ["books/reading.md"],
+            hoistRootPath: "books.md"
         )
         controller.view.layoutIfNeeded()
 
@@ -1485,7 +1485,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
         XCTAssertEqual(
             controller.visibleNoteRowPathsForTesting,
-            ["books/journal.md", "books/reading/README.md", "books/reading/tools.md"]
+            ["books/journal.md", "books/reading.md", "books/reading/tools.md"]
         )
 
         let notesSection = 1
@@ -1511,10 +1511,10 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertNil(buttonByID["sidebar-hoist-breadcrumb-root"])
         XCTAssertTrue(selectedHoistRoots.isEmpty)
 
-        let hoistedRootButton = try XCTUnwrap(buttonByID["sidebar-hoist-root-books/README.md"])
+        let hoistedRootButton = try XCTUnwrap(buttonByID["sidebar-hoist-root-books.md"])
         XCTAssertEqual(hoistedRootButton.accessibilityLabel, "Books")
         hoistedRootButton.sendActions(for: .touchUpInside)
-        XCTAssertEqual(openedSelections, [.note(path: "books/README.md")])
+        XCTAssertEqual(openedSelections, [.note(path: "books.md")])
     }
 
     @MainActor
@@ -1549,9 +1549,9 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             children.append(makeLeaf("stale-\(idx)", updatedAt: old))
         }
         let root = WorkspaceSidebarNode(
-            id: "work/README.md",
+            id: "work.md",
             title: "Work",
-            notePath: "work/README.md",
+            notePath: "work.md",
             logicalPath: "/work",
             childDirectory: "work",
             isDirectory: true,
@@ -1583,8 +1583,8 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             pinnedItems: [],
             recentlyOpenedAtByPath: ["work/recent-a.md": recent],
             selection: .note(path: "work/recent-a.md"),
-            expandedNodeIDs: ["work/README.md"],
-            hoistRootPath: "work/README.md"
+            expandedNodeIDs: ["work.md"],
+            hoistRootPath: "work.md"
         )
         let initialApplies = controller.notesSectionSnapshotApplyCount
         XCTAssertGreaterThan(initialApplies, 0)
@@ -1597,8 +1597,8 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             pinnedItems: [],
             recentlyOpenedAtByPath: ["work/recent-a.md": now],
             selection: .web(url: "https://example.com"),
-            expandedNodeIDs: ["work/README.md"],
-            hoistRootPath: "work/README.md"
+            expandedNodeIDs: ["work.md"],
+            hoistRootPath: "work.md"
         )
         XCTAssertEqual(controller.notesSectionSnapshotApplyCount, initialApplies)
 
@@ -1608,8 +1608,8 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             pinnedItems: [],
             recentlyOpenedAtByPath: ["work/recent-a.md": now],
             selection: .note(path: "work/recent-b.md"),
-            expandedNodeIDs: ["work/README.md"],
-            hoistRootPath: "work/README.md"
+            expandedNodeIDs: ["work.md"],
+            hoistRootPath: "work.md"
         )
         XCTAssertEqual(controller.notesSectionSnapshotApplyCount, initialApplies)
 
@@ -1620,8 +1620,8 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             pinnedItems: [],
             recentlyOpenedAtByPath: ["work/recent-a.md": now],
             selection: .note(path: "work/stale-1.md"),
-            expandedNodeIDs: ["work/README.md"],
-            hoistRootPath: "work/README.md"
+            expandedNodeIDs: ["work.md"],
+            hoistRootPath: "work.md"
         )
         XCTAssertEqual(controller.notesSectionSnapshotApplyCount, initialApplies + 1)
         XCTAssertTrue(controller.visibleNoteRowPathsForTesting.contains("work/stale-1.md"))
@@ -1633,8 +1633,8 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             pinnedItems: [],
             recentlyOpenedAtByPath: ["work/recent-a.md": now],
             selection: .web(url: "https://example.com"),
-            expandedNodeIDs: ["work/README.md"],
-            hoistRootPath: "work/README.md"
+            expandedNodeIDs: ["work.md"],
+            hoistRootPath: "work.md"
         )
         XCTAssertEqual(controller.notesSectionSnapshotApplyCount, initialApplies + 2)
         XCTAssertFalse(controller.visibleNoteRowPathsForTesting.contains("work/stale-1.md"))
@@ -1740,27 +1740,27 @@ final class FolderSortRegressionTests: XCTestCase {
         let recent = now.addingTimeInterval(-300)
 
         for i in 1...6 {
-            store.edit("f\(i)/README.md", text: "# Folder \(i)\n")
-            store.setReviewModifiedAt(stale, for: "f\(i)/README.md")
+            store.edit("f\(i).md", text: "# Folder \(i)\n")
+            store.setReviewModifiedAt(stale, for: "f\(i).md")
         }
         store.edit("f1/task.md", text: "# Active Task\n")
         store.setReviewModifiedAt(recent, for: "f1/task.md")
-        store.edit("README.md", text: """
+        store.edit("home.md", text: """
         # Home
 
-        - [[f1/README|Folder 1]]
-        - [[f2/README|Folder 2]]
-        - [[f3/README|Folder 3]]
-        - [[f4/README|Folder 4]]
-        - [[f5/README|Folder 5]]
-        - [[f6/README|Folder 6]]
+        - [[f1|Folder 1]]
+        - [[f2|Folder 2]]
+        - [[f3|Folder 3]]
+        - [[f4|Folder 4]]
+        - [[f5|Folder 5]]
+        - [[f6|Folder 6]]
         """)
         store.toggleShowHiddenPaths()
         store.toggleShowHiddenPaths()
 
         let screen = NavigationStack {
             WorkspaceDocumentScreen(
-                path: "README.md",
+                path: "home.md",
                 autoFocus: false,
                 store: store,
                 sync: sync,
@@ -1787,7 +1787,7 @@ final class FolderSortRegressionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("work/README.md", text: "# Work\n")
+        store.edit("work.md", text: "# Work\n")
         store.edit("work/alpha.md", text: "# Alpha\nInitial.\n")
         Thread.sleep(forTimeInterval: 0.03)
         store.edit("work/beta.md", text: "# Beta\nInitial.\n")
@@ -1797,15 +1797,15 @@ final class FolderSortRegressionTests: XCTestCase {
         )
 
         _ = store.sidebarTree
-        _ = store.directoryCards(forDocumentPath: "work/README.md", sort: store.folderSort(forScopePath: "/work"))
+        _ = store.directoryCards(forDocumentPath: "work.md", sort: store.folderSort(forScopePath: "/work"))
 
         Thread.sleep(forTimeInterval: 0.03)
         store.edit("work/alpha.md", text: "# Alpha\nEdited body prose locally.\n")
 
-        let workNode = WorkspaceSidebarTree.node(forNotePath: "work/README.md", in: store.sidebarTree)
+        let workNode = WorkspaceSidebarTree.node(forNotePath: "work.md", in: store.sidebarTree)
         let sidebarTitles = workNode?.children?.map(\.title) ?? []
         let cardTitles = store.directoryCards(
-            forDocumentPath: "work/README.md",
+            forDocumentPath: "work.md",
             sort: store.folderSort(forScopePath: "/work")
         ).map(\.title)
 
@@ -1819,19 +1819,16 @@ final class FolderSortRegressionTests: XCTestCase {
         let t3 = Date(timeIntervalSince1970: 1_700_002_000)
 
         let files: [String: String] = [
-            "README.md": "# Home\n",
             "alpha.md": "# Alpha\n",
             "misc/child.md": "# Child\n",
             "only-archived/old.md": "---\narchived: true\n---\n# Old\n",
         ]
         let createdDates: [String: Date] = [
-            "README.md": t1,
             "alpha.md": t2,
             "misc/child.md": t1,
             "only-archived/old.md": t1,
         ]
         let updatedDates: [String: Date] = [
-            "README.md": t1,
             "alpha.md": t2,
             "misc/child.md": t3,
             "only-archived/old.md": t1,
@@ -1852,7 +1849,7 @@ final class FolderSortRegressionTests: XCTestCase {
             sortForDirectory: { dir in dir.isEmpty ? createdAsc : .defaultFolder }
         )
         let cards = index.directoryCards(
-            forDocumentPath: "README.md",
+            forDocumentPath: "",
             excludingLinkedInBody: nil,
             sort: createdAsc
         )
@@ -1969,9 +1966,9 @@ final class FolderSortRegressionTests: XCTestCase {
             )
         }
         let parent = WorkspaceSidebarNode(
-            id: "projects/README.md",
+            id: "projects.md",
             title: "Projects",
-            notePath: "projects/README.md",
+            notePath: "projects.md",
             logicalPath: "/projects",
             childDirectory: "projects",
             isDirectory: true,
@@ -1991,7 +1988,7 @@ final class FolderSortRegressionTests: XCTestCase {
             tree: [parent],
             pinnedItems: [],
             selection: .note(path: "home.md"),
-            expandedNodeIDs: ["projects/README.md"]
+            expandedNodeIDs: ["projects.md"]
         )
         controller.view.layoutIfNeeded()
 

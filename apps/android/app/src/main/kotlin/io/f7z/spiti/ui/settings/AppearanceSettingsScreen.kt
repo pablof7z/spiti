@@ -1018,7 +1018,11 @@ private fun collectAppearanceTargets(
 
     fun walk(nodes: List<WorkspaceSidebarNode>) {
         for (node in nodes) {
-            val target = LayeredSettingsResolver.target(node.notePath, node.title)
+            val target = LayeredSettingsResolver.target(
+                node.notePath,
+                node.title,
+                isDirectory = node.isDirectory || !node.children.isNullOrEmpty(),
+            )
             val norm = target.scopePath.lowercase(Locale.ROOT)
             if (norm != "/" && norm !in byNormalizedPath) {
                 byNormalizedPath[norm] = target

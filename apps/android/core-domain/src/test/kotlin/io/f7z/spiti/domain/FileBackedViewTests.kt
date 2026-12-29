@@ -145,7 +145,7 @@ class FileBackedViewTests {
         val catalog = WorkspacePath.Catalog(listOf("views/base.md", "views/child.md"))
         val views = mapOf("views/base.md" to base)
         val result = ViewDocument.resolve(child) { wanted ->
-            catalog.existingLink(wanted, WorkspacePath.ROOT_README)?.let(views::get)
+            catalog.existingLink(wanted, "")?.let(views::get)
         }
         val view = checkNotNull(result.resolvedView)
         assertEquals("views/child.md", view.id)
@@ -208,7 +208,7 @@ class FileBackedViewTests {
     @Test
     fun `bounded paths round trip and exclude only matching levels`() {
         val notes = listOf(
-            "work/README.md", "work/child/README.md", "work/child/deep.md",
+            "work.md", "work/child.md", "work/child/deep.md",
             "personal/child.md", "workshop/child.md",
         ).associateWith { "# Test note" }
         val index = WorkspaceIndex.build(notes.keys.toList(), notes::getValue)
@@ -222,9 +222,9 @@ class FileBackedViewTests {
             val view = WorkspaceView(title = "Depth", filter = filter)
             return ViewEvaluator.evaluate(view, context = context).matchingNotePaths
         }
-        assertEquals(setOf("work/child/readme.md", "personal/child.md"), paths("in", 1))
-        assertEquals(setOf("work/child/readme.md", "work/child/deep.md", "personal/child.md"), paths("in", 2))
-        assertEquals(setOf("work/readme.md", "work/child/deep.md", "workshop/child.md"), paths("not in", 1))
+        assertEquals(setOf("work/child.md", "personal/child.md"), paths("in", 1))
+        assertEquals(setOf("work/child.md", "work/child/deep.md", "personal/child.md"), paths("in", 2))
+        assertEquals(setOf("work.md", "work/child/deep.md", "workshop/child.md"), paths("not in", 1))
     }
 
     @Test
@@ -288,10 +288,10 @@ class FileBackedViewTests {
     }
 
     @Test
-    fun `an archived shadowed readme leaves the sibling branch active`() {
+    fun `an archived child note leaves the sibling branch active`() {
         val notes = mapOf(
             "work.md" to "# Work\n",
-            "work/README.md" to "---\narchived: true\n---\n# Old overview\n#retired\n- [ ] Archived task\n",
+            "work/old.md" to "---\narchived: true\n---\n# Old overview\n#retired\n- [ ] Archived task\n",
             "work/child.md" to "# Active child\n#live\n- [ ] Active task\n",
         )
         val index = WorkspaceIndex.PageCache().build(
@@ -299,7 +299,7 @@ class FileBackedViewTests {
             activePaths = setOf("work.md", "work/child.md"),
         )
 
-        assertEquals(true, index.entry("work/README.md")?.isArchived)
+        assertEquals(true, index.entry("work/old.md")?.isArchived)
         assertEquals(false, index.entry("work/child.md")?.isArchived)
         assertEquals(listOf("work/child.md"), index.todos.sourceGroups.map { it.pagePath })
         assertEquals(listOf("live"), index.allTags.map { it.tag })

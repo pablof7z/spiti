@@ -233,37 +233,17 @@ impl WorkspacePath {
         Self::parse(&normalized)
     }
 
-    /// True only for subfolder index files (`<dir>/README.md`), never root `README.md`.
-    pub(crate) fn is_subfolder_readme(&self) -> bool {
-        self.0
-            .rsplit_once('/')
-            .is_some_and(|(dir, leaf)| !dir.is_empty() && leaf.eq_ignore_ascii_case("README.md"))
-    }
-
     pub fn parent_dir(&self) -> &str {
         self.0.rsplit_once('/').map_or("", |(dir, _)| dir)
-    }
-
-    /// Formats this storage path for CLI outputs so the subfolder `README.md` convention stays hidden:
-    /// - `projects/spiti/README.md` -> `"projects/spiti"`
-    /// - `projects/spiti/ideas/hooks.md` -> `"projects/spiti/ideas/hooks.md"`
-    pub fn cli_display_path(&self) -> String {
-        if self.is_subfolder_readme() {
-            self.parent_dir().to_owned()
-        } else {
-            self.0.clone()
-        }
     }
 
     pub fn companion_dir(&self) -> String {
         let (directory, leaf) = self.0.rsplit_once('/').unwrap_or(("", self.as_str()));
         let mut prefix = directory.to_owned();
-        if !self.is_subfolder_readme() {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(leaf.rsplit_once('.').expect("validated extension").0);
+        if !prefix.is_empty() {
+            prefix.push('/');
         }
+        prefix.push_str(leaf.rsplit_once('.').expect("validated extension").0);
         prefix
     }
 
@@ -753,27 +733,5 @@ mod tests {
         for invalid in ["../escape", r"bad\directory", "private/NUL"] {
             assert_eq!(resolver.resolve_action_directory(&anchor, invalid), None);
         }
-    }
-
-    #[test]
-    fn readme_helpers_and_cli_display_path() {
-        let root_readme = WorkspacePath::parse("README.md").unwrap();
-        assert!(!root_readme.is_subfolder_readme());
-        assert_eq!(root_readme.parent_dir(), "");
-        assert_eq!(root_readme.cli_display_path(), "README.md");
-
-        let folder = WorkspacePath::parse("projects/spiti/README.md").unwrap();
-        assert!(folder.is_subfolder_readme());
-        assert_eq!(folder.parent_dir(), "projects/spiti");
-        assert_eq!(folder.cli_display_path(), "projects/spiti");
-
-        let regular =
-            WorkspacePath::parse("projects/spiti/plans/cli-hide-readme-pages.md").unwrap();
-        assert!(!regular.is_subfolder_readme());
-        assert_eq!(regular.parent_dir(), "projects/spiti/plans");
-        assert_eq!(
-            regular.cli_display_path(),
-            "projects/spiti/plans/cli-hide-readme-pages.md"
-        );
     }
 }

@@ -363,7 +363,7 @@ final class PathShellTests: XCTestCase {
         let dir = try makeTempDir()
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
         store.edit("projects/spiti/alpha.md", text: "# Alpha\n")
         store.edit("projects/spiti/zeta.md", text: "# Zeta\n")
 
@@ -419,14 +419,14 @@ final class PathShellTests: XCTestCase {
 
         // 2. Folder: `folderSidebarSortSection` returns Sort, PathSettingsSheet mounts it, and sidebar sort remains independent.
         let folderTarget = LayeredSettingsResolver.target(
-            forNotePath: "projects/spiti/README.md",
+            forNotePath: "projects/spiti.md",
             title: "Spiti+",
             in: store.pathCatalog
         )
         XCTAssertTrue(folderTarget.isDirectory)
         let folderSection = PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: folderTarget)
         XCTAssertEqual(folderSection?.id, "sort")
-        let folderTexts = mountedTexts(for: folderTarget, notePath: "projects/spiti/README.md")
+        let folderTexts = mountedTexts(for: folderTarget, notePath: "projects/spiti.md")
         XCTAssertTrue(
             folderTexts.contains("Sort") || folderTexts.contains("Collapse Inactive") || folderTexts.contains("Show Archived"),
             "Folder PathSettingsSheet must render sidebar sort controls (found: \(folderTexts.sorted()))"

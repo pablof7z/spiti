@@ -352,7 +352,7 @@ final class Spec010FeatureTests: XCTestCase {
         let inTwoDays = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 2, to: today)!)
         let inTwentyDays = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 20, to: today)!)
 
-        store.edit("README.md", text: "Household Home\nOverview #home")
+        store.edit("home.md", text: "Household Home\nOverview #home")
         store.edit("taxes.md", text: "---\ndue: \(inTwoDays)\n---\nFile taxes\nSend PDF to accountant #finance")
         store.edit("far-future.md", text: "---\ndue: \(inTwentyDays)\n---\nFar future\nNot due this week")
         let contactPath = store.createContact(
@@ -377,29 +377,29 @@ final class Spec010FeatureTests: XCTestCase {
         XCTAssertFalse(index.isContact(path: "crm/not-a-contact.md"))
         XCTAssertTrue(index.isContact(path: "projects/dr-patel.md"))
 
-        // Workspace-wide hashtag search finds both README.md and contacts/maria-garcia.md for #home
+        // Workspace-wide hashtag search finds both home.md and contacts/maria-garcia.md for #home
         let homeTagged = index.search(query: "", selectedTag: "home") { store.text(for: $0) }
-        XCTAssertEqual(Set(homeTagged.map(\.path)), Set(["README.md", "contacts/maria-garcia.md"]))
+        XCTAssertEqual(Set(homeTagged.map(\.path)), Set(["home.md", "contacts/maria-garcia.md"]))
 
-        // Directory cards under README.md exclude README.md itself and contacts (and contact-only dirs like projects/),
-        // while surfacing implicit directories that contain visible regular notes (like crm/).
-        let cards = index.directoryCards(forDocumentPath: "README.md")
-        XCTAssertEqual(Set(cards.map(\.path)), Set(["taxes.md", "far-future.md", "crm.md"]))
+        // Directory cards at workspace root ("") exclude contacts (and contact-only dirs like projects/),
+        // while surfacing regular root notes and implicit directories that contain visible regular notes (like crm/).
+        let cards = index.directoryCards(forDocumentPath: "")
+        XCTAssertEqual(Set(cards.map(\.path)), Set(["home.md", "taxes.md", "far-future.md", "crm.md"]))
 
         // Companion directory cards under a leaf note like something.md list files inside /something/
         store.edit("something.md", text: "Something\nParent note")
         store.edit("something/child.md", text: "Child Note\nInside something")
-        store.edit("something/nested/README.md", text: "Nested Folder\nInside something/nested")
+        store.edit("something/nested.md", text: "Nested Folder\nInside something/nested")
         let updatedIndex = store.index
-        let rootCards = updatedIndex.directoryCards(forDocumentPath: "README.md")
-        XCTAssertEqual(Set(rootCards.map(\.path)), Set(["taxes.md", "far-future.md", "crm.md", "something.md"]))
+        let rootCards = updatedIndex.directoryCards(forDocumentPath: "")
+        XCTAssertEqual(Set(rootCards.map(\.path)), Set(["home.md", "taxes.md", "far-future.md", "crm.md", "something.md"]))
         let somethingCards = updatedIndex.directoryCards(forDocumentPath: "something.md")
-        XCTAssertEqual(Set(somethingCards.map(\.path)), Set(["something/child.md", "something/nested/README.md"]))
+        XCTAssertEqual(Set(somethingCards.map(\.path)), Set(["something/child.md", "something/nested.md"]))
         let somethingFiltered = updatedIndex.directoryCards(
             forDocumentPath: "something.md",
             excludingLinkedInBody: "# Something\n\n* [Child Note](something/child.md)\n"
         )
-        XCTAssertEqual(Set(somethingFiltered.map(\.path)), Set(["something/nested/README.md"]))
+        XCTAssertEqual(Set(somethingFiltered.map(\.path)), Set(["something/nested.md"]))
         XCTAssertTrue(updatedIndex.directoryCards(forDocumentPath: "contacts/maria-garcia.md").isEmpty)
         XCTAssertTrue(updatedIndex.directoryCards(forDocumentPath: "projects/dr-patel.md").isEmpty)
 
@@ -418,8 +418,8 @@ final class Spec010FeatureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("README.md", text: "# Home\n")
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("home.md", text: "# Home\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
         store.edit("projects/spiti/Product/Docs/CLI.md", text: "# CLI\nUser manual and command reference for the spiti CLI")
         // Sibling prefix with shared string prefix must not bleed into projects/spiti
         store.edit("projects/spiti-extra/notes.md", text: "# Extra\n")
@@ -427,14 +427,14 @@ final class Spec010FeatureTests: XCTestCase {
         store.edit("projects/spiti/product/Specs/API.md", text: "# API\n")
         // Contact-only implicit directory must not surface
         store.edit("projects/spiti/People/alice.md", text: "---\ntype: contact\n---\n# Alice\n")
-        // Coexisting leaf note with companion directory must never emit a phantom README.md
+        // Coexisting leaf note with companion directory must never emit a phantom home.md
         store.edit("projects/spiti/Roadmap.md", text: "# Roadmap\n")
         store.edit("projects/spiti/Roadmap/Q1.md", text: "# Q1\n")
 
         let index = store.index
 
         // Spiti+ lists both materialized Roadmap.md and implicit Product.md (once), excluding People/ and spiti-extra/
-        let spitiCards = index.directoryCards(forDocumentPath: "projects/spiti/README.md")
+        let spitiCards = index.directoryCards(forDocumentPath: "projects/spiti.md")
         XCTAssertEqual(Set(spitiCards.map(\.path)), Set(["projects/spiti/Product.md", "projects/spiti/Roadmap.md"]))
         XCTAssertEqual(spitiCards.first(where: { $0.path.lowercased() == "projects/spiti/product.md" })?.title, "Product")
 
@@ -458,23 +458,22 @@ final class Spec010FeatureTests: XCTestCase {
 
         // Deduplication suppresses implicit Product across storage, extensionless, and wikilink forms
         for body in [
-            "- [Product](Product/README.md)\n",
-            "- [Product](Product.md)\n",
-            "- [Product](Product)\n",
-            "- [[Product]]\n",
-            "- [[Product|Product Hub]]\n",
+            "- [Product](spiti/Product.md)\n",
+            "- [Product](spiti/Product)\n",
+            "- [[spiti/Product]]\n",
+            "- [[spiti/Product|Product Hub]]\n",
         ] {
-            let unlinked = index.directoryCards(forDocumentPath: "projects/spiti/README.md", excludingLinkedInBody: body)
+            let unlinked = index.directoryCards(forDocumentPath: "projects/spiti.md", excludingLinkedInBody: body)
             XCTAssertFalse(
                 unlinked.contains(where: { $0.path.lowercased() == "projects/spiti/product.md" }),
                 "Expected Product to be deduplicated for body: \(body)"
             )
         }
 
-        // Linking Roadmap.md must not cause Roadmap/Q1.md to synthesize a phantom Roadmap/README.md
+        // Linking Roadmap.md must not cause Roadmap/Q1.md to synthesize a phantom Roadmap.md
         let unlinkedAfterRoadmap = index.directoryCards(
-            forDocumentPath: "projects/spiti/README.md",
-            excludingLinkedInBody: "- [Roadmap](Roadmap.md)\n- [Product](Product/README.md)\n"
+            forDocumentPath: "projects/spiti.md",
+            excludingLinkedInBody: "- [Roadmap](spiti/Roadmap.md)\n- [Product](spiti/Product.md)\n"
         )
         XCTAssertTrue(unlinkedAfterRoadmap.isEmpty, "Unexpected phantom cards: \(unlinkedAfterRoadmap.map(\.path))")
     }
@@ -485,9 +484,9 @@ final class Spec010FeatureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("README.md", text: "# Household Home\nOverview")
+        store.edit("home.md", text: "# Household Home\nOverview")
         store.edit("notes/roof.md", text: "# Roof repair\nCheck gutters")
-        store.edit("crm/README.md", text: "# CRM Folder\nDirectory notes without contact type")
+        store.edit("crm.md", text: "# CRM Folder\nDirectory notes without contact type")
         store.edit("root-contact.md", text: "---\ntype: contact\n---\n# Root Contact\nLives at workspace root")
         _ = store.createContact(
             name: "Maria Garcia",
@@ -499,7 +498,7 @@ final class Spec010FeatureTests: XCTestCase {
 
         let index = store.index
         let recentWithoutContacts = index.recentItems(limit: 25, excludingPinned: true, excludingContacts: true)
-        XCTAssertEqual(Set(recentWithoutContacts.map(\.path)), Set(["README.md", "notes/roof.md", "crm/README.md"]))
+        XCTAssertEqual(Set(recentWithoutContacts.map(\.path)), Set(["home.md", "notes/roof.md", "crm.md"]))
         XCTAssertFalse(recentWithoutContacts.contains(where: \.isContact))
 
         let allRecent = index.recentItems(limit: 25, excludingPinned: true)

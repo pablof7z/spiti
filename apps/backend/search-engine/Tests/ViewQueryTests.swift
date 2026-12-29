@@ -231,9 +231,9 @@ final class ViewQueryTests: XCTestCase {
     func testCanonicalArchivedModesAndRecursiveInheritance() throws {
         let now = Date()
         let texts = [
-            "README.md": "---\narchived: true\n---\n# Home",
+            "home.md": "---\narchived: true\n---\n# Home",
             "active.md": "# Active Note\nhello world",
-            "projects/old/README.md": "---\narchived: true\n---\n# Old Project\nhello world",
+            "projects/old.md": "---\narchived: true\n---\n# Old Project\nhello world",
             "projects/old/child.md": "# Old Child\nhello world",
             "projects/old-2.md": "# Old 2\nhello world",
         ]
@@ -263,7 +263,7 @@ final class ViewQueryTests: XCTestCase {
         let cli = JSONDecoder()
         cli.userInfo[.requireCanonicalViewQuery] = true
 
-        // Active discovery hides archived folder and its descendants, but keeps root README and sibling prefix.
+        // Active discovery hides archived folder and its descendants, but keeps active notes and sibling prefix.
         let defaultView = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","where":["text","contains","hello"]}"#.utf8))
         XCTAssertEqual(
             ViewEvaluator.evaluate(view: defaultView, context: context).matchingNotePaths,

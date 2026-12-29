@@ -81,7 +81,6 @@ private struct CatalogMapping: Decodable {
     let storagePath: String
     let logicalPath: String
     let companionDir: String
-    let isFolderReadme: Bool
     let logicalMatchesStoragePath: Bool?
 
     var peerMapping: LogicalPathMapping {
@@ -89,7 +88,6 @@ private struct CatalogMapping: Decodable {
             storagePath: storagePath,
             logicalPath: logicalPath,
             companionDir: companionDir,
-            isFolderReadme: isFolderReadme,
             logicalMatchesStoragePath: logicalMatchesStoragePath ?? false
         )
     }

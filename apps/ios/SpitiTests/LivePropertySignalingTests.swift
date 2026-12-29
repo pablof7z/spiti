@@ -806,7 +806,7 @@ final class LivePropertySignalingTests: XCTestCase {
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
         store.edit("projects/spiti/a.md", text: "# Alpha\n")
         store.edit("projects/spiti/b.md", text: "# Beta\n")
-        store.edit("projects/spiti/README.md", text: "# Spiti\n\n- [Alpha](a.md)\n- [Beta](b.md)\n")
+        store.edit("projects/spiti.md", text: "# Spiti\n\n- [Alpha](spiti/a.md)\n- [Beta](spiti/b.md)\n")
 
         try store.setPersonalPathFolderSort(
             SortSpec(key: .property("mosaico:unanswered-questions"), direction: .descending),
@@ -835,7 +835,7 @@ final class LivePropertySignalingTests: XCTestCase {
 
         let screen = NavigationStack {
             WorkspaceDocumentScreen(
-                path: "projects/spiti/README.md",
+                path: "projects/spiti.md",
                 autoFocus: false,
                 showsBackButton: false,
                 store: store,

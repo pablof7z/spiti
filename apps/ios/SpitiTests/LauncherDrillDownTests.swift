@@ -176,8 +176,8 @@ final class LauncherDrillDownTests: XCTestCase {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("projects/mosaico/README.md", text: "# Mosaico\n")
-        store.edit("projects/mosaico/work/README.md", text: "# Work\n")
+        store.edit("projects/mosaico.md", text: "# Mosaico\n")
+        store.edit("projects/mosaico/work.md", text: "# Work\n")
         store.edit("projects/mosaico/work/spec.md", text: "# Spec\n")
         try store.reload()
 
@@ -257,7 +257,7 @@ final class LauncherDrillDownTests: XCTestCase {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
         try store.reload()
 
         func findView<T: UIView>(ofType type: T.Type, in root: UIView) -> T? {
@@ -732,7 +732,7 @@ final class LauncherDrillDownTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("templates/bug.md", text: "---\ntype: template\n---\n# Bug Report\n")
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
 
         // 1. Live preview renders unbound required placeholders and updates as each parameter fills.
         let sendParams: [CommandParameter] = [
@@ -1109,7 +1109,7 @@ final class LauncherDrillDownTests: XCTestCase {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
         store.edit("projects/spiti/spec.md", text: "# Spec\n")
         try store.reload()
 
@@ -1350,9 +1350,9 @@ final class LauncherDrillDownTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("inbox.md", text: "# Inbox\n")
-        store.edit("projects/cauce/README.md", text: "# Cauce\n")
-        store.edit("projects/cauce/work/README.md", text: "# Work\n")
-        store.edit("projects/cauce/work/ui/README.md", text: "# UI\n")
+        store.edit("projects/cauce.md", text: "# Cauce\n")
+        store.edit("projects/cauce/work.md", text: "# Work\n")
+        store.edit("projects/cauce/work/ui.md", text: "# UI\n")
         store.edit("projects/cauce/work/ui/mac-app-workflow-visualizer.md", text: "# Mac App Workflow Visualizer\n")
         try store.reload()
 
@@ -1439,7 +1439,7 @@ final class LauncherDrillDownTests: XCTestCase {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
         try store.reload()
 
         let newViewCmd = LauncherCommand(

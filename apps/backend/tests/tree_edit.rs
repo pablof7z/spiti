@@ -781,10 +781,10 @@ fn cli_shorthand_and_global_flag_isolation_and_unreconciled_disk_conflict() {
 }
 
 #[test]
-fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_paths() {
+fn canonical_logical_paths_in_cli_outputs_and_force_md_extension() {
     let d = TestDaemon::start();
 
-    // 1. Seed solo README files via storage (external/pre-existing workspace) + logical creations.
+    // 1. Seed notes via storage (external/pre-existing workspace) + logical creations.
     let peer = notes_peer::LocalNotes::open(
         d.state_dir
             .join("groups")
@@ -796,8 +796,8 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
     .unwrap();
     peer.save_note("home.md".into(), "# Home\n".into()).unwrap();
     peer.save_note(
-        "projects/spiti/README.md".into(),
-        "---\nstatus: active\n---\n# Spiti\n\n## Tasks\n- [ ] Hide README in CLI\n".into(),
+        "projects/spiti.md".into(),
+        "---\nstatus: active\n---\n# Spiti\n\n## Tasks\n- [ ] Unified paths\n".into(),
     )
     .unwrap();
 
@@ -812,7 +812,7 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     assert!(d.read_disk("projects/spiti/plans/unified.md").is_some());
 
-    // 2. `spiti list` emits canonical /-prefixed logical paths with zero .md or hidden README.md.
+    // 2. `spiti list` emits canonical /-prefixed logical paths with zero .md suffixes.
     let (code, list_plain, stderr) = d.run_spiti(&["ls"], None, None);
     assert_eq!(code, 0, "stderr: {stderr}");
     let lines: Vec<&str> = list_plain.lines().collect();
@@ -821,7 +821,7 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
         vec!["/home", "/projects/spiti", "/projects/spiti/plans/unified",]
     );
 
-    // 3. Solo `projects/spiti/README.md` resolves as `/projects/spiti`; `.md` & `README.md` fail with hints.
+    // 3. `projects/spiti.md` resolves as `/projects/spiti`; `.md` fails with hint.
     let (code, out, stderr) = d.run_spiti(
         &["read", "/projects/spiti", "--json"],
         None,
@@ -832,13 +832,6 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
     assert_eq!(parsed["path"], "/projects/spiti");
     assert_eq!(parsed["title"], "Spiti");
 
-    let (code, _, err_md) = d.run_spiti(&["read", "/projects/spiti/README.md"], None, None);
-    assert_ne!(code, 0);
-    assert!(
-        err_md.contains("/projects/spiti"),
-        "expected hint: {err_md}"
-    );
-
     let (code, _, err_plan_md) =
         d.run_spiti(&["read", "/projects/spiti/plans/unified.md"], None, None);
     assert_ne!(code, 0);
@@ -847,7 +840,7 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
         "expected hint: {err_plan_md}"
     );
 
-    // 4. Creating `/projects/spiti/plans` (even though `plans/` already has children) creates `plans.md` (NOT `plans/README.md`).
+    // 4. Creating `/projects/spiti/plans` (even though `plans/` already has children) creates `plans.md`.
     let plans_patch = json!({
         "/projects/spiti/plans": {
             "content": "# Plans\n\nDirect .md creation."
@@ -857,7 +850,6 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
         d.run_spiti(&["apply"], Some(&plans_patch.to_string()), Some("s-readme"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {plans_out}");
     assert!(d.read_disk("projects/spiti/plans.md").is_some());
-    assert!(d.read_disk("projects/spiti/plans/README.md").is_none());
 
     // 5. Creating a literal `.md` note requires `--force accept-md-extension` (CLI or JSON `force` array).
     let (code, blocked_md, _) = d.run_spiti(
@@ -907,10 +899,10 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
         "force leaked into frontmatter: {notes_md_disk}"
     );
 
-    // 6. Coexisting `dup.md` and `dup/README.md` resolve cleanly as `/dup` and `/dup/README` (never ambiguous).
+    // 6. Coexisting `dup.md` and `dup/index.md` resolve cleanly as `/dup` and `/dup/index`.
     peer.save_note("dup.md".into(), "# Dup File\n".into())
         .unwrap();
-    peer.save_note("dup/README.md".into(), "# Dup Readme\n".into())
+    peer.save_note("dup/index.md".into(), "# Dup Index\n".into())
         .unwrap();
     let (code, read_dup, stderr) = d.run_spiti(&["read", "/dup", "--json"], None, None);
     assert_eq!(code, 0, "stderr: {stderr}");
@@ -918,12 +910,11 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
         serde_json::from_str::<Value>(&read_dup).unwrap()["title"],
         "Dup File"
     );
-    let (code, read_dup_readme, stderr) =
-        d.run_spiti(&["read", "/dup/README", "--json"], None, None);
+    let (code, read_dup_index, stderr) = d.run_spiti(&["read", "/dup/index", "--json"], None, None);
     assert_eq!(code, 0, "stderr: {stderr}");
-    let dup_readme_json: Value = serde_json::from_str(&read_dup_readme).unwrap();
-    assert_eq!(dup_readme_json["path"], "/dup/README");
-    assert_eq!(dup_readme_json["title"], "Dup Readme");
+    let dup_index_json: Value = serde_json::from_str(&read_dup_index).unwrap();
+    assert_eq!(dup_index_json["path"], "/dup/index");
+    assert_eq!(dup_index_json["title"], "Dup Index");
 
     // 7. Bare `--force` is rejected with scoped edit/apply force options.
     let (code, _, bare_err) = d.run_spiti(&["apply", "--force"], None, Some("s-readme"));
@@ -2424,31 +2415,31 @@ fn cli_apply_delete_and_create_creates_fresh_uuid_and_cleans_old_sidecar() -> an
 }
 
 #[test]
-fn batch_readme_and_linked_checklist_convergence_regressions() -> anyhow::Result<()> {
+fn batch_parent_child_and_linked_checklist_convergence_regressions() -> anyhow::Result<()> {
     let d = TestDaemon::start();
 
-    // 1. Creating `/rev/README` then `/rev` in one batch must create both files without clobbering.
+    // 1. Creating `/rev/index` then `/rev` in one batch must create both files without clobbering.
     let batch = r##"{
-        "/rev/README": {"content": "# Rev README\n"},
+        "/rev/index": {"content": "# Rev Index\n"},
         "/rev": {"content": "# Rev\n"}
     }"##;
     let (code, stdout, stderr) = d.run_spiti(&["apply", "-"], Some(batch), Some("s1"));
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
     assert_eq!(
-        d.read_disk("rev/README.md").as_deref(),
-        Some("# Rev README\n")
+        d.read_disk("rev/index.md").as_deref(),
+        Some("# Rev Index\n")
     );
     assert_eq!(d.read_disk("rev.md").as_deref(), Some("# Rev\n"));
 
-    // 2. Deleting `/rev` then deleting `/rev/README` in the same batch succeeds in either key order.
+    // 2. Deleting `/rev` then deleting `/rev/index` in the same batch succeeds in either key order.
     let delete_both = r##"{
         "/rev": {"delete": true},
-        "/rev/README": {"delete": true}
+        "/rev/index": {"delete": true}
     }"##;
     let (code, stdout, stderr) = d.run_spiti(&["apply", "-"], Some(delete_both), Some("s1"));
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
     assert!(d.read_disk("rev.md").is_none());
-    assert!(d.read_disk("rev/README.md").is_none());
+    assert!(d.read_disk("rev/index.md").is_none());
 
     // 3. Linking a checked note into a checkbox list writes `[x]`, and toggling a divergent host
     // checkbox always updates the host line even when the child frontmatter already matches.

@@ -11,7 +11,8 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
     static let root = CanonicalLogicalPath("/")
 
     init(_ logicalPath: String) {
-        let normalized = LayeredSettingsResolver.normalizePath(logicalPath).precomposedStringWithCanonicalMapping
+        let trimmed = logicalPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = LayeredSettingsResolver.normalizePath(trimmed).precomposedStringWithCanonicalMapping
         if let identity = parseLogicalPathIdentity(path: normalized) {
             self.init(identity)
         } else {
@@ -109,7 +110,9 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let raw = try container.decode(String.self)
-        guard let path = Self(catalogIdentity: raw) else {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = LayeredSettingsResolver.normalizePath(trimmed).precomposedStringWithCanonicalMapping
+        guard let path = Self(catalogIdentity: normalized) else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid logical path")
         }
         self = path

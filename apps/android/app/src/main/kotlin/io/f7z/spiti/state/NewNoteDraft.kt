@@ -39,7 +39,7 @@ data class NewNoteDraft(
     companion object {
         fun forPath(path: String): NewNoteDraft {
             val directory = WorkspacePath.parentDirectory(path)
-            val stem = if (WorkspacePath.isReadme(path)) directory.substringAfterLast('/') else WorkspacePath.fileStem(path)
+            val stem = WorkspacePath.fileStem(path)
             val title = stem.replace('-', ' ').replace('_', ' ').trim()
             return NewNoteDraft(
                 directory = directory,

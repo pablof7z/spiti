@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -576,10 +577,7 @@ private fun ShellMainContent(
                         Icon(Icons.Default.Search, contentDescription = "Search")
                     }
 
-                    val targetDir = activeNotePath?.let { path ->
-                        if (path.equals(WorkspacePath.ROOT_README, ignoreCase = true)) ""
-                        else WorkspacePath.parentDirectory(path)
-                    }.orEmpty()
+                    val targetDir = activeNotePath?.let(WorkspacePath::parentDirectory).orEmpty()
                     IconButton(
                         onClick = { store.createNote(inDirectory = targetDir) },
                         modifier = Modifier.testTag("shell-new-note-button"),
@@ -674,7 +672,7 @@ private fun ShellMainContent(
                                                 store.openNote(archiveParent)
                                             },
                                         )
-                                    } else if (activeNotePath != WorkspacePath.ROOT_README) {
+                                    } else {
                                         DropdownMenuItem(
                                             text = { Text(if (entry?.isDirectlyArchived == true) "Restore from Archive" else "Archive") },
                                             onClick = {
@@ -793,8 +791,35 @@ private fun ShellMainContent(
             }
 
             when (val dest = state.destination) {
-                WorkspaceDestination.Home, is WorkspaceDestination.Note, is WorkspaceDestination.Draft -> {
-                    val currentPath = dest.activeNotePath ?: draftDestination?.draft?.previewPath ?: WorkspacePath.ROOT_README
+                WorkspaceDestination.Home -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = state.resolvedGroupTitle,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Select a note from the sidebar or create a new one.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Button(onClick = { store.createNote(inDirectory = "") }) {
+                                Text("New Note")
+                            }
+                        }
+                    }
+                }
+                is WorkspaceDestination.Note, is WorkspaceDestination.Draft -> {
+                    val currentPath = dest.activeNotePath ?: draftDestination?.draft?.previewPath ?: return@Column
                     val isUnwritten = draftDestination != null && draftDestination.persistedPath == null
                     val editorIdentity = draftDestination?.draft?.id ?: currentPath
                     val activePending = pendingSubNote
@@ -975,7 +1000,13 @@ private fun ShellMainContent(
             onOpenProperties = { showPropertiesSheet = true },
             onOpenChanges = { showChangesScreen = true },
             onOpenPinnedCommands = {
-                onConfigurePinnedCommands(LayeredSettingsResolver.target(activeNotePath, noteTitle))
+                onConfigurePinnedCommands(
+                    LayeredSettingsResolver.target(
+                        activeNotePath,
+                        noteTitle,
+                        isDirectory = state.index.pathCatalog.hasChildren(activeNotePath),
+                    )
+                )
             },
             onDismiss = { showPageSettings = false },
         )

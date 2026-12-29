@@ -615,7 +615,6 @@ pub struct LogicalPathMapping {
     pub storage_path: String,
     pub logical_path: String,
     pub companion_dir: String,
-    pub is_folder_readme: bool,
     #[serde(default)]
     pub logical_matches_storage_path: bool,
 }
@@ -627,7 +626,6 @@ impl LogicalPathMapping {
             storage_path: info.storage_path.as_str().to_owned(),
             logical_path: info.logical_path.as_str().to_owned(),
             companion_dir: info.companion_dir,
-            is_folder_readme: info.is_folder_readme,
             logical_matches_storage_path: info.logical_matches_storage_path,
         }
     }
@@ -637,7 +635,6 @@ impl LogicalPathMapping {
             storage_path: WorkspacePath::parse_normalized(&self.storage_path)?,
             logical_path: LogicalPath::parse(&self.logical_path)?,
             companion_dir: self.companion_dir,
-            is_folder_readme: self.is_folder_readme,
             logical_matches_storage_path: self.logical_matches_storage_path,
         })
     }
@@ -950,8 +947,7 @@ impl LocalNotes {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Self, WorkspaceError> {
         let state_path = Path::new(&path);
-        let mut store = CheckpointStore::open(state_path).map_err(|_| WorkspaceError::Open)?;
-        let _ = crate::start_page::migrate_root_readme_if_needed(&mut store, None);
+        let store = CheckpointStore::open(state_path).map_err(|_| WorkspaceError::Open)?;
         let local =
             Self::from_store(Arc::new(Mutex::new(store))).map_err(|_| WorkspaceError::Open)?;
         register_live_peer(state_path, &local.store, &local.peer);
@@ -979,13 +975,6 @@ impl LocalNotes {
         let local = Self::from_store_with_folder(Arc::new(Mutex::new(store)), Some(folder))
             .map_err(|_| WorkspaceError::Open)?;
         local.reconcile_folder().map_err(|_| WorkspaceError::Open)?;
-        {
-            let mut store = local.store.lock().map_err(|_| WorkspaceError::Open)?;
-            let _ = crate::start_page::migrate_root_readme_if_needed(
-                &mut store,
-                local.folder.as_deref(),
-            );
-        }
         register_live_peer(state_ref, &local.store, &local.peer);
         Ok(local)
     }

@@ -7,7 +7,6 @@ import java.text.Normalizer
 import java.util.Locale
 
 object WorkspacePath {
-    const val ROOT_README = "README.md"
     const val ROOT_LOGICAL_PATH = "/"
 
     fun logicalDirectoryPath(relativeDirectory: String): String = "/${relativeDirectory.trim('/')}"
@@ -84,21 +83,11 @@ object WorkspacePath {
         return relativeLink(from = fromSourcePath, to = normalizedAsset)
     }
 
-    fun isReadme(path: String): Boolean {
-        val last = path.split('/').lastOrNull { it.isNotEmpty() } ?: path
-        return last.equals("README.md", ignoreCase = true)
-    }
-
-    fun folderReadmePath(directory: String): String {
-        val trimmed = directory.trim('/')
-        return if (trimmed.isEmpty()) ROOT_README else "$trimmed/$ROOT_README"
-    }
-
     fun stripMarkdownExtension(path: String): String =
         if (path.lowercase(Locale.ROOT).endsWith(".md")) path.dropLast(3) else path
 
-    fun wikilinkTarget(relativeLink: String, targetPath: String): String =
-        if (isReadme(targetPath)) relativeLink else stripMarkdownExtension(relativeLink)
+    fun wikilinkTarget(relativeLink: String, @Suppress("UNUSED_PARAMETER") targetPath: String = ""): String =
+        stripMarkdownExtension(relativeLink)
 
     fun parentDirectory(path: String): String {
         val slash = path.lastIndexOf('/')
@@ -113,17 +102,12 @@ object WorkspacePath {
     }
 
     /**
-     * Option A companion directory for child/unlinked files:
-     * - `README.md` -> `""` (workspace root)
-     * - `trips/README.md` -> `"trips"`
+     * Companion directory for child/unlinked files:
      * - `project1.md` -> `"project1"`
      * - `trips/athens.md` -> `"trips/athens"`
      */
     fun companionDirectory(path: String): String {
-        if (isReadme(path)) {
-            return parentDirectory(path)
-        }
-        if (path.lowercase().endsWith(".md")) {
+        if (path.lowercase(Locale.ROOT).endsWith(".md")) {
             return path.dropLast(3)
         }
         return path
@@ -135,7 +119,7 @@ object WorkspacePath {
     /** RFC 3986 scheme syntax after leading Unicode White_Space, like NotesPeer. */
     fun isExternalURL(target: String): Boolean = absoluteUriPrefix.containsMatchIn(target)
 
-    /** Existing paths in the shared logical namespace, including the two forms of a folder README. */
+    /** Existing paths in the shared logical namespace. */
     class Catalog(paths: Iterable<String>) {
         private val storage = paths.associateBy { comparisonKey(it) }
         private val logical = storage.values.associateBy { comparisonKey(logicalPath(it)) }
@@ -144,16 +128,26 @@ object WorkspacePath {
                 storage.values.forEach { path -> putIfAbsent(comparisonKey(fileStem(path)), path) }
             }
         }
+        private val populatedDirectories by lazy {
+            buildSet {
+                for (path in storage.values) {
+                    var dir = parentDirectory(path)
+                    while (dir.isNotEmpty()) {
+                        if (!add(comparisonKey(dir))) break
+                        dir = parentDirectory(dir)
+                    }
+                }
+            }
+        }
 
         fun containsStorage(path: String): Boolean = comparisonKey(path) in storage
 
-        fun isFolderReadme(path: String): Boolean =
-            isReadme(path) && (path.equals(ROOT_README, ignoreCase = true) || !containsStorage("${parentDirectory(path)}.md"))
-
-        fun logicalPath(path: String): String = when {
-            isFolderReadme(path) -> "/${parentDirectory(path)}"
-            else -> "/${path.dropLast(3)}"
+        fun hasChildren(storagePath: String): Boolean {
+            val dir = companionDirectory(storagePath)
+            return dir.isNotEmpty() && comparisonKey(dir) in populatedDirectories
         }
+
+        fun logicalPath(path: String): String = "/${path.dropLast(3)}"
 
         fun companionDirectory(path: String): String = logicalPath(path).trimStart('/')
 
@@ -169,7 +163,7 @@ object WorkspacePath {
 
         fun resolveLink(rawTarget: String, fromSourcePath: String): String? {
             val target = relativeNoteTarget(rawTarget, fromSourcePath) ?: return null
-            if (target.path.isEmpty()) return resolveLogical("/") ?: ROOT_README
+            if (target.path.isEmpty()) return null
             val storageLink = !target.trailingSlash && target.path.endsWith(".md", ignoreCase = true)
             if (storageLink) storage[comparisonKey(target.path)]?.let { return it }
             resolveLogical(target.path)?.let { return it }
@@ -184,7 +178,7 @@ object WorkspacePath {
             if (target.startsWith("./") || target.startsWith("../")) {
                 return existingLink(target, fromSourcePath)
             }
-            return existingLink(target, ROOT_README) ?: existingLink(target, fromSourcePath)
+            return existingLink(target, "") ?: existingLink(target, fromSourcePath)
         }
 
         fun linkedNote(rawTarget: String, fromSourcePath: String): String? =
@@ -198,10 +192,9 @@ object WorkspacePath {
 
     fun resolveLink(rawTarget: String, fromSourcePath: String): String? {
         val target = relativeNoteTarget(rawTarget, fromSourcePath) ?: return null
-        if (target.path.isEmpty()) return ROOT_README
+        if (target.path.isEmpty()) return null
         return normalize(when {
-            target.trailingSlash -> "${target.path}/$ROOT_README"
-            target.path.endsWith(".md", ignoreCase = true) -> target.path
+            !target.trailingSlash && target.path.endsWith(".md", ignoreCase = true) -> target.path
             else -> "${target.path}.md"
         })
     }
@@ -293,16 +286,10 @@ object WorkspacePath {
 
 
     fun displayName(forPath: String): String {
-        if (forPath.equals(ROOT_README, ignoreCase = true)) {
-            return "Notes"
-        }
         val parts = forPath.split('/').filter { it.isNotEmpty() }
-        val stem: String = if (isReadme(forPath) && parts.size >= 2) {
-            parts[parts.size - 2]
-        } else {
-            val last = parts.lastOrNull() ?: forPath
-            if (last.lowercase().endsWith(".md")) last.dropLast(3) else last
-        }
+        if (parts.isEmpty()) return "Notes"
+        val last = parts.last()
+        val stem = if (last.lowercase(Locale.ROOT).endsWith(".md")) last.dropLast(3) else last
         val match = leadingIsoDatePattern.matchEntire(stem)
         if (match != null) {
             val datePart = match.groupValues[1]
@@ -318,61 +305,43 @@ object WorkspacePath {
 
     fun fileStem(forPath: String): String {
         val parts = forPath.split('/').filter { it.isNotEmpty() }
-        if (isReadme(forPath)) {
-            return if (parts.size >= 2) parts[parts.size - 2] else "README"
-        }
         val last = parts.lastOrNull() ?: forPath
-        return if (last.lowercase().endsWith(".md")) last.dropLast(3) else last
+        return if (last.lowercase(Locale.ROOT).endsWith(".md")) last.dropLast(3) else last
     }
 
     fun fileName(forPath: String): String {
         val trimmed = forPath.trim('/')
-        if (trimmed.isEmpty()) return ROOT_README
+        if (trimmed.isEmpty()) return ""
         return trimmed.split('/').lastOrNull { it.isNotEmpty() } ?: trimmed
     }
 
     fun parentDirectoryName(forPath: String): String? {
         val parts = forPath.split('/').filter { it.isNotEmpty() }
-        if (isReadme(forPath)) {
-            return if (parts.size >= 3) parts[parts.size - 3] else null
-        }
         return if (parts.size >= 2) parts[parts.size - 2] else null
     }
 
     fun firstPathSegment(forPath: String): String? {
         val parts = forPath.split('/').filter { it.isNotEmpty() }
-        if (isReadme(forPath)) {
-            return if (parts.size >= 3) parts.first() else null
-        }
         return if (parts.size >= 2) parts.first() else null
     }
 
     fun navigationTrail(toTargetPath: String, existingPaths: Set<String>): List<String> {
         val normalized = normalize(toTargetPath) ?: return emptyList()
-        if (normalized.equals(ROOT_README, ignoreCase = true)) {
-            return emptyList()
-        }
         val canonicalByLower = mutableMapOf<String, String>()
         for (existing in existingPaths) {
-            canonicalByLower[existing.lowercase()] = existing
+            canonicalByLower[existing.lowercase(Locale.ROOT)] = existing
         }
-        val canonicalTarget = canonicalByLower[normalized.lowercase()] ?: normalized
+        val canonicalTarget = canonicalByLower[normalized.lowercase(Locale.ROOT)] ?: normalized
         val parts = canonicalTarget.split('/').filter { it.isNotEmpty() }
-        val dropCount = if (isReadme(canonicalTarget)) 2 else 1
-        val ancestorSegments = if (parts.size > dropCount) parts.dropLast(dropCount) else emptyList()
+        val ancestorSegments = if (parts.size > 1) parts.dropLast(1) else emptyList()
 
         val trail = mutableListOf<String>()
         var prefix = ""
         for (segment in ancestorSegments) {
             prefix = if (prefix.isEmpty()) segment else "$prefix/$segment"
-            val leaf = canonicalByLower["${prefix.lowercase()}.md"]
+            val leaf = canonicalByLower["${prefix.lowercase(Locale.ROOT)}.md"]
             if (leaf != null && !leaf.equals(canonicalTarget, ignoreCase = true)) {
                 trail.add(leaf)
-            } else {
-                val readme = canonicalByLower["${prefix.lowercase()}/readme.md"]
-                if (readme != null && !readme.equals(canonicalTarget, ignoreCase = true)) {
-                    trail.add(readme)
-                }
             }
         }
         trail.add(canonicalTarget)

@@ -135,13 +135,8 @@ pub(crate) fn split_destination_and_title(raw: &str) -> (&str, &str) {
     (raw, "")
 }
 
-fn strip_md_for_extensionless(rel: &str, is_folder_readme: bool) -> String {
-    let lower = rel.to_ascii_lowercase();
-    if is_folder_readme && lower.ends_with("/readme.md") {
-        rel[..rel.len() - "/readme.md".len()].to_owned()
-    } else if is_folder_readme && lower == "readme.md" {
-        rel.to_owned()
-    } else if lower.ends_with(".md") {
+fn strip_md_for_extensionless(rel: &str) -> String {
+    if rel.len() >= 3 && rel[rel.len() - 3..].eq_ignore_ascii_case(".md") {
         rel[..rel.len() - 3].to_owned()
     } else {
         rel.to_owned()
@@ -190,8 +185,7 @@ fn rewrite_resolved_note_path(
         if explicit_storage_md {
             rel
         } else {
-            let is_folder_readme = post_move_resolver.is_folder_readme(final_target);
-            strip_md_for_extensionless(&rel, is_folder_readme)
+            strip_md_for_extensionless(&rel)
         }
     }
 }
@@ -1261,7 +1255,7 @@ mod tests {
     fn rewrites_markdown_wikilink_and_bare_links_across_directories() {
         let src = wp("projects/spiti/work/item-2.md");
         let dst = wp("projects/spiti/ideas/templates.md");
-        let work = wp("projects/spiti/work/README.md");
+        let work = wp("projects/spiti/work/index.md");
         let other = wp("projects/spiti/notes.md");
 
         let pre = PathResolver::new([&src, &work, &other]);
@@ -1355,7 +1349,7 @@ mod tests {
         let paren_note = wp("projects/notes (2026).md");
         let paren_dst = wp("archive/notes (2026).md");
         let coexisting_flat = wp("projects/spiti.md");
-        let coexisting_readme = wp("projects/spiti/README.md");
+        let coexisting_index = wp("projects/spiti/index.md");
         let index = wp("projects/index.md");
         let index_dst = wp("inbox/index.md");
 
@@ -1363,14 +1357,14 @@ mod tests {
             &dotted,
             &paren_note,
             &coexisting_flat,
-            &coexisting_readme,
+            &coexisting_index,
             &index,
         ]);
         let post = PathResolver::new([
             &dotted_dst,
             &paren_dst,
             &coexisting_flat,
-            &coexisting_readme,
+            &coexisting_index,
             &index_dst,
         ]);
         let mut moved = HashMap::new();
@@ -1382,7 +1376,7 @@ mod tests {
             "```foo``` and [Release](v1.0) and [Root](/projects/v1.0)\n",
             "Paren: [N](notes (2026).md \"2026 Notes\")\n",
             "Nested: [![img](pic.png)](v1.0)\n",
-            "Coexisting: [Readme](spiti/README)\n",
+            "Coexisting: [Index](spiti/index)\n",
             "[v1.0.md]: https://example.com\n",
         );
         let empty_assets = HashMap::new();
@@ -1409,8 +1403,8 @@ mod tests {
             "nested linked image failed: {got}"
         );
         assert!(
-            got.contains("Coexisting: [Readme](../projects/spiti/README)\n"),
-            "coexisting README hijacked: {got}"
+            got.contains("Coexisting: [Index](../projects/spiti/index)\n"),
+            "coexisting nested note hijacked: {got}"
         );
         assert!(
             got.contains("[v1.0.md]: https://example.com\n"),

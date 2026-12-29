@@ -17,7 +17,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   13. neutral-global-accent-color: keep AccentColor.colorset neutral monochrome so native chrome (dropdowns, labels, icons, carets) never inherits saturated blue; every prominent button (.borderedProminent, .glassProminent, *ProminentButtonStyle, role: .confirm) must specify an explicit non-neutral .tint(Color.spitiAccent) / .tint(SpitiPluginTheme.primaryActionTint).
   14. no-hosting-layoutifneeded-in-sizethatfits: do not call .layoutIfNeeded() inside UIViewRepresentable.sizeThatFits in files hosting UIHostingConfiguration cells; synchronous layout re-enters _UIHostingView.layoutSubviews() inside AG::Graph::with_update and aborts in AG::Graph::value_set.
   15. no-manual-md-stripping: do not manually strip `.md` via `.hasSuffix(".md")` + `.dropLast(...)` in Swift; use `LogicalPathCatalog` (backed by Rust `LogicalPathResolver`) so literal `.md` logical paths like `/projects/workout.md` stay intact.
-  16. no-readme-outside-path-layer: keep all `README.md` special-casing inside `apps/ios/Spiti/WorkspacePath.swift`; use `LogicalPathCatalog` / logical paths (`WorkspacePath.isRoot`, `WorkspacePath.rootLogicalPath`, `WorkspacePath.rootStoragePath`, `companionDirectory`, `isFolderReadme`) everywhere else.
+  16. no-readme-special-casing: zero special-casing of folder/root readme files anywhere in Swift, Rust, Kotlin, or tooling.
   17. no-note-lock-mode: note/path lock mode (`isLocked`, `lockedBy`, `locked_by`, `settingLocked`, `canBeUnlocked`, `note-lock-toggle`) was removed as YAGNI; never re-introduce it.
   18. no-hardcoded-property-skips: do not hardcode frontmatter key-name skips (e.g. `if canon == "views"`) in `crates/notes-peer/src/search_index.rs`; parse YAML blocks structurally.
   19. no-new-legacy-compat: Spiti+ has zero backwards compatibility; per-file ceiling ratchet blocks any new `legacy*` / `backward(s)-compat` / `compat-shim` lines in Swift, Rust, or backend code both locally and in CI.
@@ -170,10 +170,10 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             lambda p: p.name != "WorkspaceStore.swift",
         ),
         (
-            "no-readme-outside-path-layer",
-            re.compile(r"README\.md|\b(?:isReadme|rootReadme|forReadmePath)\b"),
-            "Keep README.md special-casing strictly inside apps/ios/Spiti/WorkspacePath.swift; use LogicalPathCatalog / logical paths (WorkspacePath.isRoot, WorkspacePath.rootLogicalPath, WorkspacePath.rootStoragePath, companionDirectory, isFolderReadme) instead.",
-            lambda p: p.name != "WorkspacePath.swift",
+            "no-readme-special-casing",
+            re.compile(r"readme" + r"\.md" + r"|\b(?:isReadme|rootReadme|forReadmePath|isFolderReadme)\b", re.IGNORECASE),
+            "Do not special-case readme files anywhere in Swift; every note path maps 1-to-1 to its logical path.",
+            lambda p: True,
         ),
         (
             "no-note-lock-mode",
@@ -2743,6 +2743,47 @@ def check_spiti_host_no_carve_outs(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_readme_special_casing(root: pathlib.Path) -> list[str]:
+    """Forbid any README filename special-casing across Rust, Swift, Kotlin, Python, and JS/TS code."""
+    errors: list[str] = []
+    pattern = re.compile(
+        r"readme"
+        + r"\.md"
+        + r"|\b(?:is_subfolder_readme|is_folder_readme|isFolderReadme|isReadme|folderReadmePath|ROOT_README|migrate_root_readme_if_needed)\b",
+        re.IGNORECASE,
+    )
+    exts = {".rs", ".swift", ".kt", ".kts", ".py", ".ts", ".tsx", ".js", ".mjs", ".sh", ".json"}
+    skip_dirs = {
+        ".git",
+        ".build",
+        "build",
+        "target",
+        "node_modules",
+        ".gradle",
+        "bazel-bin",
+        "bazel-out",
+        "bazel-testlogs",
+    }
+    for top in ("crates", "apps", "plugins", "tools", "tests"):
+        base = root / top
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.suffix not in exts:
+                continue
+            if any(part in skip_dirs for part in path.parts):
+                continue
+            if path.name in ("check-ios-guardrails.py", "check-android-guardrails.py", "test_check_ios_guardrails.py", "test_android_guardrails.py"):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if pattern.search(text):
+                errors.append(
+                    f"{path.relative_to(root)}: [no-readme-special-casing] "
+                    "readme filename special-casing is retired; use ordinary note paths."
+                )
+    return errors
+
+
 def check_spiti_host_layering(root: pathlib.Path) -> list[str]:
     """Ensure domain modules in crates/spiti-host do not depend on transport module control_socket."""
     src_root = root / "crates" / "spiti-host" / "src"
@@ -2817,6 +2858,7 @@ def main(argv: list[str]) -> int:
         + check_spiti_host_rust_file_line_ceiling(root)
         + check_spiti_host_layering(root)
         + check_spiti_host_no_carve_outs(root)
+        + check_no_readme_special_casing(root)
         + check_big_o_perf_heuristics(root)
         + check_effect_dep_graph(root)
         + check_no_composite_command_ui_jargon(root)

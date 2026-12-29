@@ -231,7 +231,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
         app.launch()
 
-        let projects = app.descendants(matching: .any)["sidebar-note-projects/README.md"].firstMatch
+        let projects = app.descendants(matching: .any)["sidebar-note-projects.md"].firstMatch
         XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
         projects.tap()
 
@@ -1228,7 +1228,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         let editor = app.textViews["Note text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
-        XCTAssertTrue((editor.value as? String)?.contains("Opens directly from README") == true)
+        XCTAssertTrue((editor.value as? String)?.contains("Opens directly from Home") == true)
         capture("Opened note from the search result", in: app)
         // Back returns to the Search tab with results preserved
         let back = app.buttons["nav-back-button"]
@@ -1369,7 +1369,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(link.isHittable, app.debugDescription)
         link.tap()
-        assertOpenedNote(in: app, containing: "Opens directly from README.")
+        assertOpenedNote(in: app, containing: "Opens directly from Home.")
         setPinned(true, in: app)
         let menu = app.buttons["note-actions"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
@@ -1518,7 +1518,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
         app.launch()
 
-        let projects = app.descendants(matching: .any)["sidebar-note-projects/README.md"].firstMatch
+        let projects = app.descendants(matching: .any)["sidebar-note-projects.md"].firstMatch
         XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
         projects.tap()
         app.buttons["note-actions"].tap()
@@ -1627,11 +1627,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
         app.launch()
 
-        let projects = app.descendants(matching: .any)["sidebar-note-projects/README.md"].firstMatch
+        let projects = app.descendants(matching: .any)["sidebar-note-projects.md"].firstMatch
         XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
 
         // Trailing disclosure caret exists on parents with children and toggles expansion
-        let projectsCaret = app.buttons["sidebar-disclosure-projects/README.md"].firstMatch
+        let projectsCaret = app.buttons["sidebar-disclosure-projects.md"].firstMatch
         XCTAssertTrue(projectsCaret.waitForExistence(timeout: 5), app.debugDescription)
 
         // Tapping a collapsed parent opens and expands it
@@ -1695,7 +1695,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
         app.launch()
 
-        // 1. Variant F compact navigation rooted at /README.md with 5 tabs (Notes, Todos, Calendar, Contacts + trailing Search)
+        // 1. Variant F compact navigation rooted at /home.md with 5 tabs (Notes, Todos, Calendar, Contacts + trailing Search)
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.tabBars.buttons.count, 5)
         let notesTab = app.tabBars.buttons["Notes"]
@@ -1718,17 +1718,17 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(app.buttons["home-search-button"].exists)
         XCTAssertTrue(app.buttons["note-actions"].exists)
         XCTAssertTrue(app.buttons["new-note-button"].exists)
-        // Root directory cards are suppressed when README.md has a ```recent``` widget
+        // Root directory cards are suppressed when home.md has a ```recent``` widget
         XCTAssertFalse(app.buttons["directory-card-3.md"].exists)
         capture("Unified Home with embedded Pinned and Recent widgets", in: app)
         try audit(app)
 
-        // 1b. Embedded Recent widget excludes contact entries and hosting README.md; tapping opens on Notes stack with Back
+        // 1b. Embedded Recent widget excludes contact entries and hosting home.md; tapping opens on Notes stack with Back
         let recentProject = app.buttons["widget-recent-projects/project1.md"]
         XCTAssertTrue(scrollToFind(recentProject, in: app, maxSwipes: 4), app.debugDescription)
         XCTAssertFalse(app.buttons["widget-recent-contacts/maria-garcia.md"].exists)
         XCTAssertFalse(app.buttons["widget-recent-contacts/dr-patel.md"].exists)
-        XCTAssertFalse(app.buttons["widget-recent-README.md"].exists)
+        XCTAssertFalse(app.buttons["widget-recent-home.md"].exists)
         recentProject.tap()
         XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.tabBars.buttons["Notes"].isSelected)
@@ -1764,7 +1764,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.buttons["filter-sheet-done"].tap()
         capture("Workspace search filtered by #home", in: app)
         try audit(app)
-        XCTAssertTrue(scrollToFind(app.buttons["search-result-README.md"], in: app))
+        XCTAssertTrue(scrollToFind(app.buttons["search-result-home.md"], in: app))
         XCTAssertTrue(scrollToFind(app.buttons["search-result-contacts/maria-garcia.md"], in: app))
         let activeHomeTag = app.buttons["search-active-tag-home"]
         for _ in 0..<4 where !activeHomeTag.exists {
@@ -1860,7 +1860,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         // Invoke the saved piped command from Cmd+P and verify the destination note opens.
         runPaletteCommand("Open → Open", in: app)
-        assertOpenedNote(in: app, containing: "Opens directly from README.")
+        assertOpenedNote(in: app, containing: "Opens directly from Home.")
         capture("Saved piped command invoked from Omnibar", in: app)
         _ = input
     }
@@ -1890,7 +1890,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(submit.waitForExistence(timeout: 5), app.debugDescription)
         submit.tap()
         #endif
-        assertOpenedNote(in: app, containing: "Opens directly from README.")
+        assertOpenedNote(in: app, containing: "Opens directly from Home.")
     }
 
     @MainActor
@@ -2298,7 +2298,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_COLLABORATOR"] = "1"
         app.launch()
 
-        // 1. Switch to Notes tab -> /README.md opens as ONE real UITextView + live collaborator cursor & highlights + directory file cards below
+        // 1. Switch to Notes tab -> /home.md opens as ONE real UITextView + live collaborator cursor & highlights + directory file cards below
         openNotesTab(app)
         let editor = app.textViews["Note text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
@@ -2914,11 +2914,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
 
         let accessibilitySize = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_LARGE_TYPE"] == "1"
-        let header = app.buttons["todos-page-header-README.md"]
+        let header = app.buttons["todos-page-header-home.md"]
         XCTAssertTrue(header.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["todos-page-header-research.md"].exists)
-        let parent = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "todo-row-README.md-", "Research")).firstMatch
-        let sibling = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "todo-row-README.md-", "Another task")).firstMatch
+        let parent = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "todo-row-home.md-", "Research")).firstMatch
+        let sibling = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "todo-row-home.md-", "Another task")).firstMatch
         let child = app.buttons["todo-row-research.md-0"]
         let summary = app.staticTexts["todos-summary-footer"]
         XCTAssertTrue(summary.label.contains("1 completed"))
@@ -3006,7 +3006,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         try audit(app)
 
         XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-contacts/maria-garcia.md"], in: app, maxSwipes: 6))
-        XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-README.md"], in: app, maxSwipes: 6))
+        XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-home.md"], in: app, maxSwipes: 6))
         XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-projects/kitchen.md"], in: app, maxSwipes: 6))
         XCTAssertFalse(app.staticTexts["Pay electricity bill"].exists)
         XCTAssertFalse(app.staticTexts["Ignore code block item"].exists)
@@ -3016,7 +3016,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         // 3. Verify default Most Recent ordering (Maria above README when both visible)
         let mariaHeader = app.buttons["todos-page-header-contacts/maria-garcia.md"]
-        let readmeHeader = app.buttons["todos-page-header-README.md"]
+        let readmeHeader = app.buttons["todos-page-header-home.md"]
         if mariaHeader.exists && readmeHeader.exists {
             XCTAssertLessThan(mariaHeader.frame.minY, readmeHeader.frame.minY)
         }
@@ -3045,7 +3045,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         errandsOption.tap()
         let groutRow = app.buttons["todo-row-projects/kitchen.md-1"]
         XCTAssertTrue(scrollToFind(groutRow, in: app, maxSwipes: 6))
-        XCTAssertFalse(app.buttons["todos-page-header-README.md"].exists)
+        XCTAssertFalse(app.buttons["todos-page-header-home.md"].exists)
         capture("Todos filtered by #errands", in: app)
 
         // 6. Tap todo row -> opens source page -> Back returns to filtered Todos
@@ -3063,7 +3063,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
         XCTAssertTrue(activeErrandsPill.waitForExistence(timeout: 5))
         activeErrandsPill.tap()
-        XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-README.md"], in: app, maxSwipes: 6))
+        XCTAssertTrue(scrollToFind(app.buttons["todos-page-header-home.md"], in: app, maxSwipes: 6))
 
         // 8. Complete a todo checkbox -> moves to bottom of section without Completed toast flash; tapping again reopens it
         for _ in 0..<4 { app.swipeDown() }
@@ -3807,17 +3807,17 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.buttons["tree-sheet-settings-button"].exists)
         XCTAssertFalse(app.cells["sidebar-home"].exists)
         capture("Variant F Sidebar Drawer with profile footer and Settings", in: app)
-        let projectsToggle = app.buttons["sidebar-disclosure-projects/README.md"]
+        let projectsToggle = app.buttons["sidebar-disclosure-projects.md"]
         if projectsToggle.waitForExistence(timeout: 3) {
             projectsToggle.tap()
         }
         let kitchenNode = app.cells["sidebar-note-projects/kitchen.md"]
         XCTAssertTrue(scrollToFind(kitchenNode, in: app, maxSwipes: 4), app.debugDescription)
         kitchenNode.tap()
-        // Stays on Todos tab, scoped to Kitchen Remodel (README.md todos are excluded)
+        // Stays on Todos tab, scoped to Kitchen Remodel (home.md todos are excluded)
         XCTAssertTrue(app.tabBars.buttons["Todos"].isSelected)
         XCTAssertTrue(app.buttons["todos-page-header-projects/kitchen.md"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["todos-page-header-README.md"].exists)
+        XCTAssertFalse(app.buttons["todos-page-header-home.md"].exists)
         capture("Variant F Todos scoped to Kitchen Remodel", in: app)
 
         // 5. Switch to Notes tab -> opens Kitchen Remodel root cleanly; open Tree Sheet -> Settings reachable from anywhere

@@ -15,7 +15,7 @@ fn offline_siblings_get_distinct_paths_and_preserve_option_a() -> Result<()> {
     let second = path.child("Budget", Uuid::new_v4())?;
     assert!(first.as_str().starts_with("Trips/project1/budget-"));
     assert_ne!(first, second);
-    let sibling = WorkspacePath::parse("Trips/README.md")?.child("Budget", Uuid::new_v4())?;
+    let sibling = WorkspacePath::parse("Trips.md")?.child("Budget", Uuid::new_v4())?;
     assert!(sibling.as_str().starts_with("Trips/budget-"));
     Ok(())
 }
@@ -23,7 +23,7 @@ fn offline_siblings_get_distinct_paths_and_preserve_option_a() -> Result<()> {
 #[test]
 fn rejects_unsafe_or_unportable_paths() {
     for unsafe_path in [
-        "/README.md",
+        "/home.md",
         "folder/../secret.md",
         "folder\\secret.md",
         ".household.json",
@@ -185,8 +185,8 @@ fn loro_draft_stays_hidden_from_discovery_and_disk_until_published_with_slug_ren
         folder.to_string_lossy().into_owned(),
     )?;
 
-    // Existing sibling folder README must not have its logical path altered by an unpublished draft.
-    notes.save_note("projects/README.md".into(), "# Projects\n".into())?;
+    // Existing nested child note must not be affected by an unpublished sibling draft.
+    notes.save_note("projects/index.md".into(), "# Projects\n".into())?;
 
     let draft = notes.create_draft(
         "".into(),
@@ -405,7 +405,7 @@ fn adv_repro_3a_deleting_sibling_draft_destroys_published_folder_assets() -> Res
         folder_dir.to_string_lossy().into_owned(),
     )?;
 
-    notes.save_note("projects/README.md".into(), "# Projects\n".into())?;
+    notes.save_note("projects/index.md".into(), "# Projects\n".into())?;
     let src_icon = dir.path().join("icon.png");
     std::fs::write(&src_icon, b"\x89PNG-fake-folder-icon")?;
     notes.import_asset_from_file(

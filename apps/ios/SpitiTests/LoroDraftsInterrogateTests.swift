@@ -13,7 +13,7 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let store = try WorkspaceStore(rootDirectory: tmp)
-        store.edit("README.md", text: "# Home\n")
+        store.edit("home.md", text: "# Home\n")
 
         let draft = NewNoteDraft.blank(inDirectory: "")
         let draftPath = try store.createDraft(draft, initialMarkdown: "# My\n")
@@ -46,7 +46,7 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let store = try WorkspaceStore(rootDirectory: tmp)
-        store.edit("README.md", text: "# Home\n")
+        store.edit("home.md", text: "# Home\n")
 
         let draft = NewNoteDraft.blank(inDirectory: "")
         let draftPath = try store.createDraft(draft, initialMarkdown: "# Full Title\n")
@@ -80,7 +80,7 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let store = try WorkspaceStore(rootDirectory: tmp)
-        store.edit("README.md", text: "# Home\n")
+        store.edit("home.md", text: "# Home\n")
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
         let controller = WorkspaceLayoutController(initialSelection: .newDraft(.blank(inDirectory: "")))
 
@@ -142,6 +142,18 @@ final class LoroDraftsInterrogateTests: XCTestCase {
             return nil
         }
 
+        func findFirstTextView(in root: UIView) -> UITextView? {
+            if let tv = root as? UITextView { return tv }
+            for subview in root.subviews {
+                if let found = findFirstTextView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func findOpeningProseTextView(in root: UIView) -> UITextView? {
+            findTitleTextView(in: root) ?? findFirstTextView(in: root)
+        }
+
         func pump(_ host: UIViewController, seconds: TimeInterval = 0.05, iterations: Int = 5) {
             for _ in 0..<iterations {
                 RunLoop.main.run(until: Date().addingTimeInterval(seconds))
@@ -158,9 +170,9 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         defer { window.isHidden = true }
         pump(host)
 
-        let titleTV = try XCTUnwrap(findTitleTextView(in: host.view))
+        let titleTV = try XCTUnwrap(findOpeningProseTextView(in: host.view))
 
-        titleTV.text = "My"
+        titleTV.text = "# My"
         titleTV.delegate?.textViewDidChange?(titleTV)
         pump(host, seconds: 0.1, iterations: 5)
 
@@ -169,12 +181,12 @@ final class LoroDraftsInterrogateTests: XCTestCase {
             atPath: tmp.appendingPathComponent("my.md").path
         )
 
-        if let tv2 = findTitleTextView(in: host.view) {
-            tv2.text = "My AI psychosis"
+        if let tv2 = findOpeningProseTextView(in: host.view) {
+            tv2.text = "# My AI psychosis"
             tv2.delegate?.textViewDidChange?(tv2)
         }
         pump(host, seconds: 0.1, iterations: 5)
-        controller.navigateActivePane(to: .note(path: "README.md"))
+        controller.navigateActivePane(to: .note(path: "home.md"))
         pump(host)
 
         XCTAssertTrue(
@@ -198,7 +210,7 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let store = try WorkspaceStore(rootDirectory: tmp)
-        store.edit("README.md", text: "# Home\n")
+        store.edit("home.md", text: "# Home\n")
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
         let draft = try XCTUnwrap(store.prepareNewNoteDraft(atPath: "projects/roadmap.md"))
         XCTAssertEqual(draft.initialMarkdown, "# roadmap\n")
@@ -211,6 +223,18 @@ final class LoroDraftsInterrogateTests: XCTestCase {
                 if let found = findTitleTextView(in: subview) { return found }
             }
             return nil
+        }
+
+        func findFirstTextView(in root: UIView) -> UITextView? {
+            if let tv = root as? UITextView { return tv }
+            for subview in root.subviews {
+                if let found = findFirstTextView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func findOpeningProseTextView(in root: UIView) -> UITextView? {
+            findTitleTextView(in: root) ?? findFirstTextView(in: root)
         }
 
         func pump(_ host: UIViewController, seconds: TimeInterval = 0.1, iterations: Int = 5) {
@@ -243,14 +267,14 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         defer { window.isHidden = true }
         pump(host, seconds: 0.05, iterations: 4)
 
-        let titleTV = try XCTUnwrap(findTitleTextView(in: host.view))
-        XCTAssertEqual(titleTV.text, "roadmap")
+        let titleTV = try XCTUnwrap(findOpeningProseTextView(in: host.view))
+        XCTAssertEqual(titleTV.text.trimmingCharacters(in: .whitespacesAndNewlines), "roadmap")
 
         titleTV.text = ""
         titleTV.delegate?.textViewDidChange?(titleTV)
         pump(host)
 
-        titleTV.text = "Launch Plan"
+        titleTV.text = "# Launch Plan"
         titleTV.delegate?.textViewDidChange?(titleTV)
         pump(host)
 
@@ -258,7 +282,10 @@ final class LoroDraftsInterrogateTests: XCTestCase {
             store.exists("projects/roadmap.md"),
             "Expected replacement title 'Launch Plan' to create 'projects/roadmap.md', but editor wedged with conflict alert; store.paths=\(store.paths)"
         )
-        XCTAssertEqual(store.text(for: "projects/roadmap.md"), "# Launch Plan\n")
+        XCTAssertEqual(
+            store.text(for: "projects/roadmap.md").trimmingCharacters(in: .whitespacesAndNewlines),
+            "# Launch Plan"
+        )
     }
 
     func testRepro_4_NavigatingFromUntouchedNilDraftToExistingNoteSkipsDismissAndBlockReset() throws {
@@ -268,9 +295,9 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let store = try WorkspaceStore(rootDirectory: tmp)
-        let sharedBody = "# Overview\n\n- [decisions](decisions/README.md)\n"
-        store.edit("projects/beta/README.md", text: sharedBody)
-        store.edit("projects/beta/decisions/README.md", text: "---\nshort-description: Beta decisions\n---\n\n# Decisions\n")
+        let sharedBody = "# Overview\n\n- [decisions](decisions.md)\n"
+        store.edit("projects/beta.md", text: sharedBody)
+        store.edit("projects/beta/decisions.md", text: "---\nshort-description: Beta decisions\n---\n\n# Decisions\n")
 
         var dismissCount = 0
         func makeEditor(path: String?, body: String) -> SegmentedNoteEditor {
@@ -345,7 +372,7 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         let idDraft = try XCTUnwrap(cvDraft.cellForItem(at: IndexPath(item: 0, section: 0))?.accessibilityIdentifier)
         dismissCount = 0
 
-        host.rootView = makeEditor(path: "projects/beta/README.md", body: sharedBody)
+        host.rootView = makeEditor(path: "projects/beta.md", body: sharedBody)
         pump(host)
 
         let cvAfter = try XCTUnwrap(findCollectionView(in: host.view))
@@ -369,7 +396,7 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let store = try WorkspaceStore(rootDirectory: tmp)
-        store.edit("README.md", text: "# Home\n")
+        store.edit("home.md", text: "# Home\n")
 
         let draftPath = try store.createDraft(
             .blank(inDirectory: "secret-folder"),
@@ -383,7 +410,7 @@ final class LoroDraftsInterrogateTests: XCTestCase {
         XCTAssertTrue(store.isDraft(path: draftPath))
         XCTAssertTrue(store.isDraft(path: tmplPath))
 
-        let linkCandidates = store.matchingLinkCandidates(query: "Secret", excludingPath: "README.md").map(\.path)
+        let linkCandidates = store.matchingLinkCandidates(query: "Secret", excludingPath: "home.md").map(\.path)
         let templates = store.allTemplates.map(\.title)
         let linkMetaPropKeys = store.linkMetadataAllPropertyKeys
         let allLogical = store.allLogicalPaths

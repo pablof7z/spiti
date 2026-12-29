@@ -14,7 +14,7 @@ async fn main() -> Result<()> {
     let notes = LocalNotes::open(dir.join("notes.sqlite").to_string_lossy().into_owned())?;
     notes.create_group("Idle render review".into(), "Alex".into(), true)?;
     notes.save_note(
-        "README.md".into(),
+        "home.md".into(),
         "# Household Home\n\n[Linked note](3.md)\n".into(),
     )?;
     notes.save_note(

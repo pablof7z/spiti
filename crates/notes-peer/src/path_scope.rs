@@ -363,29 +363,23 @@ mod tests {
     }
 
     #[test]
-    fn workspace_path_handles_coexisting_dir_md_and_readme_md() {
+    fn workspace_path_handles_dir_md_and_nested_children() {
         let dir_md = WorkspacePath::parse("dir.md").unwrap();
-        let dir_readme = WorkspacePath::parse("dir/README.md").unwrap();
+        let dir_index = WorkspacePath::parse("dir/index.md").unwrap();
         let dir_child = WorkspacePath::parse("dir/child.md").unwrap();
         let sibling_md = WorkspacePath::parse("dir-other.md").unwrap();
 
-        // Coexisting `dir.md` (/dir) and `dir/README.md` (/dir/README).
-        let coexisting = PathResolver::new([&dir_md, &dir_readme, &dir_child, &sibling_md]);
+        let resolver = PathResolver::new([&dir_md, &dir_index, &dir_child, &sibling_md]);
         let under_dir = PathScope::parse(["/dir"]).unwrap();
-        assert!(under_dir.matches_workspace_path(&dir_md, &coexisting));
-        assert!(under_dir.matches_workspace_path(&dir_readme, &coexisting));
-        assert!(under_dir.matches_workspace_path(&dir_child, &coexisting));
-        assert!(!under_dir.matches_workspace_path(&sibling_md, &coexisting));
+        assert!(under_dir.matches_workspace_path(&dir_md, &resolver));
+        assert!(under_dir.matches_workspace_path(&dir_index, &resolver));
+        assert!(under_dir.matches_workspace_path(&dir_child, &resolver));
+        assert!(!under_dir.matches_workspace_path(&sibling_md, &resolver));
 
-        let only_readme = PathScope::parse(["/dir/README"]).unwrap();
-        assert!(!only_readme.matches_workspace_path(&dir_md, &coexisting));
-        assert!(only_readme.matches_workspace_path(&dir_readme, &coexisting));
-        assert!(!only_readme.matches_workspace_path(&dir_child, &coexisting));
-
-        // Solo `dir/README.md` backs `/dir`, not `/dir/README`.
-        let solo = PathResolver::new([&dir_readme]);
-        assert!(under_dir.matches_workspace_path(&dir_readme, &solo));
-        assert!(!only_readme.matches_workspace_path(&dir_readme, &solo));
+        let only_index = PathScope::parse(["/dir/index"]).unwrap();
+        assert!(!only_index.matches_workspace_path(&dir_md, &resolver));
+        assert!(only_index.matches_workspace_path(&dir_index, &resolver));
+        assert!(!only_index.matches_workspace_path(&dir_child, &resolver));
     }
 
     #[test]

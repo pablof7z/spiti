@@ -593,7 +593,7 @@ async fn selective_pairing_commits_only_selected_group_with_path_scope_and_syncs
         )
         .unwrap();
     personal_host
-        .save_note("README.md".into(), "# Home".into())
+        .save_note("home.md".into(), "# Home".into())
         .unwrap();
     personal_host
         .save_note(

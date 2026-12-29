@@ -13,7 +13,7 @@ final class WorkspacePathTests: XCTestCase {
     }
 
     func testNormalizesAndRejectsUnsafePaths() {
-        XCTAssertEqual(WorkspacePath.normalize("README.md"), "README.md")
+        XCTAssertEqual(WorkspacePath.normalize("home.md"), "home.md")
         XCTAssertEqual(WorkspacePath.normalize("/project1/budget.md"), "project1/budget.md")
         XCTAssertNil(WorkspacePath.normalize("../escape.md"))
         XCTAssertNil(WorkspacePath.normalize("a/../b.md"))
@@ -24,34 +24,28 @@ final class WorkspacePathTests: XCTestCase {
 
     func testOptionACompanionDirectoryAndChildPathProposal() {
         let catalog = LogicalPathCatalog(storagePaths: [
-            "README.md",
-            "trips/README.md",
+            "home.md",
+            "trips.md",
             "project1.md",
             "projects/workout.md.md",
         ])
-        XCTAssertEqual(catalog.companionDirectory(forStorage: "README.md"), "")
-        XCTAssertEqual(catalog.companionDirectory(forStorage: "trips/README.md"), "trips")
+        XCTAssertEqual(catalog.companionDirectory(forStorage: "home.md"), "home")
+        XCTAssertEqual(catalog.companionDirectory(forStorage: "trips.md"), "trips")
         XCTAssertEqual(catalog.companionDirectory(forStorage: "project1.md"), "project1")
         XCTAssertEqual(catalog.companionDirectory(forStorage: "projects/workout.md.md"), "projects/workout.md")
         // Cache-miss fallback uses Rust LogicalPathResolver rather than naive `.md` stripping.
         XCTAssertEqual(LogicalPathCatalog.empty.companionDirectory(forStorage: "projects/workout.md.md"), "projects/workout.md")
 
-        // From root README -> flat sibling
-        let p1 = WorkspacePath.proposeChildPath(for: "Project 1", from: "README.md", existingPaths: [], in: catalog)
-        XCTAssertEqual(p1, "project-1.md")
-
-        // Collision avoidance
-        let p1Dup = WorkspacePath.proposeChildPath(for: "Project 1", from: "README.md", existingPaths: ["project-1.md"], in: catalog)
-        XCTAssertEqual(p1Dup, "project-1-2.md")
-
         // From leaf project1.md -> project1/budget.md without moving project1.md!
         let child = WorkspacePath.proposeChildPath(for: "Budget", from: "project1.md", existingPaths: ["project1.md"], in: catalog)
         XCTAssertEqual(child, "project1/budget.md")
 
-        // Exact flow: /README.md `* item1` -> /item1.md -> `* item 1 a` -> /item1/item-1-a.md
-        let item1 = WorkspacePath.proposeChildPath(for: "item1", from: "README.md", existingPaths: [], in: catalog)
-        XCTAssertEqual(item1, "item1.md")
-        let item1a = WorkspacePath.proposeChildPath(for: "item 1 a", from: item1, existingPaths: [item1], in: catalog)
+        // Collision avoidance
+        let childDup = WorkspacePath.proposeChildPath(for: "Budget", from: "project1.md", existingPaths: ["project1.md", "project1/budget.md"], in: catalog)
+        XCTAssertEqual(childDup, "project1/budget-2.md")
+
+        // Nested child: item1.md -> item1/item-1-a.md
+        let item1a = WorkspacePath.proposeChildPath(for: "item 1 a", from: "item1.md", existingPaths: ["item1.md"], in: catalog)
         XCTAssertEqual(item1a, "item1/item-1-a.md")
     }
 
@@ -70,22 +64,22 @@ final class WorkspacePathTests: XCTestCase {
 
     func testResolvesAndComputesRelativeLinksSafely() {
         let catalog = LogicalPathCatalog(storagePaths: [
-            "README.md",
+            "home.md",
             "project1.md",
             "project1/budget.md",
             "projects/workout.md.md",
         ])
-        XCTAssertEqual(catalog.resolveNoteLink("project1.md", from: "README.md"), "project1.md")
+        XCTAssertEqual(catalog.resolveNoteLink("project1.md", from: "home.md"), "project1.md")
         XCTAssertEqual(catalog.resolveNoteLink("project1/budget.md", from: "project1.md"), "project1/budget.md")
-        XCTAssertEqual(catalog.resolveNoteLink("../README.md", from: "project1/budget.md"), "README.md")
-        XCTAssertEqual(catalog.resolveNoteLink("/projects/workout.md", from: "README.md"), "projects/workout.md.md")
+        XCTAssertEqual(catalog.resolveNoteLink("../home.md", from: "project1/budget.md"), "home.md")
+        XCTAssertEqual(catalog.resolveNoteLink("/projects/workout.md", from: "home.md"), "projects/workout.md.md")
         XCTAssertNil(catalog.resolveNoteLink("../../etc/passwd.md", from: "project1/budget.md"))
-        XCTAssertNil(catalog.resolveNoteLink("https://example.com", from: "README.md"))
+        XCTAssertNil(catalog.resolveNoteLink("https://example.com", from: "home.md"))
 
-        XCTAssertEqual(WorkspacePath.relativeLink(from: "README.md", to: "project1.md"), "project1.md")
+        XCTAssertEqual(WorkspacePath.relativeLink(from: "home.md", to: "project1.md"), "project1.md")
         XCTAssertEqual(WorkspacePath.relativeLink(from: "project1.md", to: "project1/budget.md"), "project1/budget.md")
-        XCTAssertEqual(WorkspacePath.relativeLink(from: "path1/README.md", to: "path1/child.md"), "child.md")
-        XCTAssertEqual(WorkspacePath.relativeLink(from: "path1/README.md", to: "path1/subdir/README.md"), "subdir/README.md")
+        XCTAssertEqual(WorkspacePath.relativeLink(from: "path1/overview.md", to: "path1/child.md"), "child.md")
+        XCTAssertEqual(WorkspacePath.relativeLink(from: "path1/overview.md", to: "path1/subdir/overview.md"), "subdir/overview.md")
     }
 
     func testDisplayNamePreservesISODateStems() {

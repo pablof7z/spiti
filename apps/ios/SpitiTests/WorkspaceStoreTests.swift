@@ -10,13 +10,13 @@ final class WorkspaceStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = try WorkspaceStore(rootDirectory: root)
-        store.edit("README.md", text: "# Home\nHello world")
+        store.edit("home.md", text: "# Home\nHello world")
         store.edit("projects/kitchen.md", text: "# Kitchen\n- [ ] Order tiles")
 
         let notesDir = root.appendingPathComponent("notes", isDirectory: true)
         XCTAssertEqual(store.markdownFolderURL.standardizedFileURL, notesDir.standardizedFileURL)
         XCTAssertEqual(
-            try String(contentsOf: notesDir.appendingPathComponent("README.md"), encoding: .utf8),
+            try String(contentsOf: notesDir.appendingPathComponent("home.md"), encoding: .utf8),
             "# Home\nHello world"
         )
         XCTAssertEqual(
@@ -81,7 +81,7 @@ final class WorkspaceStoreTests: XCTestCase {
     }
 
     func testIncrementalIndexMatchesFreshIndexAfterWorkspaceChanges() {
-        let home = "README.md"
+        let home = "home.md"
         let trip = "trips/athens.md"
         let now = Date()
         var files = [home: "# Home\n- [ ] Pack #travel", trip: "---\ndate: 2026-12-10\n---\n# Athens"]
@@ -141,7 +141,7 @@ final class WorkspaceStoreTests: XCTestCase {
             modifiedAtForPath: { _ in .distantPast }
         )
         XCTAssertEqual(index.summaryPropertyKeys, ["Assigned to", "date", "date-range", "due", "Status"])
-        XCTAssertEqual(index.allPropertyKeys, ["Status"])
+        XCTAssertEqual(index.allPropertyKeys, ["Assigned to", "date", "date-range", "due", "Status"])
 
         let afterRemoval = cache.build(
             paths: ["event.md"],
@@ -159,7 +159,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let folderURL = root.appendingPathComponent("Existing folder")
         let nested = folderURL.appendingPathComponent("Trips")
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        let readme = folderURL.appendingPathComponent("readme.MD")
+        let readme = folderURL.appendingPathComponent("home.md")
         let trip = nested.appendingPathComponent("Athens.md")
         try Data("Home\n* packing".utf8).write(to: readme)
         try Data("First plan".utf8).write(to: trip)
@@ -465,7 +465,7 @@ final class WorkspaceStoreTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
-        try Data("# Hello\n".utf8).write(to: root.appendingPathComponent("README.md"))
+        try Data("# Hello\n".utf8).write(to: root.appendingPathComponent("home.md"))
 
         var changes = 0
         let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02, pollInterval: 0.05) {
@@ -537,13 +537,13 @@ final class WorkspaceStoreTests: XCTestCase {
         do {
             let folderA = try NotesFolder(url: folderAURL, requiresSecurityAccess: false)
             let storeA = try WorkspaceStore(rootDirectory: stateDir, folder: folderA)
-            storeA.edit("README.md", text: "# Home\nPreserved across folder switch\n")
+            storeA.edit("home.md", text: "# Home\nPreserved across folder switch\n")
             storeA.edit("projects/kitchen.md", text: "# Kitchen\n- [ ] Tiles\n")
             let tmpPhoto = stateDir.appendingPathComponent("seed-photo.jpg")
             try assetBytes.write(to: tmpPhoto)
             _ = try storeA.importAsset(fromFileURL: tmpPhoto, atAssetPath: "assets/photo.jpg")
             XCTAssertEqual(
-                try String(contentsOf: folderAURL.appendingPathComponent("README.md"), encoding: .utf8),
+                try String(contentsOf: folderAURL.appendingPathComponent("home.md"), encoding: .utf8),
                 "# Home\nPreserved across folder switch\n"
             )
             XCTAssertEqual(
@@ -800,7 +800,7 @@ final class WorkspaceStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = try WorkspaceStore(rootDirectory: root)
-        store.edit("work/sub/README.md", text: "# Sub\nFolder readme.\n")
+        store.edit("work/sub.md", text: "# Sub\nFolder readme.\n")
         store.edit("work/sub/child.md", text: "# Child\nBody.\n")
         Thread.sleep(forTimeInterval: 0.01)
         store.edit("work/newest.md", text: "# Newest\nBody.\n")
@@ -888,16 +888,16 @@ final class WorkspaceStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = try WorkspaceStore(rootDirectory: root)
-        store.edit("README.md", text: "# Home\nInitial preview\n")
+        store.edit("home.md", text: "# Home\nInitial preview\n")
 
-        let first = store.noteSummary(for: "README.md")
-        let second = store.noteSummary(for: "README.md")
+        let first = store.noteSummary(for: "home.md")
+        let second = store.noteSummary(for: "home.md")
         XCTAssertEqual(first, second)
         XCTAssertEqual(first.title, "Home")
         XCTAssertEqual(first.preview, "Initial preview")
 
-        store.edit("README.md", text: "# Updated Home\nNew preview\n")
-        let third = store.noteSummary(for: "README.md")
+        store.edit("home.md", text: "# Updated Home\nNew preview\n")
+        let third = store.noteSummary(for: "home.md")
         XCTAssertEqual(third.title, "Updated Home")
         XCTAssertEqual(third.preview, "New preview")
     }
@@ -926,15 +926,15 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertGreaterThan(store.linkMetadataTick, baseLink)
         let afterTitleLink = store.linkMetadataTick
 
-        // Frontmatter icon edit bumps linkMetadataTick, but NOT todosRevisionTick.
+        // Frontmatter edit bumps linkMetadataTick (and todosRevisionTick since any frontmatter property may be typed).
         store.edit("notes/prose.md", text: "---\nicon: 📝\n---\n# Renamed Prose\nFirst line.\n")
-        XCTAssertEqual(store.todosRevisionTick, baseTodos)
         XCTAssertGreaterThan(store.linkMetadataTick, afterTitleLink)
+        let afterIconTodos = store.todosRevisionTick
         let afterIconLink = store.linkMetadataTick
 
         // Plain prose edit on a note WITH frontmatter still must NOT bump todosRevisionTick or linkMetadataTick.
         store.edit("notes/prose.md", text: "---\nicon: 📝\n---\n# Renamed Prose\nUpdated body text.\n")
-        XCTAssertEqual(store.todosRevisionTick, baseTodos)
+        XCTAssertEqual(store.todosRevisionTick, afterIconTodos)
         XCTAssertEqual(store.linkMetadataTick, afterIconLink)
 
         // Frontmatter todo metadata (due) change bumps todosRevisionTick.
@@ -1125,48 +1125,49 @@ final class WorkspaceStoreTests: XCTestCase {
 
     func testUnifiedLogicalPathsCoexistingReadmeAndLiteralMd() throws {
         let storagePaths = [
-            "README.md",
-            "solo/README.md",
+            "home.md",
+            "solo.md",
             "both.md",
-            "both/README.md",
-            "both/README/nested.md",
+            "both/overview.md",
+            "both/overview/nested.md",
             "both/child.md",
             "projects/workout.md.md",
         ]
         let catalog = LogicalPathCatalog(storagePaths: storagePaths)
 
-        XCTAssertEqual(catalog.logicalPath(forStorage: "README.md"), "/README")
-        XCTAssertEqual(catalog.logicalPath(forStorage: "solo/README.md"), "/solo")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "home.md"), "/home")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "solo.md"), "/solo")
         XCTAssertEqual(catalog.logicalPath(forStorage: "both.md"), "/both")
-        XCTAssertEqual(catalog.logicalPath(forStorage: "both/README.md"), "/both/README")
-        XCTAssertEqual(catalog.logicalPath(forStorage: "both/README/nested.md"), "/both/README/nested")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "both/overview.md"), "/both/overview")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "both/overview/nested.md"), "/both/overview/nested")
         XCTAssertEqual(catalog.logicalPath(forStorage: "projects/workout.md.md"), "/projects/workout.md")
 
-        XCTAssertTrue(catalog.isFolderReadme(forStorage: "solo/README.md"))
-        XCTAssertFalse(catalog.isFolderReadme(forStorage: "both/README.md"))
-        XCTAssertEqual(catalog.companionDirectory(forStorage: "both/README.md"), "both/README")
+        XCTAssertEqual(catalog.companionDirectory(forStorage: "both/overview.md"), "both/overview")
 
-        // LayeredSettings keeps coexisting `both/README.md` as a child target (not a directory).
-        let target = LayeredSettingsResolver.target(forNotePath: "both/README.md", title: "Readme", in: catalog)
-        XCTAssertEqual(target.scopePath, "/both/README")
-        XCTAssertFalse(target.isDirectory)
+        // LayeredSettings marks notes with companion children as directory targets, and leaf notes as non-directory targets.
+        let target = LayeredSettingsResolver.target(forNotePath: "both/overview.md", title: "Overview", in: catalog)
+        XCTAssertEqual(target.scopePath, "/both/overview")
+        XCTAssertTrue(target.isDirectory)
+        let leafTarget = LayeredSettingsResolver.target(forNotePath: "both/child.md", title: "Child", in: catalog)
+        XCTAssertEqual(leafTarget.scopePath, "/both/child")
+        XCTAssertFalse(leafTarget.isDirectory)
 
         // ViewEvaluator treats `.md` literally (never strips `.md` from prefix).
         XCTAssertTrue(ViewEvaluator.matchesPathPrefix("projects/workout.md.md", prefix: "/projects/workout.md", catalog: catalog))
         XCTAssertFalse(ViewEvaluator.matchesPathPrefix("both.md", prefix: "/both.md", catalog: catalog))
-        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("solo/README.md", prefix: "/solo", catalog: catalog))
+        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("solo.md", prefix: "/solo", catalog: catalog))
 
         // Link resolution handles both storage `.md` links and logical `/path` links.
-        XCTAssertEqual(catalog.resolveNoteLink("/solo", from: "README.md"), "solo/README.md")
-        XCTAssertEqual(catalog.resolveNoteLink("both/README.md", from: "README.md"), "both/README.md")
-        XCTAssertEqual(catalog.resolveNoteLink("/projects/workout.md", from: "README.md"), "projects/workout.md.md")
+        XCTAssertEqual(catalog.resolveNoteLink("/solo", from: "home.md"), "solo.md")
+        XCTAssertEqual(catalog.resolveNoteLink("both/overview.md", from: "home.md"), "both/overview.md")
+        XCTAssertEqual(catalog.resolveNoteLink("/projects/workout.md", from: "home.md"), "projects/workout.md.md")
 
-        // Sidebar tree nests `both/README/nested.md` under `both/README.md` beneath `both.md`,
+        // Sidebar tree nests `both/overview/nested.md` under `both/overview.md` beneath `both.md`,
         // and preserves literal `.md` logical paths on nodes (`projects/workout.md.md` -> `/projects/workout.md`).
         let files: [String: String] = [
             "both.md": "# Both",
-            "both/README.md": "# Readme Child",
-            "both/README/nested.md": "# Nested Under Readme",
+            "both/overview.md": "# Overview Child",
+            "both/overview/nested.md": "# Nested Under Overview",
             "projects/workout.md.md": "# Workout.md",
             "projects/workout.md/log.md": "# Workout Log",
         ]
@@ -1177,10 +1178,10 @@ final class WorkspaceStoreTests: XCTestCase {
         )
         let tree = WorkspaceSidebarTree.build(from: index.entries, pathCatalog: index.pathCatalog) { files[$0, default: ""] }
         let bothNode = try XCTUnwrap(tree.first(where: { $0.notePath == "both.md" }))
-        let readmeChild = try XCTUnwrap(bothNode.children?.first(where: { $0.notePath == "both/README.md" }))
-        XCTAssertEqual(readmeChild.logicalPath, "/both/README")
-        XCTAssertEqual(readmeChild.childDirectory, "both/README")
-        XCTAssertEqual(readmeChild.children?.map(\.notePath), ["both/README/nested.md"])
+        let overviewChild = try XCTUnwrap(bothNode.children?.first(where: { $0.notePath == "both/overview.md" }))
+        XCTAssertEqual(overviewChild.logicalPath, "/both/overview")
+        XCTAssertEqual(overviewChild.childDirectory, "both/overview")
+        XCTAssertEqual(overviewChild.children?.map(\.notePath), ["both/overview/nested.md"])
 
         let projectsNode = try XCTUnwrap(tree.first(where: { $0.childDirectory == "projects" }))
         let workoutNode = try XCTUnwrap(projectsNode.children?.first(where: { $0.notePath == "projects/workout.md.md" }))
@@ -1227,7 +1228,7 @@ final class WorkspaceStoreTests: XCTestCase {
     }
 
     func testLogicalPathCatalogResolvesLinksInO1AcrossLargeWorkspace() {
-        var storagePaths: [String] = ["README.md", "projects/spiti/README.md"]
+        var storagePaths: [String] = ["home.md", "projects/spiti.md"]
         for i in 0..<500 {
             storagePaths.append("projects/spiti/work/note-\(i).md")
         }
@@ -1236,8 +1237,8 @@ final class WorkspaceStoreTests: XCTestCase {
         let start = CFAbsoluteTimeGetCurrent()
         for round in 0..<4 {
             for i in 0..<500 {
-                let target = round.isMultiple(of: 2) ? "work/note-\(i).md" : "/projects/spiti/work/note-\(i)"
-                let resolved = catalog.resolveNoteLink(target, from: "projects/spiti/README.md")
+                let target = round.isMultiple(of: 2) ? "spiti/work/note-\(i).md" : "/projects/spiti/work/note-\(i)"
+                let resolved = catalog.resolveNoteLink(target, from: "projects/spiti.md")
                 XCTAssertEqual(resolved, "projects/spiti/work/note-\(i).md")
             }
         }
@@ -1260,10 +1261,10 @@ final class WorkspaceStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("README.md", text: "# Home\n")
-        store.edit("projects/alpha/README.md", text: "# Alpha\n")
-        store.edit("projects/beta/README.md", text: "---\nicon: 🔥\n---\n# Beta\n")
-        store.edit("projects/gamma/README.md", text: "---\nicon: assets/custom.png\n---\n# Gamma\n")
+        store.edit("home.md", text: "# Home\n")
+        store.edit("projects/alpha.md", text: "# Alpha\n")
+        store.edit("projects/beta.md", text: "---\nicon: 🔥\n---\n# Beta\n")
+        store.edit("projects/gamma.md", text: "---\nicon: gamma/assets/custom.png\n---\n# Gamma\n")
         store.edit("projects/plain.md", text: "# Plain\n")
 
         // Create a tiny valid 1x1 PNG asset
@@ -1278,19 +1279,19 @@ final class WorkspaceStoreTests: XCTestCase {
         _ = try store.importAsset(fromFileURL: pngFile, atAssetPath: "projects/gamma/assets/custom.png")
 
         // Folder icon.png fallback for folder README
-        XCTAssertTrue(store.hasNoteIcon(forPath: "projects/alpha/README.md", frontmatterIcon: nil))
-        XCTAssertNotNil(store.noteIconImage(forPath: "projects/alpha/README.md", frontmatterIcon: nil))
+        XCTAssertTrue(store.hasNoteIcon(forPath: "projects/alpha.md", frontmatterIcon: nil))
+        XCTAssertNotNil(store.noteIconImage(forPath: "projects/alpha.md", frontmatterIcon: nil))
 
         // Frontmatter text/emoji icon
-        XCTAssertTrue(store.hasNoteIcon(forPath: "projects/beta/README.md", frontmatterIcon: "🔥"))
-        XCTAssertNil(store.noteIconImage(forPath: "projects/beta/README.md", frontmatterIcon: "🔥"))
+        XCTAssertTrue(store.hasNoteIcon(forPath: "projects/beta.md", frontmatterIcon: "🔥"))
+        XCTAssertNil(store.noteIconImage(forPath: "projects/beta.md", frontmatterIcon: "🔥"))
 
         // Frontmatter image asset icon
-        XCTAssertTrue(store.hasNoteIcon(forPath: "projects/gamma/README.md", frontmatterIcon: "assets/custom.png"))
-        XCTAssertNotNil(store.noteIconImage(forPath: "projects/gamma/README.md", frontmatterIcon: "assets/custom.png"))
+        XCTAssertTrue(store.hasNoteIcon(forPath: "projects/gamma.md", frontmatterIcon: "gamma/assets/custom.png"))
+        XCTAssertNotNil(store.noteIconImage(forPath: "projects/gamma.md", frontmatterIcon: "gamma/assets/custom.png"))
         XCTAssertEqual(
-            store.linkMetadata.entriesByLowerPath["projects/gamma/readme.md"]?.icon,
-            "assets/custom.png"
+            store.linkMetadata.entriesByLowerPath["projects/gamma.md"]?.icon,
+            "gamma/assets/custom.png"
         )
 
         // Companion note with frontmatter image asset icon and companion icon.png fallback
@@ -1335,20 +1336,20 @@ final class WorkspaceStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = try WorkspaceStore(rootDirectory: root)
-        store.edit("projects/README.md", text: "# Projects\n")
+        store.edit("projects.md", text: "# Projects\n")
         store.edit("projects/flag.md", text: "---\nlabel: true\n---\n# Flag\n")
         store.edit("projects/alpha.md", text: "---\nlabel: alpha\n---\n# Alpha\n")
         let sort = SortSpec(key: .property("label"), direction: .ascending)
 
         XCTAssertEqual(
-            store.directoryCards(forDocumentPath: "projects/README.md", sort: sort).map(\.path),
+            store.directoryCards(forDocumentPath: "projects.md", sort: sort).map(\.path),
             ["projects/flag.md", "projects/alpha.md"]
         )
 
         try store.setPropertyType(.string, forKey: "label")
 
         XCTAssertEqual(
-            store.directoryCards(forDocumentPath: "projects/README.md", sort: sort).map(\.path),
+            store.directoryCards(forDocumentPath: "projects.md", sort: sort).map(\.path),
             ["projects/alpha.md", "projects/flag.md"]
         )
     }
@@ -1375,13 +1376,13 @@ final class WorkspaceStoreTests: XCTestCase {
 
         setRoster(firstName: "Amy", secondName: "Zoe")
         try store.setPropertyType(.entityMember, forKey: "reviewer")
-        store.edit("projects/README.md", text: "# Projects\n")
+        store.edit("projects.md", text: "# Projects\n")
         store.edit("projects/first.md", text: "---\nreviewer: \"[@Zoe](household-member:\(first.uuidString))\"\n---\n# First\n")
         store.edit("projects/second.md", text: "---\nreviewer: \"[@Amy](household-member:\(second.uuidString))\"\n---\n# Second\n")
         let sort = SortSpec(key: .property("reviewer"), direction: .ascending)
 
         XCTAssertEqual(
-            store.directoryCards(forDocumentPath: "projects/README.md", sort: sort).map(\.path),
+            store.directoryCards(forDocumentPath: "projects.md", sort: sort).map(\.path),
             ["projects/first.md", "projects/second.md"]
         )
 
@@ -1395,7 +1396,7 @@ final class WorkspaceStoreTests: XCTestCase {
         setRoster(firstName: "Zoe", secondName: "Amy")
 
         XCTAssertEqual(
-            store.directoryCards(forDocumentPath: "projects/README.md", sort: sort).map(\.path),
+            store.directoryCards(forDocumentPath: "projects.md", sort: sort).map(\.path),
             ["projects/second.md", "projects/first.md"]
         )
     }
@@ -1407,8 +1408,8 @@ final class WorkspaceStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = try WorkspaceStore(rootDirectory: root)
-        store.edit("README.md", text: "# Home\nIntro prose.\n")
-        store.edit("projects/spiti/README.md", text: "---\nicon: 🏠\n---\n# Spiti\nNotes body.\n")
+        store.edit("home.md", text: "# Home\nIntro prose.\n")
+        store.edit("projects/spiti.md", text: "---\nicon: 🏠\n---\n# Spiti\nNotes body.\n")
         store.edit("projects/spiti/alpha.md", text: "# Alpha\n")
         store.edit("projects/spiti/beta.md", text: "# Beta\n")
 
@@ -1419,34 +1420,34 @@ final class WorkspaceStoreTests: XCTestCase {
         let basePageBuilds = store.indexPageBuildCount
 
         // Link, directory, icon, archive, hidden, and property-key queries must stay off `store.index`.
-        _ = store.noteIconImage(forPath: "projects/spiti/README.md", frontmatterIcon: "🏠")
-        _ = store.hasNoteIcon(forPath: "projects/spiti/README.md", frontmatterIcon: "🏠")
+        _ = store.noteIconImage(forPath: "projects/spiti.md", frontmatterIcon: "🏠")
+        _ = store.hasNoteIcon(forPath: "projects/spiti.md", frontmatterIcon: "🏠")
         XCTAssertFalse(store.isHidden(notePath: "projects/spiti/alpha.md"))
-        XCTAssertFalse(store.isViewNote("projects/spiti/README.md"))
+        XCTAssertFalse(store.isViewNote("projects/spiti.md"))
         _ = store.allViews
         XCTAssertFalse(store.isArchived(path: "projects/spiti/alpha.md"))
         XCTAssertNil(store.archivedAncestorPath(for: "projects/spiti/alpha.md"))
-        XCTAssertEqual(store.linkedNoteSummary("alpha.md", from: "projects/spiti/README.md")?.path, "projects/spiti/alpha.md")
+        XCTAssertEqual(store.linkedNoteSummary("spiti/alpha.md", from: "projects/spiti.md")?.path, "projects/spiti/alpha.md")
         XCTAssertEqual(
-            store.directoryCards(forDocumentPath: "projects/spiti/README.md").map(\.path),
+            store.directoryCards(forDocumentPath: "projects/spiti.md").map(\.path),
             ["projects/spiti/beta.md", "projects/spiti/alpha.md"]
         )
-        XCTAssertEqual(store.matchingLinkCandidates(query: "Alpha", excludingPath: "README.md").map(\.path), ["projects/spiti/alpha.md"])
+        XCTAssertEqual(store.matchingLinkCandidates(query: "Alpha", excludingPath: "home.md").map(\.path), ["projects/spiti/alpha.md"])
         _ = store.linkMetadataAllPropertyKeys
 
         XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
         XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
 
         // Plain-prose edits bump revisionTick ONLY — never directoryTopologyRevision, linkMetadataTick, or store.index.
-        store.edit("projects/spiti/README.md", text: "---\nicon: 🏠\n---\n# Spiti\nTyping word one.\n")
-        store.edit("projects/spiti/README.md", text: "---\nicon: 🏠\n---\n# Spiti\nTyping word one and word two.\n")
+        store.edit("projects/spiti.md", text: "---\nicon: 🏠\n---\n# Spiti\nTyping word one.\n")
+        store.edit("projects/spiti.md", text: "---\nicon: 🏠\n---\n# Spiti\nTyping word one and word two.\n")
         XCTAssertGreaterThan(store.revisionTick, baseRev)
         XCTAssertEqual(store.directoryTopologyRevision, baseTopology)
         XCTAssertEqual(store.linkMetadataTick, baseLinkMeta)
 
         // Repeating link/directory/icon lookups after debounced prose edits triggers 0 index rebuilds.
-        XCTAssertEqual(store.linkedNoteSummary("alpha.md", from: "projects/spiti/README.md")?.path, "projects/spiti/alpha.md")
-        XCTAssertEqual(store.directoryCards(forDocumentPath: "projects/spiti/README.md").count, 2)
+        XCTAssertEqual(store.linkedNoteSummary("spiti/alpha.md", from: "projects/spiti.md")?.path, "projects/spiti/alpha.md")
+        XCTAssertEqual(store.directoryCards(forDocumentPath: "projects/spiti.md").count, 2)
         XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
         XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
 
@@ -1454,8 +1455,8 @@ final class WorkspaceStoreTests: XCTestCase {
         store.edit("projects/spiti/alpha.md", text: "---\nicon: ✨\n---\n# Alpha Renamed\n")
         XCTAssertGreaterThan(store.linkMetadataTick, baseLinkMeta)
         XCTAssertEqual(store.directoryTopologyRevision, baseTopology)
-        XCTAssertEqual(store.linkedNoteSummary("alpha.md", from: "projects/spiti/README.md")?.title, "Alpha Renamed")
-        XCTAssertEqual(store.linkedNoteSummary("alpha.md", from: "projects/spiti/README.md")?.icon, "✨")
+        XCTAssertEqual(store.linkedNoteSummary("spiti/alpha.md", from: "projects/spiti.md")?.title, "Alpha Renamed")
+        XCTAssertEqual(store.linkedNoteSummary("spiti/alpha.md", from: "projects/spiti.md")?.icon, "✨")
         XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
         XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
 
@@ -1567,10 +1568,10 @@ final class WorkspaceStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.edit("projects/alpha/README.md", text: "# Alpha\n\nBody\n")
+        store.edit("projects/alpha.md", text: "# Alpha\n\nBody\n")
         store.edit("projects/alpha/child.md", text: "# Child\n\nText\n")
 
-        XCTAssertFalse(store.isArchived(path: "projects/alpha/README.md"))
+        XCTAssertFalse(store.isArchived(path: "projects/alpha.md"))
         XCTAssertFalse(store.isArchived(path: "projects/alpha/child.md"))
 
         // Plain body edit preserves non-archived state
@@ -1578,14 +1579,14 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(store.isArchived(path: "projects/alpha/child.md"))
 
         // Archiving parent propagates to child via cache invalidation
-        try store.setArchived(true, path: "projects/alpha/README.md")
-        XCTAssertTrue(store.isDirectlyArchived(path: "projects/alpha/README.md"))
+        try store.setArchived(true, path: "projects/alpha.md")
+        XCTAssertTrue(store.isDirectlyArchived(path: "projects/alpha.md"))
         XCTAssertTrue(store.isArchived(path: "projects/alpha/child.md"))
-        XCTAssertEqual(store.archivedAncestorPath(for: "projects/alpha/child.md"), "projects/alpha/README.md")
+        XCTAssertEqual(store.archivedAncestorPath(for: "projects/alpha/child.md"), "projects/alpha.md")
 
         // Unarchiving parent clears child archived state
-        try store.setArchived(false, path: "projects/alpha/README.md")
-        XCTAssertFalse(store.isDirectlyArchived(path: "projects/alpha/README.md"))
+        try store.setArchived(false, path: "projects/alpha.md")
+        XCTAssertFalse(store.isDirectlyArchived(path: "projects/alpha.md"))
         XCTAssertFalse(store.isArchived(path: "projects/alpha/child.md"))
         XCTAssertNil(store.archivedAncestorPath(for: "projects/alpha/child.md"))
     }
@@ -1605,7 +1606,7 @@ final class WorkspaceStoreTests: XCTestCase {
 
         for i in 0..<20 {
             let parent = "p\(i)"
-            store.edit("\(parent)/secret/README.md", text: "# Secret \(i)\n")
+            store.edit("\(parent)/secret.md", text: "# Secret \(i)\n")
             var parentNode = SettingsNode()
             var childHidden = SettingsNode()
             childHidden.isHidden = true
@@ -1620,7 +1621,7 @@ final class WorkspaceStoreTests: XCTestCase {
 
         for i in 0..<20 {
             let parent = "p\(i)"
-            let notePath = "\(parent)/secret/README.md"
+            let notePath = "\(parent)/secret.md"
             let expected = store.isHidden(scopePath: "/\(parent)/secret")
             XCTAssertFalse(expected)
             XCTAssertEqual(store.linkMetadataEntry(forPath: notePath)?.isHidden, expected)

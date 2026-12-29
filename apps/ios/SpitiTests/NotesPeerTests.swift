@@ -133,7 +133,7 @@ final class NotesPeerTests: XCTestCase {
         let bSync = WorkspaceSyncCoordinator(store: b, sharingEnabled: true)
 
         try aNotes.createGroup(name: "Persistent edits", displayName: "Alex", localFixture: true)
-        try aNotes.saveNote(path: "README.md", markdown: "Initial")
+        try aNotes.saveNote(path: "home.md", markdown: "Initial")
         try await aNotes.startSync()
         try await bNotes.enroll(token: aNotes.issueInvite(name: "Casey"), localFixture: true)
         try a.reload()
@@ -151,7 +151,7 @@ final class NotesPeerTests: XCTestCase {
             until: { $0 == .synced }
         )
         XCTAssertTrue(bSynced, "Casey catches up over persistent sync")
-        XCTAssertEqual(try bNotes.notes().first(where: { $0.path == "README.md" })?.markdown, "Initial")
+        XCTAssertEqual(try bNotes.notes().first(where: { $0.path == "home.md" })?.markdown, "Initial")
 
         // Watch for any spurious download banner during a routine edit.
         var sawDownloadBanner = false
@@ -162,11 +162,11 @@ final class NotesPeerTests: XCTestCase {
 
         let receivedEdit = expectation(description: "Alex receives Casey's edit without polling")
         a.didReloadFromRemote = { _, updated, _ in
-            if updated["README.md"] == "Pushed live" {
+            if updated["home.md"] == "Pushed live" {
                 receivedEdit.fulfill()
             }
         }
-        try bNotes.saveNote(path: "README.md", markdown: "Pushed live")
+        try bNotes.saveNote(path: "home.md", markdown: "Pushed live")
         await fulfillment(of: [receivedEdit], timeout: 5)
 
         XCTAssertFalse(sawDownloadBanner, "Routine edits must never flash Syncing group")
@@ -185,7 +185,7 @@ final class NotesPeerTests: XCTestCase {
         let bNotes = try XCTUnwrap(b.notes)
         let aSync = WorkspaceSyncCoordinator(store: a, sharingEnabled: true)
         let bSync = WorkspaceSyncCoordinator(store: b, sharingEnabled: true)
-        let path = "README.md"
+        let path = "home.md"
 
         try a.setDisplayName("Alex")
         try aNotes.createGroup(name: "Presence experiment", displayName: "Alex", localFixture: true)

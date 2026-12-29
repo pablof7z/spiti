@@ -109,7 +109,7 @@ pub(super) fn stage_move(
         }));
     }
 
-    // Discover companion-dir children using PathResolver (handles coexisting foo.md + foo/README.md).
+    // Discover companion-dir children using PathResolver.
     let old_companion = pre_move_resolver.companion_dir_for_storage(src_storage);
     let old_companion_prefix = if old_companion.is_empty() {
         String::new()
@@ -156,22 +156,14 @@ pub(super) fn stage_move(
                 }));
             }
             if !child_case_only {
-                let candidate_logical_str = if let Some(dir) = new_child
-                    .as_str()
-                    .strip_suffix("/README.md")
-                    .or_else(|| new_child.as_str().strip_suffix("/readme.md"))
-                {
-                    format!("/{dir}")
-                } else {
-                    format!(
-                        "/{}",
-                        new_child
-                            .as_str()
-                            .strip_suffix(".md")
-                            .or_else(|| new_child.as_str().strip_suffix(".MD"))
-                            .unwrap_or(new_child.as_str())
-                    )
-                };
+                let candidate_logical_str = format!(
+                    "/{}",
+                    new_child
+                        .as_str()
+                        .strip_suffix(".md")
+                        .or_else(|| new_child.as_str().strip_suffix(".MD"))
+                        .unwrap_or(new_child.as_str())
+                );
                 if let Ok(candidate_logical) = LogicalPath::parse(&candidate_logical_str)
                     && let Some(existing) = pre_move_resolver.resolve_existing(&candidate_logical)
                     && !is_under_dir_prefix(&existing, &old_companion_prefix)
