@@ -395,7 +395,7 @@ public final class PadUIPlugin:
     func presentComment(
         from selection: PluginEditorSelection,
         context: any PluginHostContext,
-        waiter: SingleShotAction<CommandValue>? = nil
+        waiter: SingleShotAction<PadCommentOutcome>? = nil
     ) -> Bool {
         let path = selection.logicalPath
         let overlay = PluginEditorOverlay(

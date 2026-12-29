@@ -85,6 +85,11 @@ struct PadAnswerDTO: Codable, Hashable, Sendable {
     }
 }
 
+enum PadCommentOutcome: Sendable {
+    case saved(CommandValue)
+    case unavailable
+}
+
 @MainActor
 @Observable
 final class PadReview {
@@ -99,7 +104,7 @@ final class PadReview {
         var optionID: String?
         var owner: UUID?
         let isNewComment: Bool
-        let waiter: SingleShotAction<CommandValue>?
+        let waiter: SingleShotAction<PadCommentOutcome>?
         var capture: PadCapturedComment?
         var captureFailed = false
         var staged = false
@@ -114,7 +119,7 @@ final class PadReview {
             waiter = nil
         }
 
-        init(id: UUID, passage: String, waiter: SingleShotAction<CommandValue>?) {
+        init(id: UUID, passage: String, waiter: SingleShotAction<PadCommentOutcome>?) {
             self.id = id.uuidString
             title = passage.isEmpty ? "New comment" : passage
             isAnswer = false
@@ -270,10 +275,10 @@ final class PadReview {
                 for comment in comments {
                     let draft = drafts.removeValue(forKey: comment.draftID)
                     if let threadID = result.created[comment.draftID] {
-                        draft?.waiter?.resolve(.object([
+                        draft?.waiter?.resolve(.saved(.object([
                             "path": .string(result.path),
                             "annotation": .string(threadID),
-                        ]))
+                        ])))
                     } else {
                         draft?.waiter?.cancel()
                     }
@@ -281,6 +286,12 @@ final class PadReview {
                 didCommit(result.threads)
             } catch let rejection as PluginNoteActionRejection {
                 self.error = rejection.detail
+            } catch is PluginNoteTargetUnavailable {
+                isUncertain = true
+                self.error = "The note is unavailable. Your drafts are still here."
+                for comment in comments {
+                    drafts[comment.draftID]?.waiter?.resolve(.unavailable)
+                }
             } catch let failure as PluginTransportError {
                 switch failure {
                 case .unavailable, .unsupported:

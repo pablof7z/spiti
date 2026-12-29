@@ -157,6 +157,8 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataRawTransport {
                 )
             } catch FfiPluginError.InvalidAction(let detail) {
                 throw PluginNoteActionRejection(detail: detail)
+            } catch FfiPluginError.CapabilityDenied {
+                throw PluginNoteTargetUnavailable()
             } catch {
                 throw PluginTransportErrorTranslator.translate(error)
             }

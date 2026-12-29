@@ -1412,8 +1412,45 @@ impl LocalNotes {
             &payload,
         );
         let did_mutate = note_store.did_mutate();
+        let response = (|| {
+            let payload = action_result?;
+            let updated_properties = if did_mutate {
+                let note_room = crate::workspace::note_room(note_id);
+                let mut store = self
+                    .store_lock()
+                    .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
+                let indexed = store
+                    .read_indexed_plugin_properties_for_rooms(&[note_room.as_str()], false)
+                    .map_err(|e| FfiPluginError::ProviderFailure {
+                        detail: e.to_string(),
+                    })?;
+                let registry = self.plugin_registry();
+                indexed
+                    .into_iter()
+                    .filter_map(|prop| {
+                        let desc = registry.property_descriptor(&prop.plugin_id, &prop.key)?;
+                        Some(FfiPluginNoteProperty {
+                            storage_path: prop.storage_path,
+                            plugin_id: prop.plugin_id,
+                            key: prop.key,
+                            label: desc.label.to_string(),
+                            value: prop.value,
+                            property_type: desc.kind.into(),
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            note_store.revalidate_action_admission()?;
+            Ok(NoteActionExecutionResult {
+                payload,
+                did_mutate,
+                updated_properties,
+            })
+        })();
         if did_mutate {
-            if action_result.is_err()
+            if response.is_err()
                 && let Ok(store) = self.store_lock()
             {
                 store.record_unsuppressed_plugin_change(note_id);
@@ -1421,43 +1458,7 @@ impl LocalNotes {
             self.notify_local_plugin_data_changed();
             self.nudge_sync();
         }
-        let result_payload = action_result?;
-        if !did_mutate {
-            note_store.revalidate_action_admission()?;
-        }
-        let updated_properties = if did_mutate {
-            let note_room = crate::workspace::note_room(note_id);
-            let mut store = self
-                .store_lock()
-                .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
-            let indexed = store
-                .read_indexed_plugin_properties_for_rooms(&[note_room.as_str()], false)
-                .map_err(|e| FfiPluginError::ProviderFailure {
-                    detail: e.to_string(),
-                })?;
-            let registry = self.plugin_registry();
-            indexed
-                .into_iter()
-                .filter_map(|prop| {
-                    let desc = registry.property_descriptor(&prop.plugin_id, &prop.key)?;
-                    Some(FfiPluginNoteProperty {
-                        storage_path: prop.storage_path,
-                        plugin_id: prop.plugin_id,
-                        key: prop.key,
-                        label: desc.label.to_string(),
-                        value: prop.value,
-                        property_type: desc.kind.into(),
-                    })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        Ok(NoteActionExecutionResult {
-            payload: result_payload,
-            did_mutate,
-            updated_properties,
-        })
+        response
     }
 
     fn resolve_note_for_plugin_action(
@@ -2184,10 +2185,24 @@ mod tests {
         fn invoke_note_action(
             &self,
             ctx: &PluginNoteActionContext,
-            _store: &dyn PluginNoteStore,
-            _action_id: &str,
+            store: &dyn PluginNoteStore,
+            action_id: &str,
             _payload: &serde_json::Value,
         ) -> Result<serde_json::Value, PluginError> {
+            if action_id == "commit" {
+                store.apply_conditional_patch("paused-projection", &|_| {
+                    Ok((
+                        spiti_plugin_api::PluginNotePatch {
+                            upserts: vec![spiti_plugin_api::PluginNoteEntry {
+                                key: "comment".into(),
+                                value_json: r#""saved""#.into(),
+                            }],
+                            deletes: vec![],
+                        },
+                        serde_json::Value::Null,
+                    ))
+                })?;
+            }
             if ctx.logical_path == "/restricted" {
                 self.read.wait();
                 self.resume.wait();
@@ -2237,6 +2252,53 @@ mod tests {
         });
         let allowed = read("/allowed").unwrap();
         assert_eq!(allowed.payload, serde_json::json!({"path": "/allowed"}));
+    }
+
+    #[test]
+    fn committed_note_action_withholds_result_after_access_is_revoked() {
+        let plugin = Arc::new(PausedProjection {
+            read: std::sync::Barrier::new(2),
+            resume: std::sync::Barrier::new(2),
+        });
+        let (_dir, notes) = test_local_notes_with_plugins(vec![plugin.clone()]);
+        notes
+            .create_group("Review".into(), "Alex".into(), true)
+            .unwrap();
+        notes
+            .save_note("restricted.md".into(), "Restricted".into())
+            .unwrap();
+        let (note_id, path, _) = notes
+            .resolve_note_for_plugin_action("/restricted", false)
+            .unwrap();
+        std::thread::scope(|scope| {
+            let pending = scope.spawn(|| {
+                notes.invoke_plugin_note_action_internal(
+                    "/restricted",
+                    "paused-projection",
+                    "commit",
+                    serde_json::json!({}),
+                    "Alex".into(),
+                    "human".into(),
+                    None,
+                )
+            });
+            plugin.read.wait();
+            let scope_result = notes.set_path_scope(vec!["/allowed".into()]);
+            plugin.resume.wait();
+            scope_result.unwrap();
+            assert!(matches!(
+                pending.join().unwrap(),
+                Err(FfiPluginError::CapabilityDenied { ref detail }) if detail == "the note is unavailable"
+            ));
+        });
+        let store = LoroPluginNoteStore::new(notes.store_mutex(), note_id, path);
+        assert_eq!(
+            store
+                .read_entry("paused-projection", "comment")
+                .unwrap()
+                .as_deref(),
+            Some(r#""saved""#)
+        );
     }
 
     #[test]

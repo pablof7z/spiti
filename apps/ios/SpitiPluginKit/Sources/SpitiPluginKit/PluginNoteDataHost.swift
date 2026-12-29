@@ -26,6 +26,12 @@ public struct PluginNoteActionRejection: LocalizedError, Sendable {
     }
 }
 
+/// The target cannot be disclosed under the host's current admission.
+public struct PluginNoteTargetUnavailable: LocalizedError, Sendable {
+    public var errorDescription: String? { "The note is unavailable." }
+    public init() {}
+}
+
 /// Focused sub-protocol for per-note plugin actions and scoped per-path revision observation.
 @MainActor
 public protocol PluginNoteDataHost: AnyObject {

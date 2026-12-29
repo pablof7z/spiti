@@ -34,12 +34,15 @@ extension PadUIPlugin {
                     guard let selection = invocation.selection, selection.logicalPath == targetPath else {
                         throw PadMissingCommentSelectionError()
                     }
-                    let waiter = SingleShotAction<CommandValue>()
+                    let waiter = SingleShotAction<PadCommentOutcome>()
                     guard self.presentComment(from: selection, context: context, waiter: waiter) else {
                         throw PadMissingCommentSelectionError()
                     }
-                    guard let output = await waiter.value() else { throw PadCommentCancelledError() }
-                    return output
+                    switch await waiter.value() {
+                    case .saved(let output): return output
+                    case .unavailable: throw PluginNoteTargetUnavailable()
+                    case nil: throw PadCommentCancelledError()
+                    }
                 }
             ),
             PluginLauncherCommand(
