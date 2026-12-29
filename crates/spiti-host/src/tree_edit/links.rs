@@ -187,7 +187,7 @@ pub(super) fn add_link_to_target(
     };
     let noop = NodePatch::default();
     let force = ForceFlags::default();
-    let target = overlay.resolve_target(logical.as_str(), &noop, &force, post_move_resolver);
+    let target = overlay.resolve_target(logical.as_str(), &noop, &force);
     let (parent_path, section_filter) = match target {
         ResolvedTarget::ExistingNote(p) => (p, None),
         ResolvedTarget::Section {

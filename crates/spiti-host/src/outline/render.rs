@@ -180,12 +180,12 @@ pub fn materialize_item_input(
                 None => ContentInput::Markdown(write_leading_h1("", item_title, false)),
             };
             let mut child_props = spec.properties.clone();
-            if checked == Some(true)
+            if let Some(checked_val) = checked
                 && !child_props.keys().any(|k| {
                     notes_peer::property_schema::normalize_property_key_str(k) == "checked"
                 })
             {
-                child_props.insert("checked".into(), Value::Bool(true));
+                child_props.insert("checked".into(), Value::Bool(checked_val));
             }
             render_note_tree(
                 &child_path,

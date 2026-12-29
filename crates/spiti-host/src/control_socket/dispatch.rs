@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::daemon::GroupManager;
+use crate::daemon::{GroupManager, GroupResolveError};
 
 use super::{
     handlers_admin::handle_admin,
@@ -9,6 +9,14 @@ use super::{
     handlers_runtime::handle_runtime,
     protocol::{ControlRequest, ControlResponse},
 };
+
+pub(super) fn group_resolve_error_response(err: GroupResolveError) -> ControlResponse {
+    ControlResponse::Error {
+        ok: false,
+        error: err.wire_code().into(),
+        message: err.to_string(),
+    }
+}
 
 pub(super) async fn dispatch(
     request: ControlRequest,
@@ -26,8 +34,7 @@ pub(super) async fn dispatch(
         | ControlRequest::Read { .. }
         | ControlRequest::Attachments { .. }
         | ControlRequest::Doctor { .. } => handle_notes(request, manager).await,
-        ControlRequest::Guarded { .. }
-        | ControlRequest::TreeEdit { .. }
+        ControlRequest::TreeEdit { .. }
         | ControlRequest::Attach { .. }
         | ControlRequest::Move { .. } => handle_edits(request, manager).await,
         ControlRequest::PluginAction { .. }

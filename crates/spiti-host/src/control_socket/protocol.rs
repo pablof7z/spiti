@@ -1,11 +1,7 @@
 use notes_peer::{presence::PresenceActivity, workspace_path::AttachmentKind};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
-use crate::{
-    force::ForceOption, guarded_edit::GuardedRequest, outline::OrderedPatches,
-    write_tx::EditSession,
-};
+use crate::{force::ForceOption, outline::OrderedPatches, write_tx::EditSession};
 
 fn default_true() -> bool {
     true
@@ -27,10 +23,6 @@ pub enum ControlRequest {
     },
     RemoveGroup {
         group_id: String,
-    },
-    Guarded {
-        group_id: Uuid,
-        request: GuardedRequest,
     },
     SearchSnapshot {
         #[serde(default)]

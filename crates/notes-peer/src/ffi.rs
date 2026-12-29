@@ -2177,7 +2177,6 @@ impl LocalNotes {
             let mut planned = crate::workspace_ops::plan_checked_sync_updates(
                 &mut store,
                 &[(final_path.clone(), None, published_markdown)],
-                &[],
                 &std::collections::BTreeMap::new(),
             )?;
             if !own_scope.is_unrestricted() && !planned.is_empty() {
@@ -3568,7 +3567,6 @@ impl LocalNotes {
         let mut planned = crate::workspace_ops::plan_checked_sync_updates(
             &mut store,
             &[(path.clone(), Some(before_markdown), after_markdown)],
-            &[],
             &std::collections::BTreeMap::new(),
         )?;
         if !own_scope.is_unrestricted() && !planned.is_empty() {
@@ -4081,7 +4079,6 @@ impl LocalNotes {
         let mut planned = crate::workspace_ops::plan_checked_sync_updates(
             &mut store,
             &edited_for_checked_sync,
-            &[],
             &std::collections::BTreeMap::new(),
         )?;
         if !own_scope.is_unrestricted() && !planned.is_empty() {

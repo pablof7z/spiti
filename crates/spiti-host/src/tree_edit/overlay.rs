@@ -36,7 +36,6 @@ pub(super) struct PlanState {
     pub pending_add_to: Vec<(WorkspacePath, Vec<String>)>,
     pub all_moved_pairs: Vec<(WorkspacePath, WorkspacePath)>,
     pub pending_plugin_props: Vec<(WorkspacePath, String, String, Value)>,
-    pub forced_checked_targets: Vec<(WorkspacePath, bool)>,
     pub allowed_broken_link_notes: HashSet<String>,
     pub resolved_photo_path: Option<AssetPath>,
 }
@@ -44,7 +43,6 @@ pub(super) struct PlanState {
 pub(super) struct WorkspaceOverlay {
     notes: HashMap<String, StagedNote>,
     resolver_cache: RefCell<Option<Rc<PathResolver>>>,
-    moved_destinations: HashSet<String>,
     moved_from_original: HashMap<String, (WorkspacePath, String)>,
     live_assets: Vec<(AssetPath, String)>,
     moved_assets: Vec<(AssetPath, AssetPath)>,
@@ -90,7 +88,6 @@ impl WorkspaceOverlay {
         Ok(Self {
             notes,
             resolver_cache: RefCell::new(None),
-            moved_destinations: HashSet::new(),
             moved_from_original: HashMap::new(),
             live_assets,
             moved_assets: Vec::new(),
@@ -269,14 +266,6 @@ impl WorkspaceOverlay {
                 target.insert(key.clone());
             }
         }
-    }
-
-    pub(super) fn is_moved_destination(&self, key: &str) -> bool {
-        self.moved_destinations.contains(key)
-    }
-
-    pub(super) fn mark_moved_destination(&mut self, key: String) {
-        self.moved_destinations.insert(key);
     }
 
     pub(super) fn moved_from_original(&self, key: &str) -> Option<&(WorkspacePath, String)> {

@@ -294,23 +294,6 @@ pub(crate) enum Command {
     )]
     Search(SearchArgs),
 
-    /// Inspect or update note frontmatter properties
-    #[command(
-        display_order = 107,
-        disable_help_subcommand = true,
-        long_about = "Inspect or perform optimistic-concurrency updates on note YAML frontmatter properties.\n\nExits with code 3 on --base-sha256 conflict or when a note/property is not found.",
-        after_long_help = styled_examples(&[
-            "spiti prop list /projects/spiti -g personal",
-            "spiti prop get /projects/spiti status -g personal",
-            "spiti prop set /projects/spiti status --value done --base-sha256 <HEX> -g personal",
-            "spiti prop rm /projects/spiti status --base-sha256 <HEX> -g personal",
-        ])
-    )]
-    Prop {
-        #[command(subcommand)]
-        action: PropCommand,
-    },
-
     /// Open a path or URI in the Spiti+ Mac app
     #[command(
         display_order = 108,
@@ -1042,124 +1025,6 @@ pub(crate) struct MoveArgs {
     pub(crate) socket: SocketArgs,
 }
 
-#[derive(Debug, Subcommand)]
-pub(crate) enum PropCommand {
-    /// List all frontmatter properties on a note
-    List(PropListArgs),
-    /// Read a single frontmatter property by key
-    Get(PropGetArgs),
-    /// Set (create or update) a frontmatter property with `--base-sha256` CAS
-    Set(PropSetArgs),
-    /// Remove a frontmatter property with `--base-sha256` CAS
-    Rm(PropRmArgs),
-}
-
-#[derive(Debug, Args)]
-pub(crate) struct PropListArgs {
-    /// Logical note path
-    #[arg(value_name = "PATH")]
-    pub(crate) path: String,
-
-    /// Output JSON receipt (always JSON; accepted for consistency)
-    #[arg(long)]
-    pub(crate) json: bool,
-
-    #[command(flatten)]
-    pub(crate) group: GroupArgs,
-
-    #[command(flatten)]
-    pub(crate) socket: SocketArgs,
-}
-
-#[derive(Debug, Args)]
-pub(crate) struct PropGetArgs {
-    /// Logical note path
-    #[arg(value_name = "PATH")]
-    pub(crate) path: String,
-
-    /// Frontmatter property key
-    #[arg(value_name = "KEY", value_parser = parse_non_empty_key)]
-    pub(crate) key: String,
-
-    /// Output JSON receipt (always JSON; accepted for consistency)
-    #[arg(long)]
-    pub(crate) json: bool,
-
-    #[command(flatten)]
-    pub(crate) group: GroupArgs,
-
-    #[command(flatten)]
-    pub(crate) socket: SocketArgs,
-}
-
-#[derive(Debug, Args)]
-#[command(group(
-    ArgGroup::new("prop_value")
-        .required(true)
-        .args(["value", "value_json"])
-))]
-pub(crate) struct PropSetArgs {
-    /// Logical note path
-    #[arg(value_name = "PATH")]
-    pub(crate) path: String,
-
-    /// Frontmatter property key
-    #[arg(value_name = "KEY", value_parser = parse_non_empty_key)]
-    pub(crate) key: String,
-
-    /// Property value as a plain string
-    #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
-    pub(crate) value: Option<String>,
-
-    /// Property value as a JSON scalar, or a free-text variable list for template vars
-    #[arg(
-        long = "value-json",
-        value_name = "JSON",
-        value_parser = parse_json_property_value,
-        allow_hyphen_values = true
-    )]
-    pub(crate) value_json: Option<Value>,
-
-    /// Expected SHA-256 of the note for optimistic concurrency (from `prop list`)
-    #[arg(long = "base-sha256", value_name = "HEX")]
-    pub(crate) base_sha256: String,
-
-    /// Output JSON receipt (always JSON; accepted for consistency)
-    #[arg(long)]
-    pub(crate) json: bool,
-
-    #[command(flatten)]
-    pub(crate) group: GroupArgs,
-
-    #[command(flatten)]
-    pub(crate) socket: SocketArgs,
-}
-
-#[derive(Debug, Args)]
-pub(crate) struct PropRmArgs {
-    /// Logical note path
-    #[arg(value_name = "PATH")]
-    pub(crate) path: String,
-
-    /// Frontmatter property key to remove
-    #[arg(value_name = "KEY", value_parser = parse_non_empty_key)]
-    pub(crate) key: String,
-
-    /// Expected SHA-256 of the note for optimistic concurrency (from `prop list`)
-    #[arg(long = "base-sha256", value_name = "HEX")]
-    pub(crate) base_sha256: String,
-
-    /// Output JSON receipt (always JSON; accepted for consistency)
-    #[arg(long)]
-    pub(crate) json: bool,
-
-    #[command(flatten)]
-    pub(crate) group: GroupArgs,
-
-    #[command(flatten)]
-    pub(crate) socket: SocketArgs,
-}
-
 #[derive(Debug, Args)]
 #[command(group(
     ArgGroup::new("search_query")
@@ -1675,18 +1540,6 @@ where
     match cmd.try_get_matches_from(&raw_args) {
         Ok(matches) => match Cli::from_arg_matches(&matches) {
             Ok(cli) => {
-                if let Some(Command::Prop {
-                    action: PropCommand::Set(args),
-                }) = &cli.command
-                    && let Some(value) = &args.value_json
-                    && let Err(error) =
-                        notes_peer::markdown::validate_property_argument(&args.key, value)
-                {
-                    return ParseOutcome::UsageError(clap::Error::raw(
-                        ErrorKind::ValueValidation,
-                        error.to_string(),
-                    ));
-                }
                 if cli.command.is_none() {
                     ParseOutcome::RootHelp
                 } else {

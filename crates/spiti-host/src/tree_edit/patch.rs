@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result, bail, ensure};
 use notes_peer::{
-    logical_path::{LogicalPath, PathResolver},
+    logical_path::LogicalPath,
     markdown::{parse_validated_frontmatter, write_leading_h1},
     workspace_path::WorkspacePath,
 };
@@ -30,7 +30,6 @@ pub(super) struct PatchTargetContext<'a> {
     pub raw_path: &'a str,
     pub patch: &'a NodePatch,
     pub patch_force: &'a ForceFlags,
-    pub initial_resolver: &'a PathResolver,
     pub offsets: &'a HashMap<String, Vec<Option<usize>>>,
     pub photo: Option<&'a PhotoAttachment>,
 }
@@ -143,7 +142,7 @@ fn apply_existing_note(
     note_path: WorkspacePath,
 ) -> Result<()> {
     if let Some(photo) = ctx.photo {
-        if overlay.inline_item_conflicts_with_note(ctx.raw_path, ctx.initial_resolver) {
+        if overlay.inline_item_conflicts_with_note(ctx.raw_path) {
             state.blocked.push(TreeEditResult {
                 path: overlay.display_path(&note_path),
                 status: "ambiguous".into(),
@@ -287,11 +286,18 @@ fn apply_section_target(
         || !ctx.patch.replace.is_empty()
         || ctx.patch.checked.is_some()
     {
-        bail!(
-            "section target {:?} only supports --add or --delete; \
-             pass note properties/content against the note path instead",
-            ctx.raw_path
-        );
+        state.blocked.push(TreeEditResult {
+            path: ctx.raw_path.to_owned(),
+            status: "conflict".into(),
+            change_id: None,
+            message: Some(format!(
+                "section target {:?} only supports --add or --delete; \
+                 pass note properties/content against the note path instead",
+                ctx.raw_path
+            )),
+            candidates: None,
+        });
+        return Ok(());
     }
     if ctx.allow_broken_links() {
         state
@@ -482,9 +488,6 @@ fn apply_linked_child_item(
         {
             fm_props.insert("checked".into(), Value::Bool(target_checked));
         }
-        state
-            .forced_checked_targets
-            .push((child_path.clone(), target_checked));
     }
     let needs_child_edit = ctx.patch.content.is_some()
         || ctx.patch.add.is_some()
@@ -550,12 +553,12 @@ fn promote_inline_item_to_child(
             .pending_plugin_props
             .push((child_path.clone(), plugin_id, key, val));
     }
-    if item_ctx.new_checked == Some(true)
+    if let Some(checked) = item_ctx.new_checked
         && !fm_props
             .keys()
             .any(|k| notes_peer::property_schema::normalize_property_key_str(k) == "checked")
     {
-        fm_props.insert("checked".into(), Value::Bool(true));
+        fm_props.insert("checked".into(), Value::Bool(checked));
     }
     let mut generated = Vec::new();
     let default_content = ContentInput::Markdown(write_leading_h1("", child_title, false));

@@ -2,45 +2,18 @@ use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-use crate::{daemon::GroupManager, force::ForceFlags, guarded_edit, tree_edit};
+use crate::{daemon::GroupManager, force::ForceFlags, tree_edit};
 
-use super::protocol::{ControlRequest, ControlResponse};
+use super::{
+    dispatch::group_resolve_error_response,
+    protocol::{ControlRequest, ControlResponse},
+};
 
 pub(super) async fn handle_edits(
     request: ControlRequest,
     manager: &Arc<GroupManager>,
 ) -> ControlResponse {
     match request {
-        ControlRequest::Guarded { group_id, request } => {
-            let group_id_str = group_id.to_string();
-            let entry = match manager.resolve(Some(&group_id_str)).await {
-                Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_mismatch".into(),
-                        message: err.to_string(),
-                    };
-                }
-            };
-            let group_label = manager.group_label(&entry).await;
-            match guarded_edit::execute(
-                &entry.workspace,
-                &entry.peer,
-                &entry.edit_lock,
-                &group_label,
-                request,
-            )
-            .await
-            {
-                Ok(body) => ControlResponse::Ok { ok: true, body },
-                Err(error) => ControlResponse::Error {
-                    ok: false,
-                    error: "invalid_request".into(),
-                    message: error.to_string(),
-                },
-            }
-        }
         ControlRequest::TreeEdit {
             group,
             patches,
@@ -51,13 +24,7 @@ pub(super) async fn handle_edits(
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             let force_flags = ForceFlags::from_slice(&force);
             match tree_edit::apply_tree_edit(
@@ -92,13 +59,7 @@ pub(super) async fn handle_edits(
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             let bytes = match STANDARD.decode(image_base64) {
                 Ok(bytes) => bytes,
@@ -143,13 +104,7 @@ pub(super) async fn handle_edits(
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             let force_flags = ForceFlags::from_slice(&force);
             match tree_edit::apply_move(

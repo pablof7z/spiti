@@ -271,3 +271,46 @@ fn plugin_action_response_uses_action_ok_without_colliding_with_envelope_ok() ->
     assert_eq!(parsed["result"]["error"], "plugin rejected input");
     Ok(())
 }
+
+#[tokio::test]
+async fn group_resolution_errors_use_uniform_wire_code_across_all_rpcs() -> Result<()> {
+    let dir = TempDir::new()?;
+    let (manager, socket_path) = setup_test_manager(&dir)?;
+    let server = ControlSocketServer::bind(&socket_path, manager)?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let _ = server
+            .run_until_shutdown(shutdown_rx, std::time::Duration::from_secs(2))
+            .await;
+    });
+
+    let missing = Some("does-not-exist".to_owned());
+    for req in [
+        ControlRequest::Health {
+            group: missing.clone(),
+        },
+        ControlRequest::SearchSnapshot {
+            group: missing.clone(),
+            view_path: None,
+        },
+        ControlRequest::VerifyPeer {
+            endpoint_id: "0000".into(),
+            group: missing.clone(),
+        },
+        ControlRequest::List {
+            group: missing,
+            prefix: None,
+        },
+    ] {
+        let resp = send_rpc(&socket_path, &req).await?;
+        assert_eq!(resp["ok"], false, "unexpected response for {req:?}: {resp}");
+        assert_eq!(
+            resp["error"], "group_not_found",
+            "all RPCs must return group_not_found for unknown selector: {resp}"
+        );
+    }
+
+    let _ = shutdown_tx.send(());
+    let _ = task.await;
+    Ok(())
+}

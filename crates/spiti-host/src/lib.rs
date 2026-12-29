@@ -8,8 +8,6 @@ pub mod control_socket;
 pub mod daemon;
 pub mod doctor;
 pub mod force;
-
-pub mod guarded_edit;
 pub mod hook_store;
 pub mod hooks;
 pub use notes_peer::link_rewrite;

@@ -22,11 +22,12 @@ Use `spiti edit PATH --add-to TARGET -g "$group"` to add a link to a note from a
 ## Read and update properties
 
 ```sh
-spiti prop list /notes/example -g "$group"
-spiti prop set /notes/example category --value reference --base-sha256 "$revision" -g "$group"
+spiti read /notes/example --json -g "$group"
+spiti edit /notes/example --prop category=reference --prop-json priority=1 -g "$group"
+spiti edit /notes/example --unset-prop category -g "$group"
 ```
 
-Set `revision` to the `sha256` returned by `prop list`. On conflict, read the current properties and reconcile before retrying. Use `--value-json` for a typed scalar. Use `prop get` to read one property and `prop rm` to remove one with a revision check.
+`spiti read --json` returns all resolved note properties under `"properties"`. Use `--prop key=value` for string values, `--prop-json key=value` for typed scalars, and `--unset-prop key` to remove a property.
 
 ## Apply a batch
 

@@ -649,8 +649,64 @@ impl GroupManager {
             endpoint_id: group.entry.peer.endpoint_id(),
         }
     }
+}
 
-    pub async fn resolve(&self, selector: Option<&str>) -> Result<Arc<RunningGroup>> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupResolveError {
+    NoGroupsJoined,
+    Ambiguous {
+        selector: Option<String>,
+        available: Vec<String>,
+    },
+    NotFound {
+        selector: String,
+    },
+}
+
+impl GroupResolveError {
+    pub fn wire_code(&self) -> &'static str {
+        match self {
+            Self::NoGroupsJoined => "no_groups_joined",
+            Self::Ambiguous { .. } => "group_ambiguous",
+            Self::NotFound { .. } => "group_not_found",
+        }
+    }
+}
+
+impl std::fmt::Display for GroupResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoGroupsJoined => {
+                f.write_str("no groups are joined yet; run `spiti group join <invite>` first")
+            }
+            Self::Ambiguous {
+                selector: None,
+                available,
+            } => write!(
+                f,
+                "multiple groups are active; pass --group <GROUP> or set SPITI_GROUP. Available: {}",
+                available.join(", ")
+            ),
+            Self::Ambiguous {
+                selector: Some(raw),
+                available,
+            } => write!(
+                f,
+                "ambiguous group '{raw}'; specify the disambiguated slug. Available: {}",
+                available.join(", ")
+            ),
+            Self::NotFound { selector } => write!(f, "unknown group '{selector}'"),
+        }
+    }
+}
+
+impl std::error::Error for GroupResolveError {}
+
+impl GroupManager {
+    pub async fn resolve(
+        &self,
+        selector: Option<&str>,
+    ) -> std::result::Result<Arc<RunningGroup>, GroupResolveError> {
         let selector = selector.map(str::trim).filter(|s| !s.is_empty());
         let target_id = selector.and_then(|raw| Uuid::parse_str(raw).ok());
         if let Some(id) = target_id
@@ -661,7 +717,7 @@ impl GroupManager {
 
         let groups = self.group_directory().await;
         if groups.is_empty() {
-            bail!("no groups are joined yet; run `spiti group join <invite>` first");
+            return Err(GroupResolveError::NoGroupsJoined);
         }
         let Some(raw) = selector else {
             if let [only] = groups.as_slice() {
@@ -677,10 +733,10 @@ impl GroupManager {
                 })
                 .collect();
             available.sort();
-            bail!(
-                "multiple groups are active; pass --group <GROUP> or set SPITI_GROUP. Available: {}",
-                available.join(", ")
-            );
+            return Err(GroupResolveError::Ambiguous {
+                selector: None,
+                available,
+            });
         };
 
         let needle = raw.to_ascii_lowercase();
@@ -691,30 +747,43 @@ impl GroupManager {
             return Ok(group.entry.clone());
         }
 
-        let mut matches = groups.into_iter().filter(|group| {
-            group.name.as_deref().is_some_and(|name| {
-                name.eq_ignore_ascii_case(raw) || slugify_group_name(name) == needle
+        let matches: Vec<GroupDirectoryEntry> = groups
+            .into_iter()
+            .filter(|group| {
+                group.name.as_deref().is_some_and(|name| {
+                    name.eq_ignore_ascii_case(raw) || slugify_group_name(name) == needle
+                })
             })
-        });
-        let Some(group) = matches.next() else {
-            bail!("unknown group '{raw}'");
-        };
-        ensure!(
-            matches.next().is_none(),
-            "ambiguous group '{raw}'; specify the disambiguated slug"
-        );
-        Ok(group.entry)
+            .collect();
+        match matches.as_slice() {
+            [] => Err(GroupResolveError::NotFound {
+                selector: raw.to_owned(),
+            }),
+            [only] => Ok(only.entry.clone()),
+            many => {
+                let mut available: Vec<String> = many
+                    .iter()
+                    .map(|group| {
+                        group
+                            .slug
+                            .clone()
+                            .or_else(|| group.name.clone())
+                            .unwrap_or_else(|| group.entry.group_id.to_string())
+                    })
+                    .collect();
+                available.sort();
+                Err(GroupResolveError::Ambiguous {
+                    selector: Some(raw.to_owned()),
+                    available,
+                })
+            }
+        }
     }
 
-    pub async fn verify_peer(
+    pub async fn verify_peer_any_group(
         &self,
         endpoint_id: &str,
-        group_selector: Option<&str>,
     ) -> Result<Option<(String, Option<String>, Option<String>)>> {
-        if let Some(sel) = group_selector {
-            let entry = self.resolve(Some(sel)).await?;
-            return entry.workspace.verify_enrolled_peer(endpoint_id);
-        }
         for entry in self.running_groups().await {
             if let Some(found) = entry.workspace.verify_enrolled_peer(endpoint_id)? {
                 return Ok(Some(found));
@@ -722,7 +791,9 @@ impl GroupManager {
         }
         Ok(None)
     }
+}
 
+impl GroupManager {
     fn summary_for(
         &self,
         group_id: Uuid,

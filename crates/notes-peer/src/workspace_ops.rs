@@ -1306,36 +1306,34 @@ pub fn import_asset_from_file(
 ///   updates on the target note (unless the target explicitly changed `checked` in `edited_notes`
 ///   or is staged-deleted in `staged_overrides`).
 /// - Phase B (target `checked` change -> all backlinking hosts, including archived): fans out
-///   every target whose `checked` property changed (from Phase A, `edited_notes`, or
-///   `forced_targets`) to all live backlinking notes using `search_checklist_link` U `staged_overrides`.
+///   every target whose `checked` property changed (from Phase A or `edited_notes`) to all live
+///   backlinking notes using `search_checklist_link` U `staged_overrides`.
 pub fn plan_checked_sync_updates(
     store: &mut CheckpointStore,
     edited_notes: &[(WorkspacePath, Option<String>, String)],
-    forced_targets: &[(WorkspacePath, bool)],
     staged_overrides: &BTreeMap<WorkspacePath, Option<String>>,
 ) -> Result<Vec<(WorkspacePath, String)>> {
-    if edited_notes.is_empty() && forced_targets.is_empty() {
+    if edited_notes.is_empty() {
         return Ok(Vec::new());
     }
 
     // Fast path: skip catalog decode and index checks on ordinary saves that neither change
     // a note's `checked` property nor touch any note containing link-only checklist items.
-    let has_potential_work = !forced_targets.is_empty()
-        || edited_notes.iter().any(|(_, before_md, after_md)| {
-            let before_checked = before_md.as_deref().and_then(read_checked_property);
-            let after_checked = read_checked_property(after_md);
-            if (after_checked.is_some() && before_checked != after_checked)
-                || (before_checked == Some(true) && after_checked.is_none())
-            {
-                return true;
-            }
-            before_md.as_deref().is_some_and(|md| {
-                md.lines()
-                    .any(|l| crate::linked_checklist::parse_link_only_checklist_line(l).is_some())
-            }) && after_md
-                .lines()
+    let has_potential_work = edited_notes.iter().any(|(_, before_md, after_md)| {
+        let before_checked = before_md.as_deref().and_then(read_checked_property);
+        let after_checked = read_checked_property(after_md);
+        if (after_checked.is_some() && before_checked != after_checked)
+            || (before_checked == Some(true) && after_checked.is_none())
+        {
+            return true;
+        }
+        before_md.as_deref().is_some_and(|md| {
+            md.lines()
                 .any(|l| crate::linked_checklist::parse_link_only_checklist_line(l).is_some())
-        });
+        }) && after_md
+            .lines()
+            .any(|l| crate::linked_checklist::parse_link_only_checklist_line(l).is_some())
+    });
     if !has_potential_work {
         return Ok(Vec::new());
     }
@@ -1464,15 +1462,9 @@ pub fn plan_checked_sync_updates(
         }
     }
 
-    // Queue explicit target changes and forced targets for Phase B.
+    // Queue explicit target changes for Phase B.
     for (_, (target_path, checked)) in explicitly_changed_targets {
         targets_to_fan_out.insert(target_path, checked);
-    }
-    for (target_path, checked) in forced_targets {
-        let target_key = target_path.comparison_key();
-        if let Some(canonical_target) = live_paths_by_key.get(&target_key).cloned() {
-            targets_to_fan_out.insert(canonical_target, *checked);
-        }
     }
 
     if targets_to_fan_out.is_empty() {

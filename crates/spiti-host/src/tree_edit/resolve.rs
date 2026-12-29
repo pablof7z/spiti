@@ -1,5 +1,5 @@
 use notes_peer::{
-    logical_path::{LogicalPath, PathResolver, ResolvedWrite},
+    logical_path::{LogicalPath, ResolvedWrite},
     workspace_path::{WorkspacePath, slugify_label},
 };
 
@@ -41,15 +41,6 @@ fn join_tree_path(note_path: &WorkspacePath, suffix: &str) -> String {
     }
 }
 
-fn is_note_creation_patch(patch: &NodePatch) -> bool {
-    patch.delete != Some(true)
-        && patch.move_to.is_none()
-        && patch.checked.is_none()
-        && patch.replace.is_empty()
-        && patch.add.is_none()
-        && (patch.content.is_some() || !patch.properties.is_empty())
-}
-
 fn strip_md_suffix(segment: &str) -> &str {
     segment
         .strip_suffix(".md")
@@ -77,7 +68,6 @@ impl WorkspaceOverlay {
         raw_path: &str,
         patch: &NodePatch,
         force: &ForceFlags,
-        initial_resolver: &PathResolver,
     ) -> ResolvedTarget {
         let logical = match LogicalPath::parse(raw_path) {
             Ok(lp) => lp,
@@ -93,24 +83,10 @@ impl WorkspaceOverlay {
         let display_raw = logical.as_str().to_owned();
         let resolver = self.path_resolver();
 
-        // Exact existing note match: check pre-existing catalog via `initial_resolver` first
-        // (so creating `/rev/README` earlier in the same batch does not hijack `/rev`), then
-        // check exact `storage_path_for_create()` for notes newly created earlier in this batch.
-        if let Some(existing) = initial_resolver.resolve_existing(&logical)
+        if let Some(existing) = resolver.resolve_existing(&logical)
             && self.get_text(&existing).is_some()
         {
             return ResolvedTarget::ExistingNote(existing);
-        }
-        if let Ok(direct_storage) = logical.storage_path_for_create()
-            && self.get_text(&direct_storage).is_some()
-        {
-            return ResolvedTarget::ExistingNote(direct_storage);
-        }
-        if let Some(moved_storage) = resolver.resolve_existing(&logical)
-            && self.is_moved_destination(&moved_storage.comparison_key())
-            && self.get_text(&moved_storage).is_some()
-        {
-            return ResolvedTarget::ExistingNote(moved_storage);
         }
 
         // Workspace root (`/`): forest namespace, not an editable note.
@@ -148,11 +124,10 @@ impl WorkspaceOverlay {
             };
             let walk = self.walk_inside_note(&display_raw, start_note, remaining, has_subfolder);
             match walk {
-                ResolvedTarget::Section { .. } if is_note_creation_patch(patch) => {}
                 ResolvedTarget::Blocked {
                     status: "not_found",
                     ..
-                } if is_note_creation_patch(patch) => {}
+                } if patch.can_create_note() => {}
                 other => return other,
             }
         }
@@ -167,9 +142,7 @@ impl WorkspaceOverlay {
                 candidates: None,
             };
         }
-        // Validate against `initial_resolver` for README-collision checks so creating `/rev/README`
-        // earlier in the same batch still allows creating `/rev` (`rev.md`).
-        match resolve_for_write_checked(raw_path, initial_resolver, force) {
+        match resolve_for_write_checked(raw_path, &resolver, force) {
             Ok((_, ResolvedWrite::Create(new_path))) => ResolvedTarget::CreateNote(new_path),
             Ok((_, ResolvedWrite::Existing(existing))) => ResolvedTarget::ExistingNote(existing),
             Err(err) => ResolvedTarget::Blocked {
@@ -181,11 +154,7 @@ impl WorkspaceOverlay {
         }
     }
 
-    pub(super) fn inline_item_conflicts_with_note(
-        &self,
-        raw_path: &str,
-        resolver: &PathResolver,
-    ) -> bool {
+    pub(super) fn inline_item_conflicts_with_note(&self, raw_path: &str) -> bool {
         let Ok(logical) = LogicalPath::parse(raw_path) else {
             return false;
         };
@@ -196,6 +165,7 @@ impl WorkspaceOverlay {
         let Ok(parent) = LogicalPath::parse(&format!("/{parent}")) else {
             return false;
         };
+        let resolver = self.path_resolver();
         let Some(parent) = resolver.resolve_existing(&parent) else {
             return false;
         };

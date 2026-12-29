@@ -4,7 +4,10 @@ use uuid::Uuid;
 
 use crate::daemon::GroupManager;
 
-use super::protocol::{ControlRequest, ControlResponse};
+use super::{
+    dispatch::group_resolve_error_response,
+    protocol::{ControlRequest, ControlResponse},
+};
 
 pub(super) async fn handle_admin(
     request: ControlRequest,
@@ -21,11 +24,7 @@ pub(super) async fn handle_admin(
                             "endpoint_id": entry.peer.endpoint_id(),
                         }),
                     },
-                    Err(err) => ControlResponse::Error {
-                        ok: false,
-                        error: "peer_unavailable".into(),
-                        message: err.to_string(),
-                    },
+                    Err(err) => group_resolve_error_response(err),
                 }
             } else {
                 let groups = manager.list_groups().await;
@@ -119,7 +118,16 @@ pub(super) async fn handle_admin(
             }
         }
         ControlRequest::VerifyPeer { endpoint_id, group } => {
-            match manager.verify_peer(&endpoint_id, group.as_deref()).await {
+            let outcome = if let Some(sel) = group.as_deref() {
+                let entry = match manager.resolve(Some(sel)).await {
+                    Ok(entry) => entry,
+                    Err(err) => return group_resolve_error_response(err),
+                };
+                entry.workspace.verify_enrolled_peer(&endpoint_id)
+            } else {
+                manager.verify_peer_any_group(&endpoint_id).await
+            };
+            match outcome {
                 Ok(Some((group_id, member_id, member_name))) => ControlResponse::Ok {
                     ok: true,
                     body: serde_json::json!({

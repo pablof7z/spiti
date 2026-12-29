@@ -10,20 +10,6 @@ use super::{
     path_helpers::canonical_tree_path_with_resolver,
 };
 
-fn is_read_field(key: &str) -> bool {
-    matches!(
-        key,
-        "ok" | "path"
-            | "title"
-            | "content"
-            | "note_id"
-            | "exists"
-            | "text"
-            | "created_at_ms"
-            | "updated_at_ms"
-    )
-}
-
 type ReadProperties =
     std::collections::HashMap<String, notes_peer::property_schema::PropertyObservation>;
 
@@ -70,11 +56,8 @@ impl DocumentOutline {
         if let Some(title) = &self.title {
             obj.insert("title".into(), Value::String(title.clone()));
         }
-        for (key, value) in self.read_properties(properties) {
-            if !is_read_field(&key) {
-                obj.insert(key, value);
-            }
-        }
+        let props_map: Map<String, Value> = self.read_properties(properties).into_iter().collect();
+        obj.insert("properties".into(), Value::Object(props_map));
         let mut content = Vec::new();
         for block in &self.blocks {
             match block {
@@ -204,15 +187,9 @@ where
             Value::Bool(child_checked.unwrap_or(line_checked)),
         );
     }
-    for (k, v) in child_props {
-        if !is_read_field(&k)
-            && !matches!(
-                k.as_str(),
-                "id" | "title" | "checked" | "content" | "children"
-            )
-        {
-            obj.insert(k, v);
-        }
+    if !child_props.is_empty() {
+        let props_map: Map<String, Value> = child_props.into_iter().collect();
+        obj.insert("properties".into(), Value::Object(props_map));
     }
     if let Some(c) = child_content {
         obj.insert("content".into(), c);

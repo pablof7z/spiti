@@ -9,7 +9,10 @@ use crate::{
     workspace_peer::ReadNoteOutcome,
 };
 
-use super::protocol::{ControlRequest, ControlResponse};
+use super::{
+    dispatch::group_resolve_error_response,
+    protocol::{ControlRequest, ControlResponse},
+};
 
 pub(super) async fn handle_notes(
     request: ControlRequest,
@@ -19,13 +22,7 @@ pub(super) async fn handle_notes(
         ControlRequest::SearchSnapshot { group, view_path } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_mismatch".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             let group_id_str = entry.group_id.to_string();
             let group_label = manager.group_label(&entry).await;
@@ -81,13 +78,7 @@ pub(super) async fn handle_notes(
         ControlRequest::List { group, prefix } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             let workspace = entry.workspace.clone();
             let group_label = manager.group_label(&entry).await;
@@ -123,13 +114,7 @@ pub(super) async fn handle_notes(
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             let workspace = entry.workspace.clone();
             let peer = entry.peer.clone();
@@ -210,13 +195,7 @@ pub(super) async fn handle_notes(
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             let workspace = entry.workspace.clone();
             match tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
@@ -273,13 +252,7 @@ pub(super) async fn handle_notes(
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             match crate::doctor::run_doctor(
                 entry.workspace.clone(),

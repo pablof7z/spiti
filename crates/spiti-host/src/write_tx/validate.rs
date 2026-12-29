@@ -55,7 +55,6 @@ pub(crate) struct CommittedWrite {
 pub(crate) fn expand_staged_writes_with_checked_sync(
     store: &mut CheckpointStore,
     writes: &[StagedWrite<'_>],
-    forced_targets: &[(WorkspacePath, bool)],
 ) -> Result<Vec<ExpandedStagedWrite>> {
     let mut expanded: BTreeMap<String, ExpandedStagedWrite> = BTreeMap::new();
     let mut edited_notes: Vec<(WorkspacePath, Option<String>, String)> = Vec::new();
@@ -84,7 +83,6 @@ pub(crate) fn expand_staged_writes_with_checked_sync(
     let propagated = notes_peer::workspace_ops::plan_checked_sync_updates(
         store,
         &edited_notes,
-        forced_targets,
         &staged_overrides,
     )?;
 

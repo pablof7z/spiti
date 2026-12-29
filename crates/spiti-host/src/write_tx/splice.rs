@@ -2,7 +2,7 @@ use anyhow::Result;
 
 /// The changed part of one exact Markdown replacement. Offsets are UTF-8 bytes.
 #[derive(Clone, Debug)]
-pub(super) struct NoteSplice {
+pub(crate) struct NoteSplice {
     start: usize,
     remove: usize,
     insert: String,

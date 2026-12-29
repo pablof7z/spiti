@@ -16,14 +16,11 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
-use spiti_host::{
-    control_socket::ControlRequest,
-    guarded_edit::{GuardedRequest, PropertyAction},
-};
+use spiti_host::control_socket::ControlRequest;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::{MAX_STDIN_BYTES, env_session, send_rpc, spiti_cli::PropCommand};
+use super::{MAX_STDIN_BYTES, send_rpc};
 
 #[derive(Deserialize)]
 struct Group {
@@ -42,47 +39,6 @@ async fn rpc(socket: &Path, request: &ControlRequest) -> Result<Value> {
     timeout(Duration::from_secs(45), send_rpc(socket, request))
         .await
         .context("peer response timed out; read the affected notes before retrying")?
-}
-
-pub(super) async fn guarded_properties(
-    socket: &Path,
-    selector: Option<&str>,
-    action: PropCommand,
-) -> Result<()> {
-    let request = build_properties_request(action);
-    send_guarded(socket, selector, request).await
-}
-
-async fn send_guarded(
-    socket: &Path,
-    selector: Option<&str>,
-    request: GuardedRequest,
-) -> Result<()> {
-    let (group_id, group_label) = resolve_group(socket, selector).await?;
-    let request = ControlRequest::Guarded { group_id, request };
-    ensure!(
-        serde_json::to_vec(&request)?.len() as u64 <= MAX_STDIN_BYTES,
-        "guarded request exceeds 4 MiB"
-    );
-    let response = rpc(socket, &request).await?;
-    ensure!(
-        response.get("group").and_then(Value::as_str) == Some(group_label.as_str()),
-        "peer response used an unexpected group"
-    );
-    print_json(&response)?;
-    let blocked = |item: &Value| {
-        !matches!(
-            item["status"].as_str(),
-            Some("created" | "already_current" | "read" | "updated" | "deleted")
-        )
-    };
-    let failed = response["results"]
-        .as_array()
-        .map_or_else(|| blocked(&response), |results| results.iter().any(blocked));
-    if failed {
-        std::process::exit(3);
-    }
-    Ok(())
 }
 
 fn group_display_label(group: &Group) -> String {
@@ -157,38 +113,4 @@ fn read_text(path: &Path, limit: u64) -> Result<String> {
         .with_context(|| format!("read {}", path.display()))?;
     ensure!(text.len() as u64 <= limit, "content exceeds request limit");
     Ok(text)
-}
-
-fn build_properties_request(action: PropCommand) -> GuardedRequest {
-    let (path, operation) = match action {
-        PropCommand::List(args) => (args.path, PropertyAction::List),
-        PropCommand::Get(args) => (args.path, PropertyAction::Get { key: args.key }),
-        PropCommand::Set(args) => {
-            let value = match (args.value, args.value_json) {
-                (Some(text), None) => Value::String(text),
-                (None, Some(val)) => val,
-                _ => unreachable!("clap enforces mutually exclusive --value / --value-json"),
-            };
-            (
-                args.path,
-                PropertyAction::Set {
-                    key: args.key,
-                    value,
-                    base_sha256: args.base_sha256,
-                },
-            )
-        }
-        PropCommand::Rm(args) => (
-            args.path,
-            PropertyAction::Delete {
-                key: args.key,
-                base_sha256: args.base_sha256,
-            },
-        ),
-    };
-    GuardedRequest::Properties {
-        path,
-        operation,
-        session: env_session(),
-    }
 }

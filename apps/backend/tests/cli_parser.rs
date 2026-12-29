@@ -44,7 +44,6 @@ fn root_help_is_grouped_and_hides_no_commands() {
         "apply",
         "mv",
         "search",
-        "prop",
         "watch",
         "group",
         "device",
@@ -233,29 +232,6 @@ fn edit_read_search_and_prop_validation_rules() {
         Some(2)
     );
 
-    // `prop set --value-json` rejects non-scalars and `--help` does not claim arrays/objects.
-    assert_eq!(
-        run_spiti(
-            &[
-                "prop",
-                "set",
-                "/note",
-                "k",
-                "--value-json",
-                "{}",
-                "--base-sha256",
-                "0"
-            ],
-            &[]
-        )
-        .status
-        .code(),
-        Some(2)
-    );
-    let prop_set_help =
-        String::from_utf8_lossy(&run_spiti(&["prop", "set", "--help"], &[]).stdout).into_owned();
-    assert!(!prop_set_help.contains("array"), "{prop_set_help}");
-
     // `search --text "   "` rejected at parse time with exit 2.
     assert_eq!(
         run_spiti(&["search", "--text", "   "], &[]).status.code(),
@@ -272,8 +248,6 @@ fn subcommands_have_dedicated_help_and_version_works() {
         &["apply", "--help"][..],
         &["mv", "--help"][..],
         &["search", "--help"][..],
-        &["prop", "--help"][..],
-        &["prop", "set", "--help"][..],
         &["watch", "--help"][..],
         &["group", "--help"][..],
         &["group", "create", "--help"][..],

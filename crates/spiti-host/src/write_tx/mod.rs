@@ -110,34 +110,12 @@ pub fn sha256_hex(text: &str) -> String {
     out
 }
 
-#[derive(Debug)]
-pub(crate) struct ProjectionChanged;
-
-impl std::fmt::Display for ProjectionChanged {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.write_str("the managed Markdown file changed before projection")
-    }
-}
-
-impl std::error::Error for ProjectionChanged {}
-
 pub fn write_live_note_to_store(
     store: &mut CheckpointStore,
     files: &MarkdownRoot,
     path: &WorkspacePath,
     markdown: &str,
     commit_message: Option<&str>,
-) -> Result<String> {
-    save_live_note(store, files, path, markdown, commit_message, false)
-}
-
-pub(crate) fn save_live_note(
-    store: &mut CheckpointStore,
-    files: &MarkdownRoot,
-    path: &WorkspacePath,
-    markdown: &str,
-    commit_message: Option<&str>,
-    require_projection: bool,
 ) -> Result<String> {
     let original = {
         let catalog_doc = store.load(CATALOG_ROOM)?;
@@ -167,15 +145,11 @@ pub(crate) fn save_live_note(
         current: Some(markdown),
         edits: &[],
     }];
-    let expanded = expand_staged_writes_with_checked_sync(store, &initial, &[])?;
+    let expanded = expand_staged_writes_with_checked_sync(store, &initial)?;
     let staged_refs: Vec<StagedWrite<'_>> = expanded
         .iter()
         .map(ExpandedStagedWrite::as_staged_write)
         .collect();
-
-    if require_projection && validate_staged_writes(store, files, &staged_refs)?.is_some() {
-        return Err(ProjectionChanged.into());
-    }
 
     let committed = commit_staged_writes(
         store,

@@ -20,8 +20,8 @@ use notes_peer::{
 use spiti_cli::{
     ApplyArgs, AttachArgs, AttachmentsArgs, Cli, Command, DeviceCommand, DoctorArgs, EditArgs,
     GroupCommand, GroupJoinArgs, GroupLeaveArgs, GroupListArgs, HookCommand, HookLogArgs,
-    HookTestArgs, ListArgs, MoveArgs, ParseOutcome, PresenceCommand, PropCommand, ReadArgs,
-    WatchArgs, build_cli_command, cli_styles, generate_completions, parse_cli_from,
+    HookTestArgs, ListArgs, MoveArgs, ParseOutcome, PresenceCommand, ReadArgs, WatchArgs,
+    build_cli_command, cli_styles, generate_completions, parse_cli_from,
 };
 use spiti_host::{
     cli_path::{display_path_without_catalog, missing_note_error},
@@ -128,15 +128,6 @@ async fn run(cli: Cli) -> Result<()> {
             let socket_path = args.socket.resolve_socket_path()?;
             let group = args.group.resolved();
             spiti_commands::search(&socket_path, group.as_deref(), args).await
-        }
-        Command::Prop { action } => {
-            let (socket_path, group) = match &action {
-                PropCommand::List(a) => (a.socket.resolve_socket_path()?, a.group.resolved()),
-                PropCommand::Get(a) => (a.socket.resolve_socket_path()?, a.group.resolved()),
-                PropCommand::Set(a) => (a.socket.resolve_socket_path()?, a.group.resolved()),
-                PropCommand::Rm(a) => (a.socket.resolve_socket_path()?, a.group.resolved()),
-            };
-            spiti_commands::guarded_properties(&socket_path, group.as_deref(), action).await
         }
         Command::Open(args) => {
             let socket_path = args.socket.resolve_socket_path()?;

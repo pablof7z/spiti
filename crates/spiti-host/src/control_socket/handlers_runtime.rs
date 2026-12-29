@@ -7,7 +7,10 @@ use crate::{
     daemon::GroupManager,
 };
 
-use super::protocol::{ControlRequest, ControlResponse};
+use super::{
+    dispatch::group_resolve_error_response,
+    protocol::{ControlRequest, ControlResponse},
+};
 
 pub(super) async fn handle_runtime(
     request: ControlRequest,
@@ -25,13 +28,7 @@ pub(super) async fn handle_runtime(
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             let workspace = entry.workspace.clone();
             let peer = entry.peer.clone();
@@ -87,13 +84,7 @@ pub(super) async fn handle_runtime(
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             let workspace = entry.workspace.clone();
             let peer = entry.peer.clone();
@@ -144,13 +135,7 @@ pub(super) async fn handle_runtime(
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             let workspace = entry.workspace.clone();
             let peer = entry.peer.clone();
@@ -190,13 +175,7 @@ pub(super) async fn handle_runtime(
         ControlRequest::PresenceList { group } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
+                Err(err) => return group_resolve_error_response(err),
             };
             let workspace = entry.workspace.clone();
             let peer = entry.peer.clone();
@@ -262,13 +241,7 @@ pub(super) async fn dispatch_watch(
 ) -> ControlResponse {
     let entry = match manager.resolve(group.as_deref()).await {
         Ok(entry) => entry,
-        Err(err) => {
-            return ControlResponse::Error {
-                ok: false,
-                error: "group_not_found".into(),
-                message: err.to_string(),
-            };
-        }
+        Err(err) => return group_resolve_error_response(err),
     };
     let group_name = entry.name.read().await.clone();
     let timeout = timeout_secs.map(std::time::Duration::from_secs);

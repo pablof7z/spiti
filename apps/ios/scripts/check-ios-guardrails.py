@@ -1448,10 +1448,7 @@ def check_no_cli_member_presence_or_v1_only_commit_msg(root: pathlib.Path) -> li
     """Rule 39: CLI host edits must publish Presentity::External and CommitAttribution (v2) instead of set_open_note or v1-only format_agent_session_message."""
     today = datetime.date.today()
     errors: list[str] = []
-    targets: list[pathlib.Path] = [
-        root / "crates" / "spiti-host" / "src" / "tree_edit.rs",
-        root / "crates" / "spiti-host" / "src" / "guarded_edit.rs",
-    ]
+    targets: list[pathlib.Path] = []
     for sub in ("tree_edit", "write_tx"):
         sub_dir = root / "crates" / "spiti-host" / "src" / sub
         if sub_dir.is_dir():
@@ -2590,6 +2587,77 @@ def check_spiti_host_rust_file_line_ceiling(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_spiti_host_no_carve_outs(root: pathlib.Path) -> list[str]:
+    """Enforce removal of retired spiti-host behavioral carve-outs."""
+    src_root = root / "crates" / "spiti-host" / "src"
+    if not src_root.is_dir():
+        return []
+    errors: list[str] = []
+
+    if (src_root / "guarded_edit.rs").exists():
+        errors.append(
+            "crates/spiti-host/src/guarded_edit.rs: [spiti-host-no-carve-outs] "
+            "`guarded_edit.rs` is retired; route all note/property edits through `tree_edit`."
+        )
+
+    for path in sorted(src_root.rglob("*.rs")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        rel = path.relative_to(root)
+        if "ControlRequest::Guarded" in text:
+            errors.append(
+                f"{rel}: [spiti-host-no-carve-outs] `ControlRequest::Guarded` is retired; "
+                "use `ControlRequest::TreeEdit`."
+            )
+        if "forced_checked_targets" in text:
+            errors.append(
+                f"{rel}: [spiti-host-no-carve-outs] `forced_checked_targets` side-channel is "
+                "retired; write `checked` frontmatter symmetrically instead."
+            )
+
+    read_json = src_root / "outline" / "read_json.rs"
+    if read_json.is_file() and "is_read_field" in read_json.read_text(encoding="utf-8", errors="replace"):
+        errors.append(
+            "crates/spiti-host/src/outline/read_json.rs: [spiti-host-no-carve-outs] "
+            "`is_read_field` blocklist is retired; nest note properties under `\"properties\"`."
+        )
+
+    write_tx_dir = src_root / "write_tx"
+    if write_tx_dir.is_dir():
+        for path in sorted(write_tx_dir.rglob("*.rs")):
+            if "match_implicit_note_moves" in path.read_text(encoding="utf-8", errors="replace"):
+                errors.append(
+                    f"{path.relative_to(root)}: [spiti-host-no-carve-outs] implicit delete+create "
+                    "rename heuristic is retired in `write_tx`; require explicit `move_to`."
+                )
+
+    handlers_dir = src_root / "control_socket"
+    raw_group_err_re = re.compile(
+        r'"(?:peer_unavailable|group_mismatch|group_not_found|group_ambiguous|no_groups_joined)"'
+    )
+    if handlers_dir.is_dir():
+        for path in sorted(handlers_dir.glob("handlers_*.rs")):
+            for line_no, line in enumerate(
+                path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1
+            ):
+                if raw_group_err_re.search(line):
+                    errors.append(
+                        f"{path.relative_to(root)}:{line_no}: [spiti-host-no-carve-outs] "
+                        "do not hardcode group-resolution wire error codes in handlers; "
+                        "use `group_resolve_error_response`."
+                    )
+
+    workspace_ops = root / "crates" / "notes-peer" / "src" / "workspace_ops.rs"
+    if workspace_ops.is_file():
+        ws_text = workspace_ops.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"fn\s+plan_checked_sync_updates\s*\([^)]*forced_targets", ws_text, re.DOTALL):
+            errors.append(
+                "crates/notes-peer/src/workspace_ops.rs: [spiti-host-no-carve-outs] "
+                "`forced_targets` parameter on `plan_checked_sync_updates` is retired."
+            )
+
+    return errors
+
+
 def check_spiti_host_layering(root: pathlib.Path) -> list[str]:
     """Ensure domain modules in crates/spiti-host do not depend on transport module control_socket."""
     src_root = root / "crates" / "spiti-host" / "src"
@@ -2663,6 +2731,7 @@ def main(argv: list[str]) -> int:
         + check_swift_file_line_ceiling(root)
         + check_spiti_host_rust_file_line_ceiling(root)
         + check_spiti_host_layering(root)
+        + check_spiti_host_no_carve_outs(root)
         + check_big_o_perf_heuristics(root)
         + check_effect_dep_graph(root)
         + check_no_composite_command_ui_jargon(root)

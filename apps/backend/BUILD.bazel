@@ -48,7 +48,6 @@ rust_test(
     )
     for name in [
         "cli_autostart_and_restart",
-        "cli_batches",
         "cli_parser",
         "open_local_directory",
         "peer_service",

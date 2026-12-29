@@ -206,13 +206,11 @@ async fn apply_tree_changes(
                 let patch_force = force.union(&patch.force);
                 let allow_broken_links = patch_force.has(ForceOption::AllowBrokenLinks);
                 let snapshot_before = allow_broken_links.then(|| overlay.snapshot_current_texts());
-                let target =
-                    overlay.resolve_target(raw_path, patch, &patch_force, &initial_resolver);
+                let target = overlay.resolve_target(raw_path, patch, &patch_force);
                 let ctx = PatchTargetContext {
                     raw_path,
                     patch,
                     patch_force: &patch_force,
-                    initial_resolver: &initial_resolver,
                     offsets: &offsets,
                     photo,
                 };
@@ -265,11 +263,7 @@ async fn apply_tree_changes(
 
             let (dirty_notes, moved_assets_list) = overlay.into_sorted_dirty_notes();
             let raw_staged = build_staged_writes(&dirty_notes);
-            let expanded_writes = expand_staged_writes_with_checked_sync(
-                store,
-                &raw_staged,
-                &state.forced_checked_targets,
-            )?;
+            let expanded_writes = expand_staged_writes_with_checked_sync(store, &raw_staged)?;
             let staged: Vec<StagedWrite<'_>> = expanded_writes
                 .iter()
                 .map(ExpandedStagedWrite::as_staged_write)

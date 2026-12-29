@@ -221,7 +221,6 @@ pub(super) fn stage_move(
                 overlay.record_moved_from_original(new_p.comparison_key(), origin);
             }
         }
-        overlay.mark_moved_destination(new_p.comparison_key());
     }
 
     // 2. Relocate companion assets via shared planner and rewrite links in moved & unmoved notes.

@@ -610,7 +610,6 @@ impl<'a> FolderProjection<'a> {
         let planned = crate::workspace_ops::plan_checked_sync_updates(
             self.store,
             pending_checked,
-            &[],
             &std::collections::BTreeMap::new(),
         )?;
         if planned.is_empty() {

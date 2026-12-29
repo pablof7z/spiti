@@ -138,6 +138,17 @@ impl NodePatch {
             || !self.replace.is_empty()
             || self.properties.values().any(|v| !v.is_null())
     }
+
+    /// True if this patch intends to create a new note when no section or item matched under
+    /// an ancestor note.
+    pub fn can_create_note(&self) -> bool {
+        self.delete != Some(true)
+            && self.move_to.is_none()
+            && self.checked.is_none()
+            && self.replace.is_empty()
+            && self.add.is_none()
+            && (self.content.is_some() || !self.properties.is_empty())
+    }
 }
 
 /// Preserves JSON key order for `{ "<tree-path>": <NodePatch> }` maps without extra crates.

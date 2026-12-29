@@ -33,8 +33,6 @@ struct ResolvedCommitActor {
 struct MoveMatchMaps {
     moved_old_keys: HashSet<String>,
     moved_doc_by_new_key: HashMap<String, Uuid>,
-    implicit_doc_by_new_key: HashMap<String, Uuid>,
-    implicit_new_path_by_doc: HashMap<Uuid, WorkspacePath>,
 }
 
 struct CommitTx<'a> {
@@ -132,65 +130,9 @@ impl CommitTx<'_> {
             }
         }
 
-        // Pair non-explicit deletes with newly created writes in the same atomic batch using
-        // `notes-peer`'s shared move matcher so `Catalog::move_path` preserves UUID, edit history,
-        // `created_at_ms`, `created_by`, and sibling `plugin/<note_uuid>` sidecar data in place.
-        let mut non_moved_delete_keys = HashSet::new();
-        let mut delete_candidates = Vec::new();
-        for write in self.writes.iter().filter(|w| w.current.is_none()) {
-            let key = write.path.comparison_key();
-            if moved_old_keys.contains(&key) {
-                continue;
-            }
-            if let Some(entry) = self.claims.get(&key).and_then(|entries| entries.first()) {
-                non_moved_delete_keys.insert(key);
-                let room = format!("note/{}", entry.document);
-                let content_hash = self
-                    .store
-                    .load(&room)
-                    .ok()
-                    .map(|cp| sha256_hex(&cp.document.get_text("content").to_string()))
-                    .unwrap_or_default();
-                delete_candidates.push(notes_peer::workspace_ops::DeletedNoteMoveCandidate {
-                    document: entry.document,
-                    path: entry.path.clone(),
-                    content_hash,
-                });
-            }
-        }
-
-        let mut implicit_doc_by_new_key = HashMap::new();
-        let mut implicit_new_path_by_doc = HashMap::new();
-        if !delete_candidates.is_empty() {
-            let mut seen_new_keys = HashSet::new();
-            let mut new_writes = Vec::new();
-            for write in self.writes.iter().filter(|w| w.current.is_some()) {
-                let key = write.path.comparison_key();
-                let is_new_target = !moved_doc_by_new_key.contains_key(&key)
-                    && (!self.claims.contains_key(&key) || non_moved_delete_keys.contains(&key));
-                if is_new_target && seen_new_keys.insert(key) {
-                    let text = write.current.expect("filtered to Some");
-                    new_writes.push((write.path.clone(), sha256_hex(text)));
-                }
-            }
-            let matched = notes_peer::workspace_ops::match_implicit_note_moves(
-                &delete_candidates,
-                &new_writes,
-            );
-            for (new_path, _) in new_writes {
-                let new_key = new_path.comparison_key();
-                if let Some(cand) = matched.get(&new_key) {
-                    implicit_doc_by_new_key.insert(new_key, cand.document);
-                    implicit_new_path_by_doc.insert(cand.document, new_path);
-                }
-            }
-        }
-
         Ok(MoveMatchMaps {
             moved_old_keys,
             moved_doc_by_new_key,
-            implicit_doc_by_new_key,
-            implicit_new_path_by_doc,
         })
     }
 
@@ -214,23 +156,6 @@ impl CommitTx<'_> {
                 .projection(&room)?
                 .and_then(|p| p.expected)
                 .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
-            if let Some(new_wp) = moves.implicit_new_path_by_doc.get(&doc_id) {
-                if *new_wp != *write.path {
-                    self.catalog.move_path(
-                        &self.catalog_doc.document,
-                        doc_id,
-                        new_wp,
-                        self.options.commit_message,
-                    )?;
-                }
-                self.disk_deletes.push((write.path.clone(), prev_expected));
-                self.results.push(CommittedWrite {
-                    path: write.path.clone(),
-                    status: "deleted",
-                    change_id: None,
-                });
-                continue;
-            }
             self.catalog.delete_with_message(
                 &self.catalog_doc.document,
                 doc_id,
@@ -268,8 +193,6 @@ impl CommitTx<'_> {
             let (doc_id, is_create, path_changed) =
                 if let Some(&moved_id) = moves.moved_doc_by_new_key.get(&key) {
                     (moved_id, false, true)
-                } else if let Some(&moved_id) = moves.implicit_doc_by_new_key.get(&key) {
-                    (moved_id, true, true)
                 } else {
                     match existing_entry {
                         Some(entry) if entry.path == *write.path => (entry.document, false, false),

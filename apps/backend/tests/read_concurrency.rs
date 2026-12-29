@@ -541,7 +541,11 @@ fn repro_torn_read_structured_json_misses_atomically_created_child() -> Result<(
                 if let Some(items) = items
                     && let Some(first) = items.first()
                 {
-                    if first.get("status").is_none() {
+                    if first
+                        .get("properties")
+                        .and_then(|p| p.get("status"))
+                        .is_none()
+                    {
                         torn = Some((text, serde_json::Value::Object(map)));
                         break;
                     }

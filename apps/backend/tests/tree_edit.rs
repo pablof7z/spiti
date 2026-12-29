@@ -481,7 +481,7 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
         .read_disk("groceries/buy-cheese.md")
         .expect("buy-cheese.md");
     assert!(
-        cheese_md.starts_with("---\nassigned-to: eleni\n---\n\n# Buy cheese\n"),
+        cheese_md.starts_with("---\nassigned-to: eleni\nchecked: false\n---\n\n# Buy cheese\n"),
         "got: {cheese_md}"
     );
 
@@ -498,8 +498,11 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
     assert_eq!(read_json["title"], "Groceries");
     let items = read_json["content"][0]["items"].as_array().unwrap();
     assert_eq!(items.len(), 3);
-    assert_eq!(items[1]["assigned-to"], "eleni");
-    assert_eq!(items[2]["short-description"], "Bulk order from Greece");
+    assert_eq!(items[1]["properties"]["assigned-to"], "eleni");
+    assert_eq!(
+        items[2]["properties"]["short-description"],
+        "Bulk order from Greece"
+    );
     assert!(
         items[2].get("content").is_none(),
         "default read should be shallow"
@@ -1865,19 +1868,19 @@ fn cli_interrogate_hardening_regression_suite() {
         Some("s1"),
     );
     assert_eq!(code, 0, "{stderr}");
-    let (code, stdout, stderr) = d.run_spiti(&["prop", "get", "/f7b", "v"], None, Some("s1"));
+    let (code, stdout, stderr) = d.run_spiti(&["read", "/f7b", "--json"], None, Some("s1"));
     assert_eq!(code, 0, "{stderr}");
     let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(parsed["properties"][0]["value"], "alpha\t#secret");
+    assert_eq!(parsed["properties"]["v"], "alpha\t#secret");
 
-    // F8: section target rejects unsupported --prop.
+    // F8: section target rejects unsupported --prop with structured conflict (never shadows section).
     let (code, _, stderr) = d.run_spiti(
         &["edit", "/f8s", "--content-file", "-"],
         Some("# Notes\n\n## Tasks\n- [ ] One\n"),
         Some("s1"),
     );
     assert_eq!(code, 0, "{stderr}");
-    let (code, _, stderr) = d.run_spiti(
+    let (code, stdout, stderr) = d.run_spiti(
         &[
             "edit",
             "/f8s/tasks",
@@ -1891,8 +1894,23 @@ fn cli_interrogate_hardening_regression_suite() {
     );
     assert_ne!(code, 0, "section target must reject --prop");
     assert!(
-        stderr.contains("only supports --add or --delete"),
-        "{stderr}"
+        stdout.contains("only supports --add or --delete")
+            || stderr.contains("only supports --add or --delete"),
+        "stdout={stdout} stderr={stderr}"
+    );
+    let (code, stdout, _) = d.run_spiti(
+        &["edit", "/f8s/tasks", "--prop", "status=done"],
+        None,
+        Some("s1"),
+    );
+    assert_ne!(code, 0, "note-only patch must not shadow existing section");
+    assert!(
+        stdout.contains("\"status\": \"conflict\""),
+        "expected structured conflict receipt, got stdout={stdout}"
+    );
+    assert!(
+        d.read_disk("f8s/tasks.md").is_none(),
+        "must not silently create shadowing note f8s/tasks.md"
     );
 }
 
@@ -2193,9 +2211,9 @@ fn plugin_owned_properties_cli_roundtrip_and_move_lifecycle() {
         .as_str()
         .expect("note_id must be present")
         .to_string();
-    assert_eq!(read_json["status"], "in-progress");
-    assert_eq!(read_json["mosaico"], true);
-    assert_eq!(read_json["mosaico-agent"], "vale-700-agy");
+    assert_eq!(read_json["properties"]["status"], "in-progress");
+    assert_eq!(read_json["properties"]["mosaico"], true);
+    assert_eq!(read_json["properties"]["mosaico-agent"], "vale-700-agy");
 
     // Mutating ONLY a plugin-owned property leaves Markdown byte-for-byte identical.
     let (code, stdout, stderr) = d.run_spiti(
@@ -2218,8 +2236,8 @@ fn plugin_owned_properties_cli_roundtrip_and_move_lifecycle() {
     let (code, stdout, _) = d.run_spiti(&["read", "/work/beta", "--json"], None, Some("s1"));
     assert_eq!(code, 0);
     let moved_json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(moved_json["mosaico"], true);
-    assert_eq!(moved_json["mosaico-agent"], "flint-138-agy");
+    assert_eq!(moved_json["properties"]["mosaico"], true);
+    assert_eq!(moved_json["properties"]["mosaico-agent"], "flint-138-agy");
 
     // A fresh note created at the old path inherits nothing.
     let (code, _, _) = d.run_spiti(
@@ -2232,8 +2250,8 @@ fn plugin_owned_properties_cli_roundtrip_and_move_lifecycle() {
     assert_eq!(code, 0);
     let fresh_json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_ne!(fresh_json["note_id"], original_note_id);
-    assert!(fresh_json.get("mosaico").is_none());
-    assert!(fresh_json.get("mosaico-agent").is_none());
+    assert!(fresh_json["properties"].get("mosaico").is_none());
+    assert!(fresh_json["properties"].get("mosaico-agent").is_none());
 }
 
 #[test]
@@ -2300,17 +2318,44 @@ fn property_get_uses_the_registered_type_with_bom_frontmatter() -> anyhow::Resul
         "\u{feff}---\nserial: 42\n---\n# Specimen\n".into(),
     )?;
 
-    let (code, output, error) =
-        daemon.run_spiti(&["prop", "get", "/specimen", "serial"], None, None);
+    let (code, output, error) = daemon.run_spiti(&["read", "/specimen", "--json"], None, None);
     assert_eq!(code, 0, "{error}");
     let result: Value = serde_json::from_str(&output)?;
-    assert_eq!(result["properties"][0]["value"], "42");
+    assert_eq!(result["properties"]["serial"], "42");
     Ok(())
 }
 
 #[test]
-fn cli_apply_delete_and_create_preserves_plugin_sidecar_and_rm_cleans_orphans() -> anyhow::Result<()>
-{
+fn read_json_preserves_properties_named_like_envelope_fields() -> anyhow::Result<()> {
+    let d = TestDaemon::start();
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/envelope-keys",
+            "--prop",
+            "title=Custom Title Prop",
+            "--prop",
+            "content=Custom Content Prop",
+            "--content-file",
+            "-",
+        ],
+        Some("# Heading Title\n\nBody paragraph.\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+
+    let (code, stdout, stderr) =
+        d.run_spiti(&["read", "/envelope-keys", "--json"], None, Some("s1"));
+    assert_eq!(code, 0, "stderr={stderr}");
+    let parsed: Value = serde_json::from_str(&stdout)?;
+    assert_eq!(parsed["title"], "Heading Title");
+    assert_eq!(parsed["properties"]["title"], "Custom Title Prop");
+    assert_eq!(parsed["properties"]["content"], "Custom Content Prop");
+    Ok(())
+}
+
+#[test]
+fn cli_apply_delete_and_create_creates_fresh_uuid_and_cleans_old_sidecar() -> anyhow::Result<()> {
     let d = TestDaemon::start();
     let db = d
         .state_dir
@@ -2339,7 +2384,7 @@ fn cli_apply_delete_and_create_preserves_plugin_sidecar_and_rm_cleans_orphans() 
     let before: Value = serde_json::from_str(&stdout)?;
     let original_id = before["note_id"].as_str().unwrap().to_string();
 
-    // Rename via `spiti apply` delete + create (no explicit `mv` op).
+    // Delete + create in `spiti apply` is a literal delete + fresh create (not an implicit move).
     let batch = r##"{
         "/work/alpha": {"delete": true},
         "/work/renamed": {"content": "# Renamed Alpha\n\nBody.\n"}
@@ -2350,18 +2395,14 @@ fn cli_apply_delete_and_create_preserves_plugin_sidecar_and_rm_cleans_orphans() 
     let (code, stdout, _) = d.run_spiti(&["read", "/work/renamed", "--json"], None, Some("s1"));
     assert_eq!(code, 0);
     let after: Value = serde_json::from_str(&stdout)?;
-    assert_eq!(
+    assert_ne!(
         after["note_id"], original_id,
-        "spiti apply delete+create must preserve note UUID in place"
+        "spiti apply delete+create must create a fresh note UUID (use explicit move_to to preserve UUID)"
     );
-    assert_eq!(after["mosaico"], true);
-    assert_eq!(after["mosaico-agent"], "flint-agy");
+    assert!(after["properties"].get("mosaico").is_none());
+    assert!(after["properties"].get("mosaico-agent").is_none());
 
-    // Delete via `spiti edit --delete` and verify PLUGIN_DATA_ROOM & CheckpointStore have zero orphans.
-    let (code, stdout, stderr) =
-        d.run_spiti(&["edit", "/work/renamed", "--delete"], None, Some("s1"));
-    assert_eq!(code, 0, "edit --delete failed: {stdout} {stderr}");
-
+    // Verify the deleted note's plugin sidecar was cleaned up with zero orphans.
     let original_uuid = uuid::Uuid::parse_str(&original_id)?;
     let store = notes_peer::checkpoint::CheckpointStore::open(&db)?;
     let active = notes_peer::plugins::note_data::PluginDataCatalog::active_note_ids(
@@ -2377,7 +2418,7 @@ fn cli_apply_delete_and_create_preserves_plugin_sidecar_and_rm_cleans_orphans() 
         !store.contains(&notes_peer::plugins::note_data::plugin_data_room(
             original_uuid
         ))?,
-        "plugin/<uuid> checkpoint must be deleted after edit --delete"
+        "plugin/<uuid> checkpoint must be deleted after delete"
     );
     Ok(())
 }
