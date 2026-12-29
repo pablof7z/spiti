@@ -754,17 +754,7 @@ final class PluginHostTests: XCTestCase {
                 onDismiss: {}
             )
         )
-        XCTAssertNotNil(
-            store.pluginHost.editorOverlayView(
-                for: PluginEditorOverlay(
-                    id: "pad.new",
-                    pluginID: "pad",
-                    logicalPath: logicalPath,
-                    anchorRange: targetRange.location..<NSMaxRange(targetRange)
-                ),
-                onDismiss: {}
-            )
-        )
+        XCTAssertNotNil(store.pluginHost.editorOverlayView(for: overlay, onDismiss: {}))
 
         // Launcher commands expose Comment Here and Annotations
         let commands = store.pluginHost.launcherCommands()
@@ -774,6 +764,69 @@ final class PluginHostTests: XCTestCase {
             store.pluginHost.appSettingsEntries().first(where: { $0.id == "pad" }),
             "Zero-config Pad plugin must not expose a Settings entry"
         )
+    }
+
+    func testPadPendingCommentAnchorFollowsAnEditedPassage() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-pad-staged-root-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try WorkspaceStore(rootDirectory: directory)
+        store.pluginHost.attach(store: store)
+
+        let storagePath = "review.md"
+        let logicalPath = "/review"
+        let heading = "# Review\n\n"
+        let body = "🚀 Launch plan needs review.\n"
+        let markdown = heading + body
+        try store.notes.saveNote(path: storagePath, markdown: markdown)
+        try store.reload()
+
+        func action(_ id: String, _ payload: CommandValue = .null) async throws -> CommandValue {
+            try await store.pluginHost.noteData.invokeNoteAction(
+                for: logicalPath, pluginID: "pad", actionID: id, payload: payload,
+                author: "Reviewer", role: "human", returning: CommandValue.self
+            )
+        }
+
+        let original = (markdown as NSString).range(of: "Launch plan")
+        let selection: CommandValue = .object([
+            "utf16_start": .int(Int64(original.location)),
+            "utf16_end": .int(Int64(NSMaxRange(original))),
+            "body_offset": .int(Int64(heading.utf16.count)),
+            "displayed_body": .string(body),
+        ])
+        let capture = try await action("capture-comment", selection)
+        let beforeSend = try await action("list")
+        XCTAssertEqual(beforeSend.objectValue?["threads"]?.arrayValue, [])
+
+        let changed = heading + "An inserted sentence.\n\n" + body
+        try store.notes.saveNote(path: storagePath, markdown: changed)
+        try store.reload()
+        do {
+            _ = try await action("capture-comment", selection)
+            XCTFail("An outdated selection cannot capture against different Markdown")
+        } catch is PluginNoteActionRejection {
+        }
+
+        let result = try await action("send-review", .object([
+            "entries": .array([]),
+            "comments": .array([.object([
+                "draft_id": .string("draft"),
+                "body": .string("A **staged** root"),
+                "capture": capture,
+            ])]),
+        ]))
+        let threadID = try XCTUnwrap(result.objectValue?["created"]?.objectValue?["draft"]?.stringValue)
+        let listed = try await action("list")
+        let threads = try XCTUnwrap(listed.objectValue?["threads"]?.arrayValue)
+        XCTAssertEqual(threads.count, 1)
+        let thread = try XCTUnwrap(threads.first?.objectValue)
+        XCTAssertEqual(thread["id"]?.stringValue, threadID)
+        XCTAssertEqual(thread["messages"]?.arrayValue?.first?.objectValue?["body"]?.stringValue, "A **staged** root")
+        let shifted = (changed as NSString).range(of: "Launch plan")
+        XCTAssertEqual(thread["resolved_anchor"]?.objectValue?["utf16_start"]?.intValue, Int64(shifted.location))
+        XCTAssertEqual(store.markdown[storagePath], changed)
     }
 
     func testEditorMarginLayoutPresentationModeThreshold() {
