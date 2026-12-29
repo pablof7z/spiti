@@ -238,7 +238,8 @@ async fn wait_any_watched_sub(
     statuses_sub: &mut Option<WatchedSub>,
     channel_subs: &mut BTreeMap<String, WatchedSub>,
 ) -> WatchedWake {
-    type WatchFut<'a> = Pin<Box<dyn Future<Output = Result<(), watch::error::RecvError>> + Send + 'a>>;
+    type WatchFut<'a> =
+        Pin<Box<dyn Future<Output = Result<(), watch::error::RecvError>> + Send + 'a>>;
     let mut futs: Vec<(WatchedWake, WatchFut<'_>)> = Vec::with_capacity(3 + channel_subs.len());
     if let Some(w) = groups_sub.as_mut() {
         futs.push((WatchedWake::Groups, Box::pin(w.rx.changed())));
@@ -342,7 +343,10 @@ impl TargetConversationStream {
         self.config_gen_rx.has_changed().unwrap_or(false)
     }
 
-    async fn run_initial_sync(&mut self, initial_clear_backoff: bool) -> Result<StepOutcome, PluginError> {
+    async fn run_initial_sync(
+        &mut self,
+        initial_clear_backoff: bool,
+    ) -> Result<StepOutcome, PluginError> {
         let mut clear_backoff = initial_clear_backoff;
         let timeout = self.client.initial_sync_timeout();
 
@@ -679,7 +683,9 @@ impl TargetConversationStream {
                     watch.channel_subs.insert(gid, WatchedSub::new(sub));
                 }
                 Ok(EnsureOutcome::Sub(None)) | Err(_) => {
-                    if watch.session.is_shutdown() || self.config_gen_rx.has_changed().unwrap_or(false) {
+                    if watch.session.is_shutdown()
+                        || self.config_gen_rx.has_changed().unwrap_or(false)
+                    {
                         let _ = self.config_gen_rx.borrow_and_update();
                         self.phase = StreamPhase::NeedsInitialSync {
                             clear_backoff: false,
@@ -918,8 +924,7 @@ impl MosaicoPathProvider {
             .unwrap_or_else(|| "Mosaico Channel".to_string());
         let (messages, raw_cursor) =
             self.fetch_channel_message_dtos(opts, &group_id, CHAT_BACKFILL_LIMIT, &profiles)?;
-        let online_agents =
-            self.load_online_agents_cached(opts, &group_id, &profiles, &channels);
+        let online_agents = self.load_online_agents_cached(opts, &group_id, &profiles, &channels);
         let cursor_token = raw_cursor.format_token();
         let dto = MosaicoChannelPayloadDto {
             channel: channel_display,

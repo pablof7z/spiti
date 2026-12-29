@@ -395,11 +395,9 @@ fn open_virtual_stream_blocking(
         detail: format!("invalid logical path: {logical_path}"),
     })?;
     let (paths, config, group_id, own_scope) = {
-        let mut guard = store
-            .lock()
-            .map_err(|_| FfiPluginError::ProviderFailure {
-                detail: "could not lock notes store".to_string(),
-            })?;
+        let mut guard = store.lock().map_err(|_| FfiPluginError::ProviderFailure {
+            detail: "could not lock notes store".to_string(),
+        })?;
         let own_scope =
             crate::group_mobile::read_own_scope_locked(&guard, Some(peer.endpoint_id())).map_err(
                 |e| FfiPluginError::ProviderFailure {

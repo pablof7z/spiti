@@ -357,6 +357,7 @@
 		E972991346930ABFA76FC03D /* WorkspaceSplitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D03DC1DE41B7B18EC75A214 /* WorkspaceSplitView.swift */; };
 		E989437FAB8A80FE7E057B13 /* CommandPipelinePaneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 237FA39CA9DF239A1C249053 /* CommandPipelinePaneTests.swift */; };
 		EC5CB415E6BF76035E1E5D76 /* PerformanceDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A75E092B4B4097FCF5B9288F /* PerformanceDiagnostics.swift */; };
+		EDEF3ED47FF384657092E1D5 /* NotesPeerStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43442A859F54BE4F50E030E6 /* NotesPeerStream.swift */; };
 		EED7D50E682E22C2F180C800 /* LauncherDispatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0BFEA4796A8C299169C7AD0 /* LauncherDispatch.swift */; };
 		EEE6951D75144D89CD8F23EB /* MarkdownEditingProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3D748F37B5CD11B5C2B6963 /* MarkdownEditingProjection.swift */; };
 		EFFDDE930C80AF2FCD81573D /* EditorAnnotationsOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE05388E8A48BDAE5B6506E8 /* EditorAnnotationsOverlay.swift */; };
@@ -554,6 +555,7 @@
 		429DD366D29E3FA30378243B /* FilterCriterionEditorState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterCriterionEditorState.swift; sourceTree = "<group>"; };
 		42AC9E08CD5EABF90CE83616 /* MacMenuBarBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacMenuBarBridge.swift; sourceTree = "<group>"; };
 		42AEDD1FC8E37BDA23E16662 /* SpitiReviewFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiReviewFixtures.swift; sourceTree = "<group>"; };
+		43442A859F54BE4F50E030E6 /* NotesPeerStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesPeerStream.swift; sourceTree = "<group>"; };
 		434EF084EE7B20CDB32DC3EA /* CommandPipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPipelineTests.swift; sourceTree = "<group>"; };
 		44AEE8B846F8C83CA7AC89E5 /* PathMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PathMetadata.swift; sourceTree = "<group>"; };
 		44D78E76538B92FAE2466198 /* NoteSummaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteSummaryTests.swift; sourceTree = "<group>"; };
@@ -992,6 +994,7 @@
 				DBC052167F6B097193B1C056 /* NotesCardGridView.swift */,
 				14A44EBBA1FF6E73340D4C1B /* NotesFolder.swift */,
 				7CA453452A579FB0EC828777 /* NotesInvite.swift */,
+				43442A859F54BE4F50E030E6 /* NotesPeerStream.swift */,
 				33D04962DDE0BD4109EEA9A6 /* NotesResultList.swift */,
 				E0E54516852077BF78351FFB /* NoteSummary.swift */,
 				137C8004FD215D9D5A73E211 /* NoteTemplate.swift */,
@@ -1847,6 +1850,7 @@
 				F0F16D35C97BA91A30804CC8 /* NotesCardGridView.swift in Sources */,
 				77F659BF68B1AED890F6A95A /* NotesFolder.swift in Sources */,
 				2D6BEAE80C8E3CDF53A50DA2 /* NotesInvite.swift in Sources */,
+				EDEF3ED47FF384657092E1D5 /* NotesPeerStream.swift in Sources */,
 				FF27C8B43D22B2FA139FB3E3 /* NotesResultList.swift in Sources */,
 				BA3CC5E2522DC46BC0D91818 /* OnboardingView.swift in Sources */,
 				37E4125675FDAEBA3319AC4D /* OpenDisposition.swift in Sources */,

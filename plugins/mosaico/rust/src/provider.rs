@@ -1426,7 +1426,6 @@ fn tone_for_state(state: &str) -> StatusTone {
 mod tests {
     use super::delivery::format_mosaico_channel_uri;
     use super::*;
-    use std::time::Duration;
     use fava_event_builder::EventBuilder;
     use fava_nip19::Nip19;
     use fava_primitives::{RelayUrl, Timestamp};
@@ -1434,6 +1433,7 @@ mod tests {
     use fava_signer_local::LocalSigner;
     use fava_simple_groups::KIND_SIMPLE_GROUP_METADATA;
     use fava_transport_mock::MockTransport;
+    use std::time::Duration;
 
     use crate::client::{KIND_CHAT, KIND_PROFILE, KIND_STATUS, custom_tag};
 
@@ -2561,12 +2561,8 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
 
         let handles = vec!["@flint-138-agy".to_string(), "ember-agy".to_string()];
-        let mut init_stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
-            &plugin,
-            "session_roster",
-            "",
-        )
-        .unwrap();
+        let mut init_stream =
+            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
         let _ = init_stream.initial_revision().unwrap();
         let snap1 = rt.block_on(wait_for_session_properties(
             &provider,
@@ -2597,12 +2593,8 @@ mod tests {
             })
         );
 
-        let mut stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
-            &plugin,
-            "session_roster",
-            "",
-        )
-        .unwrap();
+        let mut stream =
+            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
         assert_eq!(stream.initial_revision().unwrap(), Some(snap1.revision));
 
         // Ordinary chat message (no questions/answers) must NOT bump roster_rev or wake waiters.
@@ -2769,12 +2761,8 @@ mod tests {
         let handles = vec!["flint-138-agy".to_string()];
         let rt = tokio::runtime::Runtime::new().unwrap();
 
-        let mut init_stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
-            &plugin,
-            "session_roster",
-            "",
-        )
-        .unwrap();
+        let mut init_stream =
+            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
         let _ = init_stream.initial_revision().unwrap();
         let initial = rt.block_on(wait_for_session_properties(
             &provider,
@@ -2792,12 +2780,8 @@ mod tests {
             Some(false)
         );
 
-        let mut stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
-            &plugin,
-            "session_roster",
-            "",
-        )
-        .unwrap();
+        let mut stream =
+            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
         assert_eq!(stream.initial_revision().unwrap(), Some(initial.revision));
 
         // 1. Question arrival wakes waiter.
@@ -2990,12 +2974,8 @@ mod tests {
         let provider = MosaicoPathProvider::new(client);
         let handles = vec!["slug-only-agy".to_string()];
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let mut stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
-            &plugin,
-            "session_roster",
-            "",
-        )
-        .unwrap();
+        let mut stream =
+            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
         let _ = stream.initial_revision().unwrap();
         let snap = rt.block_on(wait_for_session_properties(
             &provider,
@@ -3166,12 +3146,8 @@ mod tests {
         );
 
         // Once the relay answers the held REQ and delivers EOSE, the session becomes complete.
-        let mut stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
-            &plugin,
-            "session_roster",
-            "",
-        )
-        .unwrap();
+        let mut stream =
+            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
         let _ = stream.initial_revision().unwrap();
         mock_relay.silent(false);
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -3247,12 +3223,8 @@ mod tests {
         let handles = vec!["flint-138-agy".to_string()];
         let rt = tokio::runtime::Runtime::new().unwrap();
 
-        let mut init_stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
-            &plugin,
-            "session_roster",
-            "",
-        )
-        .unwrap();
+        let mut init_stream =
+            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
         let _ = init_stream.initial_revision().unwrap();
         let initial = rt.block_on(wait_for_session_properties(
             &provider,
@@ -3293,12 +3265,8 @@ mod tests {
             })
             .count();
 
-        let mut stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
-            &plugin,
-            "session_roster",
-            "",
-        )
-        .unwrap();
+        let mut stream =
+            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
         assert_eq!(stream.initial_revision().unwrap(), Some(initial.revision));
 
         // Simulate relay sending CLOSED on the already-synced channel subscription.

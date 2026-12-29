@@ -2969,4 +2969,66 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(decorations[0].pluginID, "pad")
         XCTAssertEqual(decorations[0].utf16SourceRange, range.location..<NSMaxRange(range))
     }
+
+    func testNotesPeerRevisionStreamCancellationAbortsAndReleasesLocalNotes() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-stream-cancel-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        weak var weakNotes: LocalNotes?
+        var consumerTasks: [Task<Void, Never>] = []
+
+        do {
+            let notes = try LocalNotes.open(path: dir.appendingPathComponent("notes.sqlite3").path)
+            weakNotes = notes
+
+            let syncStream = notesPeerRevisionStream { observer in
+                await notes.subscribeSyncChanges(observer: observer)
+            }
+            let presenceStream = notesPeerRevisionStream { observer in
+                await notes.subscribePresenceChanges(observer: observer)
+            }
+            let groupPresenceStream = notesPeerRevisionStream { observer in
+                await notes.subscribeGroupPresenceChanges(observer: observer)
+            }
+            let pluginStream = notesPeerRevisionStream { observer in
+                try await notes.subscribePluginStream(
+                    pluginId: "mosaico",
+                    streamId: "session_roster",
+                    paramsJson: "",
+                    observer: observer
+                )
+            }
+
+            for stream in [syncStream, presenceStream, groupPresenceStream, pluginStream] {
+                consumerTasks.append(
+                    Task.detached {
+                        do {
+                            for try await _ in stream {}
+                        } catch {}
+                    }
+                )
+            }
+        }
+
+        // Let subscriptions register on Tokio, then cancel all consumers.
+        try await Task.sleep(for: .milliseconds(50))
+        for task in consumerTasks {
+            task.cancel()
+        }
+
+        let start = Date()
+        for task in consumerTasks {
+            await task.value
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertLessThan(elapsed, 2.0, "Cancelling UniFFI push streams must complete promptly (took \(elapsed)s)")
+
+        // Wait briefly for Tokio task drop to release Arc<LocalNotes>.
+        for _ in 0..<40 where weakNotes != nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(weakNotes, "Cancelling all push subscriptions must release LocalNotes without leaking Arc")
+    }
 }

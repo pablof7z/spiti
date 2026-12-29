@@ -176,7 +176,8 @@ mod tests {
             dropped: Arc::clone(&dropped),
         });
 
-        let sub = spawn_watch_subscription(rx, |v| *v, Arc::clone(&obs) as Arc<dyn RevisionObserver>);
+        let sub =
+            spawn_watch_subscription(rx, |v| *v, Arc::clone(&obs) as Arc<dyn RevisionObserver>);
 
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             while obs.revisions.lock().unwrap().is_empty() {
@@ -201,7 +202,10 @@ mod tests {
 
         let weak_obs = Arc::downgrade(&obs);
         drop(obs);
-        assert!(weak_obs.upgrade().is_some(), "task should still hold observer");
+        assert!(
+            weak_obs.upgrade().is_some(),
+            "task should still hold observer"
+        );
 
         sub.cancel();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -225,7 +229,8 @@ mod tests {
             dropped,
         });
 
-        let _sub = spawn_watch_subscription(rx, |v| *v, Arc::clone(&obs) as Arc<dyn RevisionObserver>);
+        let _sub =
+            spawn_watch_subscription(rx, |v| *v, Arc::clone(&obs) as Arc<dyn RevisionObserver>);
 
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             while obs.revisions.lock().unwrap().is_empty() {

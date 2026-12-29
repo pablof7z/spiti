@@ -281,7 +281,8 @@ impl RelaySession {
                 }
             }
         }
-        let mut out: Vec<SimpleGroupMetadata> = latest_by_id.into_values().map(|(_, m)| m).collect();
+        let mut out: Vec<SimpleGroupMetadata> =
+            latest_by_id.into_values().map(|(_, m)| m).collect();
         out.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(out)
     }
@@ -429,7 +430,8 @@ impl RelaySession {
                         let mut slot = self.base_slot(*kind).lock().map_err(|_| {
                             PluginError::ProviderFailure("Base sub slot lock poisoned".to_string())
                         })?;
-                        if let Some(existing) = slot.as_ref().filter(|s| s.closed_reason().is_none())
+                        if let Some(existing) =
+                            slot.as_ref().filter(|s| s.closed_reason().is_none())
                         {
                             InsertOutcome::UseExisting(Arc::clone(existing))
                         } else if self.is_backoff_active(key) {
@@ -443,8 +445,7 @@ impl RelaySession {
                         let mut map = self.channels.lock().map_err(|_| {
                             PluginError::ProviderFailure("Channel map lock poisoned".to_string())
                         })?;
-                        if let Some(existing) =
-                            map.get(gid).filter(|s| s.closed_reason().is_none())
+                        if let Some(existing) = map.get(gid).filter(|s| s.closed_reason().is_none())
                         {
                             InsertOutcome::UseExisting(Arc::clone(existing))
                         } else if self.is_backoff_active(key) {
@@ -574,10 +575,7 @@ struct ClientInner {
 }
 
 impl ClientInner {
-    fn new(
-        config: MosaicoLocalConfig,
-        transport_override: Option<Arc<dyn Transport>>,
-    ) -> Self {
+    fn new(config: MosaicoLocalConfig, transport_override: Option<Arc<dyn Transport>>) -> Self {
         let (config_gen, _rx) = watch::channel(1u64);
         Self {
             config: RwLock::new(config),
@@ -687,6 +685,7 @@ impl ClientInner {
         }
     }
 
+    #[cfg(test)]
     fn resolve_defaults(&self) -> Result<ResolvedDefaultConfig, PluginError> {
         let (local_cfg, cache_key, slot) = self.prepare_defaults_slot()?;
         let result = self.init_defaults_slot(&local_cfg, &slot);
@@ -694,7 +693,9 @@ impl ClientInner {
         result
     }
 
-    async fn resolve_defaults_async(self: &Arc<Self>) -> Result<ResolvedDefaultConfig, PluginError> {
+    async fn resolve_defaults_async(
+        self: &Arc<Self>,
+    ) -> Result<ResolvedDefaultConfig, PluginError> {
         let (local_cfg, cache_key, slot) = self.prepare_defaults_slot()?;
         let result = if let Some(cached) = slot.get() {
             cached.clone()
@@ -826,7 +827,9 @@ impl ClientInner {
         if authors.is_empty() {
             return Ok(Vec::new());
         }
-        let session = self.ensure_session_on_runtime(rt_handle, mount_relay).await?;
+        let session = self
+            .ensure_session_on_runtime(rt_handle, mount_relay)
+            .await?;
         let missing: Vec<PublicKey> = {
             let fetched = session.fetched_profile_authors.lock().map_err(|_| {
                 PluginError::ProviderFailure("Fetched profile authors lock poisoned".to_string())
@@ -1451,9 +1454,12 @@ impl MosaicoNip29Client {
             let session = inner
                 .ensure_session_on_runtime(rt_handle, mount_relay_owned.as_deref())
                 .await?;
-            let group = SimpleGroup::new(&group_id_owned, [session.relay.as_str()]).map_err(|e| {
-                PluginError::InvalidAction(format!("Invalid NIP-29 group `{group_id_owned}`: {e}"))
-            })?;
+            let group =
+                SimpleGroup::new(&group_id_owned, [session.relay.as_str()]).map_err(|e| {
+                    PluginError::InvalidAction(format!(
+                        "Invalid NIP-29 group `{group_id_owned}`: {e}"
+                    ))
+                })?;
             let fava = session.fava.clone();
             let relay = session.relay.clone();
 
@@ -1527,9 +1533,7 @@ fn build_relay_session(
     let cache = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let pool = match transport_override {
         Some(t) => FavaRelayPools::builder(t),
-        None => {
-            FavaRelayPools::builder(Arc::new(WebSocketTransport::new()) as Arc<dyn Transport>)
-        }
+        None => FavaRelayPools::builder(Arc::new(WebSocketTransport::new()) as Arc<dyn Transport>),
     };
     let auth_signer: Option<Arc<dyn Signer>> =
         signer.as_ref().map(|s| Arc::clone(s) as Arc<dyn Signer>);
