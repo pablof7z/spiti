@@ -38,8 +38,8 @@ Preconditions:
 On an idle Mac with Accessibility access for the input driver, build the CLI and the loopback fixture for the same revision as the Debug Catalyst app.
 
 ```sh
-tools/bazelw build //apps/backend:spiti //tools/verify-harness:concurrent_editor_fixture
-tools/verify-harness/spiti-mac-harness concurrent-editor --spiti-bin "$PWD/bazel-bin/apps/backend/spiti"
+tools/bazelw build //apps/backend:spiti //tools/verify-harness:sync_edit_fixture
+tools/verify-harness/spiti-mac-harness sync-edit --spiti-bin "$PWD/bazel-bin/apps/backend/spiti"
 ```
 
 The harness opens a synthetic group through a disposable app and CLI daemon. It records before, during, and after screenshots, the on-screen selection and text, timestamped CLI receipts and readbacks, and both peers' final Markdown. Check the same-paragraph and separate-paragraph typing bursts, then confirm that select-all and Delete remove the visible body and preserve an insertion made after the selection. The heading is a separate editor field.

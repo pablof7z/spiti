@@ -1,8 +1,8 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary")
 
 rust_binary(
-    name = "concurrent_editor_fixture",
-    srcs = ["concurrent_editor_fixture.rs"],
+    name = "sync_edit_fixture",
+    srcs = ["sync_edit_fixture.rs"],
     edition = "2024",
     deps = [
         "//crates/notes-peer:lib",

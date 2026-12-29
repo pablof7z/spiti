@@ -1,4 +1,4 @@
-"""Pinned-sidebar and concurrent-editor Mac GUI workflow runners."""
+"""Pinned-sidebar and live-sync edit Mac GUI workflow runners."""
 
 from __future__ import annotations
 
@@ -405,9 +405,9 @@ def run_pinned_sidebar_workflow(args: argparse.Namespace) -> int:
             shutil.rmtree(runtime_dir, ignore_errors=True)
 
 
-def run_concurrent_editor_workflow(args: argparse.Namespace) -> int:
+def run_sync_edit_workflow(args: argparse.Namespace) -> int:
     if not args.fixture_bin.is_file():
-        print("[harness] ERROR: Build //tools/verify-harness:concurrent_editor_fixture or pass --fixture-bin", file=sys.stderr)
+        print("[harness] ERROR: Build //tools/verify-harness:sync_edit_fixture or pass --fixture-bin", file=sys.stderr)
         return 2
     selected_scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
     if not selected_scenarios or set(selected_scenarios) - {"disjoint-paragraphs", "same-paragraph", "clear-during-burst"}:
@@ -415,7 +415,7 @@ def run_concurrent_editor_workflow(args: argparse.Namespace) -> int:
         return 2
 
     try:
-        review, runtime_dir = prepare_workflow(args, "concurrent-editor")
+        review, runtime_dir = prepare_workflow(args, "sync-edit")
     except (RuntimeError, ValueError) as error:
         print(f"[harness] ERROR: {error}", file=sys.stderr)
         return 2
@@ -569,7 +569,7 @@ def run_concurrent_editor_workflow(args: argparse.Namespace) -> int:
         app_proc, hud = review.launch(
             app_env,
             app_log,
-            hud_title=f"Spiti+ Concurrent Editor Review ({args.label})",
+            hud_title=f"Spiti+ Sync Edit Review ({args.label})",
             est_run_secs=45,
         )
 

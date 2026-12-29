@@ -7,7 +7,7 @@ countdown/Snooze HUD (`BenchCountdownHUD.swift`), and one CLI covering:
   - `typing`            Open-loop prose typing macrobenchmark (INP, hitches, sample)
   - `omnibar`           Open-loop 4-phase Omnibar macrobenchmark (INP, hitches, sample)
   - `pinned-sidebar`    Visible pinned-sidebar, hoist, link, back, and Settings click-through
-  - `concurrent-editor` Paired Mac Catalyst + disposable CLI daemon concurrent-edit scenarios
+  - `sync-edit`         Paired Mac Catalyst + disposable CLI daemon live-sync edit scenarios
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bench_runner import compare_reports, run_benchmark
 from mac_harness_core import REPO_ROOT, compile_driver, install_driver, run_driver
-from workflow_runner import run_concurrent_editor_workflow, run_pinned_sidebar_workflow
+from workflow_runner import run_pinned_sidebar_workflow, run_sync_edit_workflow
 
 
 def _add_common_bench_args(sub: argparse.ArgumentParser) -> None:
@@ -74,12 +74,12 @@ def main() -> int:
     p_pinned = subparsers.add_parser("pinned-sidebar", help="Drive the pinned-sidebar UI workflow")
     _add_common_workflow_args(p_pinned)
 
-    p_conc = subparsers.add_parser("concurrent-editor", help="Drive paired Mac Catalyst + CLI concurrent-editor scenarios")
-    _add_common_workflow_args(p_conc)
-    p_conc.add_argument("--spiti-bin", type=str, default=shutil.which("spiti") or "spiti")
-    p_conc.add_argument("--fixture-bin", type=Path, default=REPO_ROOT / "bazel-bin/tools/verify-harness/concurrent_editor_fixture")
-    p_conc.add_argument("--burst-interval", type=float, default=2.0)
-    p_conc.add_argument("--scenarios", default="disjoint-paragraphs,same-paragraph,clear-during-burst")
+    p_sync = subparsers.add_parser("sync-edit", help="Drive paired Mac Catalyst + CLI live-sync edit scenarios")
+    _add_common_workflow_args(p_sync)
+    p_sync.add_argument("--spiti-bin", type=str, default=shutil.which("spiti") or "spiti")
+    p_sync.add_argument("--fixture-bin", type=Path, default=REPO_ROOT / "bazel-bin/tools/verify-harness/sync_edit_fixture")
+    p_sync.add_argument("--burst-interval", type=float, default=2.0)
+    p_sync.add_argument("--scenarios", default="disjoint-paragraphs,same-paragraph,clear-during-burst")
 
     args = parser.parse_args()
 
@@ -105,8 +105,8 @@ def main() -> int:
         return run_benchmark(args, mode="omnibar")
     if args.command == "pinned-sidebar":
         return run_pinned_sidebar_workflow(args)
-    if args.command == "concurrent-editor":
-        return run_concurrent_editor_workflow(args)
+    if args.command == "sync-edit":
+        return run_sync_edit_workflow(args)
 
     parser.print_help()
     return 2
