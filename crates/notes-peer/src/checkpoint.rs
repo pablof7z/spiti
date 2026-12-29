@@ -547,6 +547,17 @@ impl<'a> CheckpointReadTx<'a> {
         load_room_with_version_from_conn(self.tx, self.author, room)
     }
 
+    pub fn applied_version(&self, room: &str) -> Result<Option<Vec<u8>>> {
+        self.tx
+            .query_row(
+                "SELECT applied_version FROM room_checkpoint WHERE room = ?",
+                [room],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     /// Returns `(room, path)` for all active catalog entries in deterministic
     /// lowest-UUID order (`ORDER BY room ASC`), matching `Catalog::claims()`.
     pub fn search_catalog_entries(&self) -> Result<Vec<(String, String)>> {

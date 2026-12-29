@@ -23,7 +23,9 @@ use crate::{
         BlobOp, LocalBlobStore, connect_blob, fetch_blob_from_peer, push_blob_to_peer,
         serve_blob_connection,
     },
-    checkpoint::{CheckpointStore, RoomCheckpoint, RoomDelta, RoomStore},
+    checkpoint::{
+        CheckpointRead, CheckpointReader, CheckpointStore, RoomCheckpoint, RoomDelta, RoomStore,
+    },
     ffi::{PeerNoteDownload, WorkspaceError},
     group::{self, Group, GroupInvite, PEOPLE_ROOM, People},
     logical_path::PathResolver,
@@ -2325,14 +2327,20 @@ async fn accept_peers(
                     if connection.alpn() == BLOB_ALPN || connection.alpn() == BLOB_ALPN_V2 {
                         drop(handshake);
                         let _permit = blob_permits.try_acquire_owned()?;
-                        ensure!(
-                            group_presence_allowed(&storage, group_id, own, connection.remote_id()),
-                            "unauthorized blob peer"
-                        );
-                        let auth_store = storage.clone();
+                        let authorization = BlobAuthorization::new(
+                            storage.clone(),
+                            group_id,
+                            own,
+                            connection.remote_id(),
+                        )?
+                        .context("unauthorized blob peer")?;
+                        let authorization = Arc::new(Mutex::new(authorization));
                         let authorize =
                             Arc::new(move |remote: EndpointId, _op: BlobOp, hash: [u8; 32]| {
-                                blob_transfer_allowed(&auth_store, group_id, own, remote, hash)
+                                authorization
+                                    .lock()
+                                    .map(|mut authorization| authorization.allowed(remote, hash))
+                                    .unwrap_or(false)
                             });
                         let notify_store = storage.clone();
                         let notify_sync = sync.clone();
@@ -2441,43 +2449,105 @@ fn group_presence_allowed(
     people.group.id == group_id && people.is_active_peer(&own) && people.is_active_peer(&remote)
 }
 
-fn blob_transfer_allowed(
-    store: &Mutex<CheckpointStore>,
+struct BlobScopeSnapshot {
+    effective_scope: EffectiveScope,
+}
+
+impl BlobScopeSnapshot {
+    fn load(
+        storage: &impl CheckpointRead,
+        group_id: Uuid,
+        own: EndpointId,
+        remote: EndpointId,
+    ) -> Result<Option<Self>> {
+        let Some(people) = GroupMobile::people(storage)? else {
+            return Ok(None);
+        };
+        if people.group.id != group_id
+            || !people.is_active_peer(&own)
+            || !people.is_active_peer(&remote)
+        {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            effective_scope: people
+                .peer_scope(&own)
+                .intersect(people.peer_scope(&remote)),
+        }))
+    }
+
+    fn allows(&self, storage: &impl CheckpointRead, hash: [u8; 32]) -> Result<bool> {
+        if self.effective_scope.is_unrestricted() {
+            return Ok(true);
+        }
+        if !storage.contains(ASSETS_ROOM)? {
+            return Ok(false);
+        }
+        let assets = AssetsCatalog::load(&storage.load(ASSETS_ROOM)?.document)?;
+        Ok(assets.entries().any(|entry| {
+            entry.blake3_hash == hash && self.effective_scope.matches_asset_path(&entry.path)
+        }))
+    }
+}
+
+struct BlobAuthorization {
+    store: Arc<Mutex<CheckpointStore>>,
+    reader: CheckpointReader,
+    remote: EndpointId,
+    membership_version: Option<Vec<u8>>,
+    scope: Option<BlobScopeSnapshot>,
     group_id: Uuid,
     own: EndpointId,
-    remote: EndpointId,
-    hash: [u8; 32],
-) -> bool {
-    let Ok(storage) = lock(store) else {
-        return false;
-    };
-    let Ok(Some(people)) = GroupMobile::people(&storage) else {
-        return false;
-    };
-    if people.group.id != group_id
-        || !people.is_active_peer(&own)
-        || !people.is_active_peer(&remote)
-    {
-        return false;
+}
+
+impl BlobAuthorization {
+    fn new(
+        store: Arc<Mutex<CheckpointStore>>,
+        group_id: Uuid,
+        own: EndpointId,
+        remote: EndpointId,
+    ) -> Result<Option<Self>> {
+        let mut reader = lock(&store)?.open_reader()?;
+        let (scope, membership_version) = reader.with_read_transaction(|storage| {
+            Ok((
+                BlobScopeSnapshot::load(storage, group_id, own, remote)?,
+                storage.applied_version(PEOPLE_ROOM)?,
+            ))
+        })?;
+        Ok(scope.map(|scope| Self {
+            store,
+            reader,
+            remote,
+            membership_version,
+            scope: Some(scope),
+            group_id,
+            own,
+        }))
     }
-    let effective_scope = people
-        .peer_scope(&own)
-        .intersect(people.peer_scope(&remote));
-    if effective_scope.is_unrestricted() {
-        return true;
+
+    fn allowed(&mut self, remote: EndpointId, hash: [u8; 32]) -> bool {
+        if remote != self.remote || self.store.is_poisoned() {
+            return false;
+        }
+        let group_id = self.group_id;
+        let own = self.own;
+        let expected_remote = self.remote;
+        let membership_version = &mut self.membership_version;
+        let scope = &mut self.scope;
+        self.reader
+            .with_read_transaction(|storage| {
+                let current_version = storage.applied_version(PEOPLE_ROOM)?;
+                if current_version != *membership_version {
+                    *scope = BlobScopeSnapshot::load(storage, group_id, own, expected_remote)?;
+                    *membership_version = current_version;
+                }
+                let Some(scope) = scope.as_ref() else {
+                    return Ok(false);
+                };
+                scope.allows(storage, hash)
+            })
+            .unwrap_or(false)
     }
-    let Ok(true) = storage.contains(ASSETS_ROOM) else {
-        return false;
-    };
-    let Ok(assets_doc) = storage.load(ASSETS_ROOM) else {
-        return false;
-    };
-    let Ok(assets) = AssetsCatalog::load(&assets_doc.document) else {
-        return false;
-    };
-    assets
-        .entries()
-        .any(|entry| entry.blake3_hash == hash && effective_scope.matches_asset_path(&entry.path))
 }
 
 async fn serve_documents(
@@ -2873,6 +2943,74 @@ mod tests {
             authorize_document_room_auth(&store, group_id, own, remote, group_id.as_bytes())?,
             (true, false),
             "established group room auth must defer membership checks to ScopeSnapshot"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn blob_authorization_refreshes_membership_and_fails_closed() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let founder_path = directory.path().join("founder.sqlite");
+        let guest_path = directory.path().join("guest.sqlite");
+        let founder = LocalNotes::open(founder_path.to_string_lossy().into_owned())?;
+        founder.create_group("Blob authorization".into(), "Alex".into(), true)?;
+        founder.start_presence().await?;
+        let token = founder.issue_invite("Casey".into())?;
+        let group_id = GroupInvite::decode(&token)?.group.id;
+        let guest = LocalNotes::open(guest_path.to_string_lossy().into_owned())?;
+        guest.enroll(token, true).await?;
+        founder.synchronize().await?;
+
+        let own: EndpointId = founder.endpoint_id().parse()?;
+        let remote: EndpointId = guest.endpoint_id().parse()?;
+        founder.pause().await;
+        guest.pause().await;
+
+        let store = Arc::new(Mutex::new(CheckpointStore::open(&founder_path)?));
+        let mut authorization = BlobAuthorization::new(store.clone(), group_id, own, remote)?
+            .context("active peer should be authorized")?;
+        assert!(authorization.allowed(remote, [1; 32]));
+
+        {
+            let mut separate = CheckpointStore::open(&founder_path)?;
+            group::set_peer_path_scope(&mut separate, remote, PathScope::parse(["/private"])?)?;
+        }
+        assert!(
+            !authorization.allowed(remote, [2; 32]),
+            "a separate store handle must invalidate cached membership authorization"
+        );
+        {
+            let mut separate = CheckpointStore::open(&founder_path)?;
+            group::set_peer_path_scope(&mut separate, remote, PathScope::unrestricted())?;
+        }
+        assert!(authorization.allowed(remote, [3; 32]));
+        {
+            let mut storage = lock(&store)?;
+            group::set_peer_path_scope(&mut storage, remote, PathScope::parse(["/private"])?)?;
+        }
+        assert!(
+            !authorization.allowed(remote, [4; 32]),
+            "same-store access changes must invalidate cached membership authorization"
+        );
+        {
+            let mut storage = lock(&store)?;
+            group::set_peer_path_scope(&mut storage, remote, PathScope::unrestricted())?;
+        }
+        assert!(authorization.allowed(remote, [5; 32]));
+        {
+            let mut storage = lock(&store)?;
+            let catalog = storage.load(CATALOG_ROOM)?;
+            storage.save(CATALOG_ROOM, &catalog)?;
+        }
+        assert!(authorization.allowed(remote, [6; 32]));
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = store.lock().expect("fresh store lock");
+            panic!("poison the store lock");
+        }));
+        assert!(
+            !authorization.allowed(remote, [7; 32]),
+            "authorization must fail closed when the store is poisoned"
         );
         Ok(())
     }
