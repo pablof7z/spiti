@@ -2466,6 +2466,14 @@ impl LocalNotes {
         self.peer.presence.preview_ready(preview, markdown)
     }
 
+    pub fn preview_ready_revision(&self) -> u64 {
+        self.peer.presence.preview_ready_revision()
+    }
+
+    pub async fn wait_for_preview_ready_change(&self, after: u64) -> u64 {
+        self.peer.presence.preview_ready_changed(after).await
+    }
+
     /// Publishes a local control-socket write to `SyncHub.data_revision` so
     /// co-hosted UI observers (`wait_for_sync_change`) reload immediately without a relay round trip.
     pub fn notify_local_data_changed(&self) {

@@ -184,14 +184,65 @@ class GuardrailsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "crates" / "demo" / "src" / "lib.rs").write_text(
-                "#[cfg(test)]\nmod tests {\n    async fn t() { tokio::time::sleep(d).await; }\n}\n",
+                "#[cfg(test)]\nmod tests {\n    async fn t() { let _ = '}'; tokio::time::sleep(d).await; }\n}\n",
                 encoding="utf-8",
             )
             (root / "apps" / "backend" / "deploy" / "hooks" / "bridge.py").write_text(
-                "import time\n# timer-allow: retry-backoff\ntime.sleep(2)\n",
+                '"""Never call time.sleep(1) in hooks."""\nimport time\n# timer-allow: retry-backoff\ntime.sleep(2)\n',
                 encoding="utf-8",
             )
             self.assertEqual(MOD.check_no_unannotated_timers_or_sleeps(root), [])
+
+            # Imported/aliased calls, Swift Timer(timeInterval:), Rust #[cfg(test)] struct fields,
+            # string-literal timer-allow bypasses, hyphenated suffixes, and prev-line bleed must all fail.
+            (root / "apps" / "ios" / "Spiti" / "Bypasses.swift").write_text(
+                'let s = "timer-allow: timeout"; let t = Timer(timeInterval: 0.2, repeats: true) { _ in }\n'
+                '// timer-allow: timeout-polling\n'
+                'DispatchQueue.main.asyncAfter(deadline: .now() + 1) {}\n'
+                'Task.sleep(for: .seconds(1)) // timer-allow: ui-delay\n'
+                'Thread.sleep(forTimeInterval: 1)\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "demo" / "src" / "imported.rs").write_text(
+                "use tokio::{sync::Mutex, time::{sleep, interval}};\n"
+                "struct Store {\n"
+                "    #[cfg(test)]\n"
+                "    hook: Option<u8>,\n"
+                "}\n"
+                "#[allow(dead_code)] async fn prod() { let _ = interval(d); sleep(d).await; }\n",
+                encoding="utf-8",
+            )
+            (root / "apps" / "backend" / "deploy" / "hooks" / "aliased.py").write_text(
+                "from time import sleep as s\n"
+                "s(1)\n",
+                encoding="utf-8",
+            )
+            bypass_errors = MOD.check_no_unannotated_timers_or_sleeps(root)
+            self.assertEqual(len(bypass_errors), 3)
+
+            # Block comments and string literals must NOT trigger false positives.
+            (root / "apps" / "ios" / "Spiti" / "Bypasses.swift").write_text(
+                '/* Timer.scheduledTimer(...) */\nlet msg = "Avoid Task.sleep polling"\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "demo" / "src" / "imported.rs").write_text(
+                '/* tokio::time::sleep(d).await; */\nconst MSG: &str = "avoid std::thread::sleep";\n',
+                encoding="utf-8",
+            )
+            (root / "apps" / "backend" / "deploy" / "hooks" / "aliased.py").write_text(
+                '"""time.sleep(1)"""\nMSG = "asyncio.sleep(1)"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(MOD.check_no_unannotated_timers_or_sleeps(root), [])
+
+            # Parent directory named "tests" must not suppress scanning inside root.
+            nested = root / "tests" / "checkout"
+            (nested / "apps" / "backend" / "src").mkdir(parents=True)
+            (nested / "apps" / "backend" / "src" / "main.rs").write_text(
+                "fn main() { std::thread::sleep(d); }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(len(MOD.check_no_unannotated_timers_or_sleeps(nested)), 1)
 
     def test_plugin_host_forbids_published_note_data_and_editor_decorations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

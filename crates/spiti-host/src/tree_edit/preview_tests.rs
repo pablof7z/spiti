@@ -152,7 +152,12 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
         };
         let started = tokio::time::Instant::now();
         let (response, ()) = tokio::join!(write, viewer);
-        assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+        let elapsed = started.elapsed();
+        assert!(elapsed >= std::time::Duration::from_secs(1), "elapsed={elapsed:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(1800),
+            "preview ack should wake wait_for_observed_previews immediately without hitting 1s timeout; elapsed={elapsed:?}"
+        );
         let response = response?;
         assert_eq!(response.has_blocked(), conflict, "{response:?}");
         let current = snapshots();

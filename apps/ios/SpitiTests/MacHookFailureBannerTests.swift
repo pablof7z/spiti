@@ -100,4 +100,57 @@ final class MacHookFailureBannerTests: XCTestCase {
         XCTAssertEqual(monitor.visibleErrors.count, 1)
         XCTAssertEqual(monitor.visibleErrors.first?.timestampMs, 3000)
     }
+
+    func testMonitorRecoversFromMissingRecreatedDirAndInPlaceOverwrites() async throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-hook-errors-lifecycle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+
+        let dir = parent.appendingPathComponent("daemon", isDirectory: true)
+        let fileURL = dir.appendingPathComponent("hook-errors.json")
+
+        // 1. Missing directory at start() must watch ancestor and re-arm once created.
+        let monitor = MacHookErrorMonitor(fileURL: fileURL)
+        monitor.start()
+        defer { monitor.stop() }
+        XCTAssertTrue(monitor.visibleErrors.isEmpty)
+
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let payload1 = """
+        {"h": {"hook": "h", "path": "/a", "exit_code": 1, "error": "e1", "timestamp_ms": 1000}}
+        """
+        try payload1.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let d1 = Date().addingTimeInterval(2.0)
+        while monitor.visibleErrors.first?.timestampMs != 1000 && Date() < d1 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(monitor.visibleErrors.first?.timestampMs, 1000)
+
+        // 2. In-place (non-atomic) overwrite must fire immediately.
+        let payload2 = """
+        {"h": {"hook": "h", "path": "/a", "exit_code": 1, "error": "e2", "timestamp_ms": 2000}}
+        """
+        try payload2.write(to: fileURL, atomically: false, encoding: .utf8)
+        let d2 = Date().addingTimeInterval(2.0)
+        while monitor.visibleErrors.first?.timestampMs != 2000 && Date() < d2 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(monitor.visibleErrors.first?.timestampMs, 2000)
+
+        // 3. Deleting and recreating the directory must re-arm onto the new inode.
+        try FileManager.default.removeItem(at: dir)
+        try await Task.sleep(for: .milliseconds(80))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let payload3 = """
+        {"h": {"hook": "h", "path": "/a", "exit_code": 1, "error": "e3", "timestamp_ms": 3000}}
+        """
+        try payload3.write(to: fileURL, atomically: true, encoding: .utf8)
+        let d3 = Date().addingTimeInterval(2.0)
+        while monitor.visibleErrors.first?.timestampMs != 3000 && Date() < d3 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(monitor.visibleErrors.first?.timestampMs, 3000)
+    }
 }

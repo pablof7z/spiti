@@ -205,6 +205,7 @@ pub struct EditPreview {
 pub(crate) struct Presence {
     state: Mutex<PresenceState>,
     local_group_rev: watch::Sender<u64>,
+    preview_ready_rev: watch::Sender<u64>,
     visible: watch::Sender<(u64, Vec<PeerPresence>)>,
     group_summary: watch::Sender<(u64, Vec<NotePresenceSummary>)>,
 }
@@ -214,6 +215,7 @@ impl Default for Presence {
         Self {
             state: Mutex::default(),
             local_group_rev: watch::Sender::new(0),
+            preview_ready_rev: watch::Sender::new(0),
             visible: watch::Sender::new((0, Vec::new())),
             group_summary: watch::Sender::new((0, Vec::new())),
         }
@@ -480,6 +482,7 @@ impl Presence {
         if state.ready != next {
             state.ready = next;
             self.bump_local_group();
+            self.bump_preview_ready();
         }
     }
 
@@ -654,11 +657,29 @@ impl Presence {
             .0
     }
 
+    pub fn preview_ready_revision(&self) -> u64 {
+        *self.preview_ready_rev.borrow()
+    }
+
+    pub async fn preview_ready_changed(&self, after: u64) -> u64 {
+        let mut ready = self.preview_ready_rev.subscribe();
+        *ready
+            .wait_for(|revision| *revision != after)
+            .await
+            .expect("presence owns the sender")
+    }
+
     pub fn interrupt_wait(&self) {
         self.visible
             .send_modify(|(revision, _)| *revision = revision.wrapping_add(1));
         self.group_summary
             .send_modify(|(revision, _)| *revision = revision.wrapping_add(1));
+        self.bump_preview_ready();
+    }
+
+    fn bump_preview_ready(&self) {
+        self.preview_ready_rev
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 
     fn bump_local_group(&self) {
@@ -1049,11 +1070,15 @@ impl GroupSubscription<'_> {
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("presence unavailable"))?;
-        state
+        let remote = state
             .remote_group
             .get_mut(&self.peer)
-            .expect("registered group subscription")
-            .frame = frame;
+            .expect("registered group subscription");
+        let ready_changed = remote.frame.ready != frame.ready;
+        remote.frame = frame;
+        if ready_changed {
+            self.presence.bump_preview_ready();
+        }
         self.presence.publish_locked(&state);
         Ok(())
     }
@@ -1063,6 +1088,7 @@ impl Drop for GroupSubscription<'_> {
     fn drop(&mut self) {
         if let Ok(mut state) = self.presence.state.lock() {
             state.remote_group.remove(&self.peer);
+            self.presence.bump_preview_ready();
             self.presence.publish_locked(&state);
         }
     }

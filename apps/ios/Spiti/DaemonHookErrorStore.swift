@@ -81,8 +81,10 @@ final class MacHookErrorMonitor: ObservableObject {
 
     private let fileURL: URL?
     private var dismissedTimestamps: [String: Int64] = [:]
+    private var isStarted = false
     private var directoryWatcher: DispatchSourceFileSystemObject?
-    private var watchedFileDescriptor: Int32 = -1
+    private var watchedDirectoryPath: String?
+    private var fileWatcher: DispatchSourceFileSystemObject?
 
     init(fileURL: URL? = DaemonHookErrorReader.defaultFileURL()) {
         self.fileURL = fileURL
@@ -91,43 +93,114 @@ final class MacHookErrorMonitor: ObservableObject {
     deinit {
         directoryWatcher?.cancel()
         directoryWatcher = nil
+        fileWatcher?.cancel()
+        fileWatcher = nil
     }
 
     func start() {
+        isStarted = true
+        rearmWatchers()
         refresh()
-        guard directoryWatcher == nil, let fileURL else { return }
-        startDirectoryWatcher(for: fileURL)
     }
 
     func stop() {
-        directoryWatcher?.cancel()
-        directoryWatcher = nil
-        watchedFileDescriptor = -1
+        isStarted = false
+        cancelWatchers()
     }
 
-    private func startDirectoryWatcher(for fileURL: URL) {
-        #if canImport(Darwin)
-        let directoryURL = fileURL.deletingLastPathComponent()
-        let fd = open(directoryURL.path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        watchedFileDescriptor = fd
+    private func cancelWatchers() {
+        directoryWatcher?.cancel()
+        directoryWatcher = nil
+        watchedDirectoryPath = nil
+        fileWatcher?.cancel()
+        fileWatcher = nil
+    }
 
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .rename, .delete, .extend, .attrib],
-            queue: DispatchQueue.global(qos: .utility)
-        )
-        source.setEventHandler { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.refresh()
+    private func rearmWatchers() {
+        #if canImport(Darwin)
+        guard isStarted, let fileURL else { return }
+        let targetDir = fileURL.deletingLastPathComponent().standardizedFileURL
+        let watchDir = nearestExistingDirectory(for: targetDir)
+
+        if watchedDirectoryPath != watchDir?.path || directoryWatcher == nil {
+            directoryWatcher?.cancel()
+            directoryWatcher = nil
+            watchedDirectoryPath = nil
+            if let watchDir {
+                let fd = open(watchDir.path, O_EVTONLY)
+                if fd >= 0 {
+                    let source = DispatchSource.makeFileSystemObjectSource(
+                        fileDescriptor: fd,
+                        eventMask: [.write, .rename, .delete, .extend, .attrib, .revoke],
+                        queue: DispatchQueue.global(qos: .utility)
+                    )
+                    source.setEventHandler { [weak self, weak source] in
+                        let flags = source?.data ?? []
+                        Task { @MainActor [weak self] in
+                            guard let self, self.isStarted else { return }
+                            if flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke) {
+                                self.directoryWatcher?.cancel()
+                                self.directoryWatcher = nil
+                                self.watchedDirectoryPath = nil
+                            }
+                            self.rearmWatchers()
+                            self.refresh()
+                        }
+                    }
+                    source.setCancelHandler {
+                        close(fd)
+                    }
+                    directoryWatcher = source
+                    watchedDirectoryPath = watchDir.path
+                    source.resume()
+                }
             }
         }
-        source.setCancelHandler {
-            close(fd)
+
+        // Also watch the file itself when present so in-place (non-atomic) overwrites fire immediately.
+        if fileWatcher == nil, FileManager.default.fileExists(atPath: fileURL.path) {
+            let fd = open(fileURL.path, O_EVTONLY)
+            if fd >= 0 {
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: fd,
+                    eventMask: [.write, .rename, .delete, .extend, .attrib, .revoke],
+                    queue: DispatchQueue.global(qos: .utility)
+                )
+                source.setEventHandler { [weak self, weak source] in
+                    let flags = source?.data ?? []
+                    Task { @MainActor [weak self] in
+                        guard let self, self.isStarted else { return }
+                        if flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke) {
+                            self.fileWatcher?.cancel()
+                            self.fileWatcher = nil
+                        }
+                        self.rearmWatchers()
+                        self.refresh()
+                    }
+                }
+                source.setCancelHandler {
+                    close(fd)
+                }
+                fileWatcher = source
+                source.resume()
+            }
         }
-        directoryWatcher = source
-        source.resume()
         #endif
+    }
+
+    private func nearestExistingDirectory(for directoryURL: URL) -> URL? {
+        var current = directoryURL.standardizedFileURL
+        while true {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: current.path, isDirectory: &isDir), isDir.boolValue {
+                return current
+            }
+            let parent = current.deletingLastPathComponent().standardizedFileURL
+            if parent.path == current.path {
+                return nil
+            }
+            current = parent
+        }
     }
 
     func refresh() {

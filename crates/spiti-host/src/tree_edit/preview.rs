@@ -156,14 +156,19 @@ pub(super) async fn wait_for_observed_previews(peer: &LocalNotes, pending: &[Pen
     // Give the editor time to receive the selection and flush pending input,
     // then leave it selected for a full second. No write lock spans either wait.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
-    let mut presence_rev = 0u64;
-    while pending
-        .iter()
-        .any(|p| !peer.edit_preview_ready(&p.lease, &p.intent.original))
-    {
-        match tokio::time::timeout_at(deadline, peer.wait_for_presence_change(presence_rev)).await {
-            Ok(next_rev) => presence_rev = next_rev,
-            Err(_) => break,
+    loop {
+        let ready_rev = peer.preview_ready_revision();
+        if pending
+            .iter()
+            .all(|p| peer.edit_preview_ready(&p.lease, &p.intent.original))
+        {
+            break;
+        }
+        if tokio::time::timeout_at(deadline, peer.wait_for_preview_ready_change(ready_rev))
+            .await
+            .is_err()
+        {
+            break;
         }
     }
     // timer-allow: ui-delay (leave edit preview highlighted for 1s before applying)

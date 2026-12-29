@@ -2273,17 +2273,25 @@ def check_big_o_perf_heuristics(root: pathlib.Path) -> list[str]:
 
 TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/backend/deploy/hooks/dispatch-mosaico.py": 1,
+    "apps/backend/scripts/verify-note-query.py": 1,
     "apps/ios/Spiti/AppleCalendarMirror.swift": 1,
+    "apps/ios/Spiti/AudioPlaybackCoordinator.swift": 2,
     "apps/ios/Spiti/CommandParameterBindingEngine.swift": 1,
+    "apps/ios/Spiti/ContactImporter.swift": 1,
     "apps/ios/Spiti/DocumentPickerPresenter.swift": 1,
     "apps/ios/Spiti/EditorAnnotationsOverlay.swift": 1,
     "apps/ios/Spiti/IdleRenderReview.swift": 1,
-    "apps/ios/Spiti/LiveCollaboration.swift": 2,
+    "apps/ios/Spiti/LiveCollaboration.swift": 3,
     "apps/ios/Spiti/MainThreadHitchWatchdog.swift": 1,
+    "apps/ios/Spiti/MarkdownInlineTextView.swift": 1,
+    "apps/ios/Spiti/NoteIconEditor.swift": 1,
+    "apps/ios/Spiti/NotesFolder.swift": 3,
     "apps/ios/Spiti/Plugins/SpitiPluginWindowToolbar.swift": 1,
-    "apps/ios/Spiti/SegmentedEditorSession.swift": 1,
-    "apps/ios/Spiti/SegmentedNoteEditor.swift": 2,
-    "apps/ios/Spiti/SegmentedProseTextView.swift": 2,
+    "apps/ios/Spiti/SegmentedChecklistSection.swift": 1,
+    "apps/ios/Spiti/SegmentedEditorSession.swift": 2,
+    "apps/ios/Spiti/SegmentedLinkListSection.swift": 2,
+    "apps/ios/Spiti/SegmentedNoteEditor.swift": 4,
+    "apps/ios/Spiti/SegmentedProseTextView.swift": 3,
     "apps/ios/Spiti/SpitiApp.swift": 4,
     "apps/ios/Spiti/SpitiReviewFixtures.swift": 3,
     "apps/ios/Spiti/TodosView.swift": 1,
@@ -2294,28 +2302,175 @@ TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/WorkspaceSplitToolbars.swift": 1,
     "apps/ios/Spiti/WorkspaceStore.swift": 1,
     "apps/ios/Spiti/WorkspaceSyncCoordinator.swift": 2,
-    "apps/ios/Spiti/WorkspaceViews.swift": 1,
+    "apps/ios/Spiti/WorkspaceViews.swift": 2,
     "apps/ios/Spiti/WorkspaceWebPaneView.swift": 1,
     "apps/ios/Spiti/WorkspaceWindowRegistry.swift": 1,
     "apps/ios/SpitiPluginKit/Sources/SpitiPluginKit/SingleShotAction.swift": 2,
+    "crates/notes-peer/src/group_mobile.rs": 7,
+    "crates/notes-peer/src/presence.rs": 4,
     "crates/spiti-host/src/cli_session.rs": 1,
+    "crates/spiti-host/src/daemon.rs": 1,
+    "crates/spiti-host/src/hooks/subprocess.rs": 1,
+    "crates/spiti-host/src/hooks/watcher.rs": 1,
     "crates/spiti-host/src/node_launch.rs": 2,
+    "crates/spiti-host/src/search_engine.rs": 1,
+    "crates/spiti-host/src/watch.rs": 1,
     "plugins/mac-relauncher/SpitiMacRelauncherPlugin/Sources/SpitiMacRelauncherPlugin/MacRelauncherUIPlugin.swift": 2,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoDeltaPoller.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoMarkdownView.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoSessionPropertiesFeed.swift": 2,
+    "plugins/terminal/SpitiTerminalPlugin/Sources/SpitiTerminalPlugin/TerminalSession.swift": 1,
+    "plugins/tts29/SpitiTTS29Plugin/Sources/SpitiTTS29Plugin/Transports/TTS29PlayerBridgeClient.swift": 2,
 }
 
-TIMER_ALLOW_RE = re.compile(
-    r"timer-allow:\s*(retry-backoff|wire-heartbeat|debounce|ui-delay|timeout|watchdog|startup-wait)\b"
+TIMER_ALLOW_COMMENT_RE = re.compile(
+    r"^\s*(?://|#)\s*timer-allow:\s*(retry-backoff|wire-heartbeat|debounce|ui-delay|timeout|watchdog|startup-wait)(?![-\w])(?:\s+\S.*)?$"
 )
 
 
-def _strip_rust_cfg_test_lines(text: str) -> list[str]:
+def _lex_c_like_lines(text: str, *, is_rust: bool) -> tuple[list[str], list[str]]:
+    """Return (code_lines, line_comments) preserving exact line indices for Swift/Rust.
+    Replaces string/char literals and comments with spaces in code_lines, and captures
+    each line's `//` comment text in line_comments.
+    """
+    n = len(text)
+    code_chars = list(text)
+    comments_by_line: list[str] = [""] * (text.count("\n") + 1)
+    line_idx = 0
+    i = 0
+
+    def blank(start: int, end: int) -> None:
+        for k in range(start, end):
+            if code_chars[k] != "\n":
+                code_chars[k] = " "
+
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            line_idx += 1
+            i += 1
+            continue
+        # Line comment //
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            start = i
+            while i < n and text[i] != "\n":
+                i += 1
+            if not comments_by_line[line_idx]:
+                comments_by_line[line_idx] = text[start:i]
+            blank(start, i)
+            continue
+        # Nested block comment /* ... */
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            start = i
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "\n":
+                    line_idx += 1
+                    i += 1
+                elif text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            blank(start, i)
+            continue
+        # Rust raw strings r#"..."# / br#"..."#
+        if is_rust and (ch == "r" or (ch in ("b", "c") and i + 1 < n and text[i + 1] == "r")):
+            j = i + (2 if ch in ("b", "c") else 1)
+            hashes = 0
+            while j < n and text[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and text[j] == '"':
+                start = i
+                i = j + 1
+                closing = '"' + ("#" * hashes)
+                while i < n:
+                    if text[i] == "\n":
+                        line_idx += 1
+                        i += 1
+                    elif text.startswith(closing, i):
+                        i += len(closing)
+                        break
+                    else:
+                        i += 1
+                blank(start, i)
+                continue
+        # Rust char literals ('{', '}', '\'', '\u{...}', b'{') vs lifetimes ('a, '_)
+        if is_rust and (ch == "'" or (ch == "b" and i + 1 < n and text[i + 1] == "'")):
+            start = i
+            j = i + (2 if ch == "b" else 1)
+            if j < n and text[j] == "\\":
+                j += 2
+                while j < n and text[j] != "'" and text[j] != "\n":
+                    j += 1
+                if j < n and text[j] == "'":
+                    j += 1
+                    blank(start, j)
+                    i = j
+                    continue
+            elif j + 1 < n and text[j] != "\n" and text[j + 1] == "'":
+                j += 2
+                blank(start, j)
+                i = j
+                continue
+        # Swift multiline strings """..."""
+        if not is_rust and text.startswith('"""', i):
+            start = i
+            i += 3
+            while i < n:
+                if text[i] == "\n":
+                    line_idx += 1
+                    i += 1
+                elif text[i] == "\\" and i + 1 < n:
+                    i += 2
+                elif text.startswith('"""', i):
+                    i += 3
+                    break
+                else:
+                    i += 1
+            blank(start, i)
+            continue
+        # Regular string literal "..."
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if text[i] == "\n":
+                    line_idx += 1
+                    i += 1
+                    break
+                if text[i] == "\\" and i + 1 < n:
+                    i += 2
+                elif text[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            blank(start, i)
+            continue
+        i += 1
+
+    return "".join(code_chars).splitlines(), comments_by_line
+
+
+_RUST_CFG_TEST_INNER_RE = re.compile(r"#!\s*\[\s*cfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)\s*\]")
+_RUST_CFG_TEST_OUTER_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)\s*\]")
+
+
+def _strip_rust_cfg_test_lines(code_lines: list[str]) -> list[str]:
+    """Blank out #[cfg(test)] / #[cfg(all(test, ...))] / #![cfg(test)] items using lexed code lines."""
+    if any(_RUST_CFG_TEST_INNER_RE.search(line) for line in code_lines):
+        return [""] * len(code_lines)
+
     out: list[str] = []
     skip_depth: int | None = None
     saw_cfg_test = False
-    for line in text.splitlines():
+    for line in code_lines:
         stripped = line.strip()
         if skip_depth is not None:
             skip_depth += line.count("{") - line.count("}")
@@ -2323,40 +2478,128 @@ def _strip_rust_cfg_test_lines(text: str) -> list[str]:
             if skip_depth <= 0:
                 skip_depth = None
             continue
-        if "#[cfg(test)]" in stripped:
-            saw_cfg_test = True
+        if _RUST_CFG_TEST_OUTER_RE.search(stripped):
+            rest = _RUST_CFG_TEST_OUTER_RE.sub("", stripped).strip()
             out.append("")
+            if "{" in rest:
+                depth = rest.count("{") - rest.count("}")
+                if depth > 0:
+                    skip_depth = depth
+            elif not (rest.endswith(";") or rest.endswith(",")):
+                saw_cfg_test = True
             continue
         if saw_cfg_test:
+            out.append("")
+            if not stripped or stripped.startswith("#["):
+                continue
             if "{" in line:
-                skip_depth = line.count("{") - line.count("}")
-                if skip_depth <= 0:
-                    skip_depth = None
+                depth = line.count("{") - line.count("}")
+                if depth > 0:
+                    skip_depth = depth
                 saw_cfg_test = False
-                out.append("")
                 continue
-            if stripped.endswith(";"):
+            if stripped.endswith(";") or stripped.endswith(","):
                 saw_cfg_test = False
-                out.append("")
                 continue
+            continue
         out.append(line)
     return out
 
 
+def _lex_python_lines(text: str) -> tuple[list[str], list[str]]:
+    """Return (code_lines, line_comments) for Python via stdlib tokenize, blanking strings/docstrings/comments."""
+    import io
+    import tokenize
+
+    raw_lines = text.splitlines()
+    if not raw_lines:
+        return [], []
+    code_lines = [""] * len(raw_lines)
+    comments = [""] * len(raw_lines)
+    line_tokens: list[list[str]] = [[] for _ in raw_lines]
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            tok_type, tok_str, (start_line, _), _, _ = tok
+            idx = start_line - 1
+            if idx < 0 or idx >= len(raw_lines):
+                continue
+            if tok_type == tokenize.COMMENT:
+                comments[idx] = tok_str
+            elif tok_type in (tokenize.STRING, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER):
+                continue
+            else:
+                line_tokens[idx].append(tok_str)
+    except tokenize.TokenError:
+        for idx, line in enumerate(raw_lines):
+            stripped = line.lstrip()
+            if stripped.startswith("#"):
+                comments[idx] = stripped
+            else:
+                code_lines[idx] = line
+        return code_lines, comments
+    for idx, toks in enumerate(line_tokens):
+        code_lines[idx] = " ".join(toks)
+    return code_lines, comments
+
+
+def _build_rust_timer_regex(code_text: str) -> re.Pattern[str]:
+    alts = [
+        r"\btokio\s*::\s*time\s*::\s*(?:sleep|sleep_until|interval|interval_at)\s*\(",
+        r"\bstd\s*::\s*thread\s*::\s*sleep\s*\(",
+        r"\bthread\s*::\s*sleep\s*\(",
+    ]
+    if re.search(r"\buse\s+tokio\s*::[^;]*\btime\s*::", code_text, re.DOTALL):
+        alts.append(r"(?<!\.)\b(?:sleep|sleep_until|interval|interval_at)\s*\(")
+    if re.search(r"\buse\s+std\s*::[^;]*\bthread\s*::[^;]*\bsleep\b", code_text, re.DOTALL):
+        alts.append(r"(?<!\.)\bsleep\s*\(")
+    return re.compile("|".join(alts))
+
+
+def _build_python_timer_regex(code_text: str) -> re.Pattern[str]:
+    # Note: _lex_python_lines joins tokens with single spaces (e.g., `time . sleep (`).
+    alts = [
+        r"\btime\s*\.\s*sleep\s*\(",
+        r"\basyncio\s*\.\s*sleep\s*\(",
+        r"\bthreading\s*\.\s*Timer\s*\(",
+    ]
+    # Handle `import time as t` / `import asyncio as a` / `from time import sleep [as s]`
+    for m in re.finditer(r"\bimport\s+(?:time|asyncio)\s+as\s+(\w+)\b", code_text):
+        alts.append(rf"\b{re.escape(m.group(1))}\s*\.\s*sleep\s*\(")
+    for m in re.finditer(r"\bfrom\s+(?:time|asyncio)\s+import\s+sleep(?:\s+as\s+(\w+))?\b", code_text):
+        name = m.group(1) or "sleep"
+        alts.append(rf"(?<!\.\s)\b{re.escape(name)}\s*\(")
+    for m in re.finditer(r"\bfrom\s+threading\s+import\s+Timer(?:\s+as\s+(\w+))?\b", code_text):
+        name = m.group(1) or "Timer"
+        alts.append(rf"(?<!\.\s)\b{re.escape(name)}\s*\(")
+    return re.compile("|".join(alts))
+
+
+_SWIFT_TIMER_RE = re.compile(
+    r"\bTimer\s*\.\s*(?:scheduledTimer|publish)\b"
+    r"|\bTimer\s*\(\s*timeInterval\s*:"
+    r"|\bTask\s*\.\s*sleep\b"
+    r"|\bThread\s*\.\s*sleep\b"
+    r"|\bDispatchSource\s*\.\s*makeTimerSource\b"
+    r"|\.\s*asyncAfter\s*\("
+    r"|\.\s*sleep\s*\(\s*(?:until|for)\s*:"
+)
+
+
 def check_no_unannotated_timers_or_sleeps(root: pathlib.Path) -> list[str]:
     """Forbid new unannotated timer/sleep calls across production Swift, Rust, and Python code."""
-    patterns = {
-        ".swift": re.compile(r"\b(?:Timer\.(?:scheduledTimer|publish)|Task\.sleep|DispatchSource\.makeTimerSource)\b"),
-        ".rs": re.compile(r"\b(?:tokio::time::(?:sleep|interval|interval_at)|std::thread::sleep)\b"),
-        ".py": re.compile(r"\b(?:time\.sleep|asyncio\.sleep)\b"),
-    }
     scan_roots = [
         ("apps/ios/Spiti", ".swift"),
         ("apps/ios/SpitiPluginKit/Sources", ".swift"),
+        ("apps/ios/SpitiCaptureKit", ".swift"),
+        ("apps/ios/SpitiMacBridge", ".swift"),
+        ("apps/ios/SpitiShareExtension", ".swift"),
+        ("apps/ios/SpitiQuickShareExtension", ".swift"),
         ("plugins", ".swift"),
         ("crates", ".rs"),
+        ("apps/backend/src", ".rs"),
         ("plugins", ".rs"),
         ("apps/backend/deploy/hooks", ".py"),
+        ("apps/backend/scripts", ".py"),
     ]
     skip_parts = {"Tests", "SpitiTests", "SpitiUIReviewTests", "tests", "examples", "benches", ".build", "target"}
     errors: list[str] = []
@@ -2365,14 +2608,15 @@ def check_no_unannotated_timers_or_sleeps(root: pathlib.Path) -> list[str]:
         base = root / base_rel
         if not base.exists():
             continue
-        rx = patterns[ext]
         for path in sorted(base.rglob(f"*{ext}")):
             if not path.is_file():
                 continue
-            rel = path.relative_to(root).as_posix()
-            if set(path.parts) & skip_parts:
+            rel_path = path.relative_to(root)
+            rel = rel_path.as_posix()
+            # Only check relative path parts (never parent directories outside root).
+            if set(rel_path.parts) & skip_parts:
                 continue
-            if path.name == "tests.rs" or path.name.endswith("_tests.rs") or path.name.endswith("Tests.swift"):
+            if ext == ".rs" and (path.name == "tests.rs" or path.name.endswith("_tests.rs")):
                 continue
             if base_rel == "plugins" and ext == ".swift" and "/Sources/" not in rel:
                 continue
@@ -2382,16 +2626,30 @@ def check_no_unannotated_timers_or_sleeps(root: pathlib.Path) -> list[str]:
                 continue
 
             raw = path.read_text(encoding="utf-8", errors="ignore")
-            lines = _strip_rust_cfg_test_lines(raw) if ext == ".rs" else raw.splitlines()
+            if ext == ".swift":
+                code_lines, comments = _lex_c_like_lines(raw, is_rust=False)
+                rx = _SWIFT_TIMER_RE
+            elif ext == ".rs":
+                lexed_lines, comments = _lex_c_like_lines(raw, is_rust=True)
+                code_lines = _strip_rust_cfg_test_lines(lexed_lines)
+                rx = _build_rust_timer_regex("\n".join(code_lines))
+            else:
+                code_lines, comments = _lex_python_lines(raw)
+                rx = _build_python_timer_regex("\n".join(code_lines))
+
             unannotated_lines: list[int] = []
-            for idx, line in enumerate(lines, start=1):
-                stripped = line.strip()
-                if stripped.startswith("//") or stripped.startswith("#"):
+            for idx, code_line in enumerate(code_lines, start=1):
+                if not code_line.strip():
                     continue
-                if rx.search(line):
-                    prev = lines[idx - 2] if idx >= 2 else ""
-                    if TIMER_ALLOW_RE.search(line) or TIMER_ALLOW_RE.search(prev):
+                if rx.search(code_line):
+                    inline_comment = comments[idx - 1]
+                    if inline_comment and TIMER_ALLOW_COMMENT_RE.match(inline_comment):
                         continue
+                    # Allow a preceding pure-comment line immediately above the call.
+                    if idx >= 2 and not code_lines[idx - 2].strip():
+                        prev_comment = comments[idx - 2]
+                        if prev_comment and TIMER_ALLOW_COMMENT_RE.match(prev_comment):
+                            continue
                     unannotated_lines.append(idx)
 
             cap = TIMER_SLEEP_RATCHET.get(rel, 0)
