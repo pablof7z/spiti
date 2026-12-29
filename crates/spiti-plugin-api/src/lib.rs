@@ -514,6 +514,19 @@ pub struct PluginNoteActionContext {
     pub invocation_context: Option<CommandInvocationContext>,
 }
 
+/// Zero-`tokio` asynchronous revision stream returned by `SpitiRustPlugin::open_stream`
+/// and `PathProvider::open_stream`.
+pub trait PluginRevisionStream: Send {
+    /// Returns an optional initial revision to emit immediately upon subscription.
+    /// Streams with lazy async initial sync return `Ok(None)`.
+    fn initial_revision(&mut self) -> Result<Option<u64>, PluginError>;
+
+    /// Awaits the next monotonic revision, returning `Ok(None)` on clean end-of-stream.
+    fn next_revision<'a>(
+        &'a mut self,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u64>, PluginError>> + Send + 'a>>;
+}
+
 /// Root trait implemented by every compiled Rust plugin crate.
 pub trait SpitiRustPlugin: Send + Sync {
     fn descriptor(&self) -> PluginDescriptor;
@@ -540,16 +553,15 @@ pub trait SpitiRustPlugin: Send + Sync {
         )))
     }
 
-    /// Asynchronously waits for a plugin-defined live stream (for example
-    /// `"session_roster"`) to advance past `after_rev`, returning the new
-    /// monotonic revision.
-    fn wait_stream_change<'a>(
-        &'a self,
-        stream_id: &'a str,
-        _after_rev: u64,
-    ) -> Pin<Box<dyn Future<Output = Result<u64, PluginError>> + Send + 'a>> {
-        let msg = format!("unsupported plugin stream: {stream_id}");
-        Box::pin(async move { Err(PluginError::NotFound(msg)) })
+    /// Opens a plugin-defined live revision stream (for example `"session_roster"`).
+    fn open_stream(
+        &self,
+        stream_id: &str,
+        _params_json: &str,
+    ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
+        Err(PluginError::NotFound(format!(
+            "unsupported plugin stream: {stream_id}"
+        )))
     }
 
     /// Executes a mount-independent write/mutation action against a compiled plugin

@@ -687,7 +687,11 @@ public protocol PluginHostContext: AnyObject {
         params: Request,
         as responseType: Response.Type
     ) async throws -> Response
-    func waitPluginStreamChange(pluginID: String, streamID: String, afterRev: UInt64) async throws -> UInt64
+    func subscribePluginStream<Request: Encodable & Sendable>(
+        pluginID: String,
+        streamID: String,
+        params: Request
+    ) -> AsyncThrowingStream<UInt64, Error>
     func invokePluginAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
         pluginID: String,
         actionID: String,
@@ -759,8 +763,20 @@ public extension PluginHostContext {
     ) async throws -> Response {
         throw PluginTransportError.unsupported
     }
-    func waitPluginStreamChange(pluginID: String, streamID: String, afterRev: UInt64) async throws -> UInt64 {
-        throw PluginTransportError.unsupported
+    func subscribePluginStream<Request: Encodable & Sendable>(
+        pluginID: String,
+        streamID: String,
+        params: Request
+    ) -> AsyncThrowingStream<UInt64, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.finish(throwing: PluginTransportError.unavailable(pluginID))
+        }
+    }
+    func subscribePluginStream(
+        pluginID: String,
+        streamID: String
+    ) -> AsyncThrowingStream<UInt64, Error> {
+        subscribePluginStream(pluginID: pluginID, streamID: streamID, params: EmptyPluginPayload())
     }
     func invokePluginAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
         pluginID: String,

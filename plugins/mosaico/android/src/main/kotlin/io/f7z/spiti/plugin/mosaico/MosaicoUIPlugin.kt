@@ -260,52 +260,53 @@ class MosaicoUIPlugin(
         }
         val handles = bindings.map { it.second }.distinct().sorted()
         metadataJob = scope.launch {
-            var revision = 0L
+            var appliedRevision = 0L
             val sessions = LinkedHashMap<String, MosaicoSessionPropertyState>()
-            val initialParams = JsonObject(
-                mapOf(
-                    "handles" to JsonArray(handles.map { JsonPrimitive(it) }),
-                    "since_revision" to JsonPrimitive(0),
-                ),
-            ).toString()
-            runCatching {
-                val data = context.queryPlugin(pluginId, "session_properties_delta", initialParams)
-                MosaicoWireJson.decodeSessionPropertiesDelta(data)
-            }.getOrNull()?.let { delta ->
-                revision = delta.revision
-                sessions.clear()
-                sessions.putAll(delta.changed)
-                sink.replaceMetadata(metadataFieldsByLogicalPath(bindings, sessions))
-            }
-            while (isActive) {
-                val nextRev = try {
-                    context.waitPluginStreamChange(pluginId, "session_roster", revision.toULong())
+            suspend fun fetchAndApply(): Boolean {
+                val params = JsonObject(
+                    mapOf(
+                        "handles" to JsonArray(handles.map { JsonPrimitive(it) }),
+                        "since_revision" to JsonPrimitive(appliedRevision),
+                    ),
+                ).toString()
+                val delta = try {
+                    val data = context.queryPlugin(pluginId, "session_properties_delta", params)
+                    MosaicoWireJson.decodeSessionPropertiesDelta(data)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
+                    return false
+                } ?: return false
+                if (delta.fullSnapshot) {
+                    sessions.clear()
+                }
+                sessions.putAll(delta.changed)
+                appliedRevision = delta.revision
+                if (delta.fullSnapshot || delta.changed.isNotEmpty()) {
+                    sink.replaceMetadata(metadataFieldsByLogicalPath(bindings, sessions))
+                }
+                return true
+            }
+            while (isActive) {
+                if (!fetchAndApply()) {
                     delay(5_000)
                     continue
                 }
-                val deltaParams = JsonObject(
-                    mapOf(
-                        "handles" to JsonArray(handles.map { JsonPrimitive(it) }),
-                        "since_revision" to JsonPrimitive(revision),
-                    ),
-                ).toString()
-                val delta = runCatching {
-                    val data = context.queryPlugin(pluginId, "session_properties_delta", deltaParams)
-                    MosaicoWireJson.decodeSessionPropertiesDelta(data)
-                }.getOrNull()
-                if (delta != null) {
-                    if (delta.fullSnapshot) {
-                        sessions.clear()
+                try {
+                    context.subscribePluginStream(pluginId, "session_roster").collect { nextRev ->
+                        if (appliedRevision >= 0L && nextRev == appliedRevision.toULong()) {
+                            return@collect
+                        }
+                        if (!fetchAndApply()) {
+                            throw IllegalStateException("session_properties_delta refresh failed")
+                        }
                     }
-                    sessions.putAll(delta.changed)
-                    revision = maxOf(delta.revision, nextRev.toLong())
-                    if (delta.fullSnapshot || delta.changed.isNotEmpty()) {
-                        sink.replaceMetadata(metadataFieldsByLogicalPath(bindings, sessions))
-                    }
-                } else {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Retry after backoff below.
+                }
+                if (isActive) {
                     delay(5_000)
                 }
             }

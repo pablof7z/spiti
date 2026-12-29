@@ -6,13 +6,17 @@
 //! of crashing the app or daemon.
 
 use std::any::Any;
+use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use spiti_plugin_api::{
     ArtifactPayload, PathProvider, PluginError, PluginHookContext, PluginHookSubscriber,
-    ProviderAction, ProviderActionResult, ProviderContext, ProviderDelta, VirtualNode, VirtualPage,
+    PluginRevisionStream, ProviderAction, ProviderActionResult, ProviderContext, ProviderDelta,
+    VirtualNode, VirtualPage,
 };
 
 /// Extracts a human-readable message from a caught unwind payload.
@@ -50,6 +54,76 @@ where
     F: FnOnce() -> T,
 {
     call_plugin(plugin_id, op, || Ok(f()))
+}
+
+/// Panic-isolating, fused wrapper around any compiled `PluginRevisionStream`.
+///
+/// Catches unwinding panics in `initial_revision()`, inner `next_revision()` future
+/// construction, and polling `next_revision()`, mapping them to `PluginError::ProviderFailure`
+/// and fusing the stream after any panic, `Err`, or `Ok(None)`.
+pub struct GuardedPluginRevisionStream {
+    plugin_id: &'static str,
+    inner: Box<dyn PluginRevisionStream>,
+    fused: bool,
+}
+
+impl GuardedPluginRevisionStream {
+    pub fn new(plugin_id: &'static str, inner: Box<dyn PluginRevisionStream>) -> Self {
+        Self {
+            plugin_id,
+            inner,
+            fused: false,
+        }
+    }
+}
+
+impl PluginRevisionStream for GuardedPluginRevisionStream {
+    fn initial_revision(&mut self) -> Result<Option<u64>, PluginError> {
+        if self.fused {
+            return Ok(None);
+        }
+        let result = call_plugin(self.plugin_id, "plugin_stream.initial_revision", || {
+            self.inner.initial_revision()
+        });
+        if result.is_err() {
+            self.fused = true;
+        }
+        result
+    }
+
+    fn next_revision<'a>(
+        &'a mut self,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u64>, PluginError>> + Send + 'a>> {
+        let plugin_id = self.plugin_id;
+        let fused = &mut self.fused;
+        let inner = &mut self.inner;
+        Box::pin(async move {
+            if *fused {
+                return Ok(None);
+            }
+            match AssertUnwindSafe(async move { inner.next_revision().await })
+                .catch_unwind()
+                .await
+            {
+                Ok(Ok(Some(rev))) => Ok(Some(rev)),
+                Ok(Ok(None)) => {
+                    *fused = true;
+                    Ok(None)
+                }
+                Ok(Err(err)) => {
+                    *fused = true;
+                    Err(err)
+                }
+                Err(payload) => {
+                    *fused = true;
+                    let reason = format_panic_payload(payload.as_ref());
+                    Err(PluginError::ProviderFailure(format!(
+                        "plugin `{plugin_id}` panicked in plugin_stream.next_revision: {reason}"
+                    )))
+                }
+            }
+        })
+    }
 }
 
 /// Panic-isolating wrapper around any compiled `PathProvider`.

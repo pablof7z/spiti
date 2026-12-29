@@ -5,7 +5,6 @@
 //! steady-state updates perform zero `EventStore::query` rescans after EOSE.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fava::ObservationChange;
@@ -13,7 +12,7 @@ use fava_primitives::{Event, EventId, PublicKey};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::client::all_tag_values;
+use crate::client::{BaseSubKind, all_tag_values};
 use crate::provider::{
     DecodedProfile, DecodedStatus, MosaicoSessionPropertyStateDto, decode_profile, decode_status,
     event_tag_rows, normalize_session_handle, now_unix_secs, resolve_handle_for_pubkey,
@@ -22,7 +21,6 @@ use crate::provider::{
 /// Client-owned monotonic revision clock + watch channel that survives
 /// `update_local_config` session resets so async waiters never deadlock.
 pub struct RosterRevisionClock {
-    rev: AtomicU64,
     tx: watch::Sender<u64>,
 }
 
@@ -35,33 +33,24 @@ impl Default for RosterRevisionClock {
 impl RosterRevisionClock {
     pub fn new() -> Self {
         let (tx, _rx) = watch::channel(1u64);
-        Self {
-            rev: AtomicU64::new(1),
-            tx,
-        }
+        Self { tx }
     }
 
     pub fn current(&self) -> u64 {
-        self.rev.load(Ordering::Acquire)
+        *self.tx.borrow()
     }
 
     pub fn bump(&self) -> u64 {
-        let next = self.rev.fetch_add(1, Ordering::AcqRel) + 1;
-        let _ = self.tx.send(next);
+        let mut next = 0u64;
+        self.tx.send_modify(|v| {
+            *v += 1;
+            next = *v;
+        });
         next
     }
 
-    pub async fn wait_change(&self, after_rev: u64) -> u64 {
-        let mut rx = self.tx.subscribe();
-        loop {
-            let current = *rx.borrow_and_update();
-            if current > after_rev {
-                return current;
-            }
-            if rx.changed().await.is_err() {
-                return self.current();
-            }
-        }
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.tx.subscribe()
     }
 }
 
@@ -129,6 +118,9 @@ struct HandleTrackedState {
 
 #[derive(Default)]
 struct RosterInner {
+    groups_synced: bool,
+    profiles_synced: bool,
+    statuses_synced: bool,
     group_events: HashMap<EventId, Arc<Event>>,
     profile_events: HashMap<EventId, Arc<Event>>,
     profiles_by_pk: HashMap<PublicKey, DecodedProfile>,
@@ -139,6 +131,20 @@ struct RosterInner {
     handle_states: HashMap<String, HandleTrackedState>,
     handle_removed_rev: HashMap<String, u64>,
     incremental_event_count: u64,
+}
+
+impl RosterInner {
+    fn base_synced_flag_mut(&mut self, kind: BaseSubKind) -> &mut bool {
+        match kind {
+            BaseSubKind::Groups => &mut self.groups_synced,
+            BaseSubKind::Profiles => &mut self.profiles_synced,
+            BaseSubKind::Statuses => &mut self.statuses_synced,
+        }
+    }
+
+    fn all_base_synced(&self) -> bool {
+        self.groups_synced && self.profiles_synced && self.statuses_synced
+    }
 }
 
 /// Single incremental session roster owned by a `RelaySession` and sharing
@@ -334,6 +340,38 @@ impl SessionRoster {
         }
     }
 
+    pub(crate) fn mark_base_synced(&self, kind: BaseSubKind) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let flag = inner.base_synced_flag_mut(kind);
+        if !*flag {
+            *flag = true;
+            recompute_handles(&mut inner, &self.clock);
+        }
+    }
+
+    pub(crate) fn mark_base_unsynced(&self, kind: BaseSubKind) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let flag = inner.base_synced_flag_mut(kind);
+        if *flag {
+            *flag = false;
+            recompute_handles(&mut inner, &self.clock);
+        }
+    }
+
+    pub fn references_channel(&self, group_id: &str) -> bool {
+        let Ok(inner) = self.inner.lock() else {
+            return false;
+        };
+        inner
+            .handle_states
+            .values()
+            .any(|tracked| tracked.group_ids.iter().any(|gid| gid == group_id))
+    }
+
     pub fn mark_channel_synced(&self, group_id: &str) {
         let Ok(mut inner) = self.inner.lock() else {
             return;
@@ -436,6 +474,7 @@ impl SessionRoster {
 
 fn recompute_handles(inner: &mut RosterInner, clock: &RosterRevisionClock) {
     let now = now_unix_secs();
+    let base_synced = inner.all_base_synced();
     let mut next_entries: HashMap<
         String,
         (
@@ -471,7 +510,7 @@ fn recompute_handles(inner: &mut RosterInner, clock: &RosterRevisionClock) {
             }
         }
 
-        let state = if st.channels_h.is_empty() {
+        let state = if !base_synced || st.channels_h.is_empty() {
             MosaicoSessionPropertyStateDto {
                 unanswered_questions: None,
                 unanswered_count: 0,

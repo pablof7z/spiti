@@ -29,18 +29,6 @@ public final class MosaicoUIPlugin:
         ]
     }
 
-    @MainActor
-    public final class ProcessState {
-        fileprivate let sessionPropertiesFeed: MosaicoSessionPropertiesFeed
-
-        public init() {
-            sessionPropertiesFeed = MosaicoSessionPropertiesFeed(
-                querySource: MosaicoSessionPropertiesQuerySource()
-            )
-        }
-    }
-
-    private let metadataRegistrationID = UUID()
     private let sessionPropertiesFeed: MosaicoSessionPropertiesFeed
     private var cachedMountKey: String = ""
     private var cachedEntities: [MentionEntity] = []
@@ -49,8 +37,8 @@ public final class MosaicoUIPlugin:
     private var rosterFetchGeneration: UInt64 = 0
     private var rosterFetchTask: Task<Void, Never>?
 
-    public convenience init(processState: ProcessState) {
-        self.init(sessionPropertiesFeed: processState.sessionPropertiesFeed)
+    public convenience init() {
+        self.init(sessionPropertiesFeed: MosaicoSessionPropertiesFeed())
     }
 
     init(sessionPropertiesFeed: MosaicoSessionPropertiesFeed) {
@@ -60,9 +48,8 @@ public final class MosaicoUIPlugin:
     deinit {
         rosterFetchTask?.cancel()
         let feed = sessionPropertiesFeed
-        let registrationID = metadataRegistrationID
-        Task { @MainActor in
-            feed.remove(id: registrationID)
+        Task { @MainActor [feed] in
+            feed.cancel()
         }
     }
 
@@ -76,7 +63,7 @@ public final class MosaicoUIPlugin:
         sink: PluginMetadataSink
     ) {
         guard enabled else {
-            sessionPropertiesFeed.remove(id: metadataRegistrationID)
+            sessionPropertiesFeed.cancel()
             return
         }
 
@@ -94,7 +81,6 @@ public final class MosaicoUIPlugin:
             }
 
         sessionPropertiesFeed.update(
-            id: metadataRegistrationID,
             bindings: bindings,
             settingsRevision: MosaicoLocalSettingsStore.shared.revision,
             context: context,

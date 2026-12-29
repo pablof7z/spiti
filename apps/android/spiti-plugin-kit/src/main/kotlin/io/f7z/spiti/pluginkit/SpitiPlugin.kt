@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 
 /** Shared visual constants exposed by Spiti+ to compiled Android UI plugins. */
 object SpitiPluginTheme {
@@ -332,6 +333,15 @@ open class NoopPluginEditorHost : PluginEditorHost {
     override fun focusEditorDecoration(key: PluginScopedId, logicalPath: String) {}
 }
 
+/** Host-to-plugin transport errors preserving Rust `FfiPluginError` detail messages across the boundary. */
+sealed class PluginTransportException(
+    val detail: String,
+    cause: Throwable? = null,
+) : RuntimeException(detail, cause) {
+    class Unavailable(detail: String, cause: Throwable? = null) : PluginTransportException(detail, cause)
+    class ProviderFailure(detail: String, cause: Throwable? = null) : PluginTransportException(detail, cause)
+}
+
 /** Generic host capabilities exposed to compiled Android UI plugins (zero plugin-specific methods). */
 interface PluginHostContext {
     val activeGroupId: String? get() = null
@@ -343,8 +353,13 @@ interface PluginHostContext {
 
     fun setPluginLocalConfig(pluginId: String, configJson: String) {}
     suspend fun queryPlugin(pluginId: String, queryId: String, paramsJson: String): ByteArray = ByteArray(0)
-    suspend fun waitPluginStreamChange(pluginId: String, streamId: String, afterRev: ULong): ULong =
-        throw UnsupportedOperationException("waitPluginStreamChange unavailable")
+    fun subscribePluginStream(
+        pluginId: String,
+        streamId: String,
+        paramsJson: String = "{}",
+    ): Flow<ULong> = flow {
+        throw PluginTransportException.Unavailable(pluginId)
+    }
     fun pathExists(logicalPath: String): Boolean = false
     fun mountPoints(pluginId: String): List<PluginMountPoint> = emptyList()
     fun mountBindings(pluginId: String): List<PluginMountBinding> = emptyList()

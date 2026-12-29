@@ -360,6 +360,12 @@ public protocol PluginHostRawTransport: PluginHostContext {
         decode: @escaping @Sendable (Data) throws -> T
     ) async throws -> T
 
+    func subscribePluginStreamRaw(
+        pluginID: String,
+        streamID: String,
+        encode: @escaping @Sendable () throws -> String
+    ) -> AsyncThrowingStream<UInt64, Error>
+
     func invokeVirtualActionRaw<T: Sendable>(
         at logicalPath: String,
         actionID: String,
@@ -432,6 +438,18 @@ public extension PluginHostRawTransport {
             queryID: queryID,
             encode: { try SpitiPluginJSON.encodeToString(params) },
             decode: { data in try SpitiPluginJSON.decode(responseType, from: data) }
+        )
+    }
+
+    func subscribePluginStream<Request: Encodable & Sendable>(
+        pluginID: String,
+        streamID: String,
+        params: Request
+    ) -> AsyncThrowingStream<UInt64, Error> {
+        subscribePluginStreamRaw(
+            pluginID: pluginID,
+            streamID: streamID,
+            encode: { try SpitiPluginJSON.encodeToString(params) }
         )
     }
 

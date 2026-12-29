@@ -1,6 +1,7 @@
 package io.f7z.spiti.plugins
 
 import androidx.compose.runtime.Composable
+import io.f7z.spiti.peer.notesPeerRevisionFlow
 import io.f7z.spiti.pluginkit.MentionEntity
 import io.f7z.spiti.pluginkit.PluginActionResult
 import io.f7z.spiti.pluginkit.PluginAppSettingsEntry
@@ -39,11 +40,13 @@ import io.f7z.spiti.pluginkit.PluginProviderDelta
 import io.f7z.spiti.pluginkit.PluginResourceProviding
 import io.f7z.spiti.pluginkit.PluginScopedId
 import io.f7z.spiti.pluginkit.PluginStatusTone
+import io.f7z.spiti.pluginkit.PluginTransportException
 import io.f7z.spiti.pluginkit.PluginVirtualNode
 import io.f7z.spiti.pluginkit.PluginVirtualPage
 import io.f7z.spiti.pluginkit.SpitiLocalStore
 import io.f7z.spiti.pluginkit.SpitiUIPlugin
 import io.f7z.spiti.pluginkit.runPluginHookSafely
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,7 +57,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
@@ -63,6 +68,7 @@ import kotlinx.coroutines.withContext
 import uniffi.notes_peer.FfiArtifactPayload
 import uniffi.notes_peer.FfiMountBinding
 import uniffi.notes_peer.FfiPluginDescriptor
+import uniffi.notes_peer.FfiPluginError
 import uniffi.notes_peer.FfiPluginNoteProperty
 import uniffi.notes_peer.FfiResolvedPath
 import uniffi.notes_peer.FfiStatusTone
@@ -234,7 +240,11 @@ class SpitiPluginHost(
             val peer = adapter?.activePeer
                 ?: return PluginNoteActionResult(ok = false, payloadJson = "{}")
             val result = withContext(Dispatchers.IO) {
-                peer.invokePluginNoteAction(logicalPath, pluginId, actionId, payloadJson, author, role, null)
+                try {
+                    peer.invokePluginNoteAction(logicalPath, pluginId, actionId, payloadJson, author, role, null)
+                } catch (error: Throwable) {
+                    throw mapPluginTransportError(error)
+                }
             }
             if (result.didMutate && adapter?.activePeer === peer) {
                 adapter?.applyPersistedPluginPropertyDelta(peer, logicalPath, result.updatedProperties)
@@ -608,7 +618,11 @@ class SpitiPluginHost(
 
     override fun setPluginLocalConfig(pluginId: String, configJson: String) {
         val peer = adapter?.activePeer ?: return
-        peer.setPluginLocalConfig(pluginId, configJson)
+        try {
+            peer.setPluginLocalConfig(pluginId, configJson)
+        } catch (error: Throwable) {
+            throw mapPluginTransportError(error)
+        }
         val previouslyLoaded = _state.value.virtualChildrenByPath.keys.toList()
         _state.update { it.copy(virtualChildrenByPath = emptyMap()) }
         adapter?.onPluginStateChanged()
@@ -621,13 +635,26 @@ class SpitiPluginHost(
     override suspend fun queryPlugin(pluginId: String, queryId: String, paramsJson: String): ByteArray {
         val peer = adapter?.activePeer ?: return ByteArray(0)
         return withContext(Dispatchers.IO) {
-            peer.queryPlugin(pluginId, queryId, paramsJson)
+            try {
+                peer.queryPlugin(pluginId, queryId, paramsJson)
+            } catch (error: Throwable) {
+                throw mapPluginTransportError(error)
+            }
         }
     }
 
-    override suspend fun waitPluginStreamChange(pluginId: String, streamId: String, afterRev: ULong): ULong {
-        val peer = adapter?.activePeer ?: throw IllegalStateException("No active peer")
-        return peer.waitPluginStreamChange(pluginId, streamId, afterRev)
+    override fun subscribePluginStream(
+        pluginId: String,
+        streamId: String,
+        paramsJson: String,
+    ): Flow<ULong> {
+        val peer = adapter?.activePeer
+            ?: return flow { throw PluginTransportException.Unavailable(pluginId) }
+        return notesPeerRevisionFlow {
+            peer.subscribePluginStream(pluginId, streamId, paramsJson, it)
+        }.catch { error ->
+            throw mapPluginTransportError(error)
+        }
     }
 
     override fun pathExists(logicalPath: String): Boolean {
@@ -644,12 +671,19 @@ class SpitiPluginHost(
     override fun mountBindings(pluginId: String): List<PluginMountBinding> =
         _state.value.mounts.filter { it.pluginId == pluginId }
 
-    override fun canonicalMountPath(path: String, relativeTo: String?): String =
+    override fun canonicalMountPath(path: String, relativeTo: String?): String = try {
         canonicalPluginMountPath(path, relativeTo)
+    } catch (error: Throwable) {
+        throw mapPluginTransportError(error)
+    }
 
     override fun upsertMount(binding: PluginMountBinding) {
         val peer = checkNotNull(adapter?.activePeer) { "Open the group before creating a mount." }
-        peer.upsertPluginMount(binding.toFfi())
+        try {
+            peer.upsertPluginMount(binding.toFfi())
+        } catch (error: Throwable) {
+            throw mapPluginTransportError(error)
+        }
         refreshFromPeer()
     }
 
@@ -664,6 +698,8 @@ class SpitiPluginHost(
         val peer = checkNotNull(adapter?.activePeer) { "Open the group before editing a mount." }
         return try {
             mapBinding(peer.savePluginMountOptions(expectedGroupId, pluginId, original?.toFfi(), path, editsJson))
+        } catch (error: Throwable) {
+            throw mapPluginTransportError(error)
         } finally {
             refreshFromPeer()
         }
@@ -680,7 +716,11 @@ class SpitiPluginHost(
 
     override fun removeMount(id: String) {
         val peer = adapter?.activePeer ?: return
-        peer.removePluginMount(id)
+        try {
+            peer.removePluginMount(id)
+        } catch (error: Throwable) {
+            throw mapPluginTransportError(error)
+        }
         peer.nudgeSync()
         refreshFromPeer()
     }
@@ -714,7 +754,11 @@ class SpitiPluginHost(
     ): PluginVirtualPage {
         val peer = adapter?.activePeer ?: return PluginVirtualPage(emptyList(), null)
         val page = withContext(Dispatchers.IO) {
-            peer.listVirtualChildren(logicalPath, cursor, limit.toUInt())
+            try {
+                peer.listVirtualChildren(logicalPath, cursor, limit.toUInt())
+            } catch (error: Throwable) {
+                throw mapPluginTransportError(error)
+            }
         }
         return PluginVirtualPage(
             nodes = page.nodes.map(::mapNode),
@@ -726,7 +770,11 @@ class SpitiPluginHost(
         val peer = adapter?.activePeer
             ?: throw IllegalStateException("No active workspace peer")
         val payload = withContext(Dispatchers.IO) {
-            peer.readVirtualResource(logicalPath)
+            try {
+                peer.readVirtualResource(logicalPath)
+            } catch (error: Throwable) {
+                throw mapPluginTransportError(error)
+            }
         }
         return mapPayload(payload)
     }
@@ -739,7 +787,11 @@ class SpitiPluginHost(
         val peer = adapter?.activePeer
             ?: return PluginActionResult(ok = false, message = "No active workspace")
         val result = withContext(Dispatchers.IO) {
-            peer.invokeVirtualAction(logicalPath, actionId, payloadJson)
+            try {
+                peer.invokeVirtualAction(logicalPath, actionId, payloadJson)
+            } catch (error: Throwable) {
+                throw mapPluginTransportError(error)
+            }
         }
         return PluginActionResult(
             ok = true,
@@ -755,11 +807,26 @@ class SpitiPluginHost(
     ): PluginProviderDelta? {
         val peer = adapter?.activePeer ?: return null
         val delta = withContext(Dispatchers.IO) {
-            peer.pollVirtualDelta(logicalPath, sinceCursor, timeoutMs.toUInt())
+            try {
+                peer.pollVirtualDelta(logicalPath, sinceCursor, timeoutMs.toUInt())
+            } catch (error: Throwable) {
+                throw mapPluginTransportError(error)
+            }
         }
         return delta?.let {
             PluginProviderDelta(cursor = it.cursor, payload = it.payload?.let(::mapPayload))
         }
+    }
+
+    private fun mapPluginTransportError(error: Throwable): Throwable = when (error) {
+        is PluginTransportException, is CancellationException -> error
+        is FfiPluginError.NotFound -> PluginTransportException.Unavailable(error.detail, error)
+        is FfiPluginError.Conflict -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginError.CapabilityDenied -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginError.InvalidConfig -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginError.InvalidAction -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginError.ProviderFailure -> PluginTransportException.ProviderFailure(error.detail, error)
+        else -> error
     }
 
     override fun openPath(logicalPath: String) {

@@ -90,6 +90,48 @@ where
     StreamSubscription::from_abort_handle(handle.abort_handle())
 }
 
+fn map_plugin_error(err: spiti_plugin_api::PluginError) -> StreamCloseReason {
+    match err {
+        spiti_plugin_api::PluginError::NotFound(detail) => StreamCloseReason::NotFound { detail },
+        other => StreamCloseReason::Failed {
+            detail: other.to_string(),
+        },
+    }
+}
+
+/// Spawns a Tokio task that drives an already panic-contained `PluginRevisionStream`
+/// and forwards revisions and terminal close reasons to `observer`.
+pub(crate) fn spawn_plugin_stream_subscription(
+    mut stream: Box<dyn spiti_plugin_api::PluginRevisionStream>,
+    observer: Arc<dyn RevisionObserver>,
+) -> Arc<StreamSubscription> {
+    let handle = tokio::spawn(async move {
+        match stream.initial_revision() {
+            Ok(Some(rev)) => observer.on_revision(rev),
+            Ok(None) => {}
+            Err(err) => {
+                observer.on_closed(map_plugin_error(err));
+                return;
+            }
+        }
+
+        loop {
+            match stream.next_revision().await {
+                Ok(Some(rev)) => observer.on_revision(rev),
+                Ok(None) => {
+                    observer.on_closed(StreamCloseReason::Ended);
+                    break;
+                }
+                Err(err) => {
+                    observer.on_closed(map_plugin_error(err));
+                    break;
+                }
+            }
+        }
+    });
+    StreamSubscription::from_abort_handle(handle.abort_handle())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

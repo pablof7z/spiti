@@ -1324,20 +1324,26 @@ impl LocalNotes {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl LocalNotes {
-    /// Asynchronously waits for a compiled plugin's live stream (such as
-    /// `"session_roster"`) to advance past `after_rev`, returning the new
-    /// monotonic revision.
-    pub async fn wait_plugin_stream_change(
+    /// Subscribes to a compiled plugin's live revision stream (such as
+    /// `"session_roster"`), pushing revisions to `observer` until cancelled.
+    pub async fn subscribe_plugin_stream(
         &self,
         plugin_id: String,
         stream_id: String,
-        after_rev: u64,
-    ) -> Result<u64, FfiPluginError> {
-        let rev = self
-            .plugin_registry()
-            .wait_stream_change(&plugin_id, &stream_id, after_rev)
-            .await?;
-        Ok(rev)
+        params_json: String,
+        observer: std::sync::Arc<dyn crate::subscription::RevisionObserver>,
+    ) -> Result<std::sync::Arc<crate::subscription::StreamSubscription>, FfiPluginError> {
+        let registry = self.plugin_registry().clone();
+        let stream = tokio::task::spawn_blocking(move || {
+            registry.open_stream(&plugin_id, &stream_id, &params_json)
+        })
+        .await
+        .map_err(|e| FfiPluginError::ProviderFailure {
+            detail: format!("plugin stream setup task failed: {e}"),
+        })??;
+        Ok(crate::subscription::spawn_plugin_stream_subscription(
+            stream, observer,
+        ))
     }
 }
 

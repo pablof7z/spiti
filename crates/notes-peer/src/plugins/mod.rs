@@ -265,20 +265,24 @@ impl PluginRegistry {
         })
     }
 
-    /// Asynchronously waits for a compiled plugin's live stream to advance past `after_rev`.
-    pub async fn wait_stream_change(
+    /// Opens a compiled plugin's live revision stream with full panic containment.
+    pub fn open_stream(
         &self,
         plugin_id: &str,
         stream_id: &str,
-        after_rev: u64,
-    ) -> Result<u64, PluginError> {
+        params_json: &str,
+    ) -> Result<Box<dyn spiti_plugin_api::PluginRevisionStream>, PluginError> {
         let plugin = self
             .get(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        let fut = call_plugin_infallible(plugin_id, "wait_stream_change", || {
-            plugin.wait_stream_change(stream_id, after_rev)
+        let canonical_id = plugin.descriptor().id;
+        let stream = call_plugin(canonical_id, "open_stream", || {
+            plugin.open_stream(stream_id, params_json)
         })?;
-        fut.await
+        Ok(Box::new(guard::GuardedPluginRevisionStream::new(
+            canonical_id,
+            stream,
+        )))
     }
 
     /// Executes a mount-independent write action against a compiled plugin with panic containment.

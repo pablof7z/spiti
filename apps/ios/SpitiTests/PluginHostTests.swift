@@ -1822,7 +1822,7 @@ final class PluginHostTests: XCTestCase {
         let largeRosterA = try makeRosterJSON(prefix: "old", sessionCount: 500, agentCount: 100)
         let largeRosterB = try makeRosterJSON(prefix: "new", sessionCount: 500, agentCount: 100)
 
-        let plugin = MosaicoUIPlugin(processState: .init())
+        let plugin = MosaicoUIPlugin()
         let ctx = GatedMosaicoContext()
 
         // 1. First `@` query on cold cache returns immediately (< 10ms) while fetch is suspended.

@@ -548,8 +548,8 @@ impl MosaicoPathProvider {
             .session_properties_delta(handles, since_revision, relay_override)
     }
 
-    pub async fn wait_roster_change(&self, after_rev: u64) -> u64 {
-        self.client.wait_roster_change(after_rev).await
+    pub fn subscribe_roster(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.client.subscribe_roster()
     }
 
     fn fetch_folded_channel_messages(
@@ -2385,6 +2385,25 @@ mod tests {
         assert_eq!(messages[0].from, "implement-simple-cleaner-pipeline-codex");
     }
 
+    async fn wait_for_session_properties(
+        provider: &MosaicoPathProvider,
+        stream: &mut Box<dyn spiti_plugin_api::PluginRevisionStream>,
+        handles: &[String],
+        predicate: impl Fn(&MosaicoSessionPropertiesDeltaDto) -> bool,
+    ) -> MosaicoSessionPropertiesDeltaDto {
+        loop {
+            let snap = provider.session_properties_delta(handles, 0, None);
+            if predicate(&snap) {
+                return snap;
+            }
+            tokio::time::timeout(Duration::from_secs(3), stream.next_revision())
+                .await
+                .expect("timed out waiting for session_roster stream revision")
+                .expect("session_roster stream error")
+                .expect("session_roster stream ended unexpectedly");
+        }
+    }
+
     #[test]
     fn session_properties_delta_tracks_open_and_answered_questions_incrementally() {
         let relay_url = "wss://nip29.test.local";
@@ -2457,10 +2476,29 @@ mod tests {
             },
             Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
         ));
+        let plugin = crate::MosaicoPlugin::with_client(Arc::clone(&client));
         let provider = MosaicoPathProvider::new(Arc::clone(&client));
+        let rt = tokio::runtime::Runtime::new().unwrap();
 
         let handles = vec!["@flint-138-agy".to_string(), "ember-agy".to_string()];
-        let snap1 = provider.session_properties_delta(&handles, 0, None);
+        let mut init_stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
+            &plugin,
+            "session_roster",
+            "",
+        )
+        .unwrap();
+        let _ = init_stream.initial_revision().unwrap();
+        let snap1 = rt.block_on(wait_for_session_properties(
+            &provider,
+            &mut init_stream,
+            &handles,
+            |snap| {
+                snap.changed
+                    .get("flint-138-agy")
+                    .is_some_and(|s| s.complete)
+                    && snap.changed.get("ember-agy").is_some_and(|s| s.complete)
+            },
+        ));
         assert!(snap1.full_snapshot);
         assert_eq!(
             snap1.changed.get("flint-138-agy"),
@@ -2479,7 +2517,13 @@ mod tests {
             })
         );
 
-        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
+            &plugin,
+            "session_roster",
+            "",
+        )
+        .unwrap();
+        assert_eq!(stream.initial_revision().unwrap(), Some(snap1.revision));
 
         // Ordinary chat message (no questions/answers) must NOT bump roster_rev or wake waiters.
         let chat_ev = sign_event(
@@ -2492,14 +2536,11 @@ mod tests {
         );
         rt.block_on(async {
             mock_relay.push(chat_ev).await;
-            let woke = tokio::time::timeout(
-                Duration::from_millis(120),
-                provider.wait_roster_change(snap1.revision),
-            )
-            .await;
+            let woke =
+                tokio::time::timeout(Duration::from_millis(120), stream.next_revision()).await;
             assert!(
                 woke.is_err(),
-                "ordinary chat must not wake wait_roster_change"
+                "ordinary chat must not wake session_roster stream"
             );
         });
 
@@ -2518,12 +2559,11 @@ mod tests {
         );
         let new_rev = rt.block_on(async {
             mock_relay.push(answer_ev).await;
-            tokio::time::timeout(
-                Duration::from_secs(2),
-                provider.wait_roster_change(snap1.revision),
-            )
-            .await
-            .expect("answer must wake wait_roster_change")
+            tokio::time::timeout(Duration::from_secs(2), stream.next_revision())
+                .await
+                .expect("answer must wake session_roster stream")
+                .expect("session_roster stream error")
+                .expect("session_roster stream ended unexpectedly")
         });
         assert!(new_rev > snap1.revision);
 
@@ -2600,7 +2640,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_roster_change_wakes_on_question_arrival_answer_and_config_reset() {
+    fn open_stream_session_roster_wakes_on_question_arrival_answer_and_config_reset() {
         let relay_url = "wss://nip29.test.local";
         let relay = RelayUrl::parse(relay_url).unwrap();
         let transport = Arc::new(MockTransport::new());
@@ -2644,17 +2684,41 @@ mod tests {
             },
             Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
         ));
+        let plugin = crate::MosaicoPlugin::with_client(Arc::clone(&client));
         let provider = Arc::new(MosaicoPathProvider::new(Arc::clone(&client)));
         let handles = vec!["flint-138-agy".to_string()];
+        let rt = tokio::runtime::Runtime::new().unwrap();
 
-        let initial = provider.session_properties_delta(&handles, 0, None);
+        let mut init_stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
+            &plugin,
+            "session_roster",
+            "",
+        )
+        .unwrap();
+        let _ = init_stream.initial_revision().unwrap();
+        let initial = rt.block_on(wait_for_session_properties(
+            &provider,
+            &mut init_stream,
+            &handles,
+            |snap| {
+                snap.changed
+                    .get("flint-138-agy")
+                    .is_some_and(|s| s.complete)
+            },
+        ));
         assert!(initial.full_snapshot);
         assert_eq!(
             initial.changed["flint-138-agy"].unanswered_questions,
             Some(false)
         );
 
-        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
+            &plugin,
+            "session_roster",
+            "",
+        )
+        .unwrap();
+        assert_eq!(stream.initial_revision().unwrap(), Some(initial.revision));
 
         // 1. Question arrival wakes waiter.
         let q_event = build_question_event(
@@ -2671,12 +2735,11 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(40)).await;
                 relay_for_q.push(q_event).await;
             });
-            let next_rev = tokio::time::timeout(
-                Duration::from_secs(3),
-                provider.wait_roster_change(initial.revision),
-            )
-            .await
-            .expect("question arrival must wake waiter");
+            let next_rev = tokio::time::timeout(Duration::from_secs(3), stream.next_revision())
+                .await
+                .expect("question arrival must wake stream")
+                .expect("stream error")
+                .expect("stream ended unexpectedly");
             push_task.await.unwrap();
             next_rev
         });
@@ -2707,12 +2770,11 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(40)).await;
                 relay_for_a.push(answer_ev).await;
             });
-            let next_rev = tokio::time::timeout(
-                Duration::from_secs(3),
-                provider.wait_roster_change(rev_after_q),
-            )
-            .await
-            .expect("answer arrival must wake waiter");
+            let next_rev = tokio::time::timeout(Duration::from_secs(3), stream.next_revision())
+                .await
+                .expect("answer arrival must wake stream")
+                .expect("stream error")
+                .expect("stream ended unexpectedly");
             push_task.await.unwrap();
             next_rev
         });
@@ -2736,12 +2798,11 @@ mod tests {
                     nsec: None,
                 });
             });
-            let next_rev = tokio::time::timeout(
-                Duration::from_secs(3),
-                provider.wait_roster_change(rev_after_a),
-            )
-            .await
-            .expect("update_local_config must wake waiter without deadlock");
+            let next_rev = tokio::time::timeout(Duration::from_secs(3), stream.next_revision())
+                .await
+                .expect("update_local_config must wake stream without deadlock")
+                .expect("stream error")
+                .expect("stream ended unexpectedly");
             reset_task.await.unwrap();
             next_rev
         });
@@ -2845,9 +2906,27 @@ mod tests {
             },
             Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
         ));
+        let plugin = crate::MosaicoPlugin::with_client(Arc::clone(&client));
         let provider = MosaicoPathProvider::new(client);
-
-        let snap = provider.session_properties_delta(&["slug-only-agy".to_string()], 0, None);
+        let handles = vec!["slug-only-agy".to_string()];
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
+            &plugin,
+            "session_roster",
+            "",
+        )
+        .unwrap();
+        let _ = stream.initial_revision().unwrap();
+        let snap = rt.block_on(wait_for_session_properties(
+            &provider,
+            &mut stream,
+            &handles,
+            |snap| {
+                snap.changed
+                    .get("slug-only-agy")
+                    .is_some_and(|s| s.complete)
+            },
+        ));
         assert_eq!(
             snap.changed.get("slug-only-agy"),
             Some(&MosaicoSessionPropertyStateDto {
@@ -2901,6 +2980,9 @@ mod tests {
             },
             Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
         ));
+        let _ = client.fetch_group_metadata(None).unwrap();
+        let _ = client.fetch_profiles(None).unwrap();
+        let _ = client.fetch_statuses(None).unwrap();
         let provider = MosaicoPathProvider::new(client);
 
         let snap = provider.session_properties_delta(&["no-channel-agy".to_string()], 0, None);
@@ -2981,6 +3063,7 @@ mod tests {
             )
             .with_initial_sync_timeout(Duration::from_millis(80)),
         );
+        let plugin = crate::MosaicoPlugin::with_client(Arc::clone(&client));
         let provider = MosaicoPathProvider::new(Arc::clone(&client));
 
         // Sync base subscriptions (groups, profiles, statuses) first.
@@ -2988,9 +3071,10 @@ mod tests {
         let _ = client.fetch_profiles(None).unwrap();
         let _ = client.fetch_statuses(None).unwrap();
 
-        // Now stall the channel REQ so EOSE never arrives before timeout.
+        // Now stall the channel REQ so EOSE never arrives.
         mock_relay.silent(true);
-        let timed_out = provider.session_properties_delta(&["flint-138-agy".to_string()], 0, None);
+        let handles = vec!["flint-138-agy".to_string()];
+        let timed_out = provider.session_properties_delta(&handles, 0, None);
         assert_eq!(
             timed_out.changed.get("flint-138-agy"),
             Some(&MosaicoSessionPropertyStateDto {
@@ -2998,14 +3082,30 @@ mod tests {
                 unanswered_count: 0,
                 complete: false,
             }),
-            "Channel REQ timeout without EOSE must NOT latch ch.synced = true"
+            "Channel REQ without EOSE must NOT latch ch.synced = true"
         );
 
         // Once the relay answers the held REQ and delivers EOSE, the session becomes complete.
+        let mut stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
+            &plugin,
+            "session_roster",
+            "",
+        )
+        .unwrap();
+        let _ = stream.initial_revision().unwrap();
         mock_relay.silent(false);
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(mock_relay.answer_held());
-        let recovered = provider.session_properties_delta(&["flint-138-agy".to_string()], 0, None);
+        let recovered = rt.block_on(wait_for_session_properties(
+            &provider,
+            &mut stream,
+            &handles,
+            |snap| {
+                snap.changed
+                    .get("flint-138-agy")
+                    .is_some_and(|s| s.complete)
+            },
+        ));
         assert_eq!(
             recovered.changed.get("flint-138-agy"),
             Some(&MosaicoSessionPropertyStateDto {
@@ -3062,10 +3162,28 @@ mod tests {
             )
             .with_initial_sync_timeout(Duration::from_millis(80)),
         );
+        let plugin = crate::MosaicoPlugin::with_client(Arc::clone(&client));
         let provider = Arc::new(MosaicoPathProvider::new(Arc::clone(&client)));
         let handles = vec!["flint-138-agy".to_string()];
+        let rt = tokio::runtime::Runtime::new().unwrap();
 
-        let initial = provider.session_properties_delta(&handles, 0, None);
+        let mut init_stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
+            &plugin,
+            "session_roster",
+            "",
+        )
+        .unwrap();
+        let _ = init_stream.initial_revision().unwrap();
+        let initial = rt.block_on(wait_for_session_properties(
+            &provider,
+            &mut init_stream,
+            &handles,
+            |snap| {
+                snap.changed
+                    .get("flint-138-agy")
+                    .is_some_and(|s| s.complete)
+            },
+        ));
         assert_eq!(
             initial.changed.get("flint-138-agy"),
             Some(&MosaicoSessionPropertyStateDto {
@@ -3095,8 +3213,15 @@ mod tests {
             })
             .count();
 
+        let mut stream = spiti_plugin_api::SpitiRustPlugin::open_stream(
+            &plugin,
+            "session_roster",
+            "",
+        )
+        .unwrap();
+        assert_eq!(stream.initial_revision().unwrap(), Some(initial.revision));
+
         // Simulate relay sending CLOSED on the already-synced channel subscription.
-        let rt = tokio::runtime::Runtime::new().unwrap();
         let relay_for_close = transport.relay(&relay);
         let sub_id_for_close = channel_sub_id.clone();
         let rev_after_close = rt.block_on(async {
@@ -3109,19 +3234,18 @@ mod tests {
                     })
                     .await;
             });
-            let next_rev = tokio::time::timeout(
-                Duration::from_secs(3),
-                provider.wait_roster_change(initial.revision),
-            )
-            .await
-            .expect("CLOSED on synced channel must unsync and wake roster waiters");
+            let next_rev = tokio::time::timeout(Duration::from_secs(3), stream.next_revision())
+                .await
+                .expect("CLOSED on synced channel must unsync and wake roster stream")
+                .expect("stream error")
+                .expect("stream ended unexpectedly");
             close_task.await.unwrap();
             next_rev
         });
         assert!(rev_after_close > initial.revision);
 
-        // Make the relay silent so we can observe the unsynced state before the replacement REQ settles.
-        mock_relay.silent(true);
+        // Immediately after CLOSED (inside the 1s backoff window), session_properties_delta must
+        // report complete: false and must NOT open a replacement REQ yet.
         let after_close = provider.session_properties_delta(&handles, initial.revision, None);
         assert_eq!(
             after_close.changed.get("flint-138-agy"),
@@ -3132,11 +3256,31 @@ mod tests {
             }),
             "CLOSED channel must report complete: false, unanswered_questions: None"
         );
+        let chat_req_count_during_backoff = transport
+            .reqs()
+            .into_iter()
+            .filter(|(_, _, filters)| {
+                filters
+                    .iter()
+                    .any(|f| f.kinds.as_ref().is_some_and(|ks| ks.contains(&KIND_CHAT)))
+            })
+            .count();
+        assert_eq!(
+            chat_req_count_during_backoff, chat_req_count_before,
+            "CLOSED channel must respect exponential backoff before re-subscribing"
+        );
 
-        // Unsilence the relay so the re-subscribed channel REQ completes EOSE and recovers.
-        mock_relay.silent(false);
-        rt.block_on(mock_relay.answer_held());
-        let recovered = provider.session_properties_delta(&handles, after_close.revision, None);
+        // Wait for the scheduled retry task to re-subscribe and recover to complete: true.
+        let recovered = rt.block_on(wait_for_session_properties(
+            &provider,
+            &mut stream,
+            &handles,
+            |snap| {
+                snap.changed
+                    .get("flint-138-agy")
+                    .is_some_and(|s| s.complete)
+            },
+        ));
         assert_eq!(
             recovered.changed.get("flint-138-agy"),
             Some(&MosaicoSessionPropertyStateDto {
@@ -3144,7 +3288,7 @@ mod tests {
                 unanswered_count: 0,
                 complete: true,
             }),
-            "Evicted channel must re-subscribe and recover to complete: true once relay answers"
+            "Evicted channel must retry and recover to complete: true once backoff expires"
         );
         let chat_req_count_after = transport
             .reqs()
@@ -3157,7 +3301,7 @@ mod tests {
             .count();
         assert!(
             chat_req_count_after > chat_req_count_before,
-            "CLOSED channel subscription must be evicted so next request re-subscribes"
+            "CLOSED channel subscription must be evicted and re-subscribed by retry task"
         );
     }
 
@@ -3301,6 +3445,9 @@ mod tests {
                     removed: Default::default(),
                 },
             );
+            roster.mark_base_synced(crate::client::BaseSubKind::Groups);
+            roster.mark_base_synced(crate::client::BaseSubKind::Profiles);
+            roster.mark_base_synced(crate::client::BaseSubKind::Statuses);
             roster.mark_channel_synced("household");
 
             let snap = roster.delta(&["dup-agent".to_string()], 0);

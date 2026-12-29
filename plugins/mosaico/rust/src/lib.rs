@@ -22,8 +22,9 @@ use spiti_plugin_api::{
     CommandExecutionMode, CommandOutputField, CommandScope, JsonObject, PathProvider,
     PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
     PluginNoteActionContext, PluginNoteEntry, PluginNoteStore, PluginPropertyDescriptor,
-    PluginPropertyKind, SpitiRustPlugin,
+    PluginPropertyKind, PluginRevisionStream, SpitiRustPlugin,
 };
+use tokio::sync::watch;
 
 /// Canonical plugin-owned property keys for Mosaico.
 pub const MOSAICO_ENABLED_PROP: &str = "mosaico";
@@ -314,6 +315,27 @@ use crate::client::MosaicoNip29Client;
 use crate::provider::MosaicoPathProvider;
 use crate::signer::MosaicoLocalConfig;
 
+struct SessionRosterStream {
+    rx: watch::Receiver<u64>,
+}
+
+impl PluginRevisionStream for SessionRosterStream {
+    fn initial_revision(&mut self) -> Result<Option<u64>, PluginError> {
+        Ok(Some(*self.rx.borrow_and_update()))
+    }
+
+    fn next_revision<'a>(
+        &'a mut self,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u64>, PluginError>> + Send + 'a>> {
+        Box::pin(async move {
+            match self.rx.changed().await {
+                Ok(()) => Ok(Some(*self.rx.borrow_and_update())),
+                Err(_) => Ok(None),
+            }
+        })
+    }
+}
+
 /// Root compiled Rust plugin for Mosaico.
 pub struct MosaicoPlugin {
     provider: Arc<MosaicoPathProvider>,
@@ -526,20 +548,18 @@ impl SpitiRustPlugin for MosaicoPlugin {
         }
     }
 
-    fn wait_stream_change<'a>(
-        &'a self,
-        stream_id: &'a str,
-        after_rev: u64,
-    ) -> Pin<Box<dyn Future<Output = Result<u64, PluginError>> + Send + 'a>> {
+    fn open_stream(
+        &self,
+        stream_id: &str,
+        _params_json: &str,
+    ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
         match stream_id {
-            "session_roster" => {
-                let provider = Arc::clone(&self.provider);
-                Box::pin(async move { Ok(provider.wait_roster_change(after_rev).await) })
-            }
-            other => {
-                let msg = format!("unsupported Mosaico stream: {other}");
-                Box::pin(async move { Err(PluginError::NotFound(msg)) })
-            }
+            "session_roster" => Ok(Box::new(SessionRosterStream {
+                rx: self.provider.subscribe_roster(),
+            })),
+            other => Err(PluginError::NotFound(format!(
+                "unsupported Mosaico stream: {other}"
+            ))),
         }
     }
 

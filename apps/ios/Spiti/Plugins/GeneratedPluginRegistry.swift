@@ -16,7 +16,6 @@ import SpitiMacRelauncherPlugin
 
 @MainActor
 enum GeneratedPluginRegistry {
-    private static let processState0 = MosaicoUIPlugin.ProcessState()
     #if targetEnvironment(macCatalyst) || os(macOS)
     private static let processState2 = TerminalUIPlugin.ProcessState()
     #endif
@@ -29,7 +28,7 @@ enum GeneratedPluginRegistry {
 
     static func compiledUIPlugins() -> [any SpitiUIPlugin] {
         var plugins: [any SpitiUIPlugin] = []
-        plugins.append(MosaicoUIPlugin(processState: processState0))
+        plugins.append(MosaicoUIPlugin())
         plugins.append(PadUIPlugin())
         #if targetEnvironment(macCatalyst) || os(macOS)
         plugins.append(TerminalUIPlugin(processState: processState2))

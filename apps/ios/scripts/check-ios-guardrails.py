@@ -2318,7 +2318,6 @@ TIMER_SLEEP_RATCHET: dict[str, int] = {
     "plugins/mac-relauncher/SpitiMacRelauncherPlugin/Sources/SpitiMacRelauncherPlugin/MacRelauncherUIPlugin.swift": 2,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoDeltaPoller.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoMarkdownView.swift": 1,
-    "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoSessionPropertiesFeed.swift": 2,
     "plugins/terminal/SpitiTerminalPlugin/Sources/SpitiTerminalPlugin/TerminalSession.swift": 1,
     "plugins/tts29/SpitiTTS29Plugin/Sources/SpitiTTS29Plugin/Transports/TTS29PlayerBridgeClient.swift": 2,
 }
@@ -2944,6 +2943,7 @@ def check_json_decoding_boundaries(root: pathlib.Path) -> list[str]:
         r"|\.invokeVirtualAction\s*\(\s*logicalPath\s*:"
         r"|\.invokePluginAction\s*\(\s*pluginId\s*:"
         r"|\.queryPlugin\s*\(\s*pluginId\s*:"
+        r"|\.subscribePluginStream\s*\("
         r"|\.invokePluginNoteAction\s*\("
         r"|\.setPluginLocalConfig\s*\(\s*pluginId\s*:"
         r"|\.setPluginGroupSettingsJson\s*\("

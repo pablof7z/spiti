@@ -130,18 +130,24 @@ extension SpitiPluginHost: PluginHostRawTransport {
         )
     }
 
-    func waitPluginStreamChange(pluginID: String, streamID: String, afterRev: UInt64) async throws -> UInt64 {
+    func subscribePluginStreamRaw(
+        pluginID: String,
+        streamID: String,
+        encode: @escaping @Sendable () throws -> String
+    ) -> AsyncThrowingStream<UInt64, Error> {
         guard let peer = hostStore?.notes else {
-            throw PluginTransportError.unavailable(pluginID)
+            return AsyncThrowingStream { continuation in
+                continuation.finish(throwing: PluginTransportError.unavailable(pluginID))
+            }
         }
-        do {
-            return try await peer.waitPluginStreamChange(
+        return notesPeerRevisionStream(mapError: PluginTransportErrorTranslator.translate) { observer in
+            let paramsJSON = try encode()
+            return try await peer.subscribePluginStream(
                 pluginId: pluginID,
                 streamId: streamID,
-                afterRev: afterRev
+                paramsJson: paramsJSON,
+                observer: observer
             )
-        } catch {
-            throw PluginTransportErrorTranslator.translate(error)
         }
     }
 

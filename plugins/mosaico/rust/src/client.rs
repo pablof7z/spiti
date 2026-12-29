@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use fava::{
@@ -33,8 +33,8 @@ use fava_simple_groups::{
 };
 use fava_transport_websocket::WebSocketTransport;
 use spiti_plugin_api::PluginError;
-use tokio::runtime::Runtime;
-use tokio::sync::Notify;
+use tokio::runtime::{Handle, Runtime};
+use tokio::sync::{Notify, oneshot, watch};
 
 use crate::provider::normalize_session_handles;
 use crate::roster::{MosaicoSessionPropertiesDeltaDto, RosterRevisionClock, SessionRoster};
@@ -52,6 +52,45 @@ const CACHE_QUERY_LIMIT: usize = 10_000;
 const INITIAL_SYNC_TIMEOUT: Duration = Duration::from_secs(4);
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(8);
 const DISPATCH_ACK_TIMEOUT: Duration = Duration::from_secs(15);
+const INITIAL_RETRY_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_SESSION_BUILD_ATTEMPTS: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum BaseSubKind {
+    Groups,
+    Profiles,
+    Statuses,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum BackoffKey {
+    Base(BaseSubKind),
+    Channel(String),
+}
+
+struct BackoffState {
+    failures: u32,
+    next_retry_at: tokio::time::Instant,
+}
+
+fn backoff_delay(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(5);
+    INITIAL_RETRY_BACKOFF
+        .saturating_mul(1u32 << shift)
+        .min(MAX_RETRY_BACKOFF)
+}
+
+fn bump_watch(tx: &watch::Sender<u64>) {
+    tx.send_modify(|v| *v += 1);
+}
+
+#[derive(Default)]
+struct RetryLifecycle {
+    shutdown: bool,
+    next_retry_token: u64,
+    retry_handles: HashMap<BackoffKey, (u64, tokio::task::AbortHandle)>,
+}
 
 /// NIP-42 authentication policy that authenticates to the configured Mosaico
 /// relay whenever a signing session is logged in.
@@ -81,7 +120,7 @@ struct SyncedSubscription {
     _sub: Subscription,
     eose: Arc<AtomicBool>,
     eose_notify: Arc<Notify>,
-    change_notify: Arc<Notify>,
+    change_rev: watch::Sender<u64>,
     closed_reason: Arc<Mutex<Option<String>>>,
 }
 
@@ -106,6 +145,10 @@ impl SyncedSubscription {
         Ok(())
     }
 
+    fn subscribe_change(&self) -> watch::Receiver<u64> {
+        self.change_rev.subscribe()
+    }
+
     fn closed_reason(&self) -> Option<String> {
         self.closed_reason.lock().ok().and_then(|g| g.clone())
     }
@@ -120,16 +163,280 @@ impl SyncedSubscription {
     }
 }
 
+struct BaseSubSlots {
+    groups: Mutex<Option<Arc<SyncedSubscription>>>,
+    profiles: Mutex<Option<Arc<SyncedSubscription>>>,
+    statuses: Mutex<Option<Arc<SyncedSubscription>>>,
+}
+
+impl Default for BaseSubSlots {
+    fn default() -> Self {
+        Self {
+            groups: Mutex::new(None),
+            profiles: Mutex::new(None),
+            statuses: Mutex::new(None),
+        }
+    }
+}
+
+// Strict lock order: `lifecycle` -> base/channel slot -> `backoff` -> `roster.inner`.
+// `closed_reason` and `fetched_profile_authors` are leaf locks.
 struct RelaySession {
     relay: RelayUrl,
     operator_pubkey: Option<PublicKey>,
+    rt_handle: Handle,
     fava: Fava,
-    groups: Arc<SyncedSubscription>,
-    profiles: Arc<SyncedSubscription>,
-    statuses: Arc<SyncedSubscription>,
+    base_subs: BaseSubSlots,
     roster: Arc<SessionRoster>,
-    channels: Arc<Mutex<HashMap<String, Arc<SyncedSubscription>>>>,
+    channels: Mutex<HashMap<String, Arc<SyncedSubscription>>>,
+    active_channel_streams: Mutex<HashMap<String, usize>>,
+    backoff: Mutex<HashMap<BackoffKey, BackoffState>>,
+    lifecycle: Mutex<RetryLifecycle>,
+    sub_change: watch::Sender<u64>,
     fetched_profile_authors: Mutex<HashSet<PublicKey>>,
+}
+
+impl RelaySession {
+    fn base_slot(&self, kind: BaseSubKind) -> &Mutex<Option<Arc<SyncedSubscription>>> {
+        match kind {
+            BaseSubKind::Groups => &self.base_subs.groups,
+            BaseSubKind::Profiles => &self.base_subs.profiles,
+            BaseSubKind::Statuses => &self.base_subs.statuses,
+        }
+    }
+
+    fn get_base_sub(&self, kind: BaseSubKind) -> Option<Arc<SyncedSubscription>> {
+        self.base_slot(kind).lock().ok().and_then(|g| g.clone())
+    }
+
+    fn bump_sub_change(&self) {
+        bump_watch(&self.sub_change);
+    }
+
+    fn is_shutdown(&self) -> bool {
+        self.lifecycle.lock().map(|g| g.shutdown).unwrap_or(true)
+    }
+
+    fn is_backoff_active(&self, key: &BackoffKey) -> bool {
+        let now = tokio::time::Instant::now();
+        self.backoff
+            .lock()
+            .ok()
+            .and_then(|g| g.get(key).map(|st| now < st.next_retry_at))
+            .unwrap_or(false)
+    }
+
+    fn should_retry_key(&self, key: &BackoffKey) -> bool {
+        match key {
+            BackoffKey::Base(_) => true,
+            BackoffKey::Channel(gid) => {
+                let active_stream = self
+                    .active_channel_streams
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(gid).copied())
+                    .unwrap_or(0)
+                    > 0;
+                active_stream || self.roster.references_channel(gid)
+            }
+        }
+    }
+
+    fn slot_matches(&self, key: &BackoffKey, closed_slot: &Arc<Mutex<Option<String>>>) -> bool {
+        match key {
+            BackoffKey::Base(kind) => self.base_slot(*kind).lock().ok().is_some_and(|g| {
+                g.as_ref()
+                    .is_some_and(|cur| Arc::ptr_eq(&cur.closed_reason, closed_slot))
+            }),
+            BackoffKey::Channel(gid) => self.channels.lock().ok().is_some_and(|g| {
+                g.get(gid)
+                    .is_some_and(|cur| Arc::ptr_eq(&cur.closed_reason, closed_slot))
+            }),
+        }
+    }
+
+    fn evict_slot_if_matches(
+        &self,
+        key: &BackoffKey,
+        closed_slot: &Arc<Mutex<Option<String>>>,
+    ) -> bool {
+        match key {
+            BackoffKey::Base(kind) => {
+                let Ok(mut g) = self.base_slot(*kind).lock() else {
+                    return false;
+                };
+                if g.as_ref()
+                    .is_some_and(|cur| Arc::ptr_eq(&cur.closed_reason, closed_slot))
+                {
+                    *g = None;
+                    true
+                } else {
+                    false
+                }
+            }
+            BackoffKey::Channel(gid) => {
+                let Ok(mut g) = self.channels.lock() else {
+                    return false;
+                };
+                if g.get(gid)
+                    .is_some_and(|cur| Arc::ptr_eq(&cur.closed_reason, closed_slot))
+                {
+                    g.remove(gid);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn ensure_sub_on_runtime(
+        self: &Arc<Self>,
+        key: &BackoffKey,
+    ) -> Result<Option<Arc<SyncedSubscription>>, PluginError> {
+        if self.is_shutdown() {
+            return Ok(None);
+        }
+        let existing = match key {
+            BackoffKey::Base(kind) => self.get_base_sub(*kind),
+            BackoffKey::Channel(gid) => self.channels.lock().ok().and_then(|g| g.get(gid).cloned()),
+        };
+        if let Some(sub) = existing {
+            if sub.closed_reason().is_none() {
+                return Ok(Some(sub));
+            }
+        }
+        if self.is_backoff_active(key) {
+            return Ok(None);
+        }
+
+        let synced = start_managed_sub(self, key)?;
+
+        enum InsertOutcome {
+            Installed,
+            UseExisting(Arc<SyncedSubscription>),
+            Skip,
+        }
+        let outcome = {
+            let Ok(lifecycle) = self.lifecycle.lock() else {
+                return Err(PluginError::ProviderFailure(
+                    "Retry lifecycle lock poisoned".to_string(),
+                ));
+            };
+            if lifecycle.shutdown {
+                InsertOutcome::Skip
+            } else {
+                match key {
+                    BackoffKey::Base(kind) => {
+                        let mut slot = self.base_slot(*kind).lock().map_err(|_| {
+                            PluginError::ProviderFailure("Base sub slot lock poisoned".to_string())
+                        })?;
+                        if let Some(existing) = slot.as_ref().filter(|s| s.closed_reason().is_none())
+                        {
+                            InsertOutcome::UseExisting(Arc::clone(existing))
+                        } else if self.is_backoff_active(key) {
+                            InsertOutcome::Skip
+                        } else {
+                            *slot = Some(Arc::clone(&synced));
+                            InsertOutcome::Installed
+                        }
+                    }
+                    BackoffKey::Channel(gid) => {
+                        let mut map = self.channels.lock().map_err(|_| {
+                            PluginError::ProviderFailure("Channel map lock poisoned".to_string())
+                        })?;
+                        if let Some(existing) =
+                            map.get(gid).filter(|s| s.closed_reason().is_none())
+                        {
+                            InsertOutcome::UseExisting(Arc::clone(existing))
+                        } else if self.is_backoff_active(key) {
+                            InsertOutcome::Skip
+                        } else {
+                            map.insert(gid.clone(), Arc::clone(&synced));
+                            InsertOutcome::Installed
+                        }
+                    }
+                }
+            }
+        };
+
+        match outcome {
+            InsertOutcome::Skip => {
+                synced.eose_notify.notify_waiters();
+                bump_watch(&synced.change_rev);
+                Ok(None)
+            }
+            InsertOutcome::UseExisting(existing) => Ok(Some(existing)),
+            InsertOutcome::Installed => {
+                if let Some(reason) = synced.closed_reason() {
+                    handle_sub_closed(
+                        self,
+                        key,
+                        &synced.closed_reason,
+                        &synced.eose_notify,
+                        &synced.change_rev,
+                        &reason,
+                    );
+                    return Ok(None);
+                }
+                self.bump_sub_change();
+                if synced.eose.load(Ordering::Acquire) {
+                    handle_sub_eose(self, key, &synced.closed_reason, &synced.eose_notify);
+                }
+                Ok(Some(synced))
+            }
+        }
+    }
+
+    fn shutdown(&self) {
+        let handles_to_abort = {
+            let Ok(mut lc) = self.lifecycle.lock() else {
+                return;
+            };
+            if lc.shutdown && lc.retry_handles.is_empty() {
+                return;
+            }
+            lc.shutdown = true;
+            lc.retry_handles
+                .drain()
+                .map(|(_, (_, handle))| handle)
+                .collect::<Vec<_>>()
+        };
+        for handle in handles_to_abort {
+            handle.abort();
+        }
+
+        let mut drained: Vec<Arc<SyncedSubscription>> = Vec::new();
+        for kind in [
+            BaseSubKind::Groups,
+            BaseSubKind::Profiles,
+            BaseSubKind::Statuses,
+        ] {
+            if let Ok(mut slot) = self.base_slot(kind).lock() {
+                if let Some(sub) = slot.take() {
+                    drained.push(sub);
+                }
+            }
+        }
+        if let Ok(mut ch) = self.channels.lock() {
+            for (_, sub) in ch.drain() {
+                drained.push(sub);
+            }
+        }
+
+        for sub in drained {
+            sub.eose_notify.notify_waiters();
+            bump_watch(&sub.change_rev);
+            drop(sub);
+        }
+        self.bump_sub_change();
+    }
+}
+
+impl Drop for RelaySession {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
 #[derive(Clone)]
@@ -156,8 +463,7 @@ struct DefaultsCacheState {
     slots: HashMap<DefaultsCacheKey, DefaultsCacheSlot>,
 }
 
-/// Fava2-backed NIP-29 client shared by `MosaicoPathProvider`.
-pub struct MosaicoNip29Client {
+struct ClientInner {
     config: RwLock<MosaicoLocalConfig>,
     resolved_defaults: Mutex<DefaultsCacheState>,
     transport_override: Option<Arc<dyn Transport>>,
@@ -165,237 +471,108 @@ pub struct MosaicoNip29Client {
     runtime: Mutex<Option<Arc<Runtime>>>,
     sessions: Mutex<HashMap<(String, Option<PublicKey>), Arc<RelaySession>>>,
     roster_clock: Arc<RosterRevisionClock>,
+    config_gen: watch::Sender<u64>,
     signer_resolution_count: AtomicU64,
 }
 
-impl Default for MosaicoNip29Client {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl MosaicoNip29Client {
-    pub fn new() -> Self {
+impl ClientInner {
+    fn new(
+        config: MosaicoLocalConfig,
+        transport_override: Option<Arc<dyn Transport>>,
+    ) -> Self {
+        let (config_gen, _rx) = watch::channel(1u64);
         Self {
-            config: RwLock::new(MosaicoLocalConfig::default()),
+            config: RwLock::new(config),
             resolved_defaults: Mutex::new(DefaultsCacheState::default()),
-            transport_override: None,
+            transport_override,
             initial_sync_timeout: INITIAL_SYNC_TIMEOUT,
             runtime: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
             roster_clock: Arc::new(RosterRevisionClock::new()),
+            config_gen,
             signer_resolution_count: AtomicU64::new(0),
         }
-    }
-
-    /// Creates a client with explicit local config and an injected Fava2 transport
-    /// (used by deterministic unit tests with `MockTransport`).
-    pub fn with_transport(config: MosaicoLocalConfig, transport: Arc<dyn Transport>) -> Self {
-        Self {
-            config: RwLock::new(config.normalized()),
-            resolved_defaults: Mutex::new(DefaultsCacheState::default()),
-            transport_override: Some(transport),
-            initial_sync_timeout: INITIAL_SYNC_TIMEOUT,
-            runtime: Mutex::new(None),
-            sessions: Mutex::new(HashMap::new()),
-            roster_clock: Arc::new(RosterRevisionClock::new()),
-            signer_resolution_count: AtomicU64::new(0),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn with_initial_sync_timeout(mut self, timeout: Duration) -> Self {
-        self.initial_sync_timeout = timeout;
-        self
-    }
-
-    pub fn update_local_config(&self, config: MosaicoLocalConfig) {
-        // Hold the defaults cache mutex while updating `config` and advancing `generation`
-        // so a concurrent `resolve_defaults` reader can never insert a stale-generation slot.
-        if let Ok(mut cache) = self.resolved_defaults.lock() {
-            if let Ok(mut guard) = self.config.write() {
-                *guard = config.normalized();
-            }
-            cache.generation = cache.generation.wrapping_add(1);
-            cache.slots.clear();
-        } else if let Ok(mut guard) = self.config.write() {
-            *guard = config.normalized();
-        }
-        if let Ok(mut guard) = self.sessions.lock() {
-            guard.clear();
-        }
-        // Bump client-owned roster revision so any active `wait_roster_change`
-        // waiters wake immediately and re-hydrate with `full_snapshot: true`.
-        self.roster_clock.bump();
-    }
-
-    /// Asynchronously waits for the incremental session roster (or a config reset)
-    /// to advance past `after_rev`. Survives `update_local_config` resets without deadlock.
-    pub async fn wait_roster_change(&self, after_rev: u64) -> u64 {
-        self.roster_clock.wait_change(after_rev).await
-    }
-
-    /// Returns a full snapshot (when `since_revision == 0` or lagged behind a
-    /// session reset) or an incremental delta of session properties strictly from
-    /// the Fava2 `.on_change`-maintained `SessionRoster`.
-    pub fn session_properties_delta(
-        &self,
-        handles: &[String],
-        since_revision: u64,
-        mount_relay: Option<&str>,
-    ) -> MosaicoSessionPropertiesDeltaDto {
-        let normalized_handles = normalize_session_handles(handles);
-        if normalized_handles.is_empty() {
-            return MosaicoSessionPropertiesDeltaDto {
-                revision: self.roster_clock.current(),
-                full_snapshot: since_revision == 0,
-                changed: std::collections::BTreeMap::new(),
-            };
-        }
-
-        let session = match self.ensure_session(mount_relay) {
-            Ok(s) => s,
-            Err(_) => {
-                return MosaicoSessionPropertiesDeltaDto::incomplete(
-                    self.roster_clock.current(),
-                    &normalized_handles,
-                );
-            }
-        };
-
-        let groups = Arc::clone(&session.groups);
-        let profiles = Arc::clone(&session.profiles);
-        let statuses = Arc::clone(&session.statuses);
-        let sync_timeout = self.initial_sync_timeout;
-        let base_synced = self.run_async(async move {
-            groups.wait_initial_sync(sync_timeout).await?;
-            profiles.wait_initial_sync(sync_timeout).await?;
-            statuses.wait_initial_sync(sync_timeout).await?;
-            Ok::<(), PluginError>(())
-        });
-        if !matches!(base_synced, Ok(Ok(()))) {
-            return MosaicoSessionPropertiesDeltaDto::incomplete(
-                self.roster_clock.current(),
-                &normalized_handles,
-            );
-        }
-
-        let group_ids = session.roster.group_ids_for_handles(&normalized_handles);
-        let mut channel_subs = Vec::with_capacity(group_ids.len());
-        for gid in &group_ids {
-            if let Ok(sub) = self.ensure_channel_sub(&session, gid) {
-                channel_subs.push((gid.clone(), sub));
-            }
-        }
-        if !channel_subs.is_empty() {
-            let roster = Arc::clone(&session.roster);
-            let channels = Arc::clone(&session.channels);
-            let _ = self.run_async(async move {
-                for (gid, sub) in channel_subs {
-                    match sub.wait_initial_sync(sync_timeout).await {
-                        Ok(()) => {
-                            roster.mark_channel_synced(&gid);
-                        }
-                        Err(_) => {
-                            if sub.closed_reason().is_some() {
-                                roster.mark_channel_unsynced(&gid);
-                                if let Ok(mut map) = channels.lock() {
-                                    if map
-                                        .get(&gid)
-                                        .is_some_and(|existing| Arc::ptr_eq(existing, &sub))
-                                    {
-                                        map.remove(&gid);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-        }
-
-        session.roster.delta(&normalized_handles, since_revision)
-    }
-
-    #[cfg(test)]
-    pub fn signer_resolution_count(&self) -> u64 {
-        self.signer_resolution_count.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    pub fn roster_event_count(&self, mount_relay: Option<&str>) -> u64 {
-        self.ensure_session(mount_relay)
-            .map(|s| s.roster.incremental_event_count())
-            .unwrap_or(0)
     }
 
     fn local_config(&self) -> MosaicoLocalConfig {
         self.config.read().map(|g| g.clone()).unwrap_or_default()
     }
 
-    fn resolve_defaults(&self) -> Result<ResolvedDefaultConfig, PluginError> {
-        let (local_cfg, cache_key, slot) = {
-            let mut cache = self.resolved_defaults.lock().map_err(|_| {
-                PluginError::ProviderFailure("Mosaico defaults cache lock poisoned".to_string())
-            })?;
-            let local_cfg = self.local_config();
-            let env_relay = if local_cfg.relay.is_none() {
-                std::env::var("MOSAICO_RELAY").ok()
-            } else {
-                None
-            };
-            let env_nsec = if local_cfg.nsec.is_none() {
-                std::env::var("MOSAICO_NSEC").ok()
-            } else {
-                None
-            };
-            let env_config = if local_cfg.relay.is_none() || local_cfg.nsec.is_none() {
-                std::env::var("MOSAICO_CONFIG").ok()
-            } else {
-                None
-            };
-            let env_home = if local_cfg.relay.is_none() || local_cfg.nsec.is_none() {
-                std::env::var("MOSAICO_HOME").ok()
-            } else {
-                None
-            };
-            let env_mosaico = if local_cfg.relay.is_none() || local_cfg.nsec.is_none() {
-                std::env::var("MOSAICO").ok()
-            } else {
-                None
-            };
-            let cache_key = DefaultsCacheKey {
-                generation: cache.generation,
-                env_relay,
-                env_nsec,
-                env_config,
-                env_home,
-                env_mosaico,
-            };
-            let slot = Arc::clone(
-                cache
-                    .slots
-                    .entry(cache_key.clone())
-                    .or_insert_with(|| Arc::new(OnceLock::new())),
-            );
-            (local_cfg, cache_key, slot)
+    fn prepare_defaults_slot(
+        &self,
+    ) -> Result<(MosaicoLocalConfig, DefaultsCacheKey, DefaultsCacheSlot), PluginError> {
+        let mut cache = self.resolved_defaults.lock().map_err(|_| {
+            PluginError::ProviderFailure("Mosaico defaults cache lock poisoned".to_string())
+        })?;
+        let local_cfg = self.local_config();
+        let env_relay = if local_cfg.relay.is_none() {
+            std::env::var("MOSAICO_RELAY").ok()
+        } else {
+            None
         };
+        let env_nsec = if local_cfg.nsec.is_none() {
+            std::env::var("MOSAICO_NSEC").ok()
+        } else {
+            None
+        };
+        let env_config = if local_cfg.relay.is_none() || local_cfg.nsec.is_none() {
+            std::env::var("MOSAICO_CONFIG").ok()
+        } else {
+            None
+        };
+        let env_home = if local_cfg.relay.is_none() || local_cfg.nsec.is_none() {
+            std::env::var("MOSAICO_HOME").ok()
+        } else {
+            None
+        };
+        let env_mosaico = if local_cfg.relay.is_none() || local_cfg.nsec.is_none() {
+            std::env::var("MOSAICO").ok()
+        } else {
+            None
+        };
+        let cache_key = DefaultsCacheKey {
+            generation: cache.generation,
+            env_relay,
+            env_nsec,
+            env_config,
+            env_home,
+            env_mosaico,
+        };
+        let slot = Arc::clone(
+            cache
+                .slots
+                .entry(cache_key.clone())
+                .or_insert_with(|| Arc::new(OnceLock::new())),
+        );
+        Ok((local_cfg, cache_key, slot))
+    }
 
-        let result = slot
-            .get_or_init(|| {
-                let default_relay_url = resolve_relay_url(None, &local_cfg);
-                let signer = self.resolve_signer(&local_cfg)?.map(Arc::new);
-                self.signer_resolution_count.fetch_add(1, Ordering::AcqRel);
-                Ok(ResolvedDefaultConfig {
-                    default_relay_url,
-                    signer,
-                })
+    fn init_defaults_slot(
+        &self,
+        local_cfg: &MosaicoLocalConfig,
+        slot: &DefaultsCacheSlot,
+    ) -> Result<ResolvedDefaultConfig, PluginError> {
+        slot.get_or_init(|| {
+            let default_relay_url = resolve_relay_url(None, local_cfg);
+            let signer = resolve_signer(local_cfg)?.map(Arc::new);
+            self.signer_resolution_count.fetch_add(1, Ordering::AcqRel);
+            Ok(ResolvedDefaultConfig {
+                default_relay_url,
+                signer,
             })
-            .clone();
+        })
+        .clone()
+    }
 
+    fn evict_failed_defaults_slot(
+        &self,
+        cache_key: &DefaultsCacheKey,
+        slot: &DefaultsCacheSlot,
+        result: &Result<ResolvedDefaultConfig, PluginError>,
+    ) {
         // Never permanently cache a missing/invalid relay or signer error; evict the failed
         // slot so creating or repairing `~/.mosaico/config.json` recovers on the next call.
-        let should_evict = match &result {
+        let should_evict = match result {
             Err(_) => true,
             Ok(cfg) => cfg.default_relay_url.is_err(),
         };
@@ -403,13 +580,36 @@ impl MosaicoNip29Client {
             if let Ok(mut cache) = self.resolved_defaults.lock() {
                 if cache
                     .slots
-                    .get(&cache_key)
-                    .is_some_and(|existing| Arc::ptr_eq(existing, &slot))
+                    .get(cache_key)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, slot))
                 {
-                    cache.slots.remove(&cache_key);
+                    cache.slots.remove(cache_key);
                 }
             }
         }
+    }
+
+    fn resolve_defaults(&self) -> Result<ResolvedDefaultConfig, PluginError> {
+        let (local_cfg, cache_key, slot) = self.prepare_defaults_slot()?;
+        let result = self.init_defaults_slot(&local_cfg, &slot);
+        self.evict_failed_defaults_slot(&cache_key, &slot, &result);
+        result
+    }
+
+    async fn resolve_defaults_async(self: &Arc<Self>) -> Result<ResolvedDefaultConfig, PluginError> {
+        let (local_cfg, cache_key, slot) = self.prepare_defaults_slot()?;
+        let result = if let Some(cached) = slot.get() {
+            cached.clone()
+        } else {
+            let this = Arc::clone(self);
+            let slot_for_init = Arc::clone(&slot);
+            tokio::task::spawn_blocking(move || this.init_defaults_slot(&local_cfg, &slot_for_init))
+                .await
+                .map_err(|_| {
+                    PluginError::ProviderFailure("Mosaico defaults task failed".to_string())
+                })?
+        };
+        self.evict_failed_defaults_slot(&cache_key, &slot, &result);
         result
     }
 
@@ -433,6 +633,308 @@ impl MosaicoNip29Client {
         Ok(rt)
     }
 
+    async fn ensure_session_on_runtime(
+        self: &Arc<Self>,
+        rt_handle: Handle,
+        mount_relay: Option<&str>,
+    ) -> Result<Arc<RelaySession>, PluginError> {
+        for _attempt in 0..MAX_SESSION_BUILD_ATTEMPTS {
+            let gen_before = *self.config_gen.borrow();
+            let defaults = self.resolve_defaults_async().await?;
+            let relay_url_str = match mount_relay.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(override_relay) => override_relay.to_string(),
+                None => defaults.default_relay_url?,
+            };
+            let relay = RelayUrl::parse(&relay_url_str).map_err(|e| {
+                PluginError::InvalidConfig(format!(
+                    "Invalid Mosaico relay URL `{relay_url_str}`: {e}"
+                ))
+            })?;
+            let signer = defaults.signer;
+            let signer_pubkey = signer.as_ref().map(|s| s.public_key());
+            let cache_key = (relay_url_str, signer_pubkey);
+
+            {
+                let guard = self.sessions.lock().map_err(|_| {
+                    PluginError::ProviderFailure("Mosaico session lock poisoned".to_string())
+                })?;
+                if *self.config_gen.borrow() != gen_before {
+                    continue;
+                }
+                if let Some(existing) = guard.get(&cache_key) {
+                    return Ok(Arc::clone(existing));
+                }
+            }
+
+            let new_session = build_relay_session(
+                relay,
+                signer,
+                signer_pubkey,
+                self.transport_override.clone(),
+                Arc::clone(&self.roster_clock),
+                rt_handle.clone(),
+            )?;
+
+            enum InstallOutcome {
+                Installed(Arc<RelaySession>),
+                UseExisting(Arc<RelaySession>),
+                ConfigChanged,
+            }
+            let outcome = {
+                let mut guard = self.sessions.lock().map_err(|_| {
+                    PluginError::ProviderFailure("Mosaico session lock poisoned".to_string())
+                })?;
+                if *self.config_gen.borrow() != gen_before {
+                    InstallOutcome::ConfigChanged
+                } else if let Some(existing) = guard.get(&cache_key) {
+                    InstallOutcome::UseExisting(Arc::clone(existing))
+                } else {
+                    guard.insert(cache_key, Arc::clone(&new_session));
+                    InstallOutcome::Installed(new_session.clone())
+                }
+            };
+
+            match outcome {
+                InstallOutcome::Installed(session) => {
+                    for kind in [
+                        BaseSubKind::Groups,
+                        BaseSubKind::Profiles,
+                        BaseSubKind::Statuses,
+                    ] {
+                        let _ = session.ensure_sub_on_runtime(&BackoffKey::Base(kind));
+                    }
+                    return Ok(session);
+                }
+                InstallOutcome::UseExisting(existing) => {
+                    new_session.shutdown();
+                    return Ok(existing);
+                }
+                InstallOutcome::ConfigChanged => {
+                    new_session.shutdown();
+                }
+            }
+        }
+        Err(PluginError::ProviderFailure(
+            "Mosaico config changed repeatedly while connecting to relay".to_string(),
+        ))
+    }
+
+    async fn fetch_profiles_for_authors_on_runtime(
+        self: &Arc<Self>,
+        rt_handle: Handle,
+        mount_relay: Option<&str>,
+        authors: Vec<PublicKey>,
+    ) -> Result<Vec<Arc<Event>>, PluginError> {
+        if authors.is_empty() {
+            return Ok(Vec::new());
+        }
+        let session = self.ensure_session_on_runtime(rt_handle, mount_relay).await?;
+        let missing: Vec<PublicKey> = {
+            let fetched = session.fetched_profile_authors.lock().map_err(|_| {
+                PluginError::ProviderFailure("Fetched profile authors lock poisoned".to_string())
+            })?;
+            let mut dedup = HashSet::new();
+            authors
+                .iter()
+                .copied()
+                .filter(|pk| !fetched.contains(pk) && dedup.insert(*pk))
+                .collect()
+        };
+
+        if !missing.is_empty() {
+            let mut synced_pks = Vec::new();
+            for chunk in missing.chunks(100) {
+                if session.is_shutdown() {
+                    break;
+                }
+                let sub = start_oneshot_sub(
+                    &session.fava,
+                    &session.relay,
+                    Filter::new().kinds(KIND_PROFILE).authors(chunk.to_vec()),
+                );
+                let _ = sub.wait_initial_sync(self.initial_sync_timeout).await;
+                if sub.eose.load(Ordering::Acquire) && sub.closed_reason().is_none() {
+                    synced_pks.extend_from_slice(chunk);
+                }
+                // `sub` drops here, closing the one-shot REQ while keeping received events in Fava2's cache.
+            }
+            if !synced_pks.is_empty() {
+                if let Ok(mut fetched) = session.fetched_profile_authors.lock() {
+                    fetched.extend(synced_pks);
+                }
+            }
+        }
+
+        session
+            .fava
+            .query(
+                Filter::new()
+                    .kinds(KIND_PROFILE)
+                    .authors(authors)
+                    .limit(CACHE_QUERY_LIMIT),
+            )
+            .only_on_relays([session.relay.clone()])
+            .get()
+            .map_err(|e| {
+                PluginError::ProviderFailure(format!("Fava2 author profile query failed: {e}"))
+            })
+    }
+}
+
+/// Fava2-backed NIP-29 client shared by `MosaicoPathProvider`.
+pub struct MosaicoNip29Client {
+    inner: Arc<ClientInner>,
+}
+
+impl Default for MosaicoNip29Client {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MosaicoNip29Client {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(ClientInner::new(MosaicoLocalConfig::default(), None)),
+        }
+    }
+
+    /// Creates a client with explicit local config and an injected Fava2 transport
+    /// (used by deterministic unit tests with `MockTransport`).
+    pub fn with_transport(config: MosaicoLocalConfig, transport: Arc<dyn Transport>) -> Self {
+        Self {
+            inner: Arc::new(ClientInner::new(config.normalized(), Some(transport))),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_initial_sync_timeout(mut self, timeout: Duration) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.initial_sync_timeout = timeout;
+        }
+        self
+    }
+
+    pub fn config_gen_subscribe(&self) -> watch::Receiver<u64> {
+        self.inner.config_gen.subscribe()
+    }
+
+    pub fn subscribe_roster(&self) -> watch::Receiver<u64> {
+        self.inner.roster_clock.subscribe()
+    }
+
+    pub fn update_local_config(&self, config: MosaicoLocalConfig) {
+        // Hold the defaults cache mutex while updating `config` and advancing `generation`
+        // so a concurrent `resolve_defaults` reader can never insert a stale-generation slot.
+        if let Ok(mut cache) = self.inner.resolved_defaults.lock() {
+            if let Ok(mut guard) = self.inner.config.write() {
+                *guard = config.normalized();
+            }
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.slots.clear();
+        } else if let Ok(mut guard) = self.inner.config.write() {
+            *guard = config.normalized();
+        }
+
+        // Hold `sessions` lock across draining, bumping `config_gen`, and bumping
+        // `roster_clock`, then shut down drained sessions off-lock.
+        let drained = {
+            if let Ok(mut guard) = self.inner.sessions.lock() {
+                let drained: Vec<Arc<RelaySession>> = guard.drain().map(|(_, s)| s).collect();
+                bump_watch(&self.inner.config_gen);
+                self.inner.roster_clock.bump();
+                drained
+            } else {
+                bump_watch(&self.inner.config_gen);
+                self.inner.roster_clock.bump();
+                Vec::new()
+            }
+        };
+        for session in drained {
+            session.shutdown();
+        }
+    }
+
+    /// Returns a full snapshot (when `since_revision == 0` or lagged behind a
+    /// session reset) or an incremental delta of session properties strictly from
+    /// the Fava2 `.on_change`-maintained `SessionRoster`. Non-blocking: starts
+    /// base and referenced channel subscriptions without waiting for EOSE.
+    pub fn session_properties_delta(
+        &self,
+        handles: &[String],
+        since_revision: u64,
+        mount_relay: Option<&str>,
+    ) -> MosaicoSessionPropertiesDeltaDto {
+        let normalized_handles = normalize_session_handles(handles);
+        if normalized_handles.is_empty() {
+            return MosaicoSessionPropertiesDeltaDto {
+                revision: self.inner.roster_clock.current(),
+                full_snapshot: since_revision == 0,
+                changed: std::collections::BTreeMap::new(),
+            };
+        }
+
+        let inner = Arc::clone(&self.inner);
+        let handles_owned = normalized_handles.clone();
+        let mount_relay_owned = mount_relay.map(ToString::to_string);
+        let rt_handle = match self.runtime() {
+            Ok(rt) => rt.handle().clone(),
+            Err(_) => {
+                return MosaicoSessionPropertiesDeltaDto::incomplete(
+                    self.inner.roster_clock.current(),
+                    &normalized_handles,
+                );
+            }
+        };
+
+        let result = self.run_async(async move {
+            let session = inner
+                .ensure_session_on_runtime(rt_handle, mount_relay_owned.as_deref())
+                .await?;
+            for kind in [
+                BaseSubKind::Groups,
+                BaseSubKind::Profiles,
+                BaseSubKind::Statuses,
+            ] {
+                let _ = session.ensure_sub_on_runtime(&BackoffKey::Base(kind));
+            }
+            let group_ids = session.roster.group_ids_for_handles(&handles_owned);
+            for gid in &group_ids {
+                let _ = session.ensure_sub_on_runtime(&BackoffKey::Channel(gid.clone()));
+            }
+            Ok::<_, PluginError>(session.roster.delta(&handles_owned, since_revision))
+        });
+
+        match result {
+            Ok(Ok(delta)) => delta,
+            _ => MosaicoSessionPropertiesDeltaDto::incomplete(
+                self.inner.roster_clock.current(),
+                &normalized_handles,
+            ),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn signer_resolution_count(&self) -> u64 {
+        self.inner.signer_resolution_count.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub fn roster_event_count(&self, mount_relay: Option<&str>) -> u64 {
+        self.ensure_session(mount_relay)
+            .map(|s| s.roster.incremental_event_count())
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    fn resolve_defaults(&self) -> Result<ResolvedDefaultConfig, PluginError> {
+        self.inner.resolve_defaults()
+    }
+
+    fn runtime(&self) -> Result<Arc<Runtime>, PluginError> {
+        self.inner.runtime()
+    }
+
     /// Executes an async future on the dedicated Mosaico Tokio runtime without
     /// calling `block_on` on the caller thread (safe even when called from an
     /// outer Tokio runtime).
@@ -451,109 +953,86 @@ impl MosaicoNip29Client {
             .map_err(|_| PluginError::ProviderFailure("Mosaico runtime task cancelled".to_string()))
     }
 
-    fn resolve_signer(
+    async fn spawn_oneshot<F, T>(&self, fut: F) -> Result<T, PluginError>
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let rt = self.runtime()?;
+        let (tx, rx) = oneshot::channel();
+        rt.spawn(async move {
+            let _ = tx.send(fut.await);
+        });
+        rx.await
+            .map_err(|_| PluginError::ProviderFailure("Mosaico runtime task cancelled".to_string()))
+    }
+
+    async fn ensure_session_async(
         &self,
-        local_cfg: &MosaicoLocalConfig,
-    ) -> Result<Option<LocalSigner>, PluginError> {
-        match resolve_operator_nsec(local_cfg) {
-            Ok(raw) => Ok(Some(parse_local_signer(&raw)?)),
-            Err(PluginError::CapabilityDenied(_)) => Ok(None),
-            Err(other) => Err(other),
-        }
+        mount_relay: Option<&str>,
+    ) -> Result<Arc<RelaySession>, PluginError> {
+        let inner = Arc::clone(&self.inner);
+        let rt_handle = self.runtime()?.handle().clone();
+        let mount_relay_owned = mount_relay.map(ToString::to_string);
+        self.spawn_oneshot(async move {
+            inner
+                .ensure_session_on_runtime(rt_handle, mount_relay_owned.as_deref())
+                .await
+        })
+        .await?
+    }
+
+    async fn ensure_base_sub_async(
+        &self,
+        session: &Arc<RelaySession>,
+        kind: BaseSubKind,
+    ) -> Result<Option<Arc<SyncedSubscription>>, PluginError> {
+        let session = Arc::clone(session);
+        self.spawn_oneshot(async move { session.ensure_sub_on_runtime(&BackoffKey::Base(kind)) })
+            .await?
+    }
+
+    async fn ensure_channel_sub_async(
+        &self,
+        session: &Arc<RelaySession>,
+        group_id: &str,
+    ) -> Result<Option<Arc<SyncedSubscription>>, PluginError> {
+        let session = Arc::clone(session);
+        let key = BackoffKey::Channel(group_id.to_string());
+        self.spawn_oneshot(async move { session.ensure_sub_on_runtime(&key) })
+            .await?
+    }
+
+    pub async fn fetch_profiles_for_authors_async(
+        &self,
+        mount_relay: Option<&str>,
+        authors: &[PublicKey],
+    ) -> Result<Vec<Arc<Event>>, PluginError> {
+        let inner = Arc::clone(&self.inner);
+        let rt_handle = self.runtime()?.handle().clone();
+        let mount_relay_owned = mount_relay.map(ToString::to_string);
+        let authors_owned = authors.to_vec();
+        self.spawn_oneshot(async move {
+            inner
+                .fetch_profiles_for_authors_on_runtime(
+                    rt_handle,
+                    mount_relay_owned.as_deref(),
+                    authors_owned,
+                )
+                .await
+        })
+        .await?
     }
 
     fn ensure_session(&self, mount_relay: Option<&str>) -> Result<Arc<RelaySession>, PluginError> {
-        let defaults = self.resolve_defaults()?;
-        let relay_url_str = match mount_relay.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(override_relay) => override_relay.to_string(),
-            None => defaults.default_relay_url?,
-        };
-        let relay = RelayUrl::parse(&relay_url_str).map_err(|e| {
-            PluginError::InvalidConfig(format!("Invalid Mosaico relay URL `{relay_url_str}`: {e}"))
-        })?;
-        let signer = defaults.signer;
-        let signer_pubkey = signer.as_ref().map(|s| s.public_key());
-        let cache_key = (relay_url_str, signer_pubkey);
-
-        let mut guard = self.sessions.lock().map_err(|_| {
-            PluginError::ProviderFailure("Mosaico session lock poisoned".to_string())
-        })?;
-        if let Some(existing) = guard.get(&cache_key) {
-            return Ok(Arc::clone(existing));
-        }
-
-        let transport_override = self.transport_override.clone();
-        let roster = Arc::new(SessionRoster::new(Arc::clone(&self.roster_clock)));
-        let new_session = self.run_async(async move {
-            let store = MemoryPublicationStore::new();
-            let cache = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
-            let pool = match transport_override {
-                Some(t) => FavaRelayPools::builder(t),
-                None => FavaRelayPools::builder(
-                    Arc::new(WebSocketTransport::new()) as Arc<dyn Transport>
-                ),
-            };
-            let auth_signer: Option<Arc<dyn Signer>> =
-                signer.as_ref().map(|s| Arc::clone(s) as Arc<dyn Signer>);
-            let auth_policy = RelayAuthPolicy {
-                relay: relay.clone(),
-                signer: auth_signer,
-            };
-
-            let fava = Fava::builder(store, cache, pool)
-                .auth_policies([PreparedAuthPolicy::from(auth_policy)])
-                .build()
-                .map_err(|e| PluginError::ProviderFailure(format!("Fava2 init failed: {e}")))?;
-
-            if let Some(local_signer) = signer {
-                fava.log_in(Session::Signer(local_signer));
-            }
-
-            // Use `groupable(false)` so `kind:39000` rooms are never absorbed into
-            // high-churn `kind:0` profile REQs on relays with per-REQ event caps.
-            let roster_groups = Arc::clone(&roster);
-            let groups = start_synced_sub(
-                &fava,
-                &relay,
-                Filter::new().kinds(KIND_SIMPLE_GROUP_METADATA),
-                Some(Arc::new(move |change| {
-                    roster_groups.apply_groups_change(change);
-                })),
-            );
-            let roster_profiles = Arc::clone(&roster);
-            let profiles = start_synced_sub(
-                &fava,
-                &relay,
-                Filter::new().kinds(KIND_PROFILE),
-                Some(Arc::new(move |change| {
-                    roster_profiles.apply_profiles_change(change);
-                })),
-            );
-            let roster_statuses = Arc::clone(&roster);
-            let statuses = start_synced_sub(
-                &fava,
-                &relay,
-                Filter::new().kinds(KIND_STATUS).identifier("status"),
-                Some(Arc::new(move |change| {
-                    roster_statuses.apply_statuses_change(change);
-                })),
-            );
-
-            Ok::<_, PluginError>(Arc::new(RelaySession {
-                relay,
-                operator_pubkey: signer_pubkey,
-                fava,
-                groups,
-                profiles,
-                statuses,
-                roster,
-                channels: Arc::new(Mutex::new(HashMap::new())),
-                fetched_profile_authors: Mutex::new(HashSet::new()),
-            }))
-        })??;
-
-        guard.insert(cache_key, Arc::clone(&new_session));
-        Ok(new_session)
+        let inner = Arc::clone(&self.inner);
+        let rt_handle = self.runtime()?.handle().clone();
+        let mount_relay_owned = mount_relay.map(ToString::to_string);
+        self.run_async(async move {
+            inner
+                .ensure_session_on_runtime(rt_handle, mount_relay_owned.as_deref())
+                .await
+        })?
     }
 
     fn ensure_channel_sub(
@@ -561,89 +1040,14 @@ impl MosaicoNip29Client {
         session: &Arc<RelaySession>,
         group_id: &str,
     ) -> Result<Arc<SyncedSubscription>, PluginError> {
-        let mut guard = session
-            .channels
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("Channel map lock poisoned".to_string()))?;
-        if let Some(sub) = guard.get(group_id) {
-            if sub.closed_reason().is_none() {
-                return Ok(Arc::clone(sub));
-            }
-            guard.remove(group_id);
-        }
-
-        let group = SimpleGroup::new(group_id, [session.relay.as_str()]).map_err(|e| {
-            PluginError::InvalidAction(format!("Invalid NIP-29 group `{group_id}`: {e}"))
-        })?;
-        let eose = Arc::new(AtomicBool::new(false));
-        let eose_notify = Arc::new(Notify::new());
-        let change_notify = Arc::new(Notify::new());
-        let closed_reason = Arc::new(Mutex::new(None));
-
-        let eose_flag = Arc::clone(&eose);
-        let eose_n = Arc::clone(&eose_notify);
-        let change_n = Arc::clone(&change_notify);
-        let closed_slot = Arc::clone(&closed_reason);
-        let closed_slot_for_eose = Arc::clone(&closed_reason);
-        let closed_n = Arc::clone(&eose_notify);
-        let fava = session.fava.clone();
-        let roster_for_eose = Arc::clone(&session.roster);
-        let gid_for_eose = group_id.to_string();
-        let roster_for_closed = Arc::clone(&session.roster);
-        let gid_for_closed = group_id.to_string();
-        let channels_for_closed = Arc::downgrade(&session.channels);
-        let roster_for_change = Arc::clone(&session.roster);
-        let gid_for_change = group_id.to_string();
-
-        let sub = self.run_async(async move {
-            group
-                .content_subscribe(&fava, move |filter| {
-                    filter.kinds(KIND_CHAT).limit(CHAT_BACKFILL_LIMIT)
-                })
-                .groupable(false)
-                .on_eose(move |_, _| {
-                    let is_closed = closed_slot_for_eose
-                        .lock()
-                        .ok()
-                        .is_some_and(|slot| slot.is_some());
-                    if !is_closed {
-                        roster_for_eose.mark_channel_synced(&gid_for_eose);
-                        eose_flag.store(true, Ordering::Release);
-                    }
-                    eose_n.notify_waiters();
-                })
-                .on_closed(move |_, _, reason| {
-                    if let Ok(mut slot) = closed_slot.lock() {
-                        *slot = Some(reason.to_string());
-                    }
-                    roster_for_closed.mark_channel_unsynced(&gid_for_closed);
-                    if let Some(channels) = channels_for_closed.upgrade() {
-                        if let Ok(mut map) = channels.lock() {
-                            if map.get(&gid_for_closed).is_some_and(|existing| {
-                                Arc::ptr_eq(&existing.closed_reason, &closed_slot)
-                            }) {
-                                map.remove(&gid_for_closed);
-                            }
-                        }
-                    }
-                    closed_n.notify_waiters();
-                })
-                .on_change(move |change| {
-                    roster_for_change.apply_channel_change(&gid_for_change, change);
-                    change_n.notify_waiters();
-                })
-                .start()
-        })?;
-
-        let synced = Arc::new(SyncedSubscription {
-            _sub: sub,
-            eose,
-            eose_notify,
-            change_notify,
-            closed_reason,
-        });
-        guard.insert(group_id.to_string(), Arc::clone(&synced));
-        Ok(synced)
+        let session = Arc::clone(session);
+        let key = BackoffKey::Channel(group_id.to_string());
+        let sub = self.run_async(async move { session.ensure_sub_on_runtime(&key) })??;
+        sub.ok_or_else(|| {
+            PluginError::ProviderFailure(format!(
+                "Mosaico channel subscription `{group_id}` temporarily unavailable"
+            ))
+        })
     }
 
     /// Returns all NIP-29 group metadata events (`kind:39000`) on the relay.
@@ -651,37 +1055,52 @@ impl MosaicoNip29Client {
         &self,
         mount_relay: Option<&str>,
     ) -> Result<Vec<SimpleGroupMetadata>, PluginError> {
-        let session = self.ensure_session(mount_relay)?;
-        let groups = Arc::clone(&session.groups);
-        self.run_async(async move { groups.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await })??;
+        let inner = Arc::clone(&self.inner);
+        let rt_handle = self.runtime()?.handle().clone();
+        let mount_relay_owned = mount_relay.map(ToString::to_string);
+        self.run_async(async move {
+            let session = inner
+                .ensure_session_on_runtime(rt_handle, mount_relay_owned.as_deref())
+                .await?;
+            let groups = session
+                .ensure_sub_on_runtime(&BackoffKey::Base(BaseSubKind::Groups))?
+                .ok_or_else(|| {
+                    PluginError::ProviderFailure(
+                        "Mosaico groups subscription temporarily unavailable".to_string(),
+                    )
+                })?;
+            groups.wait_initial_sync(inner.initial_sync_timeout).await?;
 
-        let events = session
-            .fava
-            .query(
-                Filter::new()
-                    .kinds(KIND_SIMPLE_GROUP_METADATA)
-                    .limit(CACHE_QUERY_LIMIT),
-            )
-            .only_on_relays([session.relay.clone()])
-            .get()
-            .map_err(|e| PluginError::ProviderFailure(format!("Fava2 group query failed: {e}")))?;
+            let events = session
+                .fava
+                .query(
+                    Filter::new()
+                        .kinds(KIND_SIMPLE_GROUP_METADATA)
+                        .limit(CACHE_QUERY_LIMIT),
+                )
+                .only_on_relays([session.relay.clone()])
+                .get()
+                .map_err(|e| {
+                    PluginError::ProviderFailure(format!("Fava2 group query failed: {e}"))
+                })?;
 
-        let mut latest_by_id: HashMap<String, (u64, SimpleGroupMetadata)> = HashMap::new();
-        for ev in events {
-            if let Some(meta) = SimpleGroupMetadata::from_event(&ev) {
-                let ts = ev.created_at.as_secs();
-                match latest_by_id.get(&meta.id) {
-                    Some((prev_ts, _)) if *prev_ts > ts => {}
-                    _ => {
-                        latest_by_id.insert(meta.id.clone(), (ts, meta));
+            let mut latest_by_id: HashMap<String, (u64, SimpleGroupMetadata)> = HashMap::new();
+            for ev in events {
+                if let Some(meta) = SimpleGroupMetadata::from_event(&ev) {
+                    let ts = ev.created_at.as_secs();
+                    match latest_by_id.get(&meta.id) {
+                        Some((prev_ts, _)) if *prev_ts > ts => {}
+                        _ => {
+                            latest_by_id.insert(meta.id.clone(), (ts, meta));
+                        }
                     }
                 }
             }
-        }
-        let mut out: Vec<SimpleGroupMetadata> =
-            latest_by_id.into_values().map(|(_, m)| m).collect();
-        out.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(out)
+            let mut out: Vec<SimpleGroupMetadata> =
+                latest_by_id.into_values().map(|(_, m)| m).collect();
+            out.sort_by(|a, b| a.id.cmp(&b.id));
+            Ok(out)
+        })?
     }
 
     /// Returns the configured operator's public key for the active relay session, if signed in.
@@ -696,16 +1115,33 @@ impl MosaicoNip29Client {
         &self,
         mount_relay: Option<&str>,
     ) -> Result<Vec<Arc<Event>>, PluginError> {
-        let session = self.ensure_session(mount_relay)?;
-        let profiles = Arc::clone(&session.profiles);
-        self.run_async(async move { profiles.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await })??;
+        let inner = Arc::clone(&self.inner);
+        let rt_handle = self.runtime()?.handle().clone();
+        let mount_relay_owned = mount_relay.map(ToString::to_string);
+        self.run_async(async move {
+            let session = inner
+                .ensure_session_on_runtime(rt_handle, mount_relay_owned.as_deref())
+                .await?;
+            let profiles = session
+                .ensure_sub_on_runtime(&BackoffKey::Base(BaseSubKind::Profiles))?
+                .ok_or_else(|| {
+                    PluginError::ProviderFailure(
+                        "Mosaico profiles subscription temporarily unavailable".to_string(),
+                    )
+                })?;
+            profiles
+                .wait_initial_sync(inner.initial_sync_timeout)
+                .await?;
 
-        session
-            .fava
-            .query(Filter::new().kinds(KIND_PROFILE).limit(CACHE_QUERY_LIMIT))
-            .only_on_relays([session.relay.clone()])
-            .get()
-            .map_err(|e| PluginError::ProviderFailure(format!("Fava2 profile query failed: {e}")))
+            session
+                .fava
+                .query(Filter::new().kinds(KIND_PROFILE).limit(CACHE_QUERY_LIMIT))
+                .only_on_relays([session.relay.clone()])
+                .get()
+                .map_err(|e| {
+                    PluginError::ProviderFailure(format!("Fava2 profile query failed: {e}"))
+                })
+        })?
     }
 
     /// Fetches `kind:0` profile events for specific authors via targeted
@@ -719,60 +1155,19 @@ impl MosaicoNip29Client {
         if authors.is_empty() {
             return Ok(Vec::new());
         }
-        let session = self.ensure_session(mount_relay)?;
-        let missing: Vec<PublicKey> = {
-            let fetched = session.fetched_profile_authors.lock().map_err(|_| {
-                PluginError::ProviderFailure("Fetched profile authors lock poisoned".to_string())
-            })?;
-            let mut dedup = HashSet::new();
-            authors
-                .iter()
-                .copied()
-                .filter(|pk| !fetched.contains(pk) && dedup.insert(*pk))
-                .collect()
-        };
-
-        if !missing.is_empty() {
-            let fava = session.fava.clone();
-            let relay = session.relay.clone();
-            let missing_for_async = missing.clone();
-            let completed = self.run_async(async move {
-                let mut synced_pks = Vec::new();
-                for chunk in missing_for_async.chunks(100) {
-                    let sub = start_synced_sub(
-                        &fava,
-                        &relay,
-                        Filter::new().kinds(KIND_PROFILE).authors(chunk.to_vec()),
-                        None,
-                    );
-                    let _ = sub.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await;
-                    if sub.eose.load(Ordering::Acquire) && sub.closed_reason().is_none() {
-                        synced_pks.extend_from_slice(chunk);
-                    }
-                    // `sub` drops here, closing the one-shot REQ while keeping received events in Fava2's cache.
-                }
-                synced_pks
-            })?;
-            if !completed.is_empty() {
-                if let Ok(mut fetched) = session.fetched_profile_authors.lock() {
-                    fetched.extend(completed);
-                }
-            }
-        }
-
-        session
-            .fava
-            .query(
-                Filter::new()
-                    .kinds(KIND_PROFILE)
-                    .authors(authors.to_vec())
-                    .limit(CACHE_QUERY_LIMIT),
-            )
-            .only_on_relays([session.relay.clone()])
-            .get()
-            .map_err(|e| {
-                PluginError::ProviderFailure(format!("Fava2 author profile query failed: {e}"))
-            })
+        let inner = Arc::clone(&self.inner);
+        let rt_handle = self.runtime()?.handle().clone();
+        let mount_relay_owned = mount_relay.map(ToString::to_string);
+        let authors_owned = authors.to_vec();
+        self.run_async(async move {
+            inner
+                .fetch_profiles_for_authors_on_runtime(
+                    rt_handle,
+                    mount_relay_owned.as_deref(),
+                    authors_owned,
+                )
+                .await
+        })?
     }
 
     /// Returns latest `kind:30315` (`d="status"`) events on the relay.
@@ -780,21 +1175,38 @@ impl MosaicoNip29Client {
         &self,
         mount_relay: Option<&str>,
     ) -> Result<Vec<Arc<Event>>, PluginError> {
-        let session = self.ensure_session(mount_relay)?;
-        let statuses = Arc::clone(&session.statuses);
-        self.run_async(async move { statuses.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await })??;
+        let inner = Arc::clone(&self.inner);
+        let rt_handle = self.runtime()?.handle().clone();
+        let mount_relay_owned = mount_relay.map(ToString::to_string);
+        self.run_async(async move {
+            let session = inner
+                .ensure_session_on_runtime(rt_handle, mount_relay_owned.as_deref())
+                .await?;
+            let statuses = session
+                .ensure_sub_on_runtime(&BackoffKey::Base(BaseSubKind::Statuses))?
+                .ok_or_else(|| {
+                    PluginError::ProviderFailure(
+                        "Mosaico statuses subscription temporarily unavailable".to_string(),
+                    )
+                })?;
+            statuses
+                .wait_initial_sync(inner.initial_sync_timeout)
+                .await?;
 
-        session
-            .fava
-            .query(
-                Filter::new()
-                    .kinds(KIND_STATUS)
-                    .identifier("status")
-                    .limit(CACHE_QUERY_LIMIT),
-            )
-            .only_on_relays([session.relay.clone()])
-            .get()
-            .map_err(|e| PluginError::ProviderFailure(format!("Fava2 status query failed: {e}")))
+            session
+                .fava
+                .query(
+                    Filter::new()
+                        .kinds(KIND_STATUS)
+                        .identifier("status")
+                        .limit(CACHE_QUERY_LIMIT),
+                )
+                .only_on_relays([session.relay.clone()])
+                .get()
+                .map_err(|e| {
+                    PluginError::ProviderFailure(format!("Fava2 status query failed: {e}"))
+                })
+        })?
     }
 
     /// Returns `kind:9` chat events for a specific NIP-29 group id (`h` tag).
@@ -804,27 +1216,42 @@ impl MosaicoNip29Client {
         group_id: &str,
         limit: usize,
     ) -> Result<Vec<Arc<Event>>, PluginError> {
-        let session = self.ensure_session(mount_relay)?;
-        let ch_sub = self.ensure_channel_sub(&session, group_id)?;
-        let ch_sub_wait = Arc::clone(&ch_sub);
-        self.run_async(async move { ch_sub_wait.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await })??;
+        let inner = Arc::clone(&self.inner);
+        let rt_handle = self.runtime()?.handle().clone();
+        let mount_relay_owned = mount_relay.map(ToString::to_string);
+        let group_id_owned = group_id.to_string();
+        self.run_async(async move {
+            let session = inner
+                .ensure_session_on_runtime(rt_handle, mount_relay_owned.as_deref())
+                .await?;
+            let ch_sub = session
+                .ensure_sub_on_runtime(&BackoffKey::Channel(group_id_owned.clone()))?
+                .ok_or_else(|| {
+                    PluginError::ProviderFailure(format!(
+                        "Mosaico channel subscription `{group_id_owned}` temporarily unavailable"
+                    ))
+                })?;
+            ch_sub.wait_initial_sync(inner.initial_sync_timeout).await?;
 
-        let h_tag = SingleLetterTag::from_char('h')
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        let mut events = session
-            .fava
-            .query(
-                Filter::new()
-                    .kinds(KIND_CHAT)
-                    .custom_tags(h_tag, [group_id.to_string()])
-                    .limit(limit),
-            )
-            .only_on_relays([session.relay.clone()])
-            .get()
-            .map_err(|e| PluginError::ProviderFailure(format!("Fava2 chat query failed: {e}")))?;
+            let h_tag = SingleLetterTag::from_char('h')
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            let mut events = session
+                .fava
+                .query(
+                    Filter::new()
+                        .kinds(KIND_CHAT)
+                        .custom_tags(h_tag, [group_id_owned])
+                        .limit(limit),
+                )
+                .only_on_relays([session.relay.clone()])
+                .get()
+                .map_err(|e| {
+                    PluginError::ProviderFailure(format!("Fava2 chat query failed: {e}"))
+                })?;
 
-        events.sort_by_key(|e| (e.created_at.as_secs(), e.id));
-        Ok(events)
+            events.sort_by_key(|e| (e.created_at.as_secs(), e.id));
+            Ok(events)
+        })?
     }
 
     /// Waits up to `timeout` for any new `kind:9` event on any of `group_ids`,
@@ -842,22 +1269,33 @@ impl MosaicoNip29Client {
             subs.push(self.ensure_channel_sub(&session, gid)?);
         }
         if include_statuses {
-            subs.push(Arc::clone(&session.statuses));
+            let s = Arc::clone(&session);
+            let sub = self
+                .run_async(async move { s.ensure_sub_on_runtime(&BackoffKey::Base(BaseSubKind::Statuses)) })??
+                .ok_or_else(|| {
+                    PluginError::ProviderFailure(
+                        "Mosaico statuses subscription temporarily unavailable".to_string(),
+                    )
+                })?;
+            subs.push(sub);
         }
         if subs.is_empty() {
             return Ok(false);
         }
         let wait_timeout = timeout.max(Duration::from_millis(50));
+        let sync_timeout = self.inner.initial_sync_timeout;
         self.run_async(async move {
             for sub in &subs {
-                sub.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await?;
+                sub.wait_initial_sync(sync_timeout).await?;
             }
             let merged = Arc::new(Notify::new());
             let mut tasks = Vec::with_capacity(subs.len());
             for sub in subs {
+                let mut rx = sub.subscribe_change();
+                let _ = *rx.borrow_and_update();
                 let target = Arc::clone(&merged);
                 tasks.push(tokio::spawn(async move {
-                    sub.change_notify.notified().await;
+                    let _ = rx.changed().await;
                     target.notify_one();
                 }));
             }
@@ -881,22 +1319,81 @@ impl MosaicoNip29Client {
     ) -> Result<PublicKey, PluginError> {
         let session = self.ensure_session(mount_relay)?;
         let target_id = dispatch_event_id.to_string();
-        let statuses = Arc::clone(&session.statuses);
-        let fava = session.fava.clone();
-        let relay = session.relay.clone();
+        let sync_timeout = self.inner.initial_sync_timeout;
 
         self.run_async(async move {
-            statuses.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await?;
             let deadline = tokio::time::Instant::now() + DISPATCH_ACK_TIMEOUT;
             loop {
-                let events = fava
+                if session.is_shutdown() {
+                    return Err(PluginError::ProviderFailure(
+                        "Mosaico relay session shut down while waiting for dispatch ACK"
+                            .to_string(),
+                    ));
+                }
+                let mut sub_change_rx = session.sub_change.subscribe();
+                let _ = *sub_change_rx.borrow_and_update();
+
+                let statuses_opt = session.get_base_sub(BaseSubKind::Statuses);
+                let mut change_rx = if let Some(statuses) = statuses_opt {
+                    if !statuses.eose.load(Ordering::Acquire) {
+                        let remaining =
+                            deadline.saturating_duration_since(tokio::time::Instant::now());
+                        if remaining.is_zero() {
+                            return Err(PluginError::ProviderFailure(format!(
+                                "Timed out waiting for spawned session ACK for dispatch {target_id}"
+                            )));
+                        }
+                        let wait_res = tokio::select! {
+                            res = statuses.wait_initial_sync(remaining.min(sync_timeout)) => Some(res),
+                            _ = sub_change_rx.changed() => None,
+                        };
+                        if let Some(Err(_)) = wait_res {
+                            if statuses.closed_reason().is_some() {
+                                continue;
+                            }
+                            let remaining =
+                                deadline.saturating_duration_since(tokio::time::Instant::now());
+                            if remaining.is_zero() {
+                                return Err(PluginError::ProviderFailure(format!(
+                                    "Timed out waiting for spawned session ACK for dispatch {target_id}"
+                                )));
+                            }
+                            let _ = tokio::time::timeout(
+                                remaining.min(sync_timeout),
+                                sub_change_rx.changed(),
+                            )
+                            .await;
+                            continue;
+                        }
+                        if wait_res.is_none() {
+                            continue;
+                        }
+                    }
+                    // Subscribe and borrow `change_rev` before calling `fava.query(...)` so no update is missed.
+                    let mut rx = statuses.subscribe_change();
+                    let _ = *rx.borrow_and_update();
+                    Some(rx)
+                } else {
+                    let _ = session.ensure_sub_on_runtime(&BackoffKey::Base(BaseSubKind::Statuses));
+                    None
+                };
+
+                if session.is_shutdown() {
+                    return Err(PluginError::ProviderFailure(
+                        "Mosaico relay session shut down while waiting for dispatch ACK"
+                            .to_string(),
+                    ));
+                }
+
+                let events = session
+                    .fava
                     .query(
                         Filter::new()
                             .kinds(KIND_STATUS)
                             .identifier("status")
                             .limit(CACHE_QUERY_LIMIT),
                     )
-                    .only_on_relays([relay.clone()])
+                    .only_on_relays([session.relay.clone()])
                     .get()
                     .map_err(|e| {
                         PluginError::ProviderFailure(format!("Fava2 status query failed: {e}"))
@@ -914,11 +1411,20 @@ impl MosaicoNip29Client {
                         "Timed out waiting for spawned session ACK for dispatch {target_id}"
                     )));
                 }
-                let _ = tokio::time::timeout(
-                    remaining.min(Duration::from_millis(500)),
-                    statuses.change_notify.notified(),
-                )
-                .await;
+                match change_rx.as_mut() {
+                    Some(rx) => {
+                        let _ = tokio::time::timeout(remaining, async {
+                            tokio::select! {
+                                _ = rx.changed() => {}
+                                _ = sub_change_rx.changed() => {}
+                            }
+                        })
+                        .await;
+                    }
+                    None => {
+                        let _ = tokio::time::timeout(remaining, sub_change_rx.changed()).await;
+                    }
+                }
             }
         })?
     }
@@ -930,20 +1436,27 @@ impl MosaicoNip29Client {
         group_id: &str,
         draft: EventBuilder,
     ) -> Result<String, PluginError> {
-        let defaults = self.resolve_defaults()?;
-        let signer = defaults.signer.ok_or_else(|| {
-            PluginError::CapabilityDenied(
-                "No Nostr signing key configured in Settings → Nostr".to_string(),
-            )
-        })?;
-        let session = self.ensure_session(mount_relay)?;
-        let group = SimpleGroup::new(group_id, [session.relay.as_str()]).map_err(|e| {
-            PluginError::InvalidAction(format!("Invalid NIP-29 group `{group_id}`: {e}"))
-        })?;
-        let fava = session.fava.clone();
-        let relay = session.relay.clone();
+        let inner = Arc::clone(&self.inner);
+        let rt_handle = self.runtime()?.handle().clone();
+        let mount_relay_owned = mount_relay.map(ToString::to_string);
+        let group_id_owned = group_id.to_string();
 
         self.run_async(async move {
+            let defaults = inner.resolve_defaults_async().await?;
+            let signer = defaults.signer.ok_or_else(|| {
+                PluginError::CapabilityDenied(
+                    "No Nostr signing key configured in Settings → Nostr".to_string(),
+                )
+            })?;
+            let session = inner
+                .ensure_session_on_runtime(rt_handle, mount_relay_owned.as_deref())
+                .await?;
+            let group = SimpleGroup::new(&group_id_owned, [session.relay.as_str()]).map_err(|e| {
+                PluginError::InvalidAction(format!("Invalid NIP-29 group `{group_id_owned}`: {e}"))
+            })?;
+            let fava = session.fava.clone();
+            let relay = session.relay.clone();
+
             let pub_id = group
                 .publish(&fava, draft)
                 .with_session(Session::Signer(signer))
@@ -994,20 +1507,314 @@ impl MosaicoNip29Client {
     }
 }
 
-fn start_synced_sub(
-    fava: &Fava,
-    relay: &RelayUrl,
-    filter: Filter,
-    on_observation_change: Option<Arc<dyn Fn(ObservationChange) + Send + Sync>>,
-) -> Arc<SyncedSubscription> {
+fn resolve_signer(local_cfg: &MosaicoLocalConfig) -> Result<Option<LocalSigner>, PluginError> {
+    match resolve_operator_nsec(local_cfg) {
+        Ok(raw) => Ok(Some(parse_local_signer(&raw)?)),
+        Err(PluginError::CapabilityDenied(_)) => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
+fn build_relay_session(
+    relay: RelayUrl,
+    signer: Option<Arc<LocalSigner>>,
+    operator_pubkey: Option<PublicKey>,
+    transport_override: Option<Arc<dyn Transport>>,
+    roster_clock: Arc<RosterRevisionClock>,
+    rt_handle: Handle,
+) -> Result<Arc<RelaySession>, PluginError> {
+    let store = MemoryPublicationStore::new();
+    let cache = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+    let pool = match transport_override {
+        Some(t) => FavaRelayPools::builder(t),
+        None => {
+            FavaRelayPools::builder(Arc::new(WebSocketTransport::new()) as Arc<dyn Transport>)
+        }
+    };
+    let auth_signer: Option<Arc<dyn Signer>> =
+        signer.as_ref().map(|s| Arc::clone(s) as Arc<dyn Signer>);
+    let auth_policy = RelayAuthPolicy {
+        relay: relay.clone(),
+        signer: auth_signer,
+    };
+
+    let fava = Fava::builder(store, cache, pool)
+        .auth_policies([PreparedAuthPolicy::from(auth_policy)])
+        .build()
+        .map_err(|e| PluginError::ProviderFailure(format!("Fava2 init failed: {e}")))?;
+
+    if let Some(local_signer) = signer {
+        fava.log_in(Session::Signer(local_signer));
+    }
+
+    let (sub_change, _rx) = watch::channel(1u64);
+    Ok(Arc::new(RelaySession {
+        relay,
+        operator_pubkey,
+        rt_handle,
+        fava,
+        base_subs: BaseSubSlots::default(),
+        roster: Arc::new(SessionRoster::new(roster_clock)),
+        channels: Mutex::new(HashMap::new()),
+        active_channel_streams: Mutex::new(HashMap::new()),
+        backoff: Mutex::new(HashMap::new()),
+        lifecycle: Mutex::new(RetryLifecycle::default()),
+        sub_change,
+        fetched_profile_authors: Mutex::new(HashSet::new()),
+    }))
+}
+
+fn handle_sub_eose(
+    session: &Arc<RelaySession>,
+    key: &BackoffKey,
+    closed_slot: &Arc<Mutex<Option<String>>>,
+    eose_notify: &Arc<Notify>,
+) {
+    let matched = {
+        let Ok(lifecycle) = session.lifecycle.lock() else {
+            eose_notify.notify_waiters();
+            return;
+        };
+        if lifecycle.shutdown || !session.slot_matches(key, closed_slot) {
+            false
+        } else {
+            if let Ok(mut bo) = session.backoff.lock() {
+                bo.remove(key);
+            }
+            match key {
+                BackoffKey::Base(kind) => session.roster.mark_base_synced(*kind),
+                BackoffKey::Channel(gid) => session.roster.mark_channel_synced(gid),
+            }
+            true
+        }
+    };
+    if matched {
+        session.bump_sub_change();
+    }
+    eose_notify.notify_waiters();
+}
+
+fn handle_sub_closed(
+    session: &Arc<RelaySession>,
+    key: &BackoffKey,
+    closed_slot: &Arc<Mutex<Option<String>>>,
+    eose_notify: &Arc<Notify>,
+    change_rev: &watch::Sender<u64>,
+    reason: &str,
+) {
+    if let Ok(mut slot) = closed_slot.lock() {
+        slot.get_or_insert_with(|| reason.to_string());
+    }
+    let evicted = {
+        let Ok(mut lifecycle) = session.lifecycle.lock() else {
+            bump_watch(change_rev);
+            eose_notify.notify_waiters();
+            return;
+        };
+        let evicted = session.evict_slot_if_matches(key, closed_slot);
+        if evicted {
+            match key {
+                BackoffKey::Base(kind) => session.roster.mark_base_unsynced(*kind),
+                BackoffKey::Channel(gid) => session.roster.mark_channel_unsynced(gid),
+            }
+            if !lifecycle.shutdown {
+                let delay = if let Ok(mut bo) = session.backoff.lock() {
+                    let entry = bo.entry(key.clone()).or_insert_with(|| BackoffState {
+                        failures: 0,
+                        next_retry_at: tokio::time::Instant::now(),
+                    });
+                    entry.failures = entry.failures.saturating_add(1);
+                    let delay = backoff_delay(entry.failures);
+                    entry.next_retry_at = tokio::time::Instant::now() + delay;
+                    delay
+                } else {
+                    INITIAL_RETRY_BACKOFF
+                };
+                schedule_retry_locked(&mut lifecycle, session, key.clone(), delay);
+            }
+        }
+        evicted
+    };
+    if evicted {
+        session.bump_sub_change();
+    }
+    bump_watch(change_rev);
+    eose_notify.notify_waiters();
+}
+
+fn schedule_retry_locked(
+    lifecycle: &mut RetryLifecycle,
+    session: &Arc<RelaySession>,
+    key: BackoffKey,
+    delay: Duration,
+) {
+    lifecycle.next_retry_token = lifecycle.next_retry_token.wrapping_add(1);
+    let token = lifecycle.next_retry_token;
+    let deadline = tokio::time::Instant::now() + delay;
+    let session_weak = Arc::downgrade(session);
+    let key_for_task = key.clone();
+    let join_handle = session.rt_handle.spawn(async move {
+        tokio::time::sleep_until(deadline).await; // timer-allow: retry-backoff
+        let Some(session) = session_weak.upgrade() else {
+            return;
+        };
+        let proceed = {
+            let Ok(mut lc) = session.lifecycle.lock() else {
+                return;
+            };
+            if lc
+                .retry_handles
+                .get(&key_for_task)
+                .is_some_and(|(t, _)| *t == token)
+            {
+                lc.retry_handles.remove(&key_for_task);
+            }
+            !lc.shutdown
+        };
+        if !proceed || !session.should_retry_key(&key_for_task) {
+            return;
+        }
+        let _ = session.ensure_sub_on_runtime(&key_for_task);
+    });
+    if let Some((_, prev)) = lifecycle
+        .retry_handles
+        .insert(key, (token, join_handle.abort_handle()))
+    {
+        prev.abort();
+    }
+}
+
+fn start_managed_sub(
+    session: &Arc<RelaySession>,
+    key: &BackoffKey,
+) -> Result<Arc<SyncedSubscription>, PluginError> {
     let eose = Arc::new(AtomicBool::new(false));
     let eose_notify = Arc::new(Notify::new());
-    let change_notify = Arc::new(Notify::new());
+    let (change_rev, _rx) = watch::channel(1u64);
+    let closed_reason = Arc::new(Mutex::new(None));
+
+    let eose_flag = Arc::clone(&eose);
+    let eose_n_for_eose = Arc::clone(&eose_notify);
+    let eose_n_for_closed = Arc::clone(&eose_notify);
+    let closed_slot_for_eose = Arc::clone(&closed_reason);
+    let closed_slot_for_closed = Arc::clone(&closed_reason);
+    let change_rev_for_closed = change_rev.clone();
+    let change_rev_for_change = change_rev.clone();
+    let session_weak_for_eose: Weak<RelaySession> = Arc::downgrade(session);
+    let session_weak_for_closed: Weak<RelaySession> = Arc::downgrade(session);
+    let key_for_eose = key.clone();
+    let key_for_closed = key.clone();
+    let key_for_change = key.clone();
+    let roster_for_change = Arc::clone(&session.roster);
+
+    let on_eose = move |_: &Subscription, _: &RelayUrl| {
+        let is_closed = closed_slot_for_eose
+            .lock()
+            .ok()
+            .is_some_and(|slot| slot.is_some());
+        if is_closed {
+            eose_n_for_eose.notify_waiters();
+            return;
+        }
+        eose_flag.store(true, Ordering::Release);
+        if let Some(session) = session_weak_for_eose.upgrade() {
+            handle_sub_eose(
+                &session,
+                &key_for_eose,
+                &closed_slot_for_eose,
+                &eose_n_for_eose,
+            );
+        } else {
+            eose_n_for_eose.notify_waiters();
+        }
+    };
+    let on_closed = move |_: &Subscription, _: &RelayUrl, reason: &str| {
+        let reason = reason.to_string();
+        if let Ok(mut slot) = closed_slot_for_closed.lock() {
+            slot.get_or_insert_with(|| reason.clone());
+        }
+        if let Some(session) = session_weak_for_closed.upgrade() {
+            handle_sub_closed(
+                &session,
+                &key_for_closed,
+                &closed_slot_for_closed,
+                &eose_n_for_closed,
+                &change_rev_for_closed,
+                &reason,
+            );
+        } else {
+            bump_watch(&change_rev_for_closed);
+            eose_n_for_closed.notify_waiters();
+        }
+    };
+    let on_change = move |change: ObservationChange| {
+        match &key_for_change {
+            BackoffKey::Base(BaseSubKind::Groups) => roster_for_change.apply_groups_change(change),
+            BackoffKey::Base(BaseSubKind::Profiles) => {
+                roster_for_change.apply_profiles_change(change)
+            }
+            BackoffKey::Base(BaseSubKind::Statuses) => {
+                roster_for_change.apply_statuses_change(change)
+            }
+            BackoffKey::Channel(gid) => roster_for_change.apply_channel_change(gid, change),
+        }
+        bump_watch(&change_rev_for_change);
+    };
+
+    // Use `groupable(false)` so `kind:39000` rooms and chat backfills are never
+    // absorbed into high-churn `kind:0` profile REQs on relays with per-REQ event caps.
+    let sub = match key {
+        BackoffKey::Base(kind) => {
+            let filter = match kind {
+                BaseSubKind::Groups => Filter::new().kinds(KIND_SIMPLE_GROUP_METADATA),
+                BaseSubKind::Profiles => Filter::new().kinds(KIND_PROFILE),
+                BaseSubKind::Statuses => Filter::new().kinds(KIND_STATUS).identifier("status"),
+            };
+            session
+                .fava
+                .subscribe(filter)
+                .only_on_relays([session.relay.clone()])
+                .groupable(false)
+                .on_eose(on_eose)
+                .on_closed(on_closed)
+                .on_change(on_change)
+                .start()
+        }
+        BackoffKey::Channel(gid) => {
+            let group = SimpleGroup::new(gid, [session.relay.as_str()]).map_err(|e| {
+                PluginError::InvalidAction(format!("Invalid NIP-29 group `{gid}`: {e}"))
+            })?;
+            group
+                .content_subscribe(&session.fava, move |filter| {
+                    filter.kinds(KIND_CHAT).limit(CHAT_BACKFILL_LIMIT)
+                })
+                .groupable(false)
+                .on_eose(on_eose)
+                .on_closed(on_closed)
+                .on_change(on_change)
+                .start()
+        }
+    };
+
+    Ok(Arc::new(SyncedSubscription {
+        _sub: sub,
+        eose,
+        eose_notify,
+        change_rev,
+        closed_reason,
+    }))
+}
+
+fn start_oneshot_sub(fava: &Fava, relay: &RelayUrl, filter: Filter) -> Arc<SyncedSubscription> {
+    let eose = Arc::new(AtomicBool::new(false));
+    let eose_notify = Arc::new(Notify::new());
+    let (change_rev, _rx) = watch::channel(1u64);
     let closed_reason = Arc::new(Mutex::new(None));
 
     let eose_flag = Arc::clone(&eose);
     let eose_n = Arc::clone(&eose_notify);
-    let change_n = Arc::clone(&change_notify);
+    let change_rev_for_closed = change_rev.clone();
+    let change_rev_for_change = change_rev.clone();
     let closed_slot = Arc::clone(&closed_reason);
     let closed_n = Arc::clone(&eose_notify);
 
@@ -1023,13 +1830,11 @@ fn start_synced_sub(
             if let Ok(mut slot) = closed_slot.lock() {
                 *slot = Some(reason.to_string());
             }
+            bump_watch(&change_rev_for_closed);
             closed_n.notify_waiters();
         })
-        .on_change(move |change| {
-            if let Some(cb) = &on_observation_change {
-                cb(change);
-            }
-            change_n.notify_waiters();
+        .on_change(move |_| {
+            bump_watch(&change_rev_for_change);
         })
         .start();
 
@@ -1037,7 +1842,7 @@ fn start_synced_sub(
         _sub: sub,
         eose,
         eose_notify,
-        change_notify,
+        change_rev,
         closed_reason,
     })
 }
