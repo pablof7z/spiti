@@ -80,35 +80,54 @@ final class MacHookErrorMonitor: ObservableObject {
     @Published private(set) var visibleErrors: [DaemonHookError] = []
 
     private let fileURL: URL?
-    private let pollInterval: TimeInterval
     private var dismissedTimestamps: [String: Int64] = [:]
-    private var pollTimer: Timer?
+    private var directoryWatcher: DispatchSourceFileSystemObject?
+    private var watchedFileDescriptor: Int32 = -1
 
-    init(
-        fileURL: URL? = DaemonHookErrorReader.defaultFileURL(),
-        pollInterval: TimeInterval = 60
-    ) {
+    init(fileURL: URL? = DaemonHookErrorReader.defaultFileURL()) {
         self.fileURL = fileURL
-        self.pollInterval = pollInterval
     }
 
     deinit {
-        pollTimer?.invalidate()
+        directoryWatcher?.cancel()
+        directoryWatcher = nil
     }
 
     func start() {
         refresh()
-        guard pollTimer == nil, pollInterval > 0 else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.refresh()
-            }
-        }
+        guard directoryWatcher == nil, let fileURL else { return }
+        startDirectoryWatcher(for: fileURL)
     }
 
     func stop() {
-        pollTimer?.invalidate()
-        pollTimer = nil
+        directoryWatcher?.cancel()
+        directoryWatcher = nil
+        watchedFileDescriptor = -1
+    }
+
+    private func startDirectoryWatcher(for fileURL: URL) {
+        #if canImport(Darwin)
+        let directoryURL = fileURL.deletingLastPathComponent()
+        let fd = open(directoryURL.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        watchedFileDescriptor = fd
+
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .delete, .extend, .attrib],
+            queue: DispatchQueue.global(qos: .utility)
+        )
+        source.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.refresh()
+            }
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+        directoryWatcher = source
+        source.resume()
+        #endif
     }
 
     func refresh() {

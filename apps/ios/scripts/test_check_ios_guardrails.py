@@ -154,34 +154,44 @@ class GuardrailsTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 MOD.collect_live_git_diff(root, "nonexistent/ref")
 
-    def test_effect_dep_graph_ratchet_catches_new_errors_and_honors_baseline(self) -> None:
-        real_dep_graph = pathlib.Path(__file__).resolve().parents[3] / "tools" / "dep_graph.py"
+    def test_no_unannotated_timers_or_sleeps_blocks_polling_and_allows_explicit_reasons(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "tools").mkdir(parents=True)
-            (root / "tools" / "dep_graph.py").write_text(real_dep_graph.read_text(encoding="utf-8"), encoding="utf-8")
-            (root / "plugins" / "demo" / "rust" / "src").mkdir(parents=True)
-            (root / "plugins" / "demo" / "rust" / "src" / "lib.rs").write_text(
-                'impl SpitiRustPlugin for DemoPlugin {\n'
-                '    fn query_plugin(&self, query_id: &str, _p: &str) -> Result<String, PluginError> {\n'
-                '        match query_id {\n'
-                '            "read_status" => Ok(std::fs::read_to_string("/tmp/x").unwrap_or_default()),\n'
-                '            _ => Err(PluginError::NotFound),\n'
-                '        }\n'
-                '    }\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = MOD.check_effect_dep_graph(root)
-            self.assertEqual(len(errors), 1)
-            self.assertIn("[rust-query-purity]", errors[0])
+            (root / "apps" / "ios" / "Spiti").mkdir(parents=True)
+            (root / "crates" / "demo" / "src").mkdir(parents=True)
+            (root / "apps" / "backend" / "deploy" / "hooks").mkdir(parents=True)
 
-            # Ratcheting the known error suppresses it while any new error still fails.
-            (root / "tools" / "dep_graph_baseline.json").write_text(
-                '{"allowed_errors": [["rust-query-purity", "ffi::query_plugin:demo:read_status", "sink::FS_IO"]]}\n',
+            # Unannotated Swift Timer, Rust tokio::time::sleep, and Python time.sleep must all fail.
+            (root / "apps" / "ios" / "Spiti" / "BadPoller.swift").write_text(
+                "func start() {\n    Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in }\n}\n",
                 encoding="utf-8",
             )
-            self.assertEqual(MOD.check_effect_dep_graph(root), [])
+            (root / "crates" / "demo" / "src" / "lib.rs").write_text(
+                "async fn poll() {\n    // timer-allow: polling\n    tokio::time::sleep(d).await;\n}\n",
+                encoding="utf-8",
+            )
+            (root / "apps" / "backend" / "deploy" / "hooks" / "bridge.py").write_text(
+                "import time\ntime.sleep(2)\n",
+                encoding="utf-8",
+            )
+            errors = MOD.check_no_unannotated_timers_or_sleeps(root)
+            self.assertEqual(len(errors), 3)
+            self.assertTrue(all("[no-unannotated-timer-or-sleep]" in e for e in errors))
+
+            # Valid non-polling annotations and #[cfg(test)] blocks pass cleanly.
+            (root / "apps" / "ios" / "Spiti" / "BadPoller.swift").write_text(
+                "func retry() async {\n    // timer-allow: retry-backoff\n    try? await Task.sleep(for: .seconds(1))\n}\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "demo" / "src" / "lib.rs").write_text(
+                "#[cfg(test)]\nmod tests {\n    async fn t() { tokio::time::sleep(d).await; }\n}\n",
+                encoding="utf-8",
+            )
+            (root / "apps" / "backend" / "deploy" / "hooks" / "bridge.py").write_text(
+                "import time\n# timer-allow: retry-backoff\ntime.sleep(2)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(MOD.check_no_unannotated_timers_or_sleeps(root), [])
 
     def test_plugin_host_forbids_published_note_data_and_editor_decorations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

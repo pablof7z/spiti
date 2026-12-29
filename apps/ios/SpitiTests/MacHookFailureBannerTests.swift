@@ -10,7 +10,7 @@ final class MacHookFailureBannerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let fileURL = dir.appendingPathComponent("hook-errors.json")
-        let monitor = MacHookErrorMonitor(fileURL: fileURL, pollInterval: 0)
+        let monitor = MacHookErrorMonitor(fileURL: fileURL)
 
         // Missing file = healthy state.
         monitor.refresh()
@@ -66,5 +66,38 @@ final class MacHookFailureBannerTests: XCTestCase {
         try FileManager.default.removeItem(at: fileURL)
         monitor.refresh()
         XCTAssertTrue(monitor.visibleErrors.isEmpty)
+    }
+
+    func testMonitorReactsToDirectoryEventsWithoutPolling() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-hook-errors-watch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("hook-errors.json")
+        let monitor = MacHookErrorMonitor(fileURL: fileURL)
+        monitor.start()
+        defer { monitor.stop() }
+        XCTAssertTrue(monitor.visibleErrors.isEmpty)
+
+        let payload = """
+        {
+          "mosaico-dispatch": {
+            "hook": "mosaico-dispatch",
+            "path": "/projects/spiti/work/watched",
+            "exit_code": 2,
+            "error": "boom",
+            "timestamp_ms": 3000
+          }
+        }
+        """
+        try payload.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while monitor.visibleErrors.isEmpty && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(monitor.visibleErrors.count, 1)
+        XCTAssertEqual(monitor.visibleErrors.first?.timestampMs, 3000)
     }
 }

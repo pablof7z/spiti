@@ -2271,65 +2271,138 @@ def check_big_o_perf_heuristics(root: pathlib.Path) -> list[str]:
 
 
 
-def check_effect_dep_graph(root: pathlib.Path) -> list[str]:
-    """Tier 1 cross-boundary effect-dependency gate (rust-query-purity & inverted-signal-fanout) with shrinking baseline ratchet."""
-    script = root / "tools" / "dep_graph.py"
-    if not script.is_file():
-        return []
+TIMER_SLEEP_RATCHET: dict[str, int] = {
+    "apps/backend/deploy/hooks/dispatch-mosaico.py": 1,
+    "apps/ios/Spiti/AppleCalendarMirror.swift": 1,
+    "apps/ios/Spiti/CommandParameterBindingEngine.swift": 1,
+    "apps/ios/Spiti/DocumentPickerPresenter.swift": 1,
+    "apps/ios/Spiti/EditorAnnotationsOverlay.swift": 1,
+    "apps/ios/Spiti/IdleRenderReview.swift": 1,
+    "apps/ios/Spiti/LiveCollaboration.swift": 2,
+    "apps/ios/Spiti/MainThreadHitchWatchdog.swift": 1,
+    "apps/ios/Spiti/Plugins/SpitiPluginWindowToolbar.swift": 1,
+    "apps/ios/Spiti/SegmentedEditorSession.swift": 1,
+    "apps/ios/Spiti/SegmentedNoteEditor.swift": 2,
+    "apps/ios/Spiti/SegmentedProseTextView.swift": 2,
+    "apps/ios/Spiti/SpitiApp.swift": 4,
+    "apps/ios/Spiti/SpitiReviewFixtures.swift": 3,
+    "apps/ios/Spiti/TodosView.swift": 1,
+    "apps/ios/Spiti/WorkspaceLayoutController.swift": 1,
+    "apps/ios/Spiti/WorkspacePool.swift": 1,
+    "apps/ios/Spiti/WorkspaceRootView.swift": 1,
+    "apps/ios/Spiti/WorkspaceSceneActions.swift": 1,
+    "apps/ios/Spiti/WorkspaceSplitToolbars.swift": 1,
+    "apps/ios/Spiti/WorkspaceStore.swift": 1,
+    "apps/ios/Spiti/WorkspaceSyncCoordinator.swift": 2,
+    "apps/ios/Spiti/WorkspaceViews.swift": 1,
+    "apps/ios/Spiti/WorkspaceWebPaneView.swift": 1,
+    "apps/ios/Spiti/WorkspaceWindowRegistry.swift": 1,
+    "apps/ios/SpitiPluginKit/Sources/SpitiPluginKit/SingleShotAction.swift": 2,
+    "crates/spiti-host/src/cli_session.rs": 1,
+    "crates/spiti-host/src/node_launch.rs": 2,
+    "plugins/mac-relauncher/SpitiMacRelauncherPlugin/Sources/SpitiMacRelauncherPlugin/MacRelauncherUIPlugin.swift": 2,
+    "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoDeltaPoller.swift": 1,
+    "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoMarkdownView.swift": 1,
+    "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoSessionPropertiesFeed.swift": 2,
+}
 
-    baseline_path = root / "tools" / "dep_graph_baseline.json"
-    allowed: set[tuple[str, str, str]] = set()
-    if baseline_path.is_file():
-        try:
-            raw = json.loads(baseline_path.read_text(encoding="utf-8"))
-            for item in raw.get("allowed_errors", []):
-                if isinstance(item, list) and len(item) == 3:
-                    allowed.add((str(item[0]), str(item[1]), str(item[2])))
-        except (OSError, json.JSONDecodeError) as exc:
-            return [f"tools/dep_graph_baseline.json: [effect-dep-graph] failed to parse baseline: {exc}"]
+TIMER_ALLOW_RE = re.compile(
+    r"timer-allow:\s*(retry-backoff|wire-heartbeat|debounce|ui-delay|timeout|watchdog|startup-wait)\b"
+)
 
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(script),
-            "--repo",
-            str(root),
-            "check",
-            "--rule",
-            "rust-query-purity",
-            "--rule",
-            "inverted-signal-fanout",
-            "--json",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode not in (0, 1) or not proc.stdout.strip():
-        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:300]
-        return [f"tools/dep_graph.py: [effect-dep-graph] execution failed: {detail}"]
 
-    try:
-        payload = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        return [f"tools/dep_graph.py: [effect-dep-graph] invalid JSON output: {exc}"]
+def _strip_rust_cfg_test_lines(text: str) -> list[str]:
+    out: list[str] = []
+    skip_depth: int | None = None
+    saw_cfg_test = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if skip_depth is not None:
+            skip_depth += line.count("{") - line.count("}")
+            out.append("")
+            if skip_depth <= 0:
+                skip_depth = None
+            continue
+        if "#[cfg(test)]" in stripped:
+            saw_cfg_test = True
+            out.append("")
+            continue
+        if saw_cfg_test:
+            if "{" in line:
+                skip_depth = line.count("{") - line.count("}")
+                if skip_depth <= 0:
+                    skip_depth = None
+                saw_cfg_test = False
+                out.append("")
+                continue
+            if stripped.endswith(";"):
+                saw_cfg_test = False
+                out.append("")
+                continue
+        out.append(line)
+    return out
 
+
+def check_no_unannotated_timers_or_sleeps(root: pathlib.Path) -> list[str]:
+    """Forbid new unannotated timer/sleep calls across production Swift, Rust, and Python code."""
+    patterns = {
+        ".swift": re.compile(r"\b(?:Timer\.(?:scheduledTimer|publish)|Task\.sleep|DispatchSource\.makeTimerSource)\b"),
+        ".rs": re.compile(r"\b(?:tokio::time::(?:sleep|interval|interval_at)|std::thread::sleep)\b"),
+        ".py": re.compile(r"\b(?:time\.sleep|asyncio\.sleep)\b"),
+    }
+    scan_roots = [
+        ("apps/ios/Spiti", ".swift"),
+        ("apps/ios/SpitiPluginKit/Sources", ".swift"),
+        ("plugins", ".swift"),
+        ("crates", ".rs"),
+        ("plugins", ".rs"),
+        ("apps/backend/deploy/hooks", ".py"),
+    ]
+    skip_parts = {"Tests", "SpitiTests", "SpitiUIReviewTests", "tests", "examples", "benches", ".build", "target"}
     errors: list[str] = []
-    seen_keys: set[tuple[str, str, str]] = set()
-    for v in payload.get("violations", []):
-        if v.get("severity") != "error":
+
+    for base_rel, ext in scan_roots:
+        base = root / base_rel
+        if not base.exists():
             continue
-        key = (str(v.get("rule", "")), str(v.get("entry", "")), str(v.get("target", "")))
-        if key in allowed or key in seen_keys:
-            continue
-        seen_keys.add(key)
-        hops = v.get("hops") or []
-        loc = f"{hops[0].get('file', 'tools/dep_graph.py')}:{hops[0].get('line', 1)}" if hops else "tools/dep_graph.py:1"
-        summary = v.get("summary") or f"{key[1]} -> {key[2]}"
-        errors.append(
-            f"{loc}: [{key[0]}] {summary} "
-            "(fix the inverted signal or read-path side effect; do not add new entries to tools/dep_graph_baseline.json)"
-        )
+        rx = patterns[ext]
+        for path in sorted(base.rglob(f"*{ext}")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            if set(path.parts) & skip_parts:
+                continue
+            if path.name == "tests.rs" or path.name.endswith("_tests.rs") or path.name.endswith("Tests.swift"):
+                continue
+            if base_rel == "plugins" and ext == ".swift" and "/Sources/" not in rel:
+                continue
+            if base_rel == "plugins" and ext == ".rs" and "/rust/src/" not in rel:
+                continue
+            if base_rel == "crates" and "/src/" not in rel:
+                continue
+
+            raw = path.read_text(encoding="utf-8", errors="ignore")
+            lines = _strip_rust_cfg_test_lines(raw) if ext == ".rs" else raw.splitlines()
+            unannotated_lines: list[int] = []
+            for idx, line in enumerate(lines, start=1):
+                stripped = line.strip()
+                if stripped.startswith("//") or stripped.startswith("#"):
+                    continue
+                if rx.search(line):
+                    prev = lines[idx - 2] if idx >= 2 else ""
+                    if TIMER_ALLOW_RE.search(line) or TIMER_ALLOW_RE.search(prev):
+                        continue
+                    unannotated_lines.append(idx)
+
+            cap = TIMER_SLEEP_RATCHET.get(rel, 0)
+            if len(unannotated_lines) > cap:
+                first_new = unannotated_lines[cap]
+                errors.append(
+                    f"{rel}:{first_new}: [no-unannotated-timer-or-sleep] "
+                    f"Found {len(unannotated_lines)} unannotated timer/sleep call(s) (ratchet ceiling {cap}). "
+                    "Use an event-driven signal/watcher instead of polling, or add an explicit non-polling "
+                    "`timer-allow: retry-backoff|wire-heartbeat|debounce|ui-delay|timeout|watchdog|startup-wait` comment."
+                )
     return errors
 
 
@@ -2860,7 +2933,7 @@ def main(argv: list[str]) -> int:
         + check_spiti_host_no_carve_outs(root)
         + check_no_readme_special_casing(root)
         + check_big_o_perf_heuristics(root)
-        + check_effect_dep_graph(root)
+        + check_no_unannotated_timers_or_sleeps(root)
         + check_no_composite_command_ui_jargon(root)
         + check_no_deleted_code_tombstone_tests(root)
         + check_no_manual_spiti_uri_codec(root)

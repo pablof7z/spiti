@@ -182,7 +182,6 @@ export function buildAuditBrief({
   target,
   hazards = [],
   structuralInventory = '',
-  depGraphMermaid = '',
   round = 1,
   maxRounds = DEFAULT_MAX_ROUNDS,
   priorBlockers = [],
@@ -239,9 +238,6 @@ export function buildAuditBrief({
     hazardBlock,
     '',
     structuralInventory ? `Structural inventory:\n${structuralInventory}` : '',
-    depGraphMermaid
-      ? `Cross-boundary effect/dependency subgraph for this diff (tools/dep_graph.py):\n\`\`\`mermaid\n${depGraphMermaid}\n\`\`\``
-      : '',
     '',
     'Out-of-scope findings (`review.follow_ups`) are allowed on BOTH `pass` and `fail`. Each entry MUST be `{ "title", "area", "file", "whyReal", "whyOutOfScope" }` (all non-empty strings). Use `review.follow_ups=[]` if none.',
     '',
@@ -340,7 +336,6 @@ function writeBriefFile(attrs, ctx) {
     target: attrs.target,
     hazards: attrs.checks?.hazards?.hazards ?? [],
     structuralInventory: attrs.checks?.guardrails?.structuralInventory ?? '',
-    depGraphMermaid: attrs.checks?.depGraph?.mermaid ?? '',
     round: ctx.round,
     maxRounds: attrs.target.max_rounds ?? DEFAULT_MAX_ROUNDS,
     priorBlockers: attrs.review?.prior_blockers ?? [],
@@ -459,31 +454,6 @@ export default {
             hazards: [],
             reason: `Diff hazard scan failed: ${(err.stderr?.toString() || err.message).trim().slice(-240)}`,
           }
-        }
-      },
-    },
-    'checks.depGraph': {
-      inputs: ['target.mode', 'target.repo', 'target.base_ref'],
-      volatile: true,
-      compute(a) {
-        if (a.target.mode === 'plan') {
-          return { ok: true, mermaid: '' }
-        }
-        const script = resolve(a.target.repo, 'tools/dep_graph.py')
-        if (!existsSync(script)) {
-          return { ok: true, mermaid: '' }
-        }
-        try {
-          const base = a.target.base_ref || 'origin/master'
-          const mergeBase = runGit(a.target.repo, ['merge-base', base, 'HEAD']).trim()
-          const out = execFileSync(
-            'python3',
-            [script, '--repo', a.target.repo, 'mermaid', '--diff', mergeBase, '--depth', '3', '--max-nodes', '35'],
-            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024 },
-          )
-          return { ok: true, mermaid: out.trim() }
-        } catch {
-          return { ok: true, mermaid: '' }
         }
       },
     },
