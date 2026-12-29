@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import uniffi.notes_peer.FfiPluginError
+import uniffi.notes_peer.FfiPluginException
 import uniffi.notes_peer.RevisionObserver
 import uniffi.notes_peer.StreamCloseReason
 import uniffi.notes_peer.StreamSubscription
@@ -31,8 +31,8 @@ fun notesPeerRevisionFlow(
         override fun onClosed(reason: StreamCloseReason) {
             when (reason) {
                 is StreamCloseReason.Ended -> close()
-                is StreamCloseReason.NotFound -> close(FfiPluginError.NotFound(reason.detail))
-                is StreamCloseReason.Failed -> close(FfiPluginError.ProviderFailure(reason.detail))
+                is StreamCloseReason.NotFound -> close(FfiPluginException.NotFound(reason.detail))
+                is StreamCloseReason.Failed -> close(FfiPluginException.ProviderFailure(reason.detail))
             }
         }
     }

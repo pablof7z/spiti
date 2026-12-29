@@ -112,4 +112,61 @@ class PadPluginInstrumentedTest {
             dir.deleteRecursively()
         }
     }
+    @Test
+    fun mixedReviewPreservesMarkdownForTheExistingAndroidConversation() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = File(ctx.cacheDir, "pad-mixed-review-${UUID.randomUUID()}").apply { mkdirs() }
+        val peer = LocalNotes.open(File(dir, "workspace.sqlite").absolutePath)
+        try {
+            peer.createGroup("Pad Review", "Reviewer", localFixture = true)
+            peer.saveNote("draft.md", "# Draft\n\nSend the notice Tuesday.\n")
+            fun action(id: String, payload: String = "{}") = peer.invokePluginNoteAction(
+                logicalPath = "/draft",
+                pluginId = "pad",
+                actionId = id,
+                payloadJson = payload,
+                author = "Reviewer",
+                role = "human",
+                invocationContextJson = null,
+            )
+
+            action(
+                "create",
+                """{"utf16_start":9,"utf16_end":17,"body":"When should we send it?","question":{"options":[{"wording":"Tuesday"}]}}""",
+            )
+            action("create", """{"utf16_start":18,"utf16_end":24,"body":"Include the handoff."}""")
+            val initial = PadWireJson.decodeThreads(action("list").payloadJson)
+            val question = initial.single { it.messages.first().body == "When should we send it?" }
+            val comment = initial.single { it.messages.first().body == "Include the handoff." }
+
+            val saved = action(
+                "send-review",
+                """{"entries":[
+                    {"thread_id":"${question.id}","body":"Tuesday\n\n- **Checklist** is ready.","answer":{"wording":"Tuesday"}},
+                    {"thread_id":"${comment.id}","body":"I added the handoff."}
+                ]}""",
+            )
+            assertTrue(saved.didMutate)
+            val appleReview = PadWireJson.decodeThreads(action("list").payloadJson)
+            assertEquals(
+                listOf("When should we send it?", "Tuesday\n\n- **Checklist** is ready."),
+                appleReview.single { it.id == question.id }.messages.map { it.body },
+            )
+
+            val androidReply = action(
+                "reply",
+                """{"thread_id":"${comment.id}","body":"I can send the notice."}""",
+            )
+            assertTrue(androidReply.didMutate)
+            val final = PadWireJson.decodeThreads(action("list").payloadJson)
+            assertEquals(
+                listOf("Include the handoff.", "I added the handoff.", "I can send the notice."),
+                final.single { it.id == comment.id }.messages.map { it.body },
+            )
+        } finally {
+            peer.close()
+            dir.deleteRecursively()
+        }
+    }
+
 }
