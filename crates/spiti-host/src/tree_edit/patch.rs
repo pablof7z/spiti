@@ -500,7 +500,7 @@ fn apply_linked_child_item(
             .unwrap_or_else(|| write_leading_h1("", &item_ctx.item.title, false));
         apply_note_patch(overlay, state, ctx, child_path, child_text, &fm_props)?;
     }
-    if ctx.patch.checked.is_some() && !route_checked_to_child {
+    if ctx.patch.checked.is_some() {
         let rel = relative_link_path(&item_ctx.parent_path, child_path);
         item_ctx.lines[item_ctx.item.line_index] = format!(
             "{}{}",

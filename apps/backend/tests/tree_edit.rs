@@ -2422,3 +2422,91 @@ fn cli_apply_delete_and_create_creates_fresh_uuid_and_cleans_old_sidecar() -> an
     );
     Ok(())
 }
+
+#[test]
+fn batch_readme_and_linked_checklist_convergence_regressions() -> anyhow::Result<()> {
+    let d = TestDaemon::start();
+
+    // 1. Creating `/rev/README` then `/rev` in one batch must create both files without clobbering.
+    let batch = r##"{
+        "/rev/README": {"content": "# Rev README\n"},
+        "/rev": {"content": "# Rev\n"}
+    }"##;
+    let (code, stdout, stderr) = d.run_spiti(&["apply", "-"], Some(batch), Some("s1"));
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    assert_eq!(
+        d.read_disk("rev/README.md").as_deref(),
+        Some("# Rev README\n")
+    );
+    assert_eq!(d.read_disk("rev.md").as_deref(), Some("# Rev\n"));
+
+    // 2. Deleting `/rev` then deleting `/rev/README` in the same batch succeeds in either key order.
+    let delete_both = r##"{
+        "/rev": {"delete": true},
+        "/rev/README": {"delete": true}
+    }"##;
+    let (code, stdout, stderr) = d.run_spiti(&["apply", "-"], Some(delete_both), Some("s1"));
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    assert!(d.read_disk("rev.md").is_none());
+    assert!(d.read_disk("rev/README.md").is_none());
+
+    // 3. Linking a checked note into a checkbox list writes `[x]`, and toggling a divergent host
+    // checkbox always updates the host line even when the child frontmatter already matches.
+    let (code, _, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/task",
+            "--prop-json",
+            "checked=true",
+            "--content-file",
+            "-",
+        ],
+        Some("# Task\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = d.run_spiti(
+        &["edit", "/list", "--content-file", "-"],
+        Some("# List\n\n- [ ] Placeholder\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = d.run_spiti(&["edit", "/task", "--add-to", "/list"], None, Some("s1"));
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        d.read_disk("list.md")
+            .unwrap()
+            .contains("- [x] [Task](task.md)"),
+        "add-to must reflect target checked: true"
+    );
+
+    // Divergent parent checkbox: host has `[x]` while child has `checked: false`.
+    let (code, _, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/child",
+            "--prop-json",
+            "checked=false",
+            "--content-file",
+            "-",
+        ],
+        Some("# Child\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = d.run_spiti(
+        &["edit", "/host", "--content-file", "-"],
+        Some("# Host\n\n- [x] [Child](child.md)\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let (code, stdout, stderr) =
+        d.run_spiti(&["edit", "/host/root/child", "--uncheck"], None, Some("s1"));
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    assert!(
+        d.read_disk("host.md").unwrap().contains("- [ ] [child.md]"),
+        "uncheck must converge divergent host checkbox: {}",
+        d.read_disk("host.md").unwrap()
+    );
+    Ok(())
+}

@@ -250,6 +250,36 @@ class GuardrailsTests(unittest.TestCase):
             self.assertEqual(len(errors), len(cases), errors)
             self.assertTrue(all("[no-deleted-code-tombstone-tests]" in err for err in errors))
 
+    def test_spiti_host_no_carve_outs_catches_tuple_forced_targets_and_protocol_guarded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            proto = root / "crates" / "spiti-host" / "src" / "control_socket" / "protocol.rs"
+            proto.parent.mkdir(parents=True)
+            proto.write_text(
+                "pub enum ControlRequest {\n"
+                "    Guarded {\n"
+                "        group_id: Uuid,\n"
+                "    },\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ws = root / "crates" / "notes-peer" / "src" / "workspace_ops.rs"
+            ws.parent.mkdir(parents=True)
+            ws.write_text(
+                "pub fn plan_checked_sync_updates(\n"
+                "    store: &mut CheckpointStore,\n"
+                "    edited_notes: &[(WorkspacePath, Option<String>, String)],\n"
+                "    forced_targets: &[(WorkspacePath, bool)],\n"
+                ") -> Result<Vec<(WorkspacePath, String)>> {\n"
+                "    Ok(Vec::new())\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = MOD.check_spiti_host_no_carve_outs(root)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any("protocol.rs" in e for e in errors), errors)
+            self.assertTrue(any("workspace_ops.rs" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

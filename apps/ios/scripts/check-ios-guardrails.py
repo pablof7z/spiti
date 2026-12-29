@@ -2614,6 +2614,17 @@ def check_spiti_host_no_carve_outs(root: pathlib.Path) -> list[str]:
                 "retired; write `checked` frontmatter symmetrically instead."
             )
 
+    protocol_rs = src_root / "control_socket" / "protocol.rs"
+    if protocol_rs.is_file() and re.search(
+        r"^\s*Guarded\s*\{",
+        protocol_rs.read_text(encoding="utf-8", errors="replace"),
+        re.MULTILINE,
+    ):
+        errors.append(
+            "crates/spiti-host/src/control_socket/protocol.rs: [spiti-host-no-carve-outs] "
+            "`ControlRequest::Guarded` variant is retired; use `ControlRequest::TreeEdit`."
+        )
+
     read_json = src_root / "outline" / "read_json.rs"
     if read_json.is_file() and "is_read_field" in read_json.read_text(encoding="utf-8", errors="replace"):
         errors.append(
@@ -2649,7 +2660,7 @@ def check_spiti_host_no_carve_outs(root: pathlib.Path) -> list[str]:
     workspace_ops = root / "crates" / "notes-peer" / "src" / "workspace_ops.rs"
     if workspace_ops.is_file():
         ws_text = workspace_ops.read_text(encoding="utf-8", errors="replace")
-        if re.search(r"fn\s+plan_checked_sync_updates\s*\([^)]*forced_targets", ws_text, re.DOTALL):
+        if re.search(r"fn\s+plan_checked_sync_updates\s*\([^{]*forced_targets", ws_text, re.DOTALL):
             errors.append(
                 "crates/notes-peer/src/workspace_ops.rs: [spiti-host-no-carve-outs] "
                 "`forced_targets` parameter on `plan_checked_sync_updates` is retired."

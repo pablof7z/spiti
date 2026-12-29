@@ -272,6 +272,12 @@ impl WorkspaceOverlay {
         self.moved_from_original.get(key)
     }
 
+    pub(super) fn was_newly_placed(&self, path: &WorkspacePath) -> bool {
+        let key = path.comparison_key();
+        self.notes.get(&key).is_some_and(|n| n.original.is_none())
+            || self.moved_from_original.contains_key(&key)
+    }
+
     pub(super) fn record_moved_from_original(
         &mut self,
         new_key: String,

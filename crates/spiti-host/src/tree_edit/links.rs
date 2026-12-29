@@ -258,7 +258,21 @@ pub(super) fn add_link_to_target(
         }
     };
     let new_line = match kind {
-        ListKind::Checkboxes => format!("- [ ] {link_text}"),
+        ListKind::Checkboxes => {
+            let is_checked = overlay
+                .get_text(dst_storage)
+                .and_then(|md| DocumentOutline::parse(dst_storage, md).ok())
+                .and_then(|doc| {
+                    doc.properties.iter().find_map(|(k, v)| {
+                        (notes_peer::property_schema::normalize_property_key_str(k) == "checked")
+                            .then(|| v.as_bool())
+                            .flatten()
+                    })
+                })
+                .unwrap_or(false);
+            let marker = if is_checked { "x" } else { " " };
+            format!("- [{marker}] {link_text}")
+        }
         ListKind::Bullets => format!("- {link_text}"),
     };
     lines.insert(insert_at, new_line);

@@ -55,11 +55,8 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         spiti("edit", "/original", "--content-file", "-", body="# Original\n")
         original = json.loads(spiti("read", "--json", "/original"))
         original_body = spiti("read", "/original")
-        creator = json.loads(spiti("prop", "get", "/original", "created_by"))
-        assert creator["properties"][0]["value"] == "Probe"
-        assert original["created_by"] == creator["properties"][0]["value"]
-        created = json.loads(spiti("prop", "get", "/original", "created_at"))
-        assert created["properties"][0]["value"].endswith("Z")
+        assert original["properties"]["created_by"] == "Probe"
+        assert original["properties"]["created_at"].endswith("Z")
 
         spiti("edit", "/archive", "--content-file", "-", "--prop-json", "archived=true", body="# Archive\n")
         spiti("edit", "/archive/child", "--content-file", "-", body="# Child\n")

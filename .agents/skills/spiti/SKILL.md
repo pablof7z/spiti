@@ -21,7 +21,7 @@ spiti search --text "example" -g "$group"
 
 ## Make changes
 
-Use `edit` for a single note or outline update, `prop` for a property update that checks the note's revision, and `apply` for a batch. Read existing content before replacing it. Keep the read and edit in the same caller session when Spiti requires a prior read. Inspect the write receipt, then reread the target. If a write is blocked or its outcome is unclear, check the current state before retrying.
+Use `edit` for a single note, property, or outline update, and `apply` for a batch. Read existing content before replacing it. Keep the read and edit in the same caller session when Spiti requires a prior read. Inspect the write receipt, then reread the target. If a write is blocked or its outcome is unclear, check the current state before retrying.
 
 See the [CLI reference](references/cli.md) for examples of editing, batch patches, properties, links, moves, archive, View queries, and opening or watching a note.
 

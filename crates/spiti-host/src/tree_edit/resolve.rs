@@ -83,8 +83,19 @@ impl WorkspaceOverlay {
         let display_raw = logical.as_str().to_owned();
         let resolver = self.path_resolver();
 
+        // Direct storage match first so explicit `/dir/README` targets stay addressable even if
+        // `/dir` was deleted earlier in the same atomic batch.
+        let direct_storage = logical.storage_path_for_create().ok();
+        if let Some(direct) = &direct_storage
+            && self.get_text(direct).is_some()
+        {
+            return ResolvedTarget::ExistingNote(direct.clone());
+        }
+        // Solo-README alias match, unless that README was newly placed earlier in this batch
+        // (preventing `/rev/README` followed by `/rev` from silently clobbering `/rev/README`).
         if let Some(existing) = resolver.resolve_existing(&logical)
             && self.get_text(&existing).is_some()
+            && !self.was_newly_placed(&existing)
         {
             return ResolvedTarget::ExistingNote(existing);
         }
@@ -144,6 +155,15 @@ impl WorkspaceOverlay {
         }
         match resolve_for_write_checked(raw_path, &resolver, force) {
             Ok((_, ResolvedWrite::Create(new_path))) => ResolvedTarget::CreateNote(new_path),
+            Ok((_, ResolvedWrite::Existing(existing)))
+                if self.was_newly_placed(&existing)
+                    && direct_storage.as_ref() != Some(&existing) =>
+            {
+                match direct_storage {
+                    Some(new_path) => ResolvedTarget::CreateNote(new_path),
+                    None => ResolvedTarget::ExistingNote(existing),
+                }
+            }
             Ok((_, ResolvedWrite::Existing(existing))) => ResolvedTarget::ExistingNote(existing),
             Err(err) => ResolvedTarget::Blocked {
                 path: display_raw,
