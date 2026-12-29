@@ -1,0 +1,91 @@
+{
+  "checks": [
+    {
+      "name": "Header height stability (root search -> Open preview)",
+      "before": "Omnibar Root Search Header",
+      "after": "Omnibar Open Preview Header",
+      "context": "Spiti+ Mac Catalyst Omnibar floating palette transitioning from root search (BEFORE) into Open command parameter preview (AFTER).",
+      "assertions": [
+        "The top Omnibar header bar above the horizontal divider has essentially the same height in AFTER as in BEFORE, with no vertical jump or tall multi-row header.",
+        "In AFTER, the header displays a clean live command preview bar for Open with a back chevron and flat return icon button on the right, and no noisy search placeholder text.",
+        "In AFTER, the list below the divider shows parameter rows including Path or URI and Target without clipping or overlap."
+      ]
+    },
+    {
+      "name": "Temporal back stack: Path Actions for nested note",
+      "match": "Omnibar Nested Note Path Actions",
+      "context": "Spiti+ Omnibar after pressing Right Arrow on nested note 'Tile samples' (Projects > Project 1 > Tile samples).",
+      "assertions": [
+        "The Omnibar context bar shows breadcrumb scope ending in 'Tile samples'.",
+        "The first action row in the list is 'Open'.",
+        "Visible action rows are cleanly aligned with no horizontally clipped or overlapping text."
+      ]
+    },
+    {
+      "name": "URL open with inline Split Right 30% preview",
+      "match": "Omnibar URL Split 30 Preview",
+      "context": "Spiti+ Omnibar command preview after typing google.com and choosing Target -> Split Right -> 30%.",
+      "assertions": [
+        "The top preview bar shows 'Open', a pill containing 'google.com', a 'Split Right' chip, and a '30%' chip.",
+        "The trailing submit control on the right of the preview bar is a flat icon-only return symbol button (no text label like 'Open' or 'Run' inside the button).",
+        "No text in the preview bar is clipped or overlapping."
+      ]
+    },
+    {
+      "name": "Reopened Target picker highlights Split Right without Default reset row or checkmarks",
+      "match": "Omnibar URL Target Reopened",
+      "context": "Spiti+ Omnibar Target picker reopened after binding Split Right 30%.",
+      "assertions": [
+        "The 'Split Right' row is visibly highlighted/selected and shows a '30%' badge.",
+        "There is no separate 'Default' reset row in the list (only real targets like Current Pane, New Tab, Split Right, etc., where New Tab may carry an inline 'Default' badge).",
+        "There is no checkmark icon next to 'Split Right' or any other target option."
+      ]
+    },
+    {
+      "name": "Open [path or URI] live workspace path picker",
+      "match": "Omnibar Open Path Or URI List",
+      "context": "Spiti+ Omnibar after selecting Open and drilling into the Path or URI parameter.",
+      "assertions": [
+        "The picker displays rich workspace path rows with human-readable note titles, icons, and breadcrumbs.",
+        "No row displays raw slash-prefixed file paths such as '/projects/project-1/tile-samples' or '/home'."
+      ]
+    },
+    {
+      "name": "New View Path picker renders rich path rows without raw paths",
+      "match": "Omnibar New View Path Picker",
+      "context": "Spiti+ Omnibar after selecting New View and drilling into its canonical Path parameter.",
+      "assertions": [
+        "The picker lists rich workspace path rows including nested notes such as 'Tile samples' with icons and breadcrumbs.",
+        "No row displays raw slash-prefixed file paths or a 'Workspace Root (/)' entry."
+      ]
+    },
+    {
+      "name": "New View Path bound preview shows untruncated View in verb and leaf-only pill",
+      "match": "Omnibar New View Path Bound",
+      "context": "Spiti+ Omnibar preview after selecting nested note 'Tile samples' for New View's Path parameter.",
+      "assertions": [
+        "The preview bar displays the full untruncated phrase 'New View in' (the verb 'View in' is completely readable with no ellipsis truncation).",
+        "The bound path pill displays only the leaf title 'Tile samples' (not a breadcrumb chain like 'Projects > Project 1 > Tile samples' and not a raw '/projects/...' path).",
+        "The parameter row below is labeled 'Path' (never 'Folder')."
+      ]
+    },
+    {
+      "name": "Edited user command displays renamed title with custom emoji icon",
+      "match": "Omnibar Edited Command With Emoji",
+      "context": "Spiti+ Omnibar command search after running Edit User Command to rename a saved command to 'Gamma Cmd' with icon 🚀.",
+      "assertions": [
+        "A command row titled 'Gamma Cmd' is visibly rendered with a rocket emoji icon (🚀) beside the title.",
+        "The row is cleanly formatted with no clipped or overlapping text."
+      ]
+    },
+    {
+      "name": "Multi-select Delete User Command picker shows toggled selections",
+      "match": "Omnibar Delete Command Multi Select",
+      "context": "Spiti+ Omnibar Delete User Command picker after toggling both saved commands with Space.",
+      "assertions": [
+        "Both saved command rows ('Gamma Cmd' and 'Beta Cmd') show filled checkmark selection indicators on the left.",
+        "The footer hints include Space to toggle and Return to delete."
+      ]
+    }
+  ]
+}

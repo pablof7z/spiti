@@ -494,10 +494,17 @@ configure_drive_command-palette-release() {
 }
 
 configure_drive_omnibar-e2e() {
-  scheme="SpitiUIReview"
-  only_testing=(
-    "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testOmnibarUnifiedPrimitivesEndToEnd"
-  )
+  if [[ "$platform" == "mac" ]]; then
+    scheme="SpitiMacUIReview"
+    only_testing=(
+      "-only-testing:SpitiMacUIReviewTests/OmnibarBDDWorkflowTests"
+    )
+  else
+    scheme="SpitiUIReview"
+    only_testing=(
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testOmnibarUnifiedPrimitivesEndToEnd"
+    )
+  fi
 }
 
 configure_drive_ios-keyboard-shift() {
@@ -673,8 +680,13 @@ cmd_drive() {
       fi
       ;;
     mac)
-      destination="platform=macOS,variant=Mac Catalyst"
-      extra_build_args+=("CODE_SIGNING_ALLOWED=NO")
+      if [[ "$scheme" == "SpitiMacUIReview" ]]; then
+        destination="platform=macOS"
+        extra_build_args+=("-allowProvisioningUpdates")
+      else
+        destination="platform=macOS,variant=Mac Catalyst"
+        extra_build_args+=("CODE_SIGNING_ALLOWED=NO")
+      fi
       ;;
     *)
       echo "Invalid --platform: $platform (expected ios or mac)" >&2

@@ -1,5 +1,31 @@
 import Foundation
 
+extension ProcessInfo {
+    /// Reads a UI-review launch option from environment first, falling back to `--<flag> <value>`
+    /// arguments (macOS `XCUIApplication(url:)` launches via LaunchServices, which drops environment
+    /// overrides on sandboxed Catalyst apps while preserving `launchArguments`).
+    static func uiReviewOption(env key: String, flag: String) -> String? {
+        let info = ProcessInfo.processInfo
+        if let value = info.environment[key], !value.isEmpty {
+            return value
+        }
+        let args = info.arguments
+        if let idx = args.firstIndex(of: flag), idx + 1 < args.count {
+            let value = args[idx + 1]
+            return value.isEmpty ? nil : value
+        }
+        return nil
+    }
+
+    static var uiReviewID: String? {
+        uiReviewOption(env: "SPITI_UI_REVIEW_ID", flag: "--ui-review-id")
+    }
+
+    static var uiReviewScenario: String? {
+        uiReviewOption(env: "SPITI_UI_REVIEW_SCENARIO", flag: "--ui-review-scenario")
+    }
+}
+
 @MainActor
 enum SpitiAppPreferences {
     static var isRunningUnitTestHost: Bool {

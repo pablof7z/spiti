@@ -258,6 +258,7 @@
 		A54F9ACEED812213E64CAB3A /* CompositeCommandRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 497BE47745CDFCE6FBB54FFE /* CompositeCommandRegistry.swift */; };
 		A5723C23FC7EF67A8B69580C /* AppleCalendarMirrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82E5480D376C41F0C5DFAB52 /* AppleCalendarMirrorTests.swift */; };
 		A69EFD7B15B0ED26A12D2E71 /* EditorPreferencesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CA5DD364625A2DCE1ECA716 /* EditorPreferencesStore.swift */; };
+		A7A232546674F59055A8DD04 /* OmnibarBDDWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDDB651580013130C75FD1F1 /* OmnibarBDDWorkflowTests.swift */; };
 		A8D897BC300BCC32FC3DEE7F /* WorkspaceCompositeExecution.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C627F70001EB6DEE7208964 /* WorkspaceCompositeExecution.swift */; };
 		A8DF4137376EA9A524185732 /* WorkspaceLayoutModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB41579018309920CE61DCEF /* WorkspaceLayoutModels.swift */; };
 		A8F737CD1DA3B89FD4805653 /* SettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1883C918C7864CFE26CBF6DD /* SettingsTests.swift */; };
@@ -330,6 +331,7 @@
 		D7947661A0181F44D35D6736 /* GroupMembersSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78D0830CB1196CD5F3E503E8 /* GroupMembersSettingsView.swift */; };
 		D7EE683CB5DCD4245179489C /* SearchIndexTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F3B52CF2D7C7A5EA6FA42A1 /* SearchIndexTests.swift */; };
 		D8717715F5282F71DA5D07BE /* WorkspaceCommandCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A891080A2A4BAED9E539F53C /* WorkspaceCommandCatalog.swift */; };
+		D8E93E08B1E097E59893224D /* OmnibarBDDWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDDB651580013130C75FD1F1 /* OmnibarBDDWorkflowTests.swift */; };
 		DA6911F1F4413802EF288FCE /* CompactPageHeaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02FE86275C1412FF4063A47 /* CompactPageHeaderView.swift */; };
 		DA8B8A6FA2EC15E86CD545DF /* NotesPeer in Frameworks */ = {isa = PBXBuildFile; productRef = 56359749C7CBA6D24AD18AAE /* NotesPeer */; };
 		DB5F59E391C1FE9289020F91 /* PropertyKeyPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A2CA79042419ACA9996642D /* PropertyKeyPickerView.swift */; };
@@ -519,6 +521,7 @@
 		2685B0EC400D438C35A3B63F /* UnavailablePluginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnavailablePluginView.swift; sourceTree = "<group>"; };
 		26A955AC3A61F1ECC3EE0175 /* CaptureWebPage.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = CaptureWebPage.js; sourceTree = "<group>"; };
 		27B0DBCC66A6E6FBF1951E46 /* InviteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InviteTests.swift; sourceTree = "<group>"; };
+		27F899E1CF78079C6E3710F2 /* SpitiMacUIReviewTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SpitiMacUIReviewTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		28AF4B8BA98B0B5D07EF3768 /* NoteDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteDocument.swift; sourceTree = "<group>"; };
 		28BF41C3E10BEC53B9CA9CEF /* CrossPlatformFixturesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrossPlatformFixturesTests.swift; sourceTree = "<group>"; };
 		29B657227E82683071B217FF /* SegmentedProseSlicing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedProseSlicing.swift; sourceTree = "<group>"; };
@@ -744,6 +747,7 @@
 		CBA43AB69048FD18EA778628 /* PerformanceDiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceDiagnosticsView.swift; sourceTree = "<group>"; };
 		CCD53E44B2F3AD23D58D7AAC /* WorkspaceSelectionContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSelectionContentView.swift; sourceTree = "<group>"; };
 		CD91540E3B6EA5D1324A95F4 /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
+		CDDB651580013130C75FD1F1 /* OmnibarBDDWorkflowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OmnibarBDDWorkflowTests.swift; sourceTree = "<group>"; };
 		CF8D53CA1D1D47C13B87ADE7 /* WorkspaceIdentityStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceIdentityStore.swift; sourceTree = "<group>"; };
 		CFA2A952AD9568F61C364377 /* SpitiShareExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = SpitiShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		D02FE86275C1412FF4063A47 /* CompactPageHeaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompactPageHeaderView.swift; sourceTree = "<group>"; };
@@ -1270,6 +1274,7 @@
 			children = (
 				9D382C6FF387AAA08081A4A1 /* Spiti.app */,
 				C8465169DD092BFA91C928B4 /* SpitiMacBridge.bundle */,
+				27F899E1CF78079C6E3710F2 /* SpitiMacUIReviewTests.xctest */,
 				F9FDD78AD1F03CF6BA8DEED7 /* SpitiQuickShareExtension.appex */,
 				CFA2A952AD9568F61C364377 /* SpitiShareExtension.appex */,
 				92A64512A4D81B9678E0026F /* SpitiTests.xctest */,
@@ -1337,6 +1342,7 @@
 				22F03BFB37AF1C4C121B51A1 /* BlockWorkspaceWorkflowTests.swift */,
 				C24DB784F44869A3EFC63E28 /* IdleRenderWorkflowTests.swift */,
 				56CC53478F2F1496FC599709 /* NoteChangesWorkflowTests.swift */,
+				CDDB651580013130C75FD1F1 /* OmnibarBDDWorkflowTests.swift */,
 			);
 			path = SpitiUIReviewTests;
 			sourceTree = "<group>";
@@ -1384,6 +1390,23 @@
 			productName = SpitiShareExtension;
 			productReference = CFA2A952AD9568F61C364377 /* SpitiShareExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
+		};
+		56204259467BF8EE98379587 /* SpitiMacUIReviewTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EB7873B9707227B2E57BD33A /* Build configuration list for PBXNativeTarget "SpitiMacUIReviewTests" */;
+			buildPhases = (
+				36BFEBACD9C9528AD6D32074 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = SpitiMacUIReviewTests;
+			packageProductDependencies = (
+			);
+			productName = SpitiMacUIReviewTests;
+			productReference = 27F899E1CF78079C6E3710F2 /* SpitiMacUIReviewTests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
 		};
 		60D1126986E19A41DBF1C1AC /* SpitiQuickShareExtension */ = {
 			isa = PBXNativeTarget;
@@ -1516,6 +1539,9 @@
 					3EB8AFEAB64153454F6D09F3 = {
 						DevelopmentTeam = 456SHKPP26;
 					};
+					56204259467BF8EE98379587 = {
+						DevelopmentTeam = "";
+					};
 					60D1126986E19A41DBF1C1AC = {
 						DevelopmentTeam = 456SHKPP26;
 					};
@@ -1566,6 +1592,7 @@
 				615F3B3286FE1BF80D12F7A7 /* SpitiMacBridge */,
 				A64F374280C8B26F569C5726 /* SpitiTests */,
 				DA387C68B68A6FE30BCB94A9 /* SpitiUIReviewTests */,
+				56204259467BF8EE98379587 /* SpitiMacUIReviewTests */,
 			);
 		};
 /* End PBXProject section */
@@ -1600,6 +1627,14 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		36BFEBACD9C9528AD6D32074 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A7A232546674F59055A8DD04 /* OmnibarBDDWorkflowTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		4EEEAE570CA04CA6E1880979 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -1717,6 +1752,7 @@
 				5955698BB88BA32C3A13C512 /* BlockWorkspaceWorkflowTests.swift in Sources */,
 				0EB69C4DB704CADF72D5AFE6 /* IdleRenderWorkflowTests.swift in Sources */,
 				04E59A629AB7D6465A1B48B3 /* NoteChangesWorkflowTests.swift in Sources */,
+				D8E93E08B1E097E59893224D /* OmnibarBDDWorkflowTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2038,6 +2074,26 @@
 			};
 			name = Debug;
 		};
+		46C2BFDB8EA3AA99D9499D47 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.5;
+				PRODUCT_BUNDLE_IDENTIFIER = "app.pfer.spiti.mac-ui-review";
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
 		4AF9054DC8BDE4AE41E45FDF /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -2303,6 +2359,26 @@
 			};
 			name = Debug;
 		};
+		DCB9BDF83974F8739A2FDCE4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_APP_SANDBOX = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.5;
+				PRODUCT_BUNDLE_IDENTIFIER = "app.pfer.spiti.mac-ui-review";
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
 		E9A0D57F07F6C279247351BC /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -2453,6 +2529,15 @@
 			buildConfigurations = (
 				A2072FB04837CB4AC99A07B4 /* Debug */,
 				F13A4669AD39AE8A0FBB59C8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		EB7873B9707227B2E57BD33A /* Build configuration list for PBXNativeTarget "SpitiMacUIReviewTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DCB9BDF83974F8739A2FDCE4 /* Debug */,
+				46C2BFDB8EA3AA99D9499D47 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

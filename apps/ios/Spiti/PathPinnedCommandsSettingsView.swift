@@ -263,7 +263,7 @@ struct PathPinnedCommandEditorSheet: View {
                         } else {
                             let options = editor.completionsByParameterID[param.id] ?? []
                             if !options.isEmpty {
-                                Picker(param.placeholder.capitalized, selection: argumentBinding(for: param)) {
+                                Picker(param.displayLabel, selection: argumentBinding(for: param)) {
                                     Text(param.defaultValue != nil ? "Default" : "None").tag("")
                                     ForEach(options) { option in
                                         Text(option.title).tag(option.id)
@@ -271,7 +271,7 @@ struct PathPinnedCommandEditorSheet: View {
                                 }
                                 .accessibilityIdentifier("pin-param-\(param.id)")
                             } else {
-                                TextField(param.placeholder.capitalized, text: argumentBinding(for: param))
+                                TextField(param.displayLabel, text: argumentBinding(for: param))
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                     .accessibilityIdentifier("pin-param-\(param.id)")
@@ -334,7 +334,7 @@ struct PathPinnedCommandEditorSheet: View {
     private func dispositionParameterControls(for param: CommandParameter) -> some View {
         let options = editor.completionsByParameterID[param.id] ?? []
         let currentDisposition = Disposition(wireValue: editor.literalArguments[param.id]?.stringValue)
-        Picker(param.placeholder.capitalized, selection: dispositionKindBinding(for: param)) {
+        Picker(param.displayLabel, selection: dispositionKindBinding(for: param)) {
             Text(param.defaultValue != nil ? "Default" : "None").tag("")
             ForEach(options) { option in
                 Text(option.title).tag(option.id)

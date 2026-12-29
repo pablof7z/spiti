@@ -1901,7 +1901,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
-        // 1. Trigger Cmd+T via the New Tab button (routed through CommandID.newTab -> lockedDisposition = .newTab)
+        // 1. Trigger Cmd+T via the New Tab button (routed through CommandID.newTab -> defaultTarget = .newTab)
         #if targetEnvironment(macCatalyst)
         let newTabBtn = app.buttons["workspace-new-tab-button"].firstMatch
         XCTAssertTrue(newTabBtn.waitForExistence(timeout: 10), app.debugDescription)
@@ -1909,8 +1909,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         let headerBar = app.descendants(matching: .any)["launcher-context-header-bar"].firstMatch
         XCTAssertTrue(headerBar.waitForExistence(timeout: 5), app.debugDescription)
-        let lockedBadge = app.descendants(matching: .any)["launcher-locked-disposition-badge"].firstMatch
-        XCTAssertTrue(lockedBadge.waitForExistence(timeout: 5), app.debugDescription)
+        let defaultTargetPill = app.descendants(matching: .any)["launcher-default-target"].firstMatch
+        XCTAssertTrue(defaultTargetPill.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["launcher-view-switcher"].exists, "View switcher must hide when Row 1 is active")
 
         let input = app.textFields["launcher-input"].firstMatch
@@ -1923,7 +1923,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(input.waitForNonExistence(timeout: 5), app.debugDescription)
         #endif
 
-        // 2. Open Launcher, drill into New Note options, verify flat Target list & Execute focus
+        // 2. Open Launcher, drill into New Note options, verify flat Target list & live preview bar
         #if targetEnvironment(macCatalyst)
         app.typeKey("p", modifierFlags: .command)
         #else
@@ -1941,29 +1941,33 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         // Press Right Arrow at end of query to drill into New Note options
         searchInput.typeText(XCUIKeyboardKey.rightArrow.rawValue)
 
-        let optionsHeader = app.descendants(matching: .any)["launcher-options-header"].firstMatch
-        XCTAssertTrue(optionsHeader.waitForExistence(timeout: 5), app.debugDescription)
+        let previewBar = app.descendants(matching: .any)["launcher-command-preview-bar"].firstMatch
+        XCTAssertTrue(previewBar.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["launcher-view-switcher"].exists, "View switcher must hide in options mode")
-        let targetRow = app.buttons["launcher-option-row-option.target"].firstMatch
+        let targetRow = app.descendants(matching: .any)["launcher-option-row-option.param.disposition"].firstMatch
         XCTAssertTrue(targetRow.waitForExistence(timeout: 5), app.debugDescription)
         capture("Omnibar Row 1 Command Options", in: app)
 
-        // Open flat Target picker and confirm Split Right is directly selectable (no nested Split Current Pane sub-tier)
+        // Open flat Target picker and confirm Split Right is directly selectable
         targetRow.tap()
-        let splitRight = app.buttons["launcher-option-row-disposition.split-right"].firstMatch
+        let splitRight = app.descendants(matching: .any)["launcher-option-row-param.choice.disposition.split-right"].firstMatch
         XCTAssertTrue(splitRight.waitForExistence(timeout: 5), app.debugDescription)
         capture("Omnibar Flat Target Picker", in: app)
 
-        // Select Split Right -> returns to options root with Execute row ready
+        // Select Split Right -> returns to parameter list with live Target chip and flat Run button
         splitRight.tap()
-        let executeRow = app.buttons["launcher-option-row-option.execute"].firstMatch
-        XCTAssertTrue(executeRow.waitForExistence(timeout: 5), app.debugDescription)
+        let runBtn = app.buttons["launcher-command-run-button"].firstMatch
+        XCTAssertTrue(runBtn.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(
+            app.descendants(matching: .any)["launcher-preview-chip-disposition"].firstMatch.waitForExistence(timeout: 5),
+            app.debugDescription
+        )
         capture("Omnibar Options After Target Pick", in: app)
 
-        // Clear Row 1 context via trailing Clear button -> returns to root with view switcher visible
-        let clearBtn = app.buttons["launcher-context-clear"].firstMatch
-        XCTAssertTrue(clearBtn.waitForExistence(timeout: 5), app.debugDescription)
-        clearBtn.tap()
+        // Go back from command session -> returns to root with view switcher visible
+        let backBtn = app.buttons["launcher-context-back"].firstMatch
+        XCTAssertTrue(backBtn.waitForExistence(timeout: 5), app.debugDescription)
+        backBtn.tap()
         XCTAssertTrue(app.buttons["launcher-view-switcher"].waitForExistence(timeout: 5), app.debugDescription)
     }
 

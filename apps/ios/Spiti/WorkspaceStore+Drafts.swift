@@ -6,7 +6,7 @@ extension WorkspaceStore {
         let env = ProcessInfo.processInfo.environment
         return !ProcessInfo.isBenchmarkIsolated
             && env["XCTestConfigurationFilePath"] == nil
-            && env["SPITI_UI_REVIEW_ID"] == nil
+            && ProcessInfo.uiReviewID == nil
     }
 
     @discardableResult

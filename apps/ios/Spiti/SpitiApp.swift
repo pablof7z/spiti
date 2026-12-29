@@ -108,7 +108,7 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
     static func bindPool(_ pool: WorkspacePool) {
         boundPool = pool
         guard !ProcessInfo.isBenchmarkIsolated,
-              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil, ProcessInfo.uiReviewScenario == nil
         else {
             return
         }

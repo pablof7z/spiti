@@ -258,5 +258,7 @@ struct LauncherSearchHeaderView<Row1Content: View>: View {
             .accessibilityHidden(isEditingCompositionText)
         }
         .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("launcher-search-header")
     }
 }

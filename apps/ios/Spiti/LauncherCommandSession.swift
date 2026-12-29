@@ -23,6 +23,12 @@ extension CommandParameter {
     var usesInlineTextEditor: Bool {
         kind == .text && semanticType != .disposition && semanticType != .uri
     }
+
+    /// Sentence-cased display label preserving acronyms such as `URI` (`"path or URI"` -> `"Path or URI"`).
+    var displayLabel: String {
+        guard let first = placeholder.first else { return placeholder }
+        return first.uppercased() + placeholder.dropFirst()
+    }
 }
 
 /// A single row rendered in the Omnibar command parameter surface.
@@ -196,7 +202,7 @@ struct LauncherCommandSession: Equatable, Sendable {
         commandID: String,
         title: String,
         systemImage: String = "command",
-        footerVerb: String = "run",
+        footerVerb: String? = nil,
         parameterSummary: String? = nil,
         baseTarget: CommandTarget? = nil,
         parameters: [CommandParameter],
@@ -578,8 +584,8 @@ struct LauncherCommandSession: Equatable, Sendable {
                 let upstream = steps.count > 1 ? upstreamFields(before: stepIdx) : []
                 for param in step.parameters {
                     let label = steps.count == 1
-                        ? param.placeholder.capitalized
-                        : "Step \(stepIdx + 1): \(param.placeholder.capitalized)"
+                        ? param.displayLabel
+                        : "Step \(stepIdx + 1): \(param.displayLabel)"
                     let badge: String
                     let subtitle: String
                     if let binding = step.arguments[param.id] {

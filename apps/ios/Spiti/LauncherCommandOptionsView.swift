@@ -547,6 +547,11 @@ struct LauncherCommandOptionsListView: View {
                             }
                         }
                         .tag(row.id)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityAddTraits(row.id == activeSelectedID ? [.isSelected] : [])
+                        .accessibilityValue(
+                            row.isMultiSelectChecked.map { $0 ? "checked" : "unchecked" } ?? ""
+                        )
                         .accessibilityIdentifier("launcher-option-row-\(row.id)")
                         .id(row.id)
                     }

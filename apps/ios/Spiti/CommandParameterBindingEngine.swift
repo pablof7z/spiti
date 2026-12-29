@@ -274,18 +274,21 @@ struct CommandBindingStep: Equatable, Identifiable, Sendable {
         commandID: String,
         title: String,
         systemImage: String = "command",
-        footerVerb: String = "run",
+        footerVerb: String? = nil,
         parameterSummary: String? = nil,
         baseParameters: [CommandParameter],
         pluginDynamicGroups: [DynamicParameterGroup] = [],
         outputFields: [PluginCommandOutputField] = [],
         arguments: [String: CommandStepArgument] = [:]
     ) {
+        let normalizedID = CommandID.normalize(commandID)
         self.id = id
-        self.commandID = CommandID.normalize(commandID)
+        self.commandID = normalizedID
         self.title = title
         self.systemImage = systemImage
         self.footerVerb = footerVerb
+            ?? BuiltInExecutableCommands.definition(for: normalizedID)?.launcherFooterVerb
+            ?? "run"
         self.parameterSummary = parameterSummary
         self.baseParameters = baseParameters
         var groupsMap: [String: DynamicParameterGroup] = [:]

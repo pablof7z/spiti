@@ -140,6 +140,22 @@ struct CompositionPromptTextView: UIViewRepresentable {
         var lastFocusToken: Int = -1
         init(parent: CompositionPromptTextView) { self.parent = parent }
 
+        func textView(
+            _ textView: UITextView,
+            shouldChangeTextIn range: NSRange,
+            replacementText text: String
+        ) -> Bool {
+            if text == "\n" || text == "\r" {
+                if let promptView = textView as? PromptUITextView, promptView.allowNextNewline {
+                    promptView.allowNextNewline = false
+                    return true
+                }
+                parent.onSubmit()
+                return false
+            }
+            return true
+        }
+
         func textViewDidChange(_ textView: UITextView) {
             let next = textView.text ?? ""
             if let promptView = textView as? PromptUITextView { promptView.placeholderLabel.isHidden = !next.isEmpty }
@@ -156,6 +172,7 @@ struct CompositionPromptTextView: UIViewRepresentable {
 
     final class PromptUITextView: UITextView {
         weak var handlers: Coordinator?
+        var allowNextNewline = false
         let placeholderLabel: UILabel = {
             let label = UILabel()
             label.font = UIFont.systemFont(ofSize: 16)
@@ -194,7 +211,12 @@ struct CompositionPromptTextView: UIViewRepresentable {
                 if key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter {
                     let mods = key.modifierFlags
                     if mods.contains(.command) { handlers?.commandSubmit(); return }
-                    if mods.contains(.shift) || mods.contains(.alternate) { super.pressesBegan(presses, with: event); return }
+                    if mods.contains(.shift) || mods.contains(.alternate) {
+                        allowNextNewline = true
+                        super.pressesBegan(presses, with: event)
+                        allowNextNewline = false
+                        return
+                    }
                     handlers?.submit()
                     return
                 }
@@ -215,6 +237,7 @@ struct CompositionPromptTextView: UIViewRepresentable {
         override var keyCommands: [UIKeyCommand]? {
             var commands: [UIKeyCommand] = [
                 UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleCancel)),
+                UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(handleSubmit)),
                 UIKeyCommand(input: "\r", modifierFlags: [.command], action: #selector(handleCommandSubmit)),
             ]
             let scopedBindings = MainActor.assumeIsolated { KeymapStore.shared.activeLauncherScopedBindings() }
@@ -231,6 +254,9 @@ struct CompositionPromptTextView: UIViewRepresentable {
             return commands
         }
 
+        @objc private func handleSubmit() {
+            handlers?.submit()
+        }
         @objc private func handleCommandSubmit() {
             handlers?.commandSubmit()
         }

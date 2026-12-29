@@ -280,6 +280,19 @@ targets:
         MACOSX_DEPLOYMENT_TARGET: "14.5"
         DEVELOPMENT_TEAM: 456SHKPP26
         PRODUCT_BUNDLE_IDENTIFIER: app.pfer.spiti.ui-review
+  SpitiMacUIReviewTests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: SpitiUIReviewTests/OmnibarBDDWorkflowTests.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        MACOSX_DEPLOYMENT_TARGET: "14.5"
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.spiti.mac-ui-review
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        ENABLE_APP_SANDBOX: NO
 schemes:
   Spiti:
     build:
@@ -294,3 +307,10 @@ schemes:
     test:
       config: Debug
       targets: [SpitiUIReviewTests]
+  SpitiMacUIReview:
+    build:
+      targets:
+        Spiti: all
+    test:
+      config: Debug
+      targets: [SpitiMacUIReviewTests]

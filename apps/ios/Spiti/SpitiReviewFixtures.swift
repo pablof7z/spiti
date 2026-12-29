@@ -35,7 +35,7 @@ enum UIReviewScenario: String {
     case padShowcase = "pad-showcase"
 
     static var current: UIReviewScenario? {
-        ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"]
+        ProcessInfo.uiReviewScenario
             .flatMap(UIReviewScenario.init(rawValue:))
     }
 }
@@ -145,12 +145,12 @@ enum SpitiReviewFixtures {
     }
 
     static func reviewPreferences() -> UserDefaults? {
-        guard let id = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ID"] else { return nil }
+        guard let id = ProcessInfo.uiReviewID else { return nil }
         return UserDefaults(suiteName: "SpitiUIReview.\(id)")
     }
 
     static func reviewStorageDirectory() -> URL? {
-        guard let value = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ID"],
+        guard let value = ProcessInfo.uiReviewID,
               let reviewID = UUID(uuidString: value) else {
             return nil
         }
