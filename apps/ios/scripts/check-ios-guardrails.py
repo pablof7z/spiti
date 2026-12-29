@@ -1902,7 +1902,7 @@ DIFF_HAZARD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("animation-timelineview", re.compile(r"\bTimelineView\s*\(\s*\.animation\b")),
     ("timer-or-poll-loop", re.compile(r"\b(?:Timer\.scheduledTimer|Timer\.publish|DispatchSourceTimer|CADisplayLink|Task\.sleep|time\.sleep|tokio::time::interval)\b")),
     ("while-loop", re.compile(r"^\s*while\b")),
-    ("ffi-wait-or-stream", re.compile(r"\b(?:wait_[a-z0-9_]+|wait_any_change|wait_session_properties|queryPlugin\s*\(|on_change)\b")),
+    ("ffi-wait-or-stream", re.compile(r"\b(?:wait_[a-z0-9_]+|subscribe_[a-z0-9_]+|RevisionObserver|StreamSubscription|wait_any_change|wait_session_properties|queryPlugin\s*\(|on_change)\b")),
     ("root-invalidation-broadcast", re.compile(r"@Published\b|\bobjectWillChange\.send\s*\(")),
     ("subprocess-spawn", re.compile(r"\b(?:subprocess\.run|subprocess\.Popen|Command::new|Process\(\))\b")),
 ]

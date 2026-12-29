@@ -429,15 +429,27 @@ async fn paired_device_synchronizes_active_and_inactive_groups_and_loses_inactiv
     );
 
     // Wait for daemon_group2 to receive the propagated revocation.
+    struct RevocationSyncObserver {
+        tx: tokio::sync::watch::Sender<u64>,
+    }
+    impl notes_peer::RevisionObserver for RevocationSyncObserver {
+        fn on_revision(&self, revision: u64) {
+            self.tx.send_replace(revision);
+        }
+        fn on_closed(&self, _reason: notes_peer::StreamCloseReason) {}
+    }
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let mut rev = daemon_group2.sync_snapshot().revision;
+        let (tx, mut rx) = tokio::sync::watch::channel(0u64);
+        let _sub = daemon_group2
+            .subscribe_sync_changes(std::sync::Arc::new(RevocationSyncObserver { tx }))
+            .await;
         loop {
             let roster = daemon_group2.roster().unwrap().unwrap();
             let alice = roster.members.iter().find(|m| m.name == "Alice").unwrap();
             if alice.endpoints.len() == 1 {
                 break;
             }
-            rev = daemon_group2.wait_for_sync_change(rev).await;
+            let _ = rx.changed().await;
         }
     })
     .await

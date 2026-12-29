@@ -104,7 +104,6 @@ pub(crate) struct SyncHub {
     peers: Mutex<BTreeMap<EndpointId, PeerLinkState>>,
     nudge: watch::Sender<u64>,
     state: watch::Sender<PeerSyncSnapshot>,
-    interrupt: watch::Sender<u64>,
     blob_log: Mutex<BlobLog>,
     blob_seq: watch::Sender<u64>,
 }
@@ -126,7 +125,6 @@ impl Default for SyncHub {
                 is_downloading_missing: false,
                 is_initial_sync_complete: false,
             }),
-            interrupt: watch::Sender::new(0),
             blob_log: Mutex::default(),
             blob_seq: watch::Sender::new(0),
         }
@@ -148,34 +146,8 @@ impl SyncHub {
         self.state.borrow().clone()
     }
 
-    pub async fn changed(&self, after: u64) -> u64 {
-        let mut state_rx = self.state.subscribe();
-        let mut interrupt_rx = self.interrupt.subscribe();
-        let current = state_rx.borrow().revision;
-        if current > after {
-            return current;
-        }
-        loop {
-            tokio::select! {
-                result = state_rx.changed() => {
-                    if result.is_err() {
-                        return state_rx.borrow().revision;
-                    }
-                    let rev = state_rx.borrow().revision;
-                    if rev > after {
-                        return rev;
-                    }
-                }
-                result = interrupt_rx.changed() => {
-                    let _ = result;
-                    return state_rx.borrow().revision;
-                }
-            }
-        }
-    }
-
-    pub fn interrupt_wait(&self) {
-        self.interrupt.send_modify(|v| *v = v.wrapping_add(1));
+    pub(crate) fn subscribe(&self) -> watch::Receiver<PeerSyncSnapshot> {
+        self.state.subscribe()
     }
 
     pub fn nudge(&self) {
@@ -346,7 +318,6 @@ impl SyncHub {
             snapshot.is_downloading_missing = false;
             snapshot.is_initial_sync_complete = false;
         });
-        self.interrupt_wait();
     }
 
     fn recompute(
@@ -3393,14 +3364,29 @@ mod tests {
         Ok(())
     }
 
+    struct TestRevisionObserver {
+        tx: watch::Sender<u64>,
+    }
+
+    impl crate::subscription::RevisionObserver for TestRevisionObserver {
+        fn on_revision(&self, revision: u64) {
+            self.tx.send_replace(revision);
+        }
+
+        fn on_closed(&self, _reason: crate::subscription::StreamCloseReason) {}
+    }
+
     async fn wait_for_peer(
         notes: &LocalNotes,
         predicate: impl Fn(&[crate::presence::PeerPresence]) -> bool,
     ) -> Result<()> {
         timeout(Duration::from_secs(3), async {
-            let mut revision = 0;
+            let (tx, mut rx) = watch::channel(0u64);
+            let _sub = notes
+                .subscribe_presence_changes(Arc::new(TestRevisionObserver { tx }))
+                .await;
             while !predicate(&notes.collaborators()) {
-                revision = notes.wait_for_presence_change(revision).await;
+                let _ = rx.changed().await;
             }
         })
         .await
@@ -3412,9 +3398,12 @@ mod tests {
         predicate: impl Fn(&[crate::ffi::PeerNotePresence]) -> bool,
     ) -> Result<()> {
         timeout(Duration::from_secs(3), async {
-            let mut revision = 0;
+            let (tx, mut rx) = watch::channel(0u64);
+            let _sub = notes
+                .subscribe_group_presence_changes(Arc::new(TestRevisionObserver { tx }))
+                .await;
             while !predicate(&notes.group_presence().unwrap_or_default()) {
-                revision = notes.wait_for_group_presence_change(revision).await;
+                let _ = rx.changed().await;
             }
         })
         .await
@@ -3580,9 +3569,10 @@ mod tests {
             .await
         };
         let measure = async {
+            let mut visible_rx = receiver.subscribe_visible();
             async fn observed(
                 peer: &Presence,
-                revision: &mut u64,
+                visible_rx: &mut watch::Receiver<(u64, Vec<crate::presence::PeerPresence>)>,
                 cursor: Option<u32>,
             ) -> Result<()> {
                 timeout(Duration::from_secs(5), async {
@@ -3591,14 +3581,13 @@ mod tests {
                         .first()
                         .is_none_or(|p| p.selection_start != cursor)
                     {
-                        *revision = peer.changed(*revision).await;
+                        let _ = visible_rx.changed().await;
                     }
                 })
                 .await?;
                 Ok(())
             }
-            let mut revision = 0;
-            observed(&receiver, &mut revision, Some(0)).await?;
+            observed(&receiver, &mut visible_rx, Some(0)).await?;
             let mut samples = Vec::new();
             for cursor in 1..=120 {
                 let started = tokio::time::Instant::now();
@@ -3609,7 +3598,7 @@ mod tests {
                     Some(cursor),
                     Some(cursor),
                 );
-                observed(&receiver, &mut revision, Some(cursor)).await?;
+                observed(&receiver, &mut visible_rx, Some(cursor)).await?;
                 samples.push(started.elapsed().as_secs_f64() * 1000.0);
                 sleep(Duration::from_millis(20)).await;
             }
@@ -3623,9 +3612,9 @@ mod tests {
         };
         tokio::try_join!(send, measure)?;
         timeout(Duration::from_secs(2), async {
-            let mut revision = 0;
+            let mut visible_rx = receiver.subscribe_visible();
             while !receiver.visible().is_empty() {
-                revision = receiver.changed(revision).await;
+                let _ = visible_rx.changed().await;
             }
         })
         .await?;
@@ -3675,9 +3664,14 @@ mod tests {
         predicate: impl Fn(&PeerSyncSnapshot) -> bool,
     ) -> Result<PeerSyncSnapshot> {
         timeout(Duration::from_secs(10), async {
+            let (tx, mut rx) = watch::channel(0u64);
+            let _sub = peer
+                .subscribe_sync_changes(Arc::new(TestRevisionObserver { tx }))
+                .await;
             let mut snapshot = peer.sync_snapshot();
             while !predicate(&snapshot) {
-                let rev = peer.wait_for_sync_change(snapshot.revision).await;
+                let _ = rx.changed().await;
+                let rev = *rx.borrow_and_update();
                 snapshot = peer.sync_snapshot();
                 assert!(snapshot.revision >= rev);
             }

@@ -52,6 +52,8 @@ pub mod search_index;
 mod search_types;
 pub mod session;
 pub mod start_page;
+pub mod subscription;
+pub use subscription::{RevisionObserver, StreamCloseReason, StreamSubscription};
 pub mod transport;
 uniffi::setup_scaffolding!();
 pub mod view_definition;

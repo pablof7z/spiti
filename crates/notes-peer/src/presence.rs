@@ -639,22 +639,14 @@ impl Presence {
         self.group_summary.borrow().1.clone()
     }
 
-    pub async fn changed(&self, after: u64) -> u64 {
-        let mut visible = self.visible.subscribe();
-        visible
-            .wait_for(|(revision, _)| *revision != after)
-            .await
-            .expect("presence owns the sender")
-            .0
+    pub(crate) fn subscribe_visible(&self) -> watch::Receiver<(u64, Vec<PeerPresence>)> {
+        self.visible.subscribe()
     }
 
-    pub async fn group_changed(&self, after: u64) -> u64 {
-        let mut summary = self.group_summary.subscribe();
-        summary
-            .wait_for(|(revision, _)| *revision != after)
-            .await
-            .expect("presence owns the sender")
-            .0
+    pub(crate) fn subscribe_group_summary(
+        &self,
+    ) -> watch::Receiver<(u64, Vec<NotePresenceSummary>)> {
+        self.group_summary.subscribe()
     }
 
     pub fn preview_ready_revision(&self) -> u64 {
@@ -667,14 +659,6 @@ impl Presence {
             .wait_for(|revision| *revision != after)
             .await
             .expect("presence owns the sender")
-    }
-
-    pub fn interrupt_wait(&self) {
-        self.visible
-            .send_modify(|(revision, _)| *revision = revision.wrapping_add(1));
-        self.group_summary
-            .send_modify(|(revision, _)| *revision = revision.wrapping_add(1));
-        self.bump_preview_ready();
     }
 
     fn bump_preview_ready(&self) {

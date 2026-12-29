@@ -597,16 +597,15 @@ final class WorkspaceSyncCoordinator {
             await previousPause?.value
             guard !Task.isCancelled else { return }
             self?.refreshActivity()
-            var revision: UInt64 = 0
-            while !Task.isCancelled {
-                await self?.applyPresence(from: notes)
-                // UniFFI's suspended Rust future needs an explicit wake on cancellation.
-                revision = await withTaskCancellationHandler {
-                    await notes.waitForPresenceChange(after: revision)
-                } onCancel: {
-                    notes.interruptPresenceWait()
-                }
+            let stream = notesPeerRevisionStream { observer in
+                await notes.subscribePresenceChanges(observer: observer)
             }
+            do {
+                for try await _ in stream {
+                    guard !Task.isCancelled else { return }
+                    await self?.applyPresence(from: notes)
+                }
+            } catch {}
         }
         guard sharingEnabled, store.roster?.currentMember != nil else { return }
         groupPresenceUpdates = Task { [weak self] in
@@ -622,15 +621,15 @@ final class WorkspaceSyncCoordinator {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 }
             }
-            var revision: UInt64 = 0
-            while !Task.isCancelled {
-                await self?.applyGroupPresence(from: notes)
-                revision = await withTaskCancellationHandler {
-                    await notes.waitForGroupPresenceChange(after: revision)
-                } onCancel: {
-                    notes.interruptPresenceWait()
-                }
+            let stream = notesPeerRevisionStream { observer in
+                await notes.subscribeGroupPresenceChanges(observer: observer)
             }
+            do {
+                for try await _ in stream {
+                    guard !Task.isCancelled else { return }
+                    await self?.applyGroupPresence(from: notes)
+                }
+            } catch {}
         }
         running = Task { [weak self] in
             await previousPause?.value
@@ -667,48 +666,46 @@ final class WorkspaceSyncCoordinator {
             let reviewPoll = self?.localFixture == true ? Task { await IdleRenderReview.pollSync(with: notes) } : nil
             defer { reviewPoll?.cancel() }
             #endif
-            var revision: UInt64 = 0
             var lastCoverageRevision: UInt64 = 0
-            while !Task.isCancelled {
-                guard let self else { break }
-                let snapshot = await Task.detached(priority: .utility) { notes.syncSnapshot() }.value
-                guard !Task.isCancelled else { break }
-                if snapshot.dataRevision != lastDataRevision {
-                    lastDataRevision = snapshot.dataRevision
-                    lastCoverageRevision = snapshot.coverageRevision
-                    MainThreadHitchWatchdog.shared.recordBreadcrumb(
-                        category: "sync",
-                        detail: "Applied sync rev \(snapshot.dataRevision)"
-                    )
-                    await self.store.reconcileFolderAsync(forceReload: true, notifyExternalEdit: false)
-                    self.refreshActivity()
-                } else if snapshot.coverageRevision != lastCoverageRevision {
-                    lastCoverageRevision = snapshot.coverageRevision
-                    await self.store.refreshPendingPathsAsync()
-                }
-                if snapshot.pluginDataRevision != lastPluginDataRevision {
-                    lastPluginDataRevision = snapshot.pluginDataRevision
-                    let pluginDelta = await Task.detached(priority: .utility) {
-                        try? notes.drainPluginDataChanges()
-                    }.value
+            let stream = notesPeerRevisionStream { observer in
+                await notes.subscribeSyncChanges(observer: observer)
+            }
+            do {
+                for try await _ in stream {
+                    guard !Task.isCancelled, let self else { break }
+                    let snapshot = await Task.detached(priority: .utility) { notes.syncSnapshot() }.value
                     guard !Task.isCancelled else { break }
-                    if let pluginDelta, Self.hasPluginSyncChanges(pluginDelta) {
-                        self.store.applyPluginSyncDelta(
-                            pluginDelta,
-                            pluginDataRevision: snapshot.pluginDataRevision
+                    if snapshot.dataRevision != lastDataRevision {
+                        lastDataRevision = snapshot.dataRevision
+                        lastCoverageRevision = snapshot.coverageRevision
+                        MainThreadHitchWatchdog.shared.recordBreadcrumb(
+                            category: "sync",
+                            detail: "Applied sync rev \(snapshot.dataRevision)"
                         )
+                        await self.store.reconcileFolderAsync(forceReload: true, notifyExternalEdit: false)
+                        self.refreshActivity()
+                    } else if snapshot.coverageRevision != lastCoverageRevision {
+                        lastCoverageRevision = snapshot.coverageRevision
+                        await self.store.refreshPendingPathsAsync()
+                    }
+                    if snapshot.pluginDataRevision != lastPluginDataRevision {
+                        lastPluginDataRevision = snapshot.pluginDataRevision
+                        let pluginDelta = await Task.detached(priority: .utility) {
+                            try? notes.drainPluginDataChanges()
+                        }.value
+                        guard !Task.isCancelled else { break }
+                        if let pluginDelta, Self.hasPluginSyncChanges(pluginDelta) {
+                            self.store.applyPluginSyncDelta(
+                                pluginDelta,
+                                pluginDataRevision: snapshot.pluginDataRevision
+                            )
+                        }
+                    }
+                    if self.applySyncSnapshot(snapshot) {
+                        break
                     }
                 }
-                if self.applySyncSnapshot(snapshot) {
-                    break
-                }
-                revision = max(revision, snapshot.revision)
-                revision = await withTaskCancellationHandler {
-                    await notes.waitForSyncChange(after: revision)
-                } onCancel: {
-                    notes.interruptSyncWait()
-                }
-            }
+            } catch {}
         }
     }
 

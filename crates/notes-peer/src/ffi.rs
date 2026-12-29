@@ -1554,12 +1554,15 @@ impl LocalNotes {
         snapshot
     }
 
-    pub async fn wait_for_sync_change(&self, after: u64) -> u64 {
-        self.peer.sync.changed(after).await
-    }
-
-    pub fn interrupt_sync_wait(&self) {
-        self.peer.sync.interrupt_wait();
+    pub async fn subscribe_sync_changes(
+        &self,
+        observer: Arc<dyn crate::subscription::RevisionObserver>,
+    ) -> Arc<crate::subscription::StreamSubscription> {
+        crate::subscription::spawn_watch_subscription(
+            self.peer.sync.subscribe(),
+            |snapshot| snapshot.revision,
+            observer,
+        )
     }
 
     pub fn nudge_sync(&self) {
@@ -1596,20 +1599,30 @@ impl LocalNotes {
         self.peer.start_presence(self.store.clone()).await
     }
 
-    pub async fn wait_for_presence_change(&self, after: u64) -> u64 {
-        self.peer.presence.changed(after).await
-    }
-
-    pub fn interrupt_presence_wait(&self) {
-        self.peer.presence.interrupt_wait();
+    pub async fn subscribe_presence_changes(
+        &self,
+        observer: Arc<dyn crate::subscription::RevisionObserver>,
+    ) -> Arc<crate::subscription::StreamSubscription> {
+        crate::subscription::spawn_watch_subscription(
+            self.peer.presence.subscribe_visible(),
+            |(revision, _)| *revision,
+            observer,
+        )
     }
 
     pub fn collaborators(&self) -> Vec<PeerPresence> {
         self.peer.presence.visible()
     }
 
-    pub async fn wait_for_group_presence_change(&self, after: u64) -> u64 {
-        self.peer.presence.group_changed(after).await
+    pub async fn subscribe_group_presence_changes(
+        &self,
+        observer: Arc<dyn crate::subscription::RevisionObserver>,
+    ) -> Arc<crate::subscription::StreamSubscription> {
+        crate::subscription::spawn_watch_subscription(
+            self.peer.presence.subscribe_group_summary(),
+            |(revision, _)| *revision,
+            observer,
+        )
     }
 
     pub fn group_presence(&self) -> Result<Vec<PeerNotePresence>, WorkspaceError> {
@@ -2475,7 +2488,7 @@ impl LocalNotes {
     }
 
     /// Publishes a local control-socket write to `SyncHub.data_revision` so
-    /// co-hosted UI observers (`wait_for_sync_change`) reload immediately without a relay round trip.
+    /// co-hosted UI observers (`subscribe_sync_changes`) reload immediately without a relay round trip.
     pub fn notify_local_data_changed(&self) {
         self.peer.sync.note_local_data(&self.store, false);
     }

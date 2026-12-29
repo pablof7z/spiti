@@ -86,14 +86,13 @@ def check_jnilibs_only_notes_peer(errors: list[str]) -> None:
 
 
 def check_sync_coordinator_interrupts(errors: list[str]) -> None:
-    coord = ANDROID_ROOT / "core-peer" / "src" / "main" / "kotlin" / "io" / "f7z" / "spiti" / "peer" / "WorkspaceSyncCoordinator.kt"
-    if not coord.exists():
-        return
-    text = coord.read_text(encoding="utf-8")
-    if "waitForSyncChange" in text and "interruptSyncWait" not in text:
-        errors.append("[uniffi-interrupt-on-cancel] WorkspaceSyncCoordinator.kt awaits waitForSyncChange without calling interruptSyncWait()")
-    if "waitForPresenceChange" in text and "interruptPresenceWait" not in text:
-        errors.append("[uniffi-interrupt-on-cancel] WorkspaceSyncCoordinator.kt awaits waitForPresenceChange without calling interruptPresenceWait()")
+    forbidden = re.compile(r"\b(?:waitForSyncChange|waitForPresenceChange|waitForGroupPresenceChange|interruptSyncWait|interruptPresenceWait)\b")
+    for kt in iter_kotlin_files():
+        text = kt.read_text(encoding="utf-8")
+        if forbidden.search(text):
+            errors.append(
+                f"[no-legacy-uniffi-wait] {kt.relative_to(REPO_ROOT)} references deleted waitFor*Change/interrupt*Wait APIs; use notesPeerRevisionFlow + subscribe*Changes"
+            )
 
 
 def check_no_secret_logging(errors: list[str]) -> None:

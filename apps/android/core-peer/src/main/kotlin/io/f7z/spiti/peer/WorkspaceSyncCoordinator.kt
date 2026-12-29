@@ -27,7 +27,7 @@ import uniffi.notes_peer.PeerSyncSnapshot
  * Mirrors iOS `WorkspaceSyncCoordinator` on Android:
  * - Binds foreground/background sync lifecycle to `ProcessLifecycleOwner`
  * - Runs all synchronous `LocalNotes` FFI calls on `Dispatchers.IO`
- * - Explicitly calls `interruptSyncWait()` / `interruptPresenceWait()` on cancellation
+ * - Subscribes to sync, open-note presence, and group presence via push `StreamSubscription` flows
  * - Serializes `startSync()` / `startPresence()` against `pause()` via a `Mutex`
  */
 class WorkspaceSyncCoordinator(
@@ -51,6 +51,7 @@ class WorkspaceSyncCoordinator(
 
     private var syncLoopJob: Job? = null
     private var presenceLoopJob: Job? = null
+    private var groupPresenceLoopJob: Job? = null
     private var active = false
 
     fun attachToProcessLifecycle() {
@@ -129,52 +130,45 @@ class WorkspaceSyncCoordinator(
         }
 
         syncLoopJob = scope.launch {
-            var afterRevision = initial.revision
             var lastDataRevision = initial.dataRevision
             var lastCoverageRevision = initial.coverageRevision
             var lastPluginDataRevision = initial.pluginDataRevision
-            while (isActive) {
-                try {
-                    afterRevision = notes.waitForSyncChange(afterRevision)
-                    val next = notes.syncSnapshot()
-                    _syncSnapshot.value = next
-                    if (next.dataRevision != lastDataRevision) {
-                        lastDataRevision = next.dataRevision
-                        lastCoverageRevision = next.coverageRevision
-                        onDataRevisionChanged()
-                    } else if (next.coverageRevision != lastCoverageRevision) {
-                        lastCoverageRevision = next.coverageRevision
-                        onCoverageRevisionChanged()
+            notesPeerRevisionFlow { observer ->
+                notes.subscribeSyncChanges(observer)
+            }.collect {
+                val next = notes.syncSnapshot()
+                _syncSnapshot.value = next
+                if (next.dataRevision != lastDataRevision) {
+                    lastDataRevision = next.dataRevision
+                    lastCoverageRevision = next.coverageRevision
+                    onDataRevisionChanged()
+                } else if (next.coverageRevision != lastCoverageRevision) {
+                    lastCoverageRevision = next.coverageRevision
+                    onCoverageRevisionChanged()
+                }
+                if (next.pluginDataRevision != lastPluginDataRevision) {
+                    lastPluginDataRevision = next.pluginDataRevision
+                    val pluginDelta = runCatching { notes.drainPluginDataChanges() }.getOrNull()
+                    if (pluginDelta != null && hasPluginSyncChanges(pluginDelta)) {
+                        onPluginDataChanged(pluginDelta)
                     }
-                    if (next.pluginDataRevision != lastPluginDataRevision) {
-                        lastPluginDataRevision = next.pluginDataRevision
-                        val pluginDelta = runCatching { notes.drainPluginDataChanges() }.getOrNull()
-                        if (pluginDelta != null && hasPluginSyncChanges(pluginDelta)) {
-                            onPluginDataChanged(pluginDelta)
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    runCatching { notes.interruptSyncWait() }
-                    throw e
-                } catch (_: Throwable) {
-                    if (!isActive) break
                 }
             }
         }
 
         presenceLoopJob = scope.launch {
-            var afterPresence = 0uL
-            while (isActive) {
-                try {
-                    afterPresence = notes.waitForPresenceChange(afterPresence)
-                    _collaborators.value = notes.collaborators()
-                    _groupPresence.value = runCatching { notes.groupPresence() }.getOrDefault(emptyList())
-                } catch (e: CancellationException) {
-                    runCatching { notes.interruptPresenceWait() }
-                    throw e
-                } catch (_: Throwable) {
-                    if (!isActive) break
-                }
+            notesPeerRevisionFlow { observer ->
+                notes.subscribePresenceChanges(observer)
+            }.collect {
+                _collaborators.value = notes.collaborators()
+            }
+        }
+
+        groupPresenceLoopJob = scope.launch {
+            notesPeerRevisionFlow { observer ->
+                notes.subscribeGroupPresenceChanges(observer)
+            }.collect {
+                _groupPresence.value = runCatching { notes.groupPresence() }.getOrDefault(emptyList())
             }
         }
     }
@@ -182,15 +176,17 @@ class WorkspaceSyncCoordinator(
     private suspend fun stopAndPauseLocked() {
         val sJob = syncLoopJob
         val pJob = presenceLoopJob
+        val gpJob = groupPresenceLoopJob
         syncLoopJob = null
         presenceLoopJob = null
+        groupPresenceLoopJob = null
 
         sJob?.cancel()
         pJob?.cancel()
-        runCatching { notes.interruptSyncWait() }
-        runCatching { notes.interruptPresenceWait() }
+        gpJob?.cancel()
         sJob?.join()
         pJob?.join()
+        gpJob?.join()
         runCatching { notes.pause() }
     }
 

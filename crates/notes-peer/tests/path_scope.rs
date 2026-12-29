@@ -16,14 +16,31 @@ use tempfile::tempdir;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+struct TestSyncObserver {
+    tx: tokio::sync::watch::Sender<u64>,
+}
+
+impl notes_peer::RevisionObserver for TestSyncObserver {
+    fn on_revision(&self, revision: u64) {
+        self.tx.send_replace(revision);
+    }
+
+    fn on_closed(&self, _reason: notes_peer::StreamCloseReason) {}
+}
+
 async fn wait_until_sync(
     peer: &LocalNotes,
     predicate: impl Fn(&PeerSyncSnapshot) -> bool,
 ) -> Result<PeerSyncSnapshot> {
     timeout(Duration::from_secs(15), async {
+        let (tx, mut rx) = tokio::sync::watch::channel(0u64);
+        let _sub = peer
+            .subscribe_sync_changes(std::sync::Arc::new(TestSyncObserver { tx }))
+            .await;
         let mut snapshot = peer.sync_snapshot();
         while !predicate(&snapshot) {
-            let rev = peer.wait_for_sync_change(snapshot.revision).await;
+            let _ = rx.changed().await;
+            let rev = *rx.borrow_and_update();
             snapshot = peer.sync_snapshot();
             assert!(snapshot.revision >= rev);
         }
@@ -625,6 +642,10 @@ async fn live_set_path_scope_widening_triggers_catch_up_without_approval_require
 
     // Observe sync snapshots until newly in-scope note and blob arrive, ensuring ApprovalRequired never occurs.
     let widened = timeout(Duration::from_secs(15), async {
+        let (tx, mut rx) = tokio::sync::watch::channel(0u64);
+        let _sub = scoped
+            .subscribe_sync_changes(std::sync::Arc::new(TestSyncObserver { tx }))
+            .await;
         let mut snapshot = scoped.sync_snapshot();
         loop {
             assert_ne!(
@@ -653,7 +674,8 @@ async fn live_set_path_scope_widening_triggers_catch_up_without_approval_require
             {
                 return Ok::<_, anyhow::Error>(snapshot);
             }
-            let rev = scoped.wait_for_sync_change(snapshot.revision).await;
+            let _ = rx.changed().await;
+            let rev = *rx.borrow_and_update();
             snapshot = scoped.sync_snapshot();
             assert!(snapshot.revision >= rev);
         }
