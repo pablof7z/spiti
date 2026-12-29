@@ -116,6 +116,19 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         reply.tap()
         reply.typeText("I will include the checklist.")
         XCTAssertTrue(sheet.staticTexts["2 pending"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        #if !targetEnvironment(macCatalyst)
+        let toolbar = app.navigationBars["Annotations"].firstMatch
+        let questionPrompt = sheet.staticTexts["When should we deliver?"].firstMatch
+        let selectedAnswer = sheet.staticTexts["Keep Tuesday"].firstMatch
+        let assertVisibleReview = {
+            XCTAssertTrue(questionPrompt.isHittable, app.debugDescription)
+            XCTAssertTrue(selectedAnswer.isHittable, app.debugDescription)
+            XCTAssertGreaterThanOrEqual(questionPrompt.frame.minY, toolbar.frame.maxY)
+            XCTAssertGreaterThanOrEqual(selectedAnswer.frame.minY, questionPrompt.frame.maxY)
+            XCTAssertTrue(reply.isHittable)
+        }
+        assertVisibleReview()
+        #endif
         capture("Pad staged mixed review", in: app)
         let send = sheet.buttons["Send replies"].firstMatch
         XCTAssertTrue(send.isHittable, app.debugDescription)
@@ -123,6 +136,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let retry = sheet.buttons["Retry Send replies"].firstMatch
         XCTAssertTrue(retry.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(sheet.staticTexts["2 pending"].firstMatch.exists)
+        #if !targetEnvironment(macCatalyst)
+        assertVisibleReview()
+        XCTAssertTrue(retry.isHittable)
+        XCTAssertTrue(sheet.staticTexts["The workspace couldn’t save replies. Try again."].firstMatch.isHittable)
+        #endif
         capture("Pad failed send with both drafts retained", in: app)
         retry.tap()
         let decisionLabel = NSPredicate(format: "label CONTAINS %@", "Saved answer: Keep Tuesday")

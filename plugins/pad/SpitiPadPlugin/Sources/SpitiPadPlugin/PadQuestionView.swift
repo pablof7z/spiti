@@ -7,6 +7,7 @@ struct PadQuestionView: View {
     let logicalPath: String
     let context: any PluginHostContext
     let allowsEditing: Bool
+    var showsPrompt = true
     var focusActions: PluginBlockFocusActions?
     var focusRequest: PluginBlockFocusRequest?
 
@@ -38,7 +39,7 @@ struct PadQuestionView: View {
                         .accessibilityLabel("Saved answer: \(saved.answer?.wording ?? saved.body)")
                 }
             } else {
-                if let prompt = thread.messages.first {
+                if showsPrompt, let prompt = thread.messages.first {
                     PadMessageBody(text: prompt.body)
                         .font(.headline)
                         .accessibilityFocused($promptFocused)

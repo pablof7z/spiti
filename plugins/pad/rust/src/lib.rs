@@ -743,7 +743,12 @@ fn prepare_review(
     let mut upserts = Vec::with_capacity(args.entries.len());
     for item in &args.entries {
         let id = item.thread_id.0.as_str();
-        let annotation = load_annotation(entries, id)?;
+        let annotation = load_annotation(entries, id).map_err(|error| match error {
+            PluginError::NotFound(_) => PluginError::InvalidAction(
+                "A conversation was deleted. Open Annotations to discard its draft.".into(),
+            ),
+            other => other,
+        })?;
         let appended = replies.entry(id).or_default();
         let mut reply = message(ctx, &Value::String(item.body.clone()))?;
         if let Some(answer) = &item.answer {
@@ -1250,6 +1255,20 @@ mod tests {
         };
         let original = store.read_entries(PAD_PLUGIN_ID).unwrap();
         assert!(send(&other_question["thread"]["question"]["options"][0]["id"]).is_err());
+        assert_eq!(store.read_entries(PAD_PLUGIN_ID).unwrap(), original);
+
+        let missing = invoke(
+            "send-review",
+            serde_json::json!({
+                "entries": [
+                    { "thread_id": comment["thread_id"], "body": "A reply" },
+                    { "thread_id": "t-deleted", "body": "A reply to the deleted thread" }
+                ]
+            }),
+        );
+        assert!(
+            matches!(missing, Err(PluginError::InvalidAction(detail)) if detail.contains("deleted"))
+        );
         assert_eq!(store.read_entries(PAD_PLUGIN_ID).unwrap(), original);
 
         let option = &question["thread"]["question"]["options"][0]["id"];

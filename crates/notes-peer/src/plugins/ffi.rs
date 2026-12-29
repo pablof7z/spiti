@@ -1422,6 +1422,9 @@ impl LocalNotes {
             self.nudge_sync();
         }
         let result_payload = action_result?;
+        if !did_mutate {
+            note_store.revalidate_action_admission()?;
+        }
         let updated_properties = if did_mutate {
             let note_room = crate::workspace::note_room(note_id);
             let mut store = self
@@ -2159,6 +2162,81 @@ mod tests {
             obs_next.closed.lock().unwrap().as_ref(),
             Some(StreamCloseReason::Failed { detail }) if detail.contains("boom in next_revision")
         ));
+    }
+
+    struct PausedProjection {
+        read: std::sync::Barrier,
+        resume: std::sync::Barrier,
+    }
+
+    impl SpitiRustPlugin for PausedProjection {
+        fn descriptor(&self) -> PluginDescriptor {
+            PluginDescriptor {
+                id: "paused-projection",
+                display_name: "Paused projection",
+                capabilities: PluginCapabilities {
+                    provides_note_actions: true,
+                    ..PluginCapabilities::default()
+                },
+            }
+        }
+
+        fn invoke_note_action(
+            &self,
+            ctx: &PluginNoteActionContext,
+            _store: &dyn PluginNoteStore,
+            _action_id: &str,
+            _payload: &serde_json::Value,
+        ) -> Result<serde_json::Value, PluginError> {
+            if ctx.logical_path == "/restricted" {
+                self.read.wait();
+                self.resume.wait();
+            }
+            Ok(serde_json::json!({"path": ctx.logical_path}))
+        }
+    }
+
+    #[test]
+    fn in_flight_projection_is_denied_after_scope_changes() {
+        let plugin = Arc::new(PausedProjection {
+            read: std::sync::Barrier::new(2),
+            resume: std::sync::Barrier::new(2),
+        });
+        let (_dir, notes) = test_local_notes_with_plugins(vec![plugin.clone()]);
+        notes
+            .create_group("Review".into(), "Alex".into(), true)
+            .unwrap();
+        notes
+            .save_note("restricted.md".into(), "Restricted".into())
+            .unwrap();
+        notes
+            .save_note("allowed.md".into(), "Allowed".into())
+            .unwrap();
+
+        let read = |path| {
+            notes.invoke_plugin_note_action_internal(
+                path,
+                "paused-projection",
+                "list",
+                serde_json::json!({}),
+                "Alex".into(),
+                "human".into(),
+                None,
+            )
+        };
+        std::thread::scope(|scope| {
+            let pending = scope.spawn(|| read("/restricted"));
+            plugin.read.wait();
+            let changed_scope = notes.set_path_scope(vec!["/allowed".into()]);
+            plugin.resume.wait();
+            changed_scope.unwrap();
+            assert!(matches!(
+                pending.join().unwrap(),
+                Err(FfiPluginError::CapabilityDenied { ref detail }) if detail == "the note is unavailable"
+            ));
+        });
+        let allowed = read("/allowed").unwrap();
+        assert_eq!(allowed.payload, serde_json::json!({"path": "/allowed"}));
     }
 
     #[test]

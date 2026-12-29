@@ -236,7 +236,10 @@ struct PadSendAccessory: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let error = review.error {
-                Text(error).font(.footnote).foregroundStyle(.secondary)
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             let layout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
