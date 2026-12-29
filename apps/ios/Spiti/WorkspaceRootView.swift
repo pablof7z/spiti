@@ -870,6 +870,7 @@ struct WorkspaceRootView: View {
 
     private func handleLauncherDispatch(_ request: LauncherDispatchRequest) async -> LauncherDispatchOutcome {
         let dispatcher = makeCommandDispatcher()
+        let tokenBefore = launcherSession.presentation.selectionToken
         let outcome: LauncherDispatchOutcome
         switch request {
         case .command(let target, let arguments, _):
@@ -879,10 +880,9 @@ struct WorkspaceRootView: View {
             )
             switch result {
             case .executed:
-                if case .launcherPreset = target {
-                    outcome = .prompt(launcherSession.presentation)
-                } else if launcherSession.isOpen,
-                          launcherSession.presentation.composition != nil || launcherSession.presentation.commandOptions != nil {
+                if launcherSession.isOpen,
+                   launcherSession.presentation.selectionToken != tokenBefore
+                       || launcherSession.presentation.commandSession != nil {
                     outcome = .prompt(launcherSession.presentation)
                 } else {
                     outcome = .dismissed
@@ -898,7 +898,13 @@ struct WorkspaceRootView: View {
             let result = await executePipelineSteps(steps, snapshot: effectiveSnapshot, validatePipeline: validate)
             switch result {
             case .executed:
-                outcome = .dismissed
+                if launcherSession.isOpen,
+                   launcherSession.presentation.selectionToken != tokenBefore
+                       || launcherSession.presentation.commandSession != nil {
+                    outcome = .prompt(launcherSession.presentation)
+                } else {
+                    outcome = .dismissed
+                }
             case .failed(let reason), .unavailable(let reason):
                 outcome = .failed(reason)
             case .staleTarget(let label):

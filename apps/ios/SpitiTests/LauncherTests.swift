@@ -127,7 +127,7 @@ final class LauncherTests: XCTestCase {
             category: .pinned,
             systemImage: "plus.circle",
             keywords: ["new", "item", "pod0"],
-            acceptsTypedTitle: true,
+            launcherTextParameterID: NewNoteCommandArgs.title,
             boundTarget: pod0Target
         )
 
@@ -375,7 +375,7 @@ final class LauncherTests: XCTestCase {
         )
         XCTAssertEqual(transition, .enterSubtree(CanonicalLogicalPath("/projects/pod0/ideas/agent")))
         let scope = LauncherRanker.scope(
-            for: LauncherPathScope(path: CanonicalLogicalPath("/projects/pod0/ideas/agent")),
+            for: CanonicalLogicalPath("/projects/pod0/ideas/agent"),
             entries: entries,
             pathCatalog: catalog
         )!
@@ -395,7 +395,7 @@ final class LauncherTests: XCTestCase {
                 category: .pinned,
                 systemImage: "ant",
                 keywords: ["issue", "open", "bug"],
-                acceptsTypedTitle: true,
+                launcherTextParameterID: NewNoteCommandArgs.title,
                 boundTarget: agentTarget
             ),
             LauncherCommandDescriptor(
@@ -422,7 +422,7 @@ final class LauncherTests: XCTestCase {
                 category: .create,
                 systemImage: "rectangle.grid.1x2",
                 keywords: ["view", "create"],
-                acceptsTypedTitle: true,
+                launcherTextParameterID: NewNoteCommandArgs.title,
                 boundTarget: agentTarget,
                 footerVerb: "create"
             ),
@@ -438,7 +438,7 @@ final class LauncherTests: XCTestCase {
             input: LauncherRanker.resolveInput("open"),
             entries: entries,
             scopedCommands: scopedCommands,
-            scope: LauncherPathScope(path: scope.logicalPath)
+            scope: scope.logicalPath
         )
 
         XCTAssertTrue(scopedOpen.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
@@ -461,10 +461,13 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(LauncherRanker.relativeBreadcrumbs(for: openQuestionsItem, in: scope), [])
 
         // Popping scope walks back one level at a time
-        XCTAssertEqual(scope.popped(hasVisibleDescendants: true)?.directoryPath, "projects/pod0/ideas")
-        XCTAssertEqual(scope.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true)?.directoryPath, "projects/pod0")
-        XCTAssertEqual(scope.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true)?.directoryPath, "projects")
-        XCTAssertNil(scope.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true)?.popped(hasVisibleDescendants: true))
+        let pop1 = scope.popped(tab: .paths, hasVisibleDescendants: true).scope
+        XCTAssertEqual(pop1?.directoryPath, "projects/pod0/ideas")
+        let pop2 = pop1?.popped(tab: .paths, hasVisibleDescendants: true).scope
+        XCTAssertEqual(pop2?.directoryPath, "projects/pod0")
+        let pop3 = pop2?.popped(tab: .paths, hasVisibleDescendants: true).scope
+        XCTAssertEqual(pop3?.directoryPath, "projects")
+        XCTAssertNil(pop3?.popped(tab: .paths, hasVisibleDescendants: true).scope)
     }
 
     // MARK: - Fuzzy Ranking & Path Formatting Regressions
@@ -730,10 +733,10 @@ final class LauncherTests: XCTestCase {
             ]
         )
 
-        XCTAssertNil(LauncherScope.resolvedScope(forSwitchingTo: .pinned, current: scope, hasVisibleDescendants: true))
-        XCTAssertNil(LauncherScope.resolvedScope(forSwitchingTo: .recent, current: scope, hasVisibleDescendants: true))
-        XCTAssertEqual(LauncherScope.resolvedScope(forSwitchingTo: .commands, current: scope, hasVisibleDescendants: true), scope)
-        XCTAssertEqual(LauncherScope.resolvedScope(forSwitchingTo: .paths, current: scope, hasVisibleDescendants: true), scope)
+        XCTAssertNil(LauncherScope.resolvedState(forSwitchingTo: .pinned, currentTab: .paths, currentScope: scope, hasVisibleDescendants: true).scope)
+        XCTAssertNil(LauncherScope.resolvedState(forSwitchingTo: .recent, currentTab: .paths, currentScope: scope, hasVisibleDescendants: true).scope)
+        XCTAssertEqual(LauncherScope.resolvedState(forSwitchingTo: .commands, currentTab: .paths, currentScope: scope, hasVisibleDescendants: true).scope, scope)
+        XCTAssertEqual(LauncherScope.resolvedState(forSwitchingTo: .paths, currentTab: .paths, currentScope: scope, hasVisibleDescendants: true).scope, scope)
     }
 
     func testCanonicalDirectoryPathPreservesMixedCasingForPinnedAndMRUKeys() {
@@ -1070,10 +1073,12 @@ final class LauncherTests: XCTestCase {
         try store.reload()
 
         var state = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti")), query: "hello"),
+            tab: .paths,
+            pathScope: CanonicalLogicalPath("/projects/spiti"),
+            query: "hello",
             querySelection: .end,
             selectionToken: UUID(),
-            composition: nil
+            commandSession: nil
         )
         let binding = Binding(get: { state }, set: { state = $0 })
 
@@ -1131,34 +1136,41 @@ final class LauncherTests: XCTestCase {
     }
 
     func testLauncherPresentationStateReentrancyAndLockedCommandPrompt() {
-        let spec1 = LauncherPresetSpec(tab: .recent, pathScope: nil, query: "")
-        let spec2 = LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti")), query: "hello")
-
-        var presentation = LauncherPresentationState(spec: spec1, querySelection: .end)
+        var presentation = LauncherPresentationState(tab: .recent, pathScope: nil, query: "", querySelection: .end)
         let firstToken = presentation.selectionToken
 
-        // Re-entrant preset mutation replaces spec and rotates selectionToken
-        presentation = LauncherPresentationState(spec: spec2, querySelection: .end, selectionToken: UUID(), composition: nil)
+        // Re-entrant launcher.open mutation replaces state and rotates selectionToken
+        presentation = LauncherPresentationState(
+            tab: .paths,
+            pathScope: CanonicalLogicalPath("/projects/spiti"),
+            query: "hello",
+            querySelection: .end,
+            selectionToken: UUID(),
+            commandSession: nil
+        )
         XCTAssertNotEqual(presentation.selectionToken, firstToken)
-        XCTAssertEqual(presentation.spec.tab, .paths)
-        XCTAssertEqual(presentation.spec.pathScope?.path.rawValue, "/projects/spiti")
-        XCTAssertEqual(presentation.spec.query, "hello")
+        XCTAssertEqual(presentation.tab, .paths)
+        XCTAssertEqual(presentation.pathScope?.rawValue, "/projects/spiti")
+        XCTAssertEqual(presentation.query, "hello")
 
-        // Parameterized plugin command uses .selectAll and LauncherCommandComposition
-        let comp = LauncherPipelineComposition(
-            canonicalCommandID: CommandID.plugin(pluginID: "mosaico", commandID: "mount"),
+        // Parameterized plugin command uses .selectAll and LauncherCommandSession
+        let session = LauncherCommandSession(
+            commandID: CommandID.plugin(pluginID: "mosaico", commandID: "mount"),
             title: "Mosaico: Mount Mosaico View",
             parameterSummary: "Mount Mosaico View at {path}",
-            baseParameters: [CommandParameter(id: "path", placeholder: "mosaico", kind: .path)]
+            parameters: [CommandParameter(id: "path", placeholder: "mosaico", kind: .path)],
+            mode: .parameterValue(parameterID: "path", executeWhenReady: true)
         )
         presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti")), query: "mosaico"),
+            tab: .paths,
+            pathScope: CanonicalLogicalPath("/projects/spiti"),
+            query: "mosaico",
             querySelection: .selectAll,
             selectionToken: UUID(),
-            composition: comp
+            commandSession: session
         )
         XCTAssertEqual(presentation.querySelection, .selectAll)
-        XCTAssertNil(presentation.composition?.reusableTarget)
+        XCTAssertNil(presentation.commandSession?.reusableTarget)
     }
 
     func testCanonicalParameterizedCommandIdentityCollapsesEmptyArgsAndSortsKeys() {
@@ -1176,12 +1188,12 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(a, b)
         XCTAssertEqual(a.storageID, b.storageID)
 
-        // Reusable targets retain fixed bindings and ask for fresh per-invocation values.
-        let comp = LauncherPipelineComposition(
-            canonicalCommandID: "plugin.mosaico.send-action",
+        // Saving strips reuse == .perInvocation parameters instead of writing a sentinel.
+        let session = LauncherCommandSession(
+            commandID: "plugin.mosaico.send-action",
             title: "Mosaico: Send Action to Agent",
             parameterSummary: "Send {action} to {agent}",
-            baseParameters: [
+            parameters: [
                 CommandParameter(id: "action", placeholder: "action", kind: .entity),
                 CommandParameter(id: "agent", placeholder: "agent", kind: .entity),
             ],
@@ -1193,12 +1205,11 @@ final class LauncherTests: XCTestCase {
             boundArguments: ["action": .string("check"), "agent": .string("pi-dev"), "ask_0": .string("is this true?")],
             snapshot: .init(logicalPath: "/projects/locks")
         )
-        XCTAssertNil(comp.reusableTarget)
-        XCTAssertEqual(comp.toPipelineSteps().first?.arguments["ask_0"], .literal(.string("is this true?")))
-        XCTAssertEqual(comp.makeSavedPipeline().steps.first?.arguments, [
+        XCTAssertNil(session.reusableTarget)
+        XCTAssertEqual(session.toPipelineSteps().first?.arguments["ask_0"], .literal(.string("is this true?")))
+        XCTAssertEqual(session.makeSavedPipeline().steps.first?.arguments, [
             "action": .literal(.string("check")),
             "agent": .literal(.string("pi-dev")),
-            "ask_0": .ask
         ])
     }
 
@@ -1213,7 +1224,9 @@ final class LauncherTests: XCTestCase {
 
         // Opening records presentation and flips isOpen
         let opened = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "sync"),
+            tab: .commands,
+            pathScope: nil,
+            query: "sync",
             querySelection: .end
         )
         session.open(opened)
@@ -1222,7 +1235,7 @@ final class LauncherTests: XCTestCase {
 
         // Mutating while open updates presentation
         var edited = opened
-        edited.spec.query = "settings"
+        edited.query = "settings"
         session.presentation = edited
         XCTAssertTrue(session.isOpen)
         XCTAssertEqual(session.presentation, edited)
@@ -1236,15 +1249,13 @@ final class LauncherTests: XCTestCase {
         // Late binding writes during sheet dismissal (e.g. TabView layout switching to .pinned)
         // must NOT resurrect the dismissed sheet or alter the frozen snapshot
         var lateTabWrite = edited
-        lateTabWrite.spec.tab = .pinned
+        lateTabWrite.tab = .pinned
         session.presentation = lateTabWrite
         XCTAssertFalse(session.isOpen, "Late binding write while dismissing must never reopen the launcher sheet")
         XCTAssertEqual(session.presentation, edited)
 
         // Explicitly opening again starts a fresh active session
-        let reopened = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .recent, pathScope: nil, query: "")
-        )
+        let reopened = LauncherPresentationState(tab: .recent, pathScope: nil, query: "")
         session.open(reopened)
         XCTAssertTrue(session.isOpen)
         XCTAssertEqual(session.presentation, reopened)
@@ -1392,7 +1403,9 @@ final class LauncherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try WorkspaceStore(rootDirectory: directory)
         let presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: "https://example.com/path"),
+            tab: .paths,
+            pathScope: nil,
+            query: "https://example.com/path",
             querySelection: .end,
             selectionToken: UUID()
         )
@@ -1700,7 +1713,7 @@ final class LauncherTests: XCTestCase {
                         history: history,
                         globalCommands: globalCommands,
                         activeFolder: sampleScopeDir,
-                        scope: tc.scopeDir.map { LauncherPathScope(path: catalog.scope(forStorageDirectory: $0)) },
+                        scope: tc.scopeDir.map { catalog.scope(forStorageDirectory: $0) },
                         limit: 50,
                         pathCatalog: catalog
                     )
@@ -1735,8 +1748,7 @@ final class LauncherTests: XCTestCase {
                 category: .create,
                 systemImage: "doc.badge.plus",
                 footerVerb: "create"
-            ),
-            typedTitle: nil
+            )
         ))
         let webTarget = WorkspaceNavigator.resolveURL("https://example.com")!
         let webItems = LauncherRanker.urlActionItems(for: webTarget)
@@ -1750,8 +1762,7 @@ final class LauncherTests: XCTestCase {
                 title: "Switch Group: Personal",
                 category: .groups,
                 systemImage: "person.2"
-            ),
-            typedTitle: nil
+            )
         ))
         let copyCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(
@@ -1759,8 +1770,7 @@ final class LauncherTests: XCTestCase {
                 title: "Copy URI",
                 category: .clipboard,
                 systemImage: "link"
-            ),
-            typedTitle: nil
+            )
         ))
 
         XCTAssertEqual(noteItem.openTargetCapabilities(catalog: catalog), .allPaneTargets(default: .currentPane))
@@ -1790,10 +1800,12 @@ final class LauncherTests: XCTestCase {
 
         // 1. Right Arrow on "Open in Spiti+ Browser" enters workspace.open-uri options with web capabilities.
         var urlState = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: "https://example.com/docs"),
+            tab: .paths,
+            pathScope: nil,
+            query: "https://example.com/docs",
             querySelection: .end,
             selectionToken: UUID(),
-            composition: nil
+            commandSession: nil
         )
         let urlHost = UIHostingController(
             rootView: LauncherView(
@@ -1820,7 +1832,7 @@ final class LauncherTests: XCTestCase {
         urlField.handlers?.moveRightAtEnd()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
-        let urlOptions = try XCTUnwrap(urlState.commandOptions, "Right Arrow on Open in Spiti+ Browser must open command options")
+        let urlOptions = try XCTUnwrap(urlState.commandSession, "Right Arrow on Open in Spiti+ Browser must open command options")
         XCTAssertEqual(urlOptions.commandID, CommandID.openURI)
         XCTAssertEqual(urlOptions.boundArguments[OpenURIArguments.Parameter.uri.rawValue], .string("https://example.com/docs"))
         let urlCaps = OpenTargetCapabilities(from: urlOptions.parameters)
@@ -1829,10 +1841,12 @@ final class LauncherTests: XCTestCase {
 
         // 2. Right Arrow on a prospective non-existent local path enters workspace.open-uri options without externalApp.
         var createState = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: "projects/fresh-idea"),
+            tab: .paths,
+            pathScope: nil,
+            query: "projects/fresh-idea",
             querySelection: .end,
             selectionToken: UUID(),
-            composition: nil
+            commandSession: nil
         )
         let createHost = UIHostingController(
             rootView: LauncherView(
@@ -1856,7 +1870,7 @@ final class LauncherTests: XCTestCase {
         createField.handlers?.moveRightAtEnd()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
-        let createOptions = try XCTUnwrap(createState.commandOptions, "Right Arrow on prospective path must open command options")
+        let createOptions = try XCTUnwrap(createState.commandSession, "Right Arrow on prospective path must open command options")
         XCTAssertEqual(createOptions.commandID, CommandID.openURI)
         XCTAssertEqual(createOptions.boundArguments[OpenURIArguments.Parameter.uri.rawValue], .string("/projects/fresh-idea"))
         let createCaps = OpenTargetCapabilities(from: createOptions.parameters)
@@ -1865,7 +1879,7 @@ final class LauncherTests: XCTestCase {
     }
 
     @MainActor
-    func testCommandParameterAcceptsLauncherTextWorksForBuiltInsAndPlugins() throws {
+    func testCommandParameterAcceptsLauncherTextBindsIntoBoundArgumentsAndStripsPerInvocationOnHistory() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-launcher-text-param-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -1888,7 +1902,7 @@ final class LauncherTests: XCTestCase {
                         systemImage: "doc.badge.plus",
                         parameters: [
                             CommandParameter(id: "folder", placeholder: "folder", kind: .path, isOptional: true, acceptsFreeformPath: true),
-                            CommandParameter(id: "headline", placeholder: "headline", kind: .text, isOptional: true, acceptsLauncherText: true),
+                            CommandParameter(id: "headline", placeholder: "headline", kind: .text, isOptional: true, reuse: .perInvocation, acceptsLauncherText: true),
                         ],
                         perform: { _ in nil }
                     ),
@@ -1901,22 +1915,29 @@ final class LauncherTests: XCTestCase {
         let descriptor = try XCTUnwrap(ParameterizedCommandCatalog.descriptor(id: pluginCommandID, pluginHost: pluginHost))
         XCTAssertEqual(descriptor.launcherTextParameterID, "headline")
 
-        let request = LauncherDispatchRequest.commandRequest(
-            target: .command(id: CommandID.newNote),
-            typedTitle: "Quarterly Plan",
-            presentation: LauncherPresentationState(
-                spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
-                querySelection: .end,
-                selectionToken: UUID()
-            ),
-            capabilities: nil,
-            modifierOverride: nil,
-            catalog: store.commandCatalog
+        // Scoped creation text binds directly into `target`'s `boundArguments`.
+        let baseDescriptor = LauncherCommandDescriptor(
+            target: .command(id: CommandID.newNote, boundArguments: [NewNoteCommandArgs.directory: .string("/projects/spiti")]),
+            title: "New Note",
+            category: .create,
+            systemImage: "square.and.pencil",
+            launcherTextParameterID: NewNoteCommandArgs.title
         )
-        guard case .command(_, let args, _) = request else {
-            return XCTFail("Expected .command dispatch request")
+        let boundDescriptor = try XCTUnwrap(baseDescriptor.bindingLauncherText("Quarterly Plan"))
+        XCTAssertEqual(boundDescriptor.boundLauncherText, "Quarterly Plan")
+        guard case .parameterizedCommand(let boundID, let boundArgs) = boundDescriptor.target else {
+            return XCTFail("Expected bound .parameterizedCommand target")
         }
-        XCTAssertEqual(args[NewNoteCommandArgs.title], .string("Quarterly Plan"))
+        XCTAssertEqual(boundID, CommandID.newNote)
+        XCTAssertEqual(boundArgs[NewNoteCommandArgs.title], .string("Quarterly Plan"))
+        XCTAssertEqual(boundArgs[NewNoteCommandArgs.directory], .string("/projects/spiti"))
+
+        // Reusable target for MRU history strips `reuse == .perInvocation` (`title`) while keeping `directory`.
+        let reusable = store.commandCatalog.reusableTarget(for: boundDescriptor.target)
+        XCTAssertEqual(
+            reusable,
+            .command(id: CommandID.newNote, boundArguments: [NewNoteCommandArgs.directory: .string("/projects/spiti")])
+        )
     }
 
     #if targetEnvironment(macCatalyst)
@@ -1931,10 +1952,12 @@ final class LauncherTests: XCTestCase {
         try store.reload()
 
         var state = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: "Spiti"),
+            tab: .paths,
+            pathScope: nil,
+            query: "Spiti",
             querySelection: .end,
             selectionToken: UUID(),
-            composition: nil
+            commandSession: nil
         )
         let binding = Binding(get: { state }, set: { state = $0 })
         var dispatched: [(CommandTarget, [String: CommandValue])] = []
@@ -2000,11 +2023,11 @@ final class LauncherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        let comp = LauncherPipelineComposition(
-            canonicalCommandID: "plugin.mosaico.send-action",
+        let session = LauncherCommandSession(
+            commandID: "plugin.mosaico.send-action",
             title: "Mosaico: Send Action to Agent",
             parameterSummary: "Send {action} to {agent}",
-            baseParameters: [
+            parameters: [
                 CommandParameter(id: "action", placeholder: "action", kind: .entity),
                 CommandParameter(id: "agent", placeholder: "agent", kind: .entity),
             ],
@@ -2017,7 +2040,7 @@ final class LauncherTests: XCTestCase {
                 )
             ],
             boundArguments: ["action": .string("check"), "agent": .string("pi-dev")],
-            activeParameterIndex: 2,
+            mode: .parameterValue(parameterID: "ask_0", executeWhenReady: true),
             snapshot: .init(
                 logicalPath: "/projects/locks",
                 selection: PluginEditorSelection(
@@ -2028,10 +2051,12 @@ final class LauncherTests: XCTestCase {
             )
         )
         var state = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "is this true?"),
+            tab: .commands,
+            pathScope: nil,
+            query: "is this true?",
             querySelection: .end,
             selectionToken: UUID(),
-            composition: comp
+            commandSession: session
         )
         let binding = Binding(get: { state }, set: { state = $0 })
 
@@ -2127,7 +2152,7 @@ final class LauncherTests: XCTestCase {
 
         // Already-scoped self-row locks into target actions mode.
         let spitiScope = LauncherRanker.scope(
-            for: LauncherPathScope(path: spitiPath, mode: .subtree),
+            for: spitiPath,
             entries: entries,
             pathCatalog: catalog
         )!
@@ -2229,8 +2254,7 @@ final class LauncherTests: XCTestCase {
                     title: "Mount",
                     category: .create,
                     systemImage: "plus"
-                ),
-                typedTitle: nil
+                )
             )
         )
         XCTAssertEqual(
@@ -2292,38 +2316,38 @@ final class LauncherTests: XCTestCase {
         ]
 
         let emptyQueryResults = LauncherRanker.rank(
-            tab: .paths,
+            tab: .commands,
             input: LauncherRanker.resolveInput(""),
             entries: entries,
             scopedCommands: scopedCommands,
-            scope: LauncherPathScope(path: spitiPath, mode: .actions),
+            scope: spitiPath,
             pathCatalog: catalog
         )
         XCTAssertEqual(emptyQueryResults.count, 2)
         XCTAssertTrue(emptyQueryResults.allSatisfy(\.isCommand))
 
         let filteredResults = LauncherRanker.rank(
-            tab: .paths,
+            tab: .commands,
             input: LauncherRanker.resolveInput("Roadmap"),
             entries: entries,
             scopedCommands: scopedCommands,
-            scope: LauncherPathScope(path: spitiPath, mode: .actions),
+            scope: spitiPath,
             pathCatalog: catalog
         )
         XCTAssertEqual(filteredResults.map(\.commandDescriptor?.title), ["Roadmap Report"])
         XCTAssertFalse(filteredResults.contains(where: { $0.notePath != nil || $0.target?.openLogicalPath != nil }))
 
-        // Root .actions scope is ignored and normal root ranking runs.
-        let rootActionsResults = LauncherRanker.rank(
+        // Root scope is ignored and normal root ranking runs.
+        let rootPathsResults = LauncherRanker.rank(
             tab: .paths,
             input: LauncherRanker.resolveInput(""),
             entries: entries,
             scopedCommands: scopedCommands,
-            scope: LauncherPathScope(path: .root, mode: .actions),
+            scope: .root,
             pathCatalog: catalog
         )
-        XCTAssertTrue(rootActionsResults.contains(where: { $0.notePath == "Projects/Spiti/README.md" }))
-        XCTAssertFalse(rootActionsResults.contains(where: \.isCommand))
+        XCTAssertTrue(rootPathsResults.contains(where: { $0.notePath == "Projects/Spiti/README.md" }))
+        XCTAssertFalse(rootPathsResults.contains(where: \.isCommand))
     }
 
     func testPoppedAndTabSwitchingUnwindActionsMode() {
@@ -2339,52 +2363,61 @@ final class LauncherTests: XCTestCase {
             title: "Spiti+",
             icon: nil
         )
-        let actionsNested = LauncherScope(
+        let nestedScope = LauncherScope(
             logicalPath: spitiCrumb.logicalPath,
             directoryPath: spitiCrumb.directoryPath,
-            breadcrumbs: [projectsCrumb, spitiCrumb],
-            mode: .actions
+            breadcrumbs: [projectsCrumb, spitiCrumb]
         )
 
-        // Popping .actions on a parent with descendants returns .subtree on the same path.
-        let poppedWithChildren = actionsNested.popped(hasVisibleDescendants: true)
-        XCTAssertEqual(poppedWithChildren?.logicalPath, spitiCrumb.logicalPath)
-        XCTAssertEqual(poppedWithChildren?.mode, .subtree)
+        // Popping scoped actions (`tab == .commands`) on a parent with descendants returns `.paths` subtree on the same path.
+        let poppedWithChildren = nestedScope.popped(tab: .commands, hasVisibleDescendants: true)
+        XCTAssertEqual(poppedWithChildren.scope?.logicalPath, spitiCrumb.logicalPath)
+        XCTAssertEqual(poppedWithChildren.tab, .paths)
 
-        // Popping .actions on a leaf returns parent .subtree.
-        let poppedLeaf = actionsNested.popped(hasVisibleDescendants: false)
-        XCTAssertEqual(poppedLeaf?.logicalPath, projectsCrumb.logicalPath)
-        XCTAssertEqual(poppedLeaf?.mode, .subtree)
+        // Popping scoped actions on a leaf returns parent `.paths` subtree.
+        let poppedLeaf = nestedScope.popped(tab: .commands, hasVisibleDescendants: false)
+        XCTAssertEqual(poppedLeaf.scope?.logicalPath, projectsCrumb.logicalPath)
+        XCTAssertEqual(poppedLeaf.tab, .paths)
 
-        // Popping .actions on a top-level leaf exits scope completely.
-        let topLevelLeafActions = LauncherScope(
+        // Popping scoped actions on a top-level leaf exits scope completely.
+        let topLevelLeaf = LauncherScope(
             logicalPath: projectsCrumb.logicalPath,
             directoryPath: projectsCrumb.directoryPath,
-            breadcrumbs: [projectsCrumb],
-            mode: .actions
+            breadcrumbs: [projectsCrumb]
         )
-        XCTAssertNil(topLevelLeafActions.popped(hasVisibleDescendants: false))
+        XCTAssertNil(topLevelLeaf.popped(tab: .commands, hasVisibleDescendants: false).scope)
 
-        // Switching to .paths unwinds .actions; switching to .commands keeps it.
-        XCTAssertEqual(
-            LauncherScope.resolvedScope(forSwitchingTo: .paths, current: actionsNested, hasVisibleDescendants: true)?.mode,
-            .subtree
+        // Switching to .paths unwinds scoped actions; switching to .commands keeps the active scope.
+        let switchedToPathsWithChildren = LauncherScope.resolvedState(
+            forSwitchingTo: .paths,
+            currentTab: .commands,
+            currentScope: nestedScope,
+            hasVisibleDescendants: true
         )
-        XCTAssertEqual(
-            LauncherScope.resolvedScope(forSwitchingTo: .paths, current: actionsNested, hasVisibleDescendants: true)?.logicalPath,
-            spitiCrumb.logicalPath
+        XCTAssertEqual(switchedToPathsWithChildren.tab, .paths)
+        XCTAssertEqual(switchedToPathsWithChildren.scope?.logicalPath, spitiCrumb.logicalPath)
+
+        let switchedToPathsLeaf = LauncherScope.resolvedState(
+            forSwitchingTo: .paths,
+            currentTab: .commands,
+            currentScope: nestedScope,
+            hasVisibleDescendants: false
         )
-        XCTAssertEqual(
-            LauncherScope.resolvedScope(forSwitchingTo: .paths, current: actionsNested, hasVisibleDescendants: false)?.logicalPath,
-            projectsCrumb.logicalPath
+        XCTAssertEqual(switchedToPathsLeaf.tab, .paths)
+        XCTAssertEqual(switchedToPathsLeaf.scope?.logicalPath, projectsCrumb.logicalPath)
+
+        let switchedToCommands = LauncherScope.resolvedState(
+            forSwitchingTo: .commands,
+            currentTab: .commands,
+            currentScope: nestedScope,
+            hasVisibleDescendants: false
         )
-        XCTAssertEqual(
-            LauncherScope.resolvedScope(forSwitchingTo: .commands, current: actionsNested, hasVisibleDescendants: false),
-            actionsNested
-        )
+        XCTAssertEqual(switchedToCommands.tab, .commands)
+        XCTAssertEqual(switchedToCommands.scope, nestedScope)
     }
 
-    func testPluginCommandIDAndPresetSummarySubtitle() {
+    @MainActor
+    func testPluginCommandIDAndLauncherOpenFormattedTitle() {
         XCTAssertNil(CommandTarget.command(id: CommandID.settings).pluginCommandID)
         XCTAssertNil(CommandTarget.parameterizedCommand(
             id: "copy-uri",
@@ -2407,12 +2440,23 @@ final class LauncherTests: XCTestCase {
             "plugin.mosaico.send"
         )
 
-        let subtreeSpec = LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti"), mode: .subtree), query: "")
-        let actionsSpec = LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: CanonicalLogicalPath("/projects/spiti"), mode: .actions), query: "")
-        let rootActionsSpec = LauncherPresetSpec(tab: .paths, pathScope: LauncherPathScope(path: .root, mode: .actions), query: "")
-        XCTAssertEqual(subtreeSpec.summarySubtitle, "Paths · /projects/spiti")
-        XCTAssertEqual(actionsSpec.summarySubtitle, "Paths · /projects/spiti (Actions)")
-        XCTAssertEqual(rootActionsSpec.summarySubtitle, "Paths")
+        let format = BuiltInExecutableCommands.launcherOpenDefinition.formatTitle!
+        XCTAssertEqual(
+            format([
+                LauncherCommandArgs.tab: .string(LauncherTab.paths.wireValue),
+                LauncherCommandArgs.scope: .string("/projects/spiti"),
+            ], nil),
+            "Launcher: Paths · /projects/spiti"
+        )
+        XCTAssertEqual(
+            format([
+                LauncherCommandArgs.tab: .string(LauncherTab.commands.wireValue),
+                LauncherCommandArgs.scope: .string("/projects/spiti"),
+                LauncherCommandArgs.query: .string("copy"),
+            ], nil),
+            "Launcher: Commands · /projects/spiti · “copy”"
+        )
+        XCTAssertEqual(format([:], nil), "Launcher")
     }
 
     func testRankPathsEmptyQueryPrecomputesTargetsAndStaysFastAt1200Notes() {
@@ -2491,12 +2535,14 @@ final class LauncherTests: XCTestCase {
         store.edit("projects/tools/work/mosaico/design.md", text: "# Design\n")
         try store.reload()
 
-        func measureInputFrame(pathScope: LauncherPathScope?, width: CGFloat) -> (textField: CGRect, scopeBar: CGRect?) {
+        func measureInputFrame(pathScope: CanonicalLogicalPath?, width: CGFloat) -> (textField: CGRect, scopeBar: CGRect?) {
             var state = LauncherPresentationState(
-                spec: LauncherPresetSpec(tab: .recent, pathScope: pathScope, query: ""),
+                tab: .recent,
+                pathScope: pathScope,
+                query: "",
                 querySelection: .end,
                 selectionToken: UUID(),
-                composition: nil
+                commandSession: nil
             )
             let binding = Binding(get: { state }, set: { state = $0 })
             let host = UIHostingController(
@@ -2544,7 +2590,7 @@ final class LauncherTests: XCTestCase {
             return (textFrame, scopeFrame)
         }
 
-        let deepScope = LauncherPathScope(path: CanonicalLogicalPath("/projects/tools/work/mosaico"))
+        let deepScope = CanonicalLogicalPath("/projects/tools/work/mosaico")
         let unscoped = measureInputFrame(pathScope: nil, width: 640)
         let scoped = measureInputFrame(pathScope: deepScope, width: 640)
 

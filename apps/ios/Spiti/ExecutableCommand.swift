@@ -134,6 +134,10 @@ enum BuiltInExecutableCommands {
         CommandRegistry.builtInsByID[CommandID.clipboardCopy]!.executableDescriptor()
     }
 
+    static var launcherOpen: ExecutableCommandDescriptor {
+        CommandRegistry.builtInsByID[CommandID.launcher]!.executableDescriptor()
+    }
+
     struct Definition: Sendable {
         let id: String
         let title: String
@@ -326,6 +330,31 @@ enum BuiltInExecutableCommands {
         display: { _, value, _ in value.stringValue },
         dispatch: { dispatcher, input, canPrompt in
             await dispatcher.dispatchClipboardCopyCommand(input, canPrompt: canPrompt)
+        }
+    )
+
+    static let launcherOpenDefinition = Definition(
+        id: CommandID.launcher,
+        title: "Launcher",
+        subtitle: "Open the unified Cmd+P launcher",
+        systemImage: "magnifyingglass",
+        parameterSummary: nil,
+        launcherCategory: .navigation,
+        launcherKeywords: ["launcher", "omnibar", "palette", "quick open", "commands"],
+        launcherFooterVerb: "open",
+        showsCreationLocation: false,
+        complete: { parameter, query, store in
+            LauncherCommandArgs.completions(parameterID: parameter, query: query, store: store)
+        },
+        display: { parameter, value, store in
+            guard let raw = value.stringValue else { return nil }
+            return LauncherCommandArgs.displayTitle(parameterID: parameter, value: raw, store: store)
+        },
+        formatTitle: { arguments, store in
+            LauncherCommandArgs.formattedTitle(boundArguments: arguments, store: store)
+        },
+        dispatch: { dispatcher, input, _ in
+            dispatcher.dispatchLauncherOpenCommand(input)
         }
     )
 
@@ -588,7 +617,7 @@ private extension NewNoteCommandArgs {
             let canonical = CanonicalLogicalPath(value)
             if canonical.isRoot { return "Root" }
             if let scope = LauncherRanker.scope(
-                for: LauncherPathScope(path: canonical, mode: .subtree),
+                for: canonical,
                 entries: store.index.entries,
                 pathCatalog: store.pathCatalog
             ), !scope.breadcrumbs.isEmpty {
@@ -666,5 +695,89 @@ private extension LayoutSwitchArgs {
         guard let layoutID = WorkspaceLayoutID(validated: value) else { return value }
         guard let store else { return layoutID.isDefault ? "Default" : value }
         return SidebarSwitcherLayoutPresentation.displayLabel(for: store.layout(id: layoutID), sidebarTree: store.sidebarTree)
+    }
+}
+
+@MainActor
+private extension LauncherCommandArgs {
+    static func completions(
+        parameterID: String, query: String, store: WorkspaceStore?
+    ) -> [PluginCommandCompletion] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch parameterID {
+        case LauncherCommandArgs.tab:
+            return LauncherTab.allCases.compactMap { tab in
+                if !q.isEmpty,
+                   !tab.title.lowercased().contains(q),
+                   !tab.wireValue.lowercased().contains(q) {
+                    return nil
+                }
+                return PluginCommandCompletion(
+                    id: tab.wireValue,
+                    title: tab.title,
+                    subtitle: nil,
+                    systemImage: tab.systemImage
+                )
+            }
+        case LauncherCommandArgs.scope:
+            guard let store else { return [] }
+            var seen: Set<String> = []
+            var paths: [CanonicalLogicalPath] = []
+            for entry in store.index.entries where entry.isDiscoveryAdmitted {
+                let logical = store.pathCatalog.canonicalLogicalPath(forStorage: entry.path)
+                for candidate in logical.ancestors where !candidate.isRoot {
+                    if seen.insert(candidate.rawValue).inserted {
+                        paths.append(candidate)
+                    }
+                }
+            }
+            return paths
+                .sorted { $0.authoredPath.localizedCaseInsensitiveCompare($1.authoredPath) == .orderedAscending }
+                .compactMap { path in
+                    let authored = path.authoredPath
+                    if !q.isEmpty, !authored.lowercased().contains(q) { return nil }
+                    return PluginCommandCompletion(
+                        id: authored,
+                        title: authored,
+                        subtitle: nil,
+                        systemImage: "folder"
+                    )
+                }
+        default:
+            return []
+        }
+    }
+
+    static func displayTitle(parameterID: String, value: String, store: WorkspaceStore?) -> String? {
+        switch parameterID {
+        case LauncherCommandArgs.tab:
+            return LauncherTab(wireValue: value)?.title ?? value
+        case LauncherCommandArgs.scope:
+            let canonical = CanonicalLogicalPath(value)
+            if canonical.isRoot { return "Root" }
+            if let store,
+               let scope = LauncherRanker.scope(for: canonical, entries: store.index.entries, pathCatalog: store.pathCatalog),
+               !scope.breadcrumbs.isEmpty {
+                return scope.breadcrumbs.map(\.title).joined(separator: " › ")
+            }
+            return canonical.authoredPath
+        default:
+            return value
+        }
+    }
+
+    static func formattedTitle(boundArguments: [String: CommandValue], store: WorkspaceStore?) -> String {
+        var parts: [String] = []
+        if let rawTab = boundArguments[LauncherCommandArgs.tab]?.nonEmptyTrimmedString {
+            parts.append(LauncherTab(wireValue: rawTab)?.title ?? rawTab)
+        }
+        if let rawScope = boundArguments[LauncherCommandArgs.scope]?.nonEmptyTrimmedString {
+            let scopeLabel = displayTitle(parameterID: LauncherCommandArgs.scope, value: rawScope, store: store) ?? rawScope
+            parts.append(scopeLabel)
+        }
+        if let rawQuery = boundArguments[LauncherCommandArgs.query]?.nonEmptyTrimmedString {
+            parts.append("“\(rawQuery)”")
+        }
+        return parts.isEmpty ? "Launcher" : "Launcher: \(parts.joined(separator: " · "))"
     }
 }

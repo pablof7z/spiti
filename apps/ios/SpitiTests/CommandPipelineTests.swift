@@ -40,7 +40,6 @@ final class CommandPipelineTests: XCTestCase {
             CommandPipelineStep(
                 commandID: "plugin.mosaico.send-action",
                 arguments: [
-                    "action": .ask,
                     "agent": .literal(.string("agy")),
                 ]
             ),
@@ -110,7 +109,7 @@ final class CommandPipelineTests: XCTestCase {
         let preferences = CommandPreferencesFile(defaults: defaults)
         let keymap = KeymapStore(defaults: defaults, commandPreferences: preferences)
         let initial = CommandPipeline(title: "Open reference", steps: [
-            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .ask])
+            CommandPipelineStep(commandID: CommandID.openURI, arguments: [:])
         ])
         let saved = try await saveBuiltInPipelineFixture(initial, to: preferences.compositeCommands)
         XCTAssertTrue(saved)
@@ -238,15 +237,15 @@ final class CommandPipelineTests: XCTestCase {
             CommandParameterID.disposition: .string("split-right:40%"),
         ]
         let command = BuiltInExecutableCommands.openURI
-        let composition = LauncherPipelineComposition(
-            canonicalCommandID: command.id,
+        let session = LauncherCommandSession(
+            commandID: command.id,
             title: command.title,
             parameterSummary: command.parameterSummary,
-            baseParameters: command.parameters,
+            parameters: command.parameters,
             boundArguments: arguments
         )
-        XCTAssertNil(composition.reusableTarget)
-        XCTAssertEqual(composition.makeSavedPipeline(title: "Open Ref").steps.first?.literalArguments, arguments)
+        XCTAssertNil(session.reusableTarget)
+        XCTAssertEqual(session.makeSavedPipeline(title: "Open Ref").steps.first?.literalArguments, arguments)
     }
 
     func testResolveNewNoteWithNilFallbackAcceptsAbsoluteDirectoryAndRejectsRelativeOrEmpty() throws {
@@ -300,8 +299,8 @@ final class CommandPipelineTests: XCTestCase {
         let newViewDescriptor = try XCTUnwrap(catalog.first { $0.id == CommandID.newView })
         XCTAssertTrue(newViewDescriptor.requiresInteractiveUI)
         XCTAssertEqual(newViewDescriptor.outputFields.map(\.id), ["path", "uri", "pane"])
-        let draft = LauncherPipelineComposition(
-            canonicalCommandID: CommandID.saveNote, title: "Save Note", baseParameters: []
+        let draft = LauncherCommandSession(
+            commandID: CommandID.saveNote, title: "Save Note", parameters: []
         )
         XCTAssertFalse(draft.canPipeNextStep(eligibleCommandIDs: Set(catalog.map(\.id))))
         let result = await workspace.executePipelineSteps(
@@ -476,14 +475,14 @@ final class CommandPipelineTests: XCTestCase {
 
     func testOnlySavedCompositesHaveAReusableTarget() {
         let steps = [
-            LauncherCompositionStep(canonicalCommandID: CommandID.openURI, title: "Open", baseParameters: []),
-            LauncherCompositionStep(canonicalCommandID: CommandID.saveNote, title: "Save Note", baseParameters: []),
+            CommandBindingStep(commandID: CommandID.openURI, title: "Open", baseParameters: []),
+            CommandBindingStep(commandID: CommandID.saveNote, title: "Save Note", baseParameters: []),
         ]
-        let draft = LauncherPipelineComposition(steps: steps)
+        let draft = LauncherCommandSession(steps: steps)
         XCTAssertNil(draft.reusableTarget)
 
         let saved = draft.makeSavedPipeline()
-        let reopened = LauncherPipelineComposition(steps: steps, savedPipelineID: saved.id)
+        let reopened = LauncherCommandSession(steps: steps, savedPipelineID: saved.id)
         XCTAssertEqual(reopened.reusableTarget, .pipeline(id: saved.id))
         XCTAssertNotEqual(reopened.makeSavedPipeline().id, saved.id)
     }
@@ -516,23 +515,27 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testSuppliedRuntimeInputsSurviveOpeningTheRemainingPrompt() {
+        let command = BuiltInExecutableCommands.openURI
         let steps = [
-            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .ask]),
-            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .ask, "width": .ask]),
+            CommandPipelineStep(commandID: CommandID.openURI, arguments: [:]),
+            CommandPipelineStep(commandID: CommandID.openURI, arguments: [:]),
         ]
         let prepared = CommandPipelineRunner.bindRuntimeInputs(
-            ["0.uri": .string("/first"), "1.width": .int(320)],
+            ["0.uri": .string("/first"), "1.disposition": .string("split-right")],
             to: steps
         )
         XCTAssertEqual(prepared[0].arguments["uri"], .literal(.string("/first")))
-        XCTAssertEqual(prepared[1].arguments["width"], .literal(.int(320)))
-        XCTAssertEqual(CommandPipeline.askSlots(in: prepared).map(\.stepIndex), [1])
+        XCTAssertEqual(prepared[1].arguments["disposition"], .literal(.string("split-right")))
+        XCTAssertEqual(
+            CommandPipeline.unboundRequiredSlots(in: prepared, descriptor: { _ in command }).map(\.stepIndex),
+            [1]
+        )
     }
 
     func testSavedPromptKeysSurvivePersistenceAndRegistryRename() throws {
         let command = BuiltInExecutableCommands.openURI
-        let step0 = CommandPipelineStep(commandID: command.id, arguments: ["uri": .ask])
-        let step1 = CommandPipelineStep(commandID: command.id, arguments: ["uri": .ask])
+        let step0 = CommandPipelineStep(commandID: command.id, arguments: [:])
+        let step1 = CommandPipelineStep(commandID: command.id, arguments: [:])
         let pipeline = CommandPipeline(title: "Open references", steps: [step0, step1])
         XCTAssertEqual(Set(pipeline.promptInputSchema { _ in command }.keys), ["0.uri", "1.uri"])
 
@@ -547,27 +550,26 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(registry.pipeline(id: reloaded.id)?.title, "Renamed Command")
     }
 
-    func testChangingAnActionKeepsSavedBindingsAndPromptsSelectable() {
+    func testChangingAnActionPrunesDisappearedDynamicBindingWhilePreservingUpstreamOutputs() {
         let action = CommandParameter(id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true)
         let prompt = CommandParameter(id: "ask_0", placeholder: "Question", kind: .text)
-        var step = LauncherCompositionStep(
-            canonicalCommandID: "test.action",
+        var step = CommandBindingStep(
+            commandID: "test.action",
             title: "Test Action",
             baseParameters: [action],
             pluginDynamicGroups: [DynamicParameterGroup(parentParameterID: "action", parameters: [prompt])],
-            boundArguments: ["action": .ask, "ask_0": .ask, "prior": .output(stepIndex: 0, field: "context")],
-            savedBindingIDs: ["action", "ask_0", "prior"]
+            arguments: ["ask_0": .literal(.string("old")), "prior": .output(stepIndex: 0, field: "context")]
         )
 
-        step.setArgument(.string("example"), for: "action")
-        step.updateDynamicGroups([])
+        step.setLiteral(.string("example"), for: "action")
+        step.applyDynamicGroup(nil, forSelectorID: "action")
 
-        XCTAssertEqual(step.boundArguments["ask_0"], .ask)
-        XCTAssertEqual(step.boundArguments["prior"], .output(stepIndex: 0, field: "context"))
-        XCTAssertEqual(step.allParameters[step.firstUnboundParameterIndex ?? 0], prompt)
+        XCTAssertNil(step.arguments["ask_0"])
+        XCTAssertEqual(step.arguments["prior"], .output(stepIndex: 0, field: "context"))
+        XCTAssertTrue(step.isFullyBound)
     }
 
-    func testChangingAStepInputDropsItsStaleAnswerAndValidatesTheNewPrompt() {
+    func testChangingAStepInputDropsItsStaleAnswerAndValidatesOutputReferences() {
         let command = BuiltInExecutableCommands.openURI
         let prompt = CommandParameter(id: "ask_0", placeholder: "What should open?", kind: .text)
         var step = CommandPipelineStep(
@@ -582,21 +584,32 @@ final class CommandPipelineTests: XCTestCase {
             pluginDynamic: [DynamicParameterGroup(parentParameterID: "uri", parameters: [prompt])]
         )
         XCTAssertEqual(
-            CommandPipeline.validateBindings(
-                in: [step], descriptor: { _ in command }, dynamicParameters: [step.id: [prompt]]
-            ),
+            CommandPipeline.validateBindings(in: [step], descriptor: { _ in command }),
             nil
         )
     }
 
     func testMissingLaterPromptStopsPipelineBeforeSideEffects() async {
+        let secondDesc = ExecutableCommandDescriptor(
+            id: "second",
+            title: "Second",
+            subtitle: nil,
+            systemImage: "command",
+            parameterSummary: nil,
+            parameters: [CommandParameter(id: "message", placeholder: "message", kind: .text, isOptional: false)],
+            outputFields: [],
+            scope: "window",
+            executionMode: "ui",
+            source: "mac_app"
+        )
         let steps = [
             CommandPipelineStep(commandID: "first"),
-            CommandPipelineStep(commandID: "second", arguments: ["message": .ask]),
+            CommandPipelineStep(commandID: "second", arguments: [:]),
         ]
         let result = await CommandPipelineRunner.run(
             steps: steps,
             snapshot: .init(mode: .programmatic, logicalPath: nil, selection: nil, invocationContext: nil),
+            descriptor: { $0 == "second" ? secondDesc : nil },
             readOutput: { _, _, _ in nil },
             executeStep: { _, _, _, _ in
                 XCTFail("No step should execute when a required input is missing")
@@ -604,7 +617,7 @@ final class CommandPipelineTests: XCTestCase {
             }
         )
         guard case .failed(let reason) = result else { return XCTFail("Expected failure") }
-        XCTAssertEqual(reason, "Step 2 requires a value.")
+        XCTAssertEqual(reason, "Step 2 requires a value for 'message'.")
     }
 
     func testOptionalOutputBindingOmitsNullValueWithoutRollback() async {
@@ -780,50 +793,44 @@ final class CommandPipelineTests: XCTestCase {
     func testPipelineCompositionStepBackUnwindsPipePickerAndTrailingAdHocStep() {
         let openURI = BuiltInExecutableCommands.openURI
         let newNote = BuiltInExecutableCommands.newNote
-        guard var comp = LauncherPipelineComposition.startingPipe(
+        guard var session = LauncherCommandSession.startingPipe(
             from: newNote,
             literalArguments: [:],
             snapshot: nil
         ) else {
             return XCTFail("Expected New Note to start piping")
         }
-        XCTAssertTrue(comp.isPickingNextPipeCommand)
-        XCTAssertTrue(comp.stepBack())
-        XCTAssertFalse(comp.isPickingNextPipeCommand)
-        XCTAssertEqual(comp.steps.count, 1)
+        XCTAssertTrue(session.isPickingNextPipeCommand)
+        XCTAssertEqual(session.drillOut(), .stayedInSession(restoredSelection: LauncherCommandSession.executeRowID))
+        XCTAssertFalse(session.isPickingNextPipeCommand)
+        XCTAssertEqual(session.steps.count, 1)
 
-        comp.isPickingNextPipeCommand = true
-        comp.appendPipedCommand(openURI)
-        XCTAssertEqual(comp.steps.count, 2)
-        XCTAssertEqual(comp.activeStepIndex, 1)
-        XCTAssertEqual(comp.steps[1].boundArguments["uri"], .output(stepIndex: 0, field: "uri"))
-        XCTAssertEqual(comp.steps[1].boundArguments[CommandParameterID.disposition], .output(stepIndex: 0, field: "pane"))
+        session.mode = .pipeCommandPicker
+        session.appendPipedCommand(openURI)
+        XCTAssertEqual(session.steps.count, 2)
+        XCTAssertEqual(session.activeStepIndex, 1)
+        XCTAssertEqual(session.steps[1].arguments["uri"], .output(stepIndex: 0, field: "uri"))
+        XCTAssertEqual(session.steps[1].arguments[CommandParameterID.disposition], .output(stepIndex: 0, field: "pane"))
 
-        comp.activeParameterIndex = 0
-        XCTAssertTrue(comp.stepBack())
-        XCTAssertEqual(comp.steps.count, 1, "Stepping back at step 1 param 0 removes trailing ad-hoc piped step")
-        XCTAssertEqual(comp.activeStepIndex, 0)
+        session.mode = .parameterList
+        XCTAssertEqual(session.drillOut(), .stayedInSession(restoredSelection: LauncherCommandSession.executeRowID))
+        XCTAssertEqual(session.steps.count, 1, "Stepping back at step 1 parameterList removes trailing ad-hoc piped step")
+        XCTAssertEqual(session.activeStepIndex, 0)
     }
 
     func testSavedPromptSelectionAdvancesAcrossSteps() {
-        let prompt = CommandParameter(id: "name", placeholder: "Name", kind: .text, isOptional: true)
+        let prompt = CommandParameter(id: "name", placeholder: "Name", kind: .text, isOptional: false)
         let steps = ["first", "second"].map { id in
-            LauncherCompositionStep(
-                canonicalCommandID: id, title: id, baseParameters: [prompt],
-                boundArguments: ["name": .ask]
-            )
+            CommandBindingStep(commandID: id, title: id, baseParameters: [prompt], arguments: [:])
         }
-        var composition = LauncherPipelineComposition(steps: steps)
-        composition.selectNextUnboundParameter()
-        XCTAssertEqual(composition.activeStepIndex, 0)
-        composition.activeStep.boundArguments["name"] = .literal(.string("first"))
-        composition.selectNextUnboundParameter()
-        XCTAssertEqual(composition.activeStepIndex, 1)
-        XCTAssertEqual(composition.activeParameter?.id, "name")
-        composition.activeStep.boundArguments["name"] = .literal(.string("second"))
-        composition.selectNextUnboundParameter()
-        XCTAssertTrue(composition.isFullyBound)
-        XCTAssertNil(composition.activeParameter)
+        var session = LauncherCommandSession(steps: steps, mode: .parameterValue(parameterID: "name", executeWhenReady: true))
+        XCTAssertEqual(session.activeStepIndex, 0)
+        XCTAssertEqual(session.commitTextParameter(value: "first"), .drilled)
+        XCTAssertEqual(session.activeStepIndex, 1)
+        XCTAssertEqual(session.activeParameter?.id, "name")
+        XCTAssertEqual(session.commitTextParameter(value: "second"), .execute(refreshSelectorID: nil))
+        XCTAssertTrue(session.isFullyBound)
+        XCTAssertNil(session.activeParameter)
     }
 
     #if targetEnvironment(macCatalyst)
@@ -927,13 +934,14 @@ final class CommandPipelineTests: XCTestCase {
         let emptyNewWindow = await workspace.executeOpenURICommand(input: .interactive(arguments: [CommandParameterID.disposition: .string("new-window")]))
         XCTAssertFalse(emptyNewWindow.isExecuted)
 
-        // Interactive dispatch without required URI prompts generically and stores disposition in step arguments
+        // Interactive dispatch without required URI jumps directly to single missing URI parameter and stores disposition
         let dispatcher = workspace.makeCommandDispatcher()
         let promptNewTab = await dispatcher.dispatchOpenURICommand(.interactive(arguments: [CommandParameterID.disposition: .string("new-tab")]), canPrompt: true)
         XCTAssertTrue(promptNewTab.isExecuted)
         XCTAssertTrue(workspace.launcherSession.isOpen)
-        XCTAssertEqual(workspace.launcherSession.presentation.composition?.activeStep.boundArguments[CommandParameterID.disposition], .literal(.string("new-tab")))
-        XCTAssertEqual(workspace.launcherSession.presentation.composition?.activeParameter?.id, OpenURIArguments.Parameter.uri.rawValue)
+        XCTAssertEqual(workspace.launcherSession.presentation.commandSession?.activeStep.arguments[CommandParameterID.disposition], .literal(.string("new-tab")))
+        XCTAssertEqual(workspace.launcherSession.presentation.commandSession?.mode, .parameterValue(parameterID: OpenURIArguments.Parameter.uri.rawValue, executeWhenReady: true))
+        XCTAssertEqual(workspace.launcherSession.presentation.commandSession?.activeParameter?.id, OpenURIArguments.Parameter.uri.rawValue)
         workspace.launcherSession.dismiss()
 
         // spiti run decodes disposition inside arguments (zero top-level disposition field)
@@ -1141,8 +1149,8 @@ final class CommandPipelineTests: XCTestCase {
     func testLauncherPipeCompositionChainsAutoBindingsAndUnwindsCleanly() async throws {
         let newNoteDesc = BuiltInExecutableCommands.newNote
         let openDesc = BuiltInExecutableCommands.openURI
-        var comp = try XCTUnwrap(
-            LauncherPipelineComposition.startingPipe(
+        var session = try XCTUnwrap(
+            LauncherCommandSession.startingPipe(
                 from: newNoteDesc,
                 literalArguments: [
                     NewNoteCommandArgs.directory: .string("/notes"),
@@ -1151,19 +1159,19 @@ final class CommandPipelineTests: XCTestCase {
                 snapshot: nil
             )
         )
-        XCTAssertEqual(comp.steps.count, 1)
-        XCTAssertTrue(comp.isPickingNextPipeCommand)
-        XCTAssertEqual(comp.steps[0].boundArguments[CommandParameterID.disposition], .literal(.string("split-right")))
+        XCTAssertEqual(session.steps.count, 1)
+        XCTAssertTrue(session.isPickingNextPipeCommand)
+        XCTAssertEqual(session.steps[0].arguments[CommandParameterID.disposition], .literal(.string("split-right")))
 
-        let upstream = comp.upstreamFields(before: 1)
+        let upstream = session.upstreamFields(before: 1)
         let bindings = openDesc.matchingAutoBindings(from: upstream)
         XCTAssertEqual(bindings[OpenURIArguments.Parameter.uri.rawValue], CommandStepArgument.output(stepIndex: 0, field: "uri"))
 
         // Unwinding from pipe step picker returns cleanly to Step 0
-        XCTAssertTrue(comp.stepBack())
-        XCTAssertEqual(comp.steps.count, 1)
-        XCTAssertEqual(comp.activeStepIndex, 0)
-        XCTAssertFalse(comp.isPickingNextPipeCommand)
+        XCTAssertEqual(session.drillOut(), .stayedInSession(restoredSelection: LauncherCommandSession.executeRowID))
+        XCTAssertEqual(session.steps.count, 1)
+        XCTAssertEqual(session.activeStepIndex, 0)
+        XCTAssertFalse(session.isPickingNextPipeCommand)
 
         // SingleShotAction resolves once and ignores subsequent resolve/cancel calls
         let action = SingleShotAction<String>()
@@ -1248,7 +1256,7 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertTrue(folder.isExecuted, "Expected folder path to open: \(folder)")
     }
 
-    // MARK: - Spec 066: Uniform Primitives, StepParameterEditor, URI Relocation & O(1) Routing
+    // MARK: - Spec 066: Uniform Primitives, CommandParameterBindingEngine, URI Relocation & O(1) Routing
 
     func testParameterTypeRegistryPrecedencePruningAndDisplayTitles() {
         let registry = ParameterTypeRegistry.shared
@@ -1299,7 +1307,7 @@ final class CommandPipelineTests: XCTestCase {
         )
     }
 
-    func testStepParameterEditorTypeOwnedEditsSkipPluginProvidersAndCoalesce() async {
+    func testCommandParameterBindingEngineTypeOwnedEditsSkipPluginProvidersAndCoalesce() async {
         let baseParams: [CommandParameter] = [
             .disposition(capabilities: .allPaneTargets(default: .currentPane)),
             CommandParameter(id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true),
@@ -1308,13 +1316,14 @@ final class CommandPipelineTests: XCTestCase {
         var pluginCompletionCalls = 0
         let coalescer = ParameterRefreshCoalescer()
         let sessionID = UUID()
-        let editor = StepParameterEditor(
+        let editor = CommandParameterBindingEngine(
             editorSessionID: sessionID,
-            stepID: UUID(),
-            commandID: "plugin.test.action",
+            step: CommandBindingStep(
+                commandID: "plugin.test.action",
+                title: "Action",
+                baseParameters: baseParams
+            ),
             workspaceID: "test-ws",
-            baseParameters: baseParams,
-            initialBindings: [:],
             coalescer: coalescer,
             dynamicSchemaProvider: { _, _, _, _ in
                 pluginSchemaCalls += 1
@@ -1346,6 +1355,122 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertTrue(flag.isCancelled)
         coalescer.retire(editorSessionID: sessionID)
     }
+
+    func testSavedLauncherOpenCommandUpdatesLauncherInPlaceAndBareLauncherToggles() async throws {
+        let store = try makeCommandPipelineTestStore()
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        try store.reload()
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .workspace(UUID()),
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        let sceneID = "test-launcher-open-\(UUID().uuidString)"
+        workspace.commandBridge.dispatchHandler = { target, input in
+            await workspace.dispatchCommandTargetAsync(target, input: input)
+        }
+        workspace.syncSceneRegistrations(
+            sceneID: sceneID,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true)
+        )
+        defer {
+            WorkspaceCommandRouter.shared.unregister(sceneID: sceneID, token: workspace.commandBridge.commandToken)
+            store.pluginHost.unregisterScene(sceneID: sceneID, token: workspace.commandBridge.pluginToken)
+        }
+
+        // Bare launcher.open toggles open then dismissed.
+        XCTAssertFalse(workspace.launcherSession.isOpen)
+        let firstOpen = await workspace.dispatchCommandTargetAsync(.command(id: CommandID.launcher), input: .interactive())
+        XCTAssertTrue(firstOpen.isExecuted)
+        XCTAssertTrue(workspace.launcherSession.isOpen)
+        let secondToggle = await workspace.dispatchCommandTargetAsync(.command(id: CommandID.launcher), input: .interactive())
+        XCTAssertTrue(secondToggle.isExecuted)
+        XCTAssertFalse(workspace.launcherSession.isOpen)
+
+        // Parameterized saved launcher.open command keeps launcher open and updates in place.
+        let savedLauncher = CommandPipeline(
+            title: "Spiti Notes",
+            steps: [
+                CommandPipelineStep(
+                    commandID: CommandID.launcher,
+                    arguments: [
+                        LauncherCommandArgs.tab: .literal(.string(LauncherTab.paths.wireValue)),
+                        LauncherCommandArgs.scope: .literal(.string("/projects/spiti")),
+                        LauncherCommandArgs.query: .literal(.string("spec")),
+                    ]
+                )
+            ]
+        )
+        let didSaveLauncher = try await saveBuiltInPipelineFixture(savedLauncher, to: CompositeCommandRegistry.shared)
+        XCTAssertTrue(didSaveLauncher)
+        defer { CompositeCommandRegistry.shared.delete(id: savedLauncher.id) }
+
+        // Open launcher first, then invoke the saved launcher.open command in place.
+        workspace.launcherSession.open(LauncherPresentationState(tab: .recent, pathScope: nil, query: ""))
+        let tokenBefore = workspace.launcherSession.presentation.selectionToken
+        let runSaved = await workspace.dispatchCommandTargetAsync(.pipeline(id: savedLauncher.id), input: .interactive())
+        XCTAssertTrue(runSaved.isExecuted)
+        XCTAssertTrue(workspace.launcherSession.isOpen)
+        XCTAssertNotEqual(workspace.launcherSession.presentation.selectionToken, tokenBefore)
+        XCTAssertEqual(workspace.launcherSession.presentation.tab, .paths)
+        XCTAssertEqual(workspace.launcherSession.presentation.pathScope, CanonicalLogicalPath("/projects/spiti"))
+        XCTAssertEqual(workspace.launcherSession.presentation.query, "spec")
+
+        // launcher.open is standalone and cannot be chained into a multi-step pipeline.
+        XCTAssertNotNil(
+            CommandPipeline.unavailableStepReason(
+                in: [
+                    CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .literal(.string("/projects/spiti"))]),
+                    CommandPipelineStep(commandID: CommandID.launcher, arguments: [:]),
+                ],
+                descriptor: BuiltInExecutableCommands.descriptor(for:)
+            )
+        )
+    }
+
+    #if targetEnvironment(macCatalyst)
+    func testCommandRouterActiveEligibleScenePrefersFocusedKeyWindowScene() async {
+        final class RecordingDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
+            var dispatchedTargets: [CommandTarget] = []
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+                dispatchedTargets.append(target)
+                return .executed(nil)
+            }
+            func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+                ResolvedCommandTargetInfo(title: "Rec", subtitle: nil, systemImage: "command", isStale: false)
+            }
+        }
+
+        let tracker = ActiveSceneTracker()
+        var currentKeyScene: String? = "scene-b"
+        let router = WorkspaceCommandRouter(tracker: tracker, keySceneIDProvider: { currentKeyScene })
+        let dispA = RecordingDispatcher()
+        let dispB = RecordingDispatcher()
+
+        let tokenA = router.register(sceneID: "scene-a", dispatcher: dispA, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true), catalog: dispA)
+        let tokenB = router.register(sceneID: "scene-b", dispatcher: dispB, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true), catalog: dispB)
+        defer {
+            router.unregister(sceneID: "scene-a", token: tokenA)
+            router.unregister(sceneID: "scene-b", token: tokenB)
+        }
+        // Mark scene-a as most recently foreground in tracker while scene-b actually owns the key window.
+        tracker.markActive(sceneID: "scene-a")
+
+        let result = await router.dispatch(.command(id: CommandID.launcher), input: .interactive())
+        XCTAssertTrue(result.isExecuted)
+        XCTAssertEqual(dispB.dispatchedTargets, [.command(id: CommandID.launcher)])
+        XCTAssertTrue(dispA.dispatchedTargets.isEmpty)
+
+        // When an unregistered window (e.g. Settings) is key, fall back to eligibleForegroundScenes.first (scene-a).
+        currentKeyScene = "settings-window-scene"
+        let fallbackResult = await router.dispatch(.command(id: CommandID.launcher), input: .interactive())
+        XCTAssertTrue(fallbackResult.isExecuted)
+        XCTAssertEqual(dispA.dispatchedTargets, [.command(id: CommandID.launcher)])
+    }
+    #endif
 
     func testActiveCommandDispositionTaskLocalPropagation() async {
         XCTAssertNil(ActiveCommandDisposition.current)

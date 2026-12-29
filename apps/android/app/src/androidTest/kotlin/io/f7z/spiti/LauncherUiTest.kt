@@ -1,7 +1,5 @@
 package io.f7z.spiti
 
-import android.os.SystemClock
-import android.view.KeyEvent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
@@ -38,7 +36,7 @@ class LauncherUiTest {
     }).around(compose)
 
     @Test
-    fun scopedSearchSurvivesModeChangesAndPresetShortcutRestoresIt() {
+    fun scopedSearchSurvivesModeChanges() {
         val store = app.workspaceStore
         compose.runOnIdle { store.createGroup("Camp", "Ada") }
         compose.waitUntil(15_000) { store.uiState.value.activeGroupId != null }
@@ -64,25 +62,6 @@ class LauncherUiTest {
         compose.onNodeWithTag("command-palette-search").performTextInput("home")
         chooseMode("Search")
         assertScopedSearch()
-
-        compose.onNodeWithTag("launcher-more").performClick()
-        compose.onNodeWithText("Save launcher preset").performClick()
-        compose.onNodeWithTag("launcher-preset-name").performTextInput("Scoped packing")
-        compose.onNodeWithTag("launcher-save-preset").performClick()
-        compose.onNodeWithTag("hotkey-capture").assertIsDisplayed()
-        pressF9()
-
-        chooseMode("Commands")
-        pressF9()
-        assertScopedSearch()
-
-        compose.onNodeWithTag("search-close-button").performClick()
-        pressF9()
-        assertScopedSearch()
-
-        compose.onNodeWithTag("launcher-more").performClick()
-        compose.onNodeWithText("Manage launcher presets").performClick()
-        compose.onNodeWithTag("launcher-remove-preset-Scoped packing").performClick()
     }
 
     @Test
@@ -119,13 +98,5 @@ class LauncherUiTest {
         val inLauncher = hasAnyAncestor(hasTestTag("workspace-launcher"))
         compose.onNode(inLauncher and hasText("Packing list")).assertIsDisplayed()
         compose.onNode(inLauncher and hasText("Local errands")).assertDoesNotExist()
-    }
-
-    private fun pressF9() {
-        compose.waitForIdle()
-        val timestamp = SystemClock.uptimeMillis()
-        instrumentation.sendKeySync(KeyEvent(timestamp, timestamp, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F9, 0))
-        instrumentation.sendKeySync(KeyEvent(timestamp, timestamp, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F9, 0))
-        compose.waitForIdle()
     }
 }

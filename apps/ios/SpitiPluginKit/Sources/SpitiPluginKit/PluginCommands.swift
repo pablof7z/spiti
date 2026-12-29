@@ -317,7 +317,7 @@ public protocol PluginLauncherCommandProviding: SpitiUIPlugin {
     func dynamicParameters(
         for commandID: String,
         selectorParameterID: String,
-        selectorValue: CommandValue?,
+        selectorValue: CommandValue,
         context: any PluginHostContext
     ) async -> DynamicParameterGroup
 
@@ -344,7 +344,7 @@ public extension PluginLauncherCommandProviding {
     func dynamicParameters(
         for commandID: String,
         selectorParameterID: String,
-        selectorValue: CommandValue?,
+        selectorValue: CommandValue,
         context: any PluginHostContext
     ) async -> DynamicParameterGroup {
         DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])

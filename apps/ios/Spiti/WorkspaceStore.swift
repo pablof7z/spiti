@@ -336,7 +336,7 @@ final class WorkspaceStore {
             && env["SPITI_UI_REVIEW_ID"] == nil
     }
 
-    let pluginHost = SpitiPluginHost(sidebarAccessoriesEnabled: WorkspaceStore.defaultSidebarAccessoriesEnabled)
+    let pluginHost: SpitiPluginHost
 
     func setPropertyType(_ type: PropertyType?, forKey key: String) throws {
         let normalized = PropertySchema.normalizeKey(key)
@@ -517,8 +517,13 @@ final class WorkspaceStore {
         cacheNamespace: String? = nil,
         profileStore: UserProfileStore? = nil,
         beforeSave: ((String) throws -> Void)? = nil,
-        preopenedNotes: LocalNotes? = nil
+        preopenedNotes: LocalNotes? = nil,
+        uiPlugins: [any SpitiUIPlugin]? = nil
     ) throws {
+        self.pluginHost = SpitiPluginHost(
+            uiPlugins: uiPlugins,
+            sidebarAccessoriesEnabled: WorkspaceStore.defaultSidebarAccessoriesEnabled
+        )
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.complete])
         var directory = rootDirectory

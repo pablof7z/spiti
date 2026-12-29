@@ -38,6 +38,25 @@ enum LauncherTab: Int, CaseIterable, Codable, Identifiable, Hashable, Sendable {
         }
     }
 
+    var wireValue: String {
+        switch self {
+        case .pinned: return "pinned"
+        case .recent: return "recent"
+        case .commands: return "commands"
+        case .paths: return "paths"
+        }
+    }
+
+    init?(wireValue: String) {
+        switch wireValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "pinned": self = .pinned
+        case "recent": self = .recent
+        case "commands": self = .commands
+        case "paths": self = .paths
+        default: return nil
+        }
+    }
+
     var shortcutHint: String {
         "⌘\(rawValue)"
     }
@@ -61,8 +80,8 @@ final class LauncherPinStore {
         if data != cachedData {
             cachedData = data
             cachedEntries = data.flatMap {
-                try? JSONDecoder().decode([PinnedLauncherEntry].self, from: $0)
-            } ?? []
+                try? JSONDecoder().decode([LossyElement<PinnedLauncherEntry>].self, from: $0)
+            }?.compactMap(\.value) ?? []
         }
         return cachedEntries
     }
@@ -135,8 +154,8 @@ final class LauncherHistoryStore {
         if data != cachedData {
             cachedData = data
             let decoded = data.flatMap {
-                try? JSONDecoder().decode([LauncherHistoryEntry].self, from: $0)
-            } ?? []
+                try? JSONDecoder().decode([LossyElement<LauncherHistoryEntry>].self, from: $0)
+            }?.compactMap(\.value) ?? []
             cachedEntries = Dictionary(decoded.map { ($0.target, $0) }, uniquingKeysWith: { _, latest in latest })
         }
         return cachedEntries
@@ -265,37 +284,39 @@ struct LauncherScope: Equatable, Hashable {
     let logicalPath: CanonicalLogicalPath
     let directoryPath: String
     let breadcrumbs: [QuickOpenBreadcrumb]
-    let mode: LauncherScopeMode
 
     init(
         logicalPath: CanonicalLogicalPath,
         directoryPath: String,
-        breadcrumbs: [QuickOpenBreadcrumb],
-        mode: LauncherScopeMode = .subtree
+        breadcrumbs: [QuickOpenBreadcrumb]
     ) {
         self.logicalPath = logicalPath
         self.directoryPath = directoryPath
         self.breadcrumbs = breadcrumbs
-        self.mode = mode
     }
 
-    func popped(hasVisibleDescendants: Bool) -> LauncherScope? {
-        if mode == .actions && hasVisibleDescendants {
-            return LauncherScope(
-                logicalPath: logicalPath,
-                directoryPath: directoryPath,
-                breadcrumbs: breadcrumbs,
-                mode: .subtree
-            )
+    /// Unwinds scoped actions (`tab == .commands`) back to subtree when descendants exist,
+    /// otherwise pops up one breadcrumb level (or exits scope when at top breadcrumb).
+    func popped(
+        tab: LauncherTab,
+        hasVisibleDescendants: Bool
+    ) -> (tab: LauncherTab, scope: LauncherScope?) {
+        if tab == .commands && hasVisibleDescendants {
+            return (.paths, self)
         }
-        guard breadcrumbs.count > 1 else { return nil }
+        let nextTab: LauncherTab = tab == .commands ? .paths : tab
+        guard breadcrumbs.count > 1 else {
+            return (nextTab, nil)
+        }
         let next = Array(breadcrumbs.dropLast())
-        guard let last = next.last else { return nil }
-        return LauncherScope(
-            logicalPath: last.logicalPath,
-            directoryPath: last.directoryPath,
-            breadcrumbs: next,
-            mode: .subtree
+        guard let last = next.last else { return (nextTab, nil) }
+        return (
+            nextTab,
+            LauncherScope(
+                logicalPath: last.logicalPath,
+                directoryPath: last.directoryPath,
+                breadcrumbs: next
+            )
         )
     }
 
@@ -306,28 +327,29 @@ struct LauncherScope: Equatable, Hashable {
         return LauncherScope(
             logicalPath: last.logicalPath,
             directoryPath: last.directoryPath,
-            breadcrumbs: slice,
-            mode: .subtree
+            breadcrumbs: slice
         )
     }
 
     /// Switching to Pinned (`⌘1`) or Recent (`⌘2`) exits any active path scope;
-    /// Commands (`⌘3`) preserves it; Paths (`⌘4`) unwinds `.actions` back to `.subtree` (or parent).
-    static func resolvedScope(
-        forSwitchingTo tab: LauncherTab,
-        current: LauncherScope?,
+    /// Commands (`⌘3`) preserves it (scoped actions); Paths (`⌘4`) unwinds scoped actions on leaves to parent.
+    static func resolvedState(
+        forSwitchingTo targetTab: LauncherTab,
+        currentTab: LauncherTab,
+        currentScope: LauncherScope?,
         hasVisibleDescendants: Bool
-    ) -> LauncherScope? {
-        switch tab {
+    ) -> (tab: LauncherTab, scope: LauncherScope?) {
+        switch targetTab {
         case .pinned, .recent:
-            return nil
+            return (targetTab, nil)
         case .commands:
-            return current
+            return (.commands, currentScope)
         case .paths:
-            guard let current else { return nil }
-            return current.mode == .actions
-                ? current.popped(hasVisibleDescendants: hasVisibleDescendants)
-                : current
+            guard let currentScope else { return (.paths, nil) }
+            if currentTab == .commands {
+                return currentScope.popped(tab: .commands, hasVisibleDescendants: hasVisibleDescendants)
+            }
+            return (.paths, currentScope)
         }
     }
 }
@@ -380,7 +402,8 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
     let category: LauncherCommandCategory
     let systemImage: String
     let keywords: [String]
-    let acceptsTypedTitle: Bool
+    /// Parameter ID (with `acceptsLauncherText == true`) that absorbs unmatched launcher text directly into `boundArguments`.
+    let launcherTextParameterID: String?
     let isDestructive: Bool
     let boundTarget: LauncherBoundTarget?
     let footerVerb: String
@@ -392,7 +415,7 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
         category: LauncherCommandCategory,
         systemImage: String,
         keywords: [String] = [],
-        acceptsTypedTitle: Bool = false,
+        launcherTextParameterID: String? = nil,
         isDestructive: Bool = false,
         boundTarget: LauncherBoundTarget? = nil,
         footerVerb: String = "run"
@@ -403,10 +426,47 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
         self.category = category
         self.systemImage = systemImage
         self.keywords = keywords
-        self.acceptsTypedTitle = acceptsTypedTitle
+        self.launcherTextParameterID = launcherTextParameterID
         self.isDestructive = isDestructive
         self.boundTarget = boundTarget
         self.footerVerb = footerVerb
+    }
+
+    /// Binds typed launcher text directly into `target`'s `boundArguments` under `launcherTextParameterID`.
+    func bindingLauncherText(_ text: String) -> LauncherCommandDescriptor? {
+        guard let paramID = launcherTextParameterID else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let updatedTarget: CommandTarget
+        switch target {
+        case .command(let id):
+            updatedTarget = .command(id: id, boundArguments: [paramID: .string(trimmed)])
+        case .parameterizedCommand(let id, var args):
+            guard args[paramID] == nil else { return nil }
+            args[paramID] = .string(trimmed)
+            updatedTarget = .command(id: id, boundArguments: args)
+        case .pipeline:
+            return nil
+        }
+        return LauncherCommandDescriptor(
+            target: updatedTarget,
+            title: title,
+            subtitle: "Create “\(trimmed)”",
+            category: category,
+            systemImage: systemImage,
+            keywords: keywords,
+            launcherTextParameterID: paramID,
+            isDestructive: isDestructive,
+            boundTarget: boundTarget,
+            footerVerb: footerVerb
+        )
+    }
+
+    /// Returns the bound text value when `launcherTextParameterID` is bound on `target`.
+    var boundLauncherText: String? {
+        guard let paramID = launcherTextParameterID,
+              case .parameterizedCommand(_, let args) = target else { return nil }
+        return args[paramID]?.nonEmptyTrimmedString
     }
 }
 
@@ -420,13 +480,13 @@ struct LauncherItem: Identifiable, Equatable {
     enum ID: Hashable, Sendable {
         case note(String)
         case folder(String)
-        case command(CommandTarget, typedTitle: String?)
+        case command(CommandTarget)
     }
 
     enum Kind: Equatable {
         case note(path: String, title: String, icon: String?)
         case folder(path: String)
-        case command(descriptor: LauncherCommandDescriptor, typedTitle: String?)
+        case command(descriptor: LauncherCommandDescriptor)
     }
 
     let kind: Kind
@@ -453,7 +513,7 @@ struct LauncherItem: Identifiable, Equatable {
                 self.target = .openPath(LogicalPathCatalog.empty.canonicalLogicalPath(forStorage: path))
             case .folder(let path):
                 self.target = .openPath(CanonicalLogicalPath(path))
-            case .command(let descriptor, _):
+            case .command(let descriptor):
                 self.target = descriptor.target
             }
         }
@@ -469,8 +529,8 @@ struct LauncherItem: Identifiable, Equatable {
             return .note(path)
         case .folder(let path):
             return .folder(path)
-        case .command(let descriptor, let typedTitle):
-            return .command(descriptor.target, typedTitle: typedTitle?.isEmpty == false ? typedTitle : nil)
+        case .command(let descriptor):
+            return .command(descriptor.target)
         }
     }
 
@@ -480,12 +540,7 @@ struct LauncherItem: Identifiable, Equatable {
     }
 
     var commandDescriptor: LauncherCommandDescriptor? {
-        if case .command(let descriptor, _) = kind { return descriptor }
-        return nil
-    }
-
-    var commandTypedTitle: String? {
-        if case .command(_, let typedTitle) = kind { return typedTitle }
+        if case .command(let descriptor) = kind { return descriptor }
         return nil
     }
 
@@ -498,7 +553,7 @@ struct LauncherItem: Identifiable, Equatable {
         switch kind {
         case .note, .folder:
             return .allPaneTargets(default: .currentPane)
-        case .command(let descriptor, _):
+        case .command(let descriptor):
             if let catalog {
                 return catalog.openTargetCapabilities(for: descriptor.target)
             }
@@ -522,7 +577,7 @@ struct LauncherItem: Identifiable, Equatable {
                 return String(last)
             }
             return trimmed.isEmpty ? "/" : trimmed
-        case .command(let descriptor, _):
+        case .command(let descriptor):
             return descriptor.title
         }
     }
@@ -539,7 +594,7 @@ struct LauncherItem: Identifiable, Equatable {
 
     var footerVerb: String {
         switch kind {
-        case .command(let descriptor, _): return descriptor.footerVerb
+        case .command(let descriptor): return descriptor.footerVerb
         case .note, .folder: return "open"
         }
     }
@@ -549,9 +604,9 @@ struct LauncherItem: Identifiable, Equatable {
         switch kind {
         case .note, .folder:
             return displayTitle
-        case .command(let descriptor, let typedTitle):
-            if let typedTitle, !typedTitle.isEmpty {
-                return "\(descriptor.title) “\(typedTitle)”"
+        case .command(let descriptor):
+            if let boundText = descriptor.boundLauncherText {
+                return "\(descriptor.title) “\(boundText)”"
             }
             if let target = descriptor.boundTarget {
                 return "\(descriptor.title) on \(target.title)"
@@ -740,19 +795,18 @@ enum LauncherRanker {
     }
 
     static func scope(
-        for pathScope: LauncherPathScope?,
+        for pathScope: CanonicalLogicalPath?,
         entries: [WorkspaceEntrySummary],
         pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
     ) -> LauncherScope? {
-        guard let pathScope, !pathScope.path.isRoot else { return nil }
+        guard let pathScope, !pathScope.isRoot else { return nil }
         let catalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        guard let canonicalDir = canonicalDirectory(for: pathScope.path, pathCatalog: catalog) else { return nil }
+        guard let canonicalDir = canonicalDirectory(for: pathScope, pathCatalog: catalog) else { return nil }
         let readmeByDir = makeReadmeDirectoryMap(from: entries, catalog: catalog)
         return LauncherScope(
-            logicalPath: pathScope.path,
+            logicalPath: pathScope,
             directoryPath: canonicalDir,
-            breadcrumbs: makeBreadcrumbs(forDirectory: canonicalDir, readmeByDir: readmeByDir, pathCatalog: catalog),
-            mode: pathScope.mode
+            breadcrumbs: makeBreadcrumbs(forDirectory: canonicalDir, readmeByDir: readmeByDir, pathCatalog: catalog)
         )
     }
 
@@ -852,8 +906,7 @@ enum LauncherRanker {
                         category: .navigation,
                         systemImage: openImage,
                         footerVerb: "open"
-                    ),
-                    typedTitle: nil
+                    )
                 ),
                 target: openTarget
             ),
@@ -874,8 +927,7 @@ enum LauncherRanker {
                             category: .navigation,
                             systemImage: "arrow.up.right.square",
                             footerVerb: "open"
-                        ),
-                        typedTitle: nil
+                        )
                     ),
                     target: externalTarget
                 )
@@ -896,8 +948,7 @@ enum LauncherRanker {
                         category: .clipboard,
                         systemImage: "link",
                         footerVerb: "copy"
-                    ),
-                    typedTitle: nil
+                    )
                 ),
                 target: copyTarget
             )
@@ -962,7 +1013,7 @@ enum LauncherRanker {
         scopedCommands: [LauncherCommandDescriptor] = [],
         resolvedKeyCommands: [CommandTarget: LauncherCommandDescriptor] = [:],
         activeFolder: String? = nil,
-        scope: LauncherPathScope? = nil,
+        scope: CanonicalLogicalPath? = nil,
         limit: Int = 50,
         includeHidden: Bool = false,
         isHiddenFolder: ((CanonicalLogicalPath) -> Bool)? = nil,
@@ -981,7 +1032,7 @@ enum LauncherRanker {
             bareURL = nil
         }
         let pathCatalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        let activeScope: LauncherPathScope? = scope.flatMap { $0.path.isRoot ? nil : $0 }
+        let activeScope: CanonicalLogicalPath? = scope.flatMap { $0.isRoot ? nil : $0 }
         let normalizedActiveFolder = activeFolder?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() ?? ""
         let context = RankContext(
             allEntries: entries,
@@ -1006,12 +1057,13 @@ enum LauncherRanker {
             return rankCommandsOnly(query: query, commands: activeCommands, context: context)
         }
 
-        // Inside a path scope (drilled in via Tab):
+        // Inside a path scope (drilled in via Tab or Right Arrow):
+        // `tab == .commands` represents scoped actions; any other tab represents subtree browsing.
         if let activeScope {
-            if activeScope.mode == .actions || tab == .commands {
+            if tab == .commands {
                 return rankCommandsOnly(query: query, commands: scopedCommands, context: context)
             }
-            return rankScoped(query: query, scope: activeScope.path, context: context)
+            return rankScoped(query: query, scope: activeScope, context: context)
         }
 
         // At root: dispatch by active LauncherTab.
@@ -1102,10 +1154,10 @@ enum LauncherRanker {
             )
         }
         switch target {
-        case .command, .parameterizedCommand, .launcherPreset, .pipeline:
+        case .command, .parameterizedCommand, .pipeline:
             guard let descriptor = commandLookup[target] else { return nil }
             return LauncherItem(
-                kind: .command(descriptor: descriptor, typedTitle: nil),
+                kind: .command(descriptor: descriptor),
                 target: target,
                 breadcrumbs: [],
                 isLauncherPinned: context.pinnedSet.contains(target),
@@ -1173,7 +1225,7 @@ enum LauncherRanker {
         tokens: [String]
     ) -> (score: Int, titleIndices: Set<Int>)? {
         switch item.kind {
-        case .command(let descriptor, _):
+        case .command(let descriptor):
             return evaluateCommand(descriptor: descriptor, query: query, tokens: tokens)
         case .note, .folder:
             var bestScore: Int?
@@ -1255,7 +1307,7 @@ enum LauncherRanker {
             let ordered = recentItems.map(\.cmd) + restItems
             return ordered.prefix(context.limit).map { cmd in
                 LauncherItem(
-                    kind: .command(descriptor: cmd, typedTitle: nil),
+                    kind: .command(descriptor: cmd),
                     target: cmd.target,
                     isLauncherPinned: context.pinnedSet.contains(cmd.target)
                 )
@@ -1277,7 +1329,7 @@ enum LauncherRanker {
             scored.append((
                 index: index,
                 item: LauncherItem(
-                    kind: .command(descriptor: cmd, typedTitle: nil),
+                    kind: .command(descriptor: cmd),
                     target: cmd.target,
                     matchedTitleIndices: eval.titleIndices,
                     isLauncherPinned: context.pinnedSet.contains(cmd.target)
@@ -1293,11 +1345,12 @@ enum LauncherRanker {
 
         var results = Array(scored.prefix(context.limit).map(\.item))
         if results.isEmpty {
-            for cmd in commands where cmd.acceptsTypedTitle && !matchedTargets.contains(cmd.target) {
+            for cmd in commands where cmd.launcherTextParameterID != nil && !matchedTargets.contains(cmd.target) {
                 guard results.count < context.limit else { break }
+                guard let boundCmd = cmd.bindingLauncherText(query) else { continue }
                 results.append(LauncherItem(
-                    kind: .command(descriptor: cmd, typedTitle: query),
-                    target: cmd.target,
+                    kind: .command(descriptor: boundCmd),
+                    target: boundCmd.target,
                     isLauncherPinned: context.pinnedSet.contains(cmd.target)
                 ))
             }
@@ -1376,7 +1429,7 @@ enum LauncherRanker {
             for cmd in context.scopedCommands {
                 guard results.count < context.limit else { break }
                 results.append(LauncherItem(
-                    kind: .command(descriptor: cmd, typedTitle: nil),
+                    kind: .command(descriptor: cmd),
                     target: cmd.target,
                     breadcrumbs: scopeBreadcrumbs,
                     isLauncherPinned: context.pinnedSet.contains(cmd.target)
@@ -1775,7 +1828,7 @@ enum LauncherRanker {
 
             case .command(let cmd, let titleIndices):
                 results.append(LauncherItem(
-                    kind: .command(descriptor: cmd, typedTitle: nil),
+                    kind: .command(descriptor: cmd),
                     target: cmd.target,
                     breadcrumbs: scopeBreadcrumbs,
                     matchedTitleIndices: titleIndices,
@@ -1818,19 +1871,20 @@ enum LauncherRanker {
                 footerVerb: "create"
             )
             let createItem = LauncherItem(
-                kind: .command(descriptor: createDescriptor, typedTitle: nil),
+                kind: .command(descriptor: createDescriptor),
                 target: createDescriptor.target,
                 breadcrumbs: createBreadcrumbs
             )
 
             var creationGroup: [LauncherItem] = [createItem]
             if !scopeDirectory.isEmpty && !commands.isEmpty {
-                let typedTitle = QuickOpenPathFormatting.initialTitle(forNotePath: createPath)
-                let creationActions = commands.filter { $0.acceptsTypedTitle && !matchedCommandTargets.contains($0.target) }
+                let boundText = QuickOpenPathFormatting.initialTitle(forNotePath: createPath)
+                let creationActions = commands.filter { $0.launcherTextParameterID != nil && !matchedCommandTargets.contains($0.target) }
                 for action in creationActions {
+                    let boundAction = boundText.isEmpty ? action : (action.bindingLauncherText(boundText) ?? action)
                     creationGroup.append(LauncherItem(
-                        kind: .command(descriptor: action, typedTitle: typedTitle.isEmpty ? nil : typedTitle),
-                        target: action.target,
+                        kind: .command(descriptor: boundAction),
+                        target: boundAction.target,
                         breadcrumbs: createBreadcrumbs,
                         isLauncherPinned: context.pinnedSet.contains(action.target)
                     ))

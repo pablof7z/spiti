@@ -41,7 +41,7 @@ struct WorkspaceCommandCatalog {
                 category: scope == nil ? .note : .create,
                 systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
                 keywords: ["template", "new", "create", template.title, template.displayPath],
-                acceptsTypedTitle: scope != nil,
+                launcherTextParameterID: scope != nil ? NewNoteCommandArgs.title : nil,
                 boundTarget: destination,
                 footerVerb: "create"
             )
@@ -93,7 +93,7 @@ struct WorkspaceCommandCatalog {
             category: LauncherCommandCategory,
             systemImage: String,
             keywords: [String],
-            acceptsTypedTitle: Bool = false,
+            launcherTextParameterID: String? = nil,
             isDestructive: Bool = false,
             footerVerb: String = "run"
         ) {
@@ -105,7 +105,7 @@ struct WorkspaceCommandCatalog {
                     category: category,
                     systemImage: systemImage,
                     keywords: keywords,
-                    acceptsTypedTitle: acceptsTypedTitle,
+                    launcherTextParameterID: launcherTextParameterID,
                     isDestructive: isDestructive,
                     boundTarget: target,
                     footerVerb: footerVerb
@@ -131,7 +131,7 @@ struct WorkspaceCommandCatalog {
                 category: .create,
                 systemImage: "square.and.pencil",
                 keywords: ["new", "create", "note", "draft"],
-                acceptsTypedTitle: true,
+                launcherTextParameterID: NewNoteCommandArgs.title,
                 footerVerb: "create"
             )
             add(
@@ -141,7 +141,7 @@ struct WorkspaceCommandCatalog {
                 category: .create,
                 systemImage: "rectangle.grid.1x2",
                 keywords: ["new", "create", "view", "kanban", "calendar", "todos", "contacts"],
-                acceptsTypedTitle: true,
+                launcherTextParameterID: NewNoteCommandArgs.title,
                 footerVerb: "create"
             )
             add(
@@ -151,7 +151,7 @@ struct WorkspaceCommandCatalog {
                 category: .create,
                 systemImage: "person.crop.circle.badge.plus",
                 keywords: ["new", "create", "contact", "person"],
-                acceptsTypedTitle: true,
+                launcherTextParameterID: NewNoteCommandArgs.title,
                 footerVerb: "create"
             )
             add(
@@ -161,7 +161,7 @@ struct WorkspaceCommandCatalog {
                 category: .create,
                 systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
                 keywords: ["new", "create", "template"],
-                acceptsTypedTitle: true,
+                launcherTextParameterID: NewNoteCommandArgs.title,
                 footerVerb: "create"
             )
 
@@ -184,7 +184,7 @@ struct WorkspaceCommandCatalog {
                     category: .create,
                     systemImage: hostCmd.command.systemImage,
                     keywords: ["plugin", hostCmd.command.title],
-                    acceptsTypedTitle: hostCmd.command.parameters.launcherTextParameterID != nil,
+                    launcherTextParameterID: hostCmd.command.parameters.launcherTextParameterID,
                     footerVerb: "create"
                 )
             }
@@ -515,10 +515,6 @@ struct WorkspaceCommandCatalog {
                 systemImage: "doc", keywords: ["editor", "attach", "file", "document", "pdf", "insert"])
         }
 
-        for preset in KeymapStore.shared.presets {
-            commands.append(makeLauncherPresetCommand(preset))
-        }
-
         for hostCmd in store.pluginHost.launcherCommands() {
             let cmd = hostCmd.command
             if cmd.requiresMountedEditor && !env.commandMenuCapabilities().canEditPersistedNote {
@@ -540,20 +536,6 @@ struct WorkspaceCommandCatalog {
 
         commands += CompositeCommandRegistry.shared.all.map(makePipelineCommand)
         return commands
-    }
-
-    func makeLauncherPresetCommand(_ preset: LauncherPreset) -> LauncherCommand {
-        LauncherCommand(
-            descriptor: LauncherCommandDescriptor(
-                target: .launcherPreset(id: preset.id),
-                title: preset.title,
-                subtitle: preset.spec.summarySubtitle,
-                category: .navigation,
-                systemImage: preset.spec.tab.systemImage,
-                keywords: ["preset", "launcher", "meta", preset.spec.tab.title, preset.spec.query],
-                footerVerb: "open"
-            )
-        )
     }
 
     func makePipelineCommand(_ pipeline: CommandPipeline) -> LauncherCommand {
@@ -606,13 +588,10 @@ struct WorkspaceCommandCatalog {
                     category: definition?.launcherCategory ?? .navigation,
                     systemImage: descriptor.systemImage,
                     keywords: [title] + boundArguments.values.map(\.displayText),
-                    acceptsTypedTitle: descriptor.launcherTextParameterID != nil,
+                    launcherTextParameterID: descriptor.launcherTextParameterID,
                     footerVerb: definition?.launcherFooterVerb ?? "run"
                 )
             )
-        case .launcherPreset(let id):
-            guard let preset = KeymapStore.shared.preset(id: id) else { return nil }
-            return makeLauncherPresetCommand(preset)
         case .pipeline(let id):
             return CompositeCommandRegistry.shared.pipeline(id: id).map(makePipelineCommand)
         case .command:
@@ -688,11 +667,6 @@ struct WorkspaceCommandCatalog {
                 systemImage: "command",
                 isStale: true
             )
-        case .launcherPreset(let id):
-            if let preset = KeymapStore.shared.preset(id: id) {
-                return ResolvedCommandTargetInfo(title: preset.title, subtitle: preset.spec.summarySubtitle, systemImage: preset.spec.tab.systemImage, isStale: false)
-            }
-            return ResolvedCommandTargetInfo(title: KeymapStore.shared.title(for: target), subtitle: "Deleted preset", systemImage: "bookmark.circle", isStale: true)
         case .pipeline(let id):
             if let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) {
                 let sub = pipeline.steps.count == 1 ? "Saved command" : "\(pipeline.steps.count) steps"

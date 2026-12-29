@@ -49,16 +49,15 @@ final class CommandPipelineNativeUITests: XCTestCase {
     func testPipelineOmnibarMountsNativePickerListAndScrollableHeader() throws {
         let store = try makeCommandPipelineTestStore()
         let command = BuiltInExecutableCommands.openURI
-        var composition = LauncherPipelineComposition(
-            canonicalCommandID: command.id,
+        var session = LauncherCommandSession(
+            commandID: command.id,
             title: command.title,
             parameterSummary: command.parameterSummary,
-            baseParameters: command.parameters,
+            parameters: command.parameters,
             outputFields: command.outputFields,
-            boundArguments: ["uri": .string("https://example.com")],
-            activeParameterIndex: command.parameters.count
+            boundArguments: ["uri": .string("https://example.com")]
         )
-        composition.appendPipedCommand(command)
+        session.appendPipedCommand(command)
         withMountedViews(VStack {
             LauncherContextHeaderBar(
                 showsBackButton: true,
@@ -67,7 +66,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
                 onClear: {}
             ) {
                 LauncherPipelineHeaderView(
-                    composition: composition,
+                    session: session,
                     commandCatalog: store.commandCatalog,
                     canPipe: true,
                     onFocusSlot: { _, _ in },
@@ -90,10 +89,12 @@ final class CommandPipelineNativeUITests: XCTestCase {
             }
         }
 
-        composition.isPickingNextPipeCommand = true
+        session.mode = .pipeCommandPicker
         let presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "Open"),
-            composition: composition
+            tab: .commands,
+            pathScope: nil,
+            query: "Open",
+            commandSession: session
         )
         withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in
             XCTAssertTrue(views.compactMap { $0 as? UITextField }.contains {
@@ -107,18 +108,20 @@ final class CommandPipelineNativeUITests: XCTestCase {
     func testEntityCompletionUsesNativeListSelection() throws {
         let store = try makeCommandPipelineTestStore()
         let command = BuiltInExecutableCommands.layoutSwitch
-        let composition = LauncherPipelineComposition(
-            canonicalCommandID: command.id,
+        let session = LauncherCommandSession(
+            commandID: command.id,
             title: command.title,
             parameterSummary: command.parameterSummary,
-            baseParameters: command.parameters,
+            parameters: command.parameters,
             outputFields: command.outputFields,
             boundArguments: [:],
-            activeParameterIndex: 0
+            mode: .parameterValue(parameterID: LayoutSwitchArgs.layout, executeWhenReady: true)
         )
         let presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
-            composition: composition
+            tab: .commands,
+            pathScope: nil,
+            query: "",
+            commandSession: session
         )
         withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in
             XCTAssertTrue(hasSingleSelectedNativeListRow(views))
@@ -129,17 +132,18 @@ final class CommandPipelineNativeUITests: XCTestCase {
         let store = try makeCommandPipelineTestStore()
         let command = BuiltInExecutableCommands.openURI
         let steps = (0..<2).map { _ in
-            LauncherCompositionStep(
-                canonicalCommandID: command.id,
+            CommandBindingStep(
+                commandID: command.id,
                 title: command.title,
                 baseParameters: command.parameters,
-                boundArguments: ["uri": .literal(.string("https://example.com"))],
-                activeParameterIndex: command.parameters.count
+                arguments: ["uri": .literal(.string("https://example.com"))]
             )
         }
         let presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
-            composition: LauncherPipelineComposition(steps: steps)
+            tab: .commands,
+            pathScope: nil,
+            query: "",
+            commandSession: LauncherCommandSession(steps: steps, mode: .parameterList, canSaveAsCommand: true)
         )
         withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in
             XCTAssertGreaterThanOrEqual(views.filter { $0 is UICollectionViewListCell }.count, 2)
@@ -150,9 +154,14 @@ final class CommandPipelineNativeUITests: XCTestCase {
         let store = try makeCommandPipelineTestStore()
         let command = BuiltInExecutableCommands.openURI
         let presentation = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: "/reference"),
-            composition: LauncherPipelineComposition(
-                canonicalCommandID: command.id, title: command.title, baseParameters: command.parameters
+            tab: .commands,
+            pathScope: nil,
+            query: "/reference",
+            commandSession: LauncherCommandSession(
+                commandID: command.id,
+                title: command.title,
+                parameters: command.parameters,
+                mode: .parameterValue(parameterID: OpenURIArguments.Parameter.uri.rawValue, executeWhenReady: true)
             )
         )
         withMountedViews(makeLauncher(store: store, presentation: presentation)) { views in
@@ -349,7 +358,9 @@ final class CommandPipelineNativeUITests: XCTestCase {
 
         // 1. LauncherView + QuickOpenTextField + native bordered capsule defaultTarget pill ("New Tab")
         let launcherState = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
+            tab: .paths,
+            pathScope: nil,
+            query: "",
             defaultTarget: .newTab
         )
         withMountedViews(makeLauncher(store: store, presentation: launcherState)) { views in
@@ -371,7 +382,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
         )
 
         // 2. LauncherCommandOptionsListView generic options (Target encodes split size inline, e.g. split-right:33%)
-        var optionsSession = LauncherCommandOptionsSession(
+        var optionsSession = LauncherCommandSession(
             commandID: CommandID.newNote,
             title: "New Note",
             systemImage: "square.and.pencil",
@@ -380,25 +391,12 @@ final class CommandPipelineNativeUITests: XCTestCase {
             parameters: BuiltInExecutableCommands.newNote.parameters,
             boundArguments: [:]
         )
-        let schema = optionsSession.resolvedSchema
-        optionsSession.boundArguments = ParameterTypeRegistry.shared.mutateBinding(
-            bindings: optionsSession.boundArguments,
-            set: .string(Disposition.splitRight(.fraction(0.33)).wireValue),
-            for: CommandParameterID.disposition,
-            previousSchema: schema,
-            nextSchema: schema
-        )
+        optionsSession.activeStep.setLiteral(.string(Disposition.splitRight(.fraction(0.33)).wireValue), for: CommandParameterID.disposition)
         XCTAssertEqual(
             optionsSession.boundArguments[CommandParameterID.disposition],
             .string("split-right:33%")
         )
-        optionsSession.boundArguments = ParameterTypeRegistry.shared.mutateBinding(
-            bindings: optionsSession.boundArguments,
-            set: .string(Disposition.newTab.wireValue),
-            for: CommandParameterID.disposition,
-            previousSchema: schema,
-            nextSchema: schema
-        )
+        optionsSession.activeStep.setLiteral(.string(Disposition.newTab.wireValue), for: CommandParameterID.disposition)
         XCTAssertEqual(
             optionsSession.boundArguments[CommandParameterID.disposition],
             .string("new-tab")

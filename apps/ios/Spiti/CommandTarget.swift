@@ -38,7 +38,6 @@ enum CommandID {
     static let searchWorkspace = "workspace.search"
     static let launcherTogglePin = "launcher.toggle-pin"
     static let launcherRecordHotkey = "launcher.record-hotkey"
-    static let launcherSavePreset = "launcher.save-preset"
 
     // Navigation
     static let back = "navigation.back"
@@ -215,6 +214,23 @@ enum ClipboardCopyArgs {
     static let text = "text"
 }
 
+/// Canonical parameter IDs for the built-in `launcher.open` parameterized command.
+enum LauncherCommandArgs {
+    static let tab = "tab"
+    static let scope = "scope"
+    static let query = "query"
+}
+
+/// Resilient per-element decoder wrapper so a single unrecognized or removed persisted record
+/// is skipped cleanly instead of failing an entire UserDefaults array or argument dictionary.
+struct LossyElement<Element: Decodable>: Decodable {
+    let value: Element?
+
+    init(from decoder: Decoder) {
+        self.value = try? Element(from: decoder)
+    }
+}
+
 extension CanonicalLogicalPath.Relocation {
     func rewriteCommandPathArgument(_ argument: CommandValue) -> CommandValue {
         guard let value = argument.stringValue, let current = CanonicalLogicalPath(absoluteReference: value) else {
@@ -231,9 +247,7 @@ enum CommandTarget: Codable, Hashable, Sendable {
     case command(id: String)
     /// A partially-applied command with non-empty bound arguments (empty args collapse to `.command(id:)`).
     case parameterizedCommand(id: String, boundArguments: [String: CommandValue])
-    /// A saved pre-filled launcher invocation ("meta-command").
-    case launcherPreset(id: UUID)
-    /// A saved command pipeline.
+    /// A saved user command (single-step or multi-step pipeline).
     case pipeline(id: UUID)
 
     static func globalCommand(_ id: String) -> CommandTarget {
@@ -317,7 +331,7 @@ enum CommandTarget: Codable, Hashable, Sendable {
         switch self {
         case .command(let id), .parameterizedCommand(let id, _):
             return id
-        case .launcherPreset, .pipeline:
+        case .pipeline:
             return nil
         }
     }
@@ -326,7 +340,7 @@ enum CommandTarget: Codable, Hashable, Sendable {
         switch self {
         case .command(let id), .parameterizedCommand(let id, _):
             return CommandID.isPluginCommand(id) ? id : nil
-        case .launcherPreset, .pipeline:
+        case .pipeline:
             return nil
         }
     }
@@ -346,86 +360,13 @@ enum CommandTarget: Codable, Hashable, Sendable {
                 }
                 .joined(separator: "&")
             return "cmd:\(id)?\(encoded)"
-        case .launcherPreset(let id):
-            return "preset:\(id.uuidString.lowercased())"
         case .pipeline(let id):
             return "pipeline:\(id.uuidString.lowercased())"
         }
     }
 }
 
-// MARK: - Persistent Launcher Presets & Ephemeral Presentation State
-
-enum LauncherScopeMode: String, Codable, Equatable, Hashable, Sendable {
-    case subtree
-    case actions
-}
-
-struct LauncherPathScope: Codable, Equatable, Hashable, Sendable {
-    var path: CanonicalLogicalPath
-    var mode: LauncherScopeMode
-
-    init(path: CanonicalLogicalPath, mode: LauncherScopeMode = .subtree) {
-        self.path = path
-        self.mode = mode
-    }
-}
-
-/// Persistent, serializable launcher state saved in a `LauncherPreset`.
-struct LauncherPresetSpec: Codable, Equatable, Hashable, Sendable {
-    var tab: LauncherTab
-    var pathScope: LauncherPathScope?
-    var query: String
-
-    init(
-        tab: LauncherTab = .recent,
-        pathScope: LauncherPathScope? = nil,
-        query: String = ""
-    ) {
-        self.tab = tab
-        self.pathScope = pathScope
-        self.query = query
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case tab, pathScope, query
-    }
-
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        tab = try values.decode(LauncherTab.self, forKey: .tab)
-        query = try values.decode(String.self, forKey: .query)
-        pathScope = try values.decodeIfPresent(LauncherPathScope.self, forKey: .pathScope)
-    }
-
-    /// Human-readable summary shared by Launcher rows, Settings rows, and catalog metadata.
-    var summarySubtitle: String {
-        var parts: [String] = [tab.title]
-        if let pathScope, !pathScope.path.isRoot {
-            let label = pathScope.mode == .actions
-                ? "\(pathScope.path.rawValue) (Actions)"
-                : pathScope.path.rawValue
-            parts.append(label)
-        }
-        if !query.isEmpty {
-            parts.append("“\(query)”")
-        }
-        return parts.joined(separator: " · ")
-    }
-}
-
-/// Named, partially-applied launcher invocation ("meta-command") atomically owned by `KeymapStore`.
-struct LauncherPreset: Codable, Equatable, Hashable, Identifiable, Sendable {
-    let id: UUID
-    var title: String
-    var spec: LauncherPresetSpec
-
-    init(id: UUID = UUID(), title: String, spec: LauncherPresetSpec) {
-        self.id = id
-        self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.spec = spec
-    }
-}
+// MARK: - Ephemeral Launcher Presentation State
 
 enum LauncherQuerySelection: String, Codable, Hashable, Sendable {
     case end
@@ -439,49 +380,50 @@ enum LauncherDispatchOutcome: Equatable, Sendable {
     case failed(String)
 }
 
-/// Unified inline composition state for parameterized commands in the Omnibar.
-/// Ephemeral runtime presentation state owned by `WorkspaceViews` and bound into `LauncherView`.
+/// Pure single-step context unwind result for `←` (when empty), `⇧Tab`, Backspace (when empty), and Row 1 back.
 enum LauncherPopOutcome: Equatable, Sendable {
-    case poppedOptionsTier
-    case exitedOptions(parentItemID: LauncherItem.ID?)
-    case updatedComposition(LauncherPipelineComposition)
-    case exitedComposition
+    case stayedInCommandSession(restoredSelection: String?)
+    case exitedCommandSession(parentItemID: LauncherItem.ID?)
     case poppedScope
     case clearedDefaultTarget
     case noop
 }
 
+/// Ephemeral runtime presentation state owned by `LauncherSessionController` and bound into `LauncherView`.
 struct LauncherPresentationState: Equatable, Sendable {
-    var spec: LauncherPresetSpec
+    var tab: LauncherTab
+    var pathScope: CanonicalLogicalPath?
+    var query: String
     var querySelection: LauncherQuerySelection
     var selectionToken: UUID
-    var composition: LauncherPipelineComposition?
-    var commandOptions: LauncherCommandOptionsSession?
+    var commandSession: LauncherCommandSession?
     /// Optional default target disposition (e.g. `⌘T` sets `.newTab`).
     var defaultTarget: Disposition?
     var invocationSnapshot: CommandPipelineRunner.SnapshotContext?
 
     init(
-        spec: LauncherPresetSpec = LauncherPresetSpec(),
+        tab: LauncherTab = .recent,
+        pathScope: CanonicalLogicalPath? = nil,
+        query: String = "",
         querySelection: LauncherQuerySelection = .end,
         selectionToken: UUID = UUID(),
-        composition: LauncherPipelineComposition? = nil,
-        commandOptions: LauncherCommandOptionsSession? = nil,
+        commandSession: LauncherCommandSession? = nil,
         defaultTarget: Disposition? = nil,
         invocationSnapshot: CommandPipelineRunner.SnapshotContext? = nil
     ) {
-        self.spec = spec
+        self.tab = tab
+        self.pathScope = pathScope.flatMap { $0.isRoot ? nil : $0 }
+        self.query = query
         self.querySelection = querySelection
         self.selectionToken = selectionToken
-        self.composition = composition
-        self.commandOptions = commandOptions
+        self.commandSession = commandSession
         self.defaultTarget = defaultTarget
         self.invocationSnapshot = invocationSnapshot
     }
 
     /// Single source of truth for Row 1 context visibility and hiding the view switcher.
     var hasActiveHeaderContext: Bool {
-        spec.pathScope != nil || commandOptions != nil || composition != nil || defaultTarget != nil
+        pathScope != nil || commandSession != nil || defaultTarget != nil
     }
 
     /// Applies `defaultTarget` to `arguments` for a `.disposition` parameter when supported.
@@ -501,7 +443,7 @@ struct LauncherPresentationState: Equatable, Sendable {
         return merged
     }
 
-    /// Resolves the open disposition outside `commandOptions` (existing or prospective paths).
+    /// Resolves the open disposition outside `commandSession` (existing or prospective paths).
     func effectiveDisposition(modifierOverride: DispositionKind?) -> Disposition? {
         if let modifierOverride {
             return modifierOverride.defaultDisposition
@@ -514,34 +456,22 @@ struct LauncherPresentationState: Equatable, Sendable {
         activeScope: LauncherScope?,
         hasVisibleDescendants: Bool
     ) -> LauncherPopOutcome {
-        if var options = commandOptions {
-            switch options.drillOut() {
-            case .poppedTier:
-                commandOptions = options
-                spec.query = ""
-                return .poppedOptionsTier
+        if var session = commandSession {
+            switch session.drillOut() {
+            case .stayedInSession(let restoredSelection):
+                commandSession = session
+                query = ""
+                return .stayedInCommandSession(restoredSelection: restoredSelection)
             case .exitedSession(let parentID):
-                commandOptions = nil
-                spec.query = ""
-                return .exitedOptions(parentItemID: parentID)
+                commandSession = nil
+                query = ""
+                return .exitedCommandSession(parentItemID: parentID)
             }
-        }
-        if var comp = composition {
-            if comp.stepBack() {
-                composition = comp
-                spec.query = ""
-                return .updatedComposition(comp)
-            }
-            composition = nil
-            spec.query = ""
-            return .exitedComposition
         }
         if let current = activeScope {
-            if let popped = current.popped(hasVisibleDescendants: hasVisibleDescendants) {
-                spec.pathScope = LauncherPathScope(path: popped.logicalPath, mode: popped.mode)
-            } else {
-                spec.pathScope = nil
-            }
+            let popped = current.popped(tab: tab, hasVisibleDescendants: hasVisibleDescendants)
+            tab = popped.tab
+            pathScope = popped.scope?.logicalPath
             return .poppedScope
         }
         if defaultTarget != nil {
@@ -552,8 +482,6 @@ struct LauncherPresentationState: Equatable, Sendable {
     }
 }
 
-/// Owns the optional active `LauncherPresentationState` together with the frozen last-active snapshot.
-/// While a compact `.sheet` is animating out (`active == nil`), SwiftUI keeps reading and occasionally
 /// Observable controller that is the single owner of Launcher session state.
 /// Decouples `isOpen` (observed by `WorkspaceView`) from `presentation` (observed only inside
 /// `LauncherPresentationHost` / `LauncherView`), so typing in the omnibar never invalidates the
@@ -564,10 +492,12 @@ struct LauncherPresentationState: Equatable, Sendable {
 @MainActor
 final class LauncherSessionController {
     static let dismissedFallback = LauncherPresentationState(
-        spec: LauncherPresetSpec(),
+        tab: .recent,
+        pathScope: nil,
+        query: "",
         querySelection: .end,
         selectionToken: UUID(uuidString: "00000000-0000-0000-0000-000000000000")!,
-        composition: nil
+        commandSession: nil
     )
 
     private(set) var isOpen: Bool = false

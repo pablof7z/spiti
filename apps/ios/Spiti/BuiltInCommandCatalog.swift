@@ -376,13 +376,38 @@ enum CommandRegistry {
         ),
 
         // Search & Launcher
-        BuiltInCommandDefinition(
-            id: CommandID.launcher, title: "Launcher", subtitle: nil,
-            scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("p"), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character("p"), modifiers: .command),
-            discovery: .init(scope: .window, description: "Open the unified Cmd+P launcher"),
-            requiresInteractiveUI: true
+        executable(
+            BuiltInExecutableCommands.launcherOpenDefinition,
+            parameters: [
+                CommandParameter(
+                    id: LauncherCommandArgs.tab,
+                    placeholder: "tab",
+                    kind: .entity,
+                    semanticType: .string,
+                    isOptional: true,
+                    allowedValues: LauncherTab.allCases.map { .string($0.wireValue) }
+                ),
+                CommandParameter(
+                    id: LauncherCommandArgs.scope,
+                    placeholder: "scope",
+                    kind: .path,
+                    semanticType: .path,
+                    isOptional: true,
+                    acceptsFreeformPath: false
+                ),
+                CommandParameter(
+                    id: LauncherCommandArgs.query,
+                    placeholder: "query",
+                    kind: .text,
+                    semanticType: .string,
+                    isOptional: true
+                ),
+            ],
+            host: .menuBar,
+            binding: HotkeyBinding(key: .character("p"), modifiers: .command),
+            availability: .init(requiresWindow: true),
+            requiresInteractiveUI: true,
+            requiresStandaloneInvocation: true
         ),
         BuiltInCommandDefinition(
             id: CommandID.searchWorkspace, title: "Search", subtitle: nil,
@@ -402,12 +427,6 @@ enum CommandRegistry {
             scope: .launcher, host: .launcher, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("k"), modifiers: [.command, .shift]),
             iPadDefault: HotkeyBinding(key: .character("k"), modifiers: [.command, .shift])
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.launcherSavePreset, title: "Save Current Launcher View as Command…", subtitle: "Save tab, scope, and query as a reusable command",
-            scope: .launcher, host: .launcher, isMacOnly: false,
-            macDefault: nil,
-            iPadDefault: nil
         ),
 
         // Navigation
@@ -760,7 +779,8 @@ enum CommandRegistry {
         availability: BuiltInCommandAvailability = .init(),
         outputFields: [PluginCommandOutputField] = [],
         requiresInteractiveUI: Bool = false,
-        requiresNoteContext: Bool = false
+        requiresNoteContext: Bool = false,
+        requiresStandaloneInvocation: Bool = false
     ) -> BuiltInCommandDefinition {
         BuiltInCommandDefinition(
             id: definition.id,
@@ -775,6 +795,7 @@ enum CommandRegistry {
             outputFields: outputFields,
             requiresInteractiveUI: requiresInteractiveUI,
             requiresNoteContext: requiresNoteContext,
+            requiresStandaloneInvocation: requiresStandaloneInvocation,
             executable: definition,
             executableAvailability: availability
         )

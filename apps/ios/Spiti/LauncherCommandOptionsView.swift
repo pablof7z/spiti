@@ -3,9 +3,25 @@ import SwiftUI
 
 /// Lightweight Row 1 breadcrumb slot rendered inside `LauncherContextHeaderBar` while configuring command options.
 struct LauncherCommandOptionsHeaderView: View {
-    let session: LauncherCommandOptionsSession
+    let session: LauncherCommandSession
     let displayTitle: String
+    let canPipe: Bool
     let onTapBack: () -> Void
+    let onBeginPipe: () -> Void
+
+    init(
+        session: LauncherCommandSession,
+        displayTitle: String,
+        canPipe: Bool = false,
+        onTapBack: @escaping () -> Void,
+        onBeginPipe: @escaping () -> Void = {}
+    ) {
+        self.session = session
+        self.displayTitle = displayTitle
+        self.canPipe = canPipe
+        self.onTapBack = onTapBack
+        self.onBeginPipe = onBeginPipe
+    }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -19,18 +35,32 @@ struct LauncherCommandOptionsHeaderView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("launcher-options-root-pill")
 
-            ForEach(Array(session.tierStack.dropFirst().enumerated()), id: \.offset) { _, tier in
-                if let label = tier.breadcrumbTitle {
-                    Image(systemName: "chevron.forward")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                    Text(label)
-                        .font(.system(size: 12, weight: .medium))
+            if let label = session.mode.breadcrumbTitle {
+                Image(systemName: "chevron.forward")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            } else if canPipe {
+                Button(action: onBeginPipe) {
+                    Text("+ |")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color(uiColor: .secondarySystemFill))
+                        )
                 }
+                .buttonStyle(.plain)
+                .help("Pipe output to next command (|)")
+                .accessibilityLabel("Pipe to next command")
+                .accessibilityIdentifier("launcher-composition-pipe-button")
             }
         }
         .accessibilityElement(children: .contain)
@@ -40,7 +70,7 @@ struct LauncherCommandOptionsHeaderView: View {
 
 /// Native `SwiftUI.List(selection:)`-backed command options and flat option-picker view rendered inside the Omnibar.
 struct LauncherCommandOptionsListView: View {
-    let session: LauncherCommandOptionsSession
+    let session: LauncherCommandSession
     let rows: [LauncherOptionRow]
     let selectedRowID: String?
     let isLoadingCompletions: Bool

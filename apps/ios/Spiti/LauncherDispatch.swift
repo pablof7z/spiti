@@ -64,22 +64,15 @@ enum LauncherDispatchRequest: Sendable {
         return (disposition, itemCapabilities, modifierOverride)
     }
 
-    /// Builds a `.command` dispatch request with typed-title and disposition arguments applied.
+    /// Builds a `.command` dispatch request with disposition arguments applied.
     @MainActor
     static func commandRequest(
         target: CommandTarget,
-        typedTitle: String?,
         presentation: LauncherPresentationState,
         capabilities: OpenTargetCapabilities?,
-        modifierOverride: DispositionKind?,
-        catalog: ParameterizedCommandCatalog
+        modifierOverride: DispositionKind?
     ) -> LauncherDispatchRequest {
         var args: [String: CommandValue] = [:]
-        if let typedTitle, !typedTitle.isEmpty,
-           let cmdID = target.canonicalCommandID,
-           let textParamID = catalog.command(id: cmdID)?.launcherTextParameterID {
-            args[textParamID] = .string(typedTitle)
-        }
         if let capabilities,
            let preferred = presentation.effectiveDisposition(modifierOverride: modifierOverride),
            capabilities.supports(preferred.kind) {

@@ -3,13 +3,10 @@ import SwiftUI
 /// Lightweight Row 1 path-scope breadcrumb slot rendered inside `LauncherContextHeaderBar`.
 struct LauncherScopeBar: View {
     let scope: LauncherScope
+    let isActionsMode: Bool
     let resolvedBreadcrumbs: [LauncherResolvedBreadcrumb]
     let hasDescendants: Bool
     let onSelectIndex: (Int) -> Void
-
-    private var isActionsMode: Bool {
-        scope.mode == .actions
-    }
 
     var body: some View {
         HStack(spacing: 4) {

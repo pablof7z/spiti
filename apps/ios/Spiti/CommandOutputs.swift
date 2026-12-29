@@ -316,8 +316,6 @@ enum CommandAdmission {
         case .pipeline(let id):
             guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return nil }
             return modeUnavailableReason(forPipeline: pipeline, mode: mode, pluginHost: pluginHost)
-        case .launcherPreset:
-            return nil
         }
     }
 

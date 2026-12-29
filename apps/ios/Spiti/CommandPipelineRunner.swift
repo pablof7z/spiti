@@ -40,7 +40,7 @@ final class CommandPipelineExecution: Equatable {
 /// Guarantees:
 /// - Snapshots `(logicalPath, selection, invocationContext)` once BEFORE Step 0 so a pane-opening
 ///   step cannot clobber the active note context for downstream steps.
-/// - Fails cleanly if any `.ask` parameter was not provided up-front.
+/// - Fails cleanly before Step 0 if any required parameter is unbound.
 /// - Short-circuits immediately on `.failed` or `.unavailable`, invoking the rollback operation
 ///   to undo reversible effects registered by command owners.
 enum CommandPipelineRunner {
@@ -69,17 +69,24 @@ enum CommandPipelineRunner {
         }
     }
 
+    /// Binds keyed runtime inputs (`"<stepInputNumber>.<parameterID>"`) onto matching steps.
     static func bindRuntimeInputs(
         _ runtimeInputs: [String: CommandValue],
         to steps: [CommandPipelineStep]
     ) -> [CommandPipelineStep] {
-        let prompts = CommandPipeline.askSlots(in: steps)
+        guard !runtimeInputs.isEmpty else { return steps }
+        var stepIndexByPrefix: [String: Int] = [:]
+        stepIndexByPrefix.reserveCapacity(steps.count)
+        for (index, step) in steps.enumerated() {
+            stepIndexByPrefix[step.runtimeInputPrefix(stepIndex: index)] = index
+        }
         var bound = steps
-        for (index, parameterID) in prompts {
-            let key = steps[index].runtimeInputKey(parameterID: parameterID, stepIndex: index)
-            if let value = runtimeInputs[key], value.isBoundValue {
-                bound[index].arguments[parameterID] = .literal(value)
-            }
+        for (key, value) in runtimeInputs where value.isBoundValue {
+            guard let dot = key.firstIndex(of: ".") else { continue }
+            let prefix = String(key[...dot])
+            let parameterID = String(key[key.index(after: dot)...])
+            guard !parameterID.isEmpty, let index = stepIndexByPrefix[prefix] else { continue }
+            bound[index].arguments[parameterID] = .literal(value)
         }
         return bound
     }
@@ -88,6 +95,9 @@ enum CommandPipelineRunner {
     static func run(
         steps: [CommandPipelineStep],
         snapshot: SnapshotContext,
+        descriptor: ((String) -> ExecutableCommandDescriptor?)? = nil,
+        dynamicParameters: [UUID: [CommandParameter]] = [:],
+        implicitInputs: (ExecutableCommandDescriptor) -> Set<String> = { _ in [] },
         readOutput: (_ commandID: String, _ field: String, _ value: CommandValue) -> CommandValue?,
         isOptionalParameter: (_ commandID: String, _ parameterID: String) -> Bool = { _, _ in false },
         executeStep: @MainActor (
@@ -102,8 +112,14 @@ enum CommandPipelineRunner {
             return .failed(reason: "Pipeline has no steps.")
         }
 
-        if let prompt = CommandPipeline.askSlots(in: steps).first {
-            return .failed(reason: "Step \(prompt.stepIndex + 1) requires a value.")
+        if let descriptor,
+           let missing = CommandPipeline.unboundRequiredSlots(
+               in: steps,
+               descriptor: descriptor,
+               dynamicParameters: dynamicParameters,
+               implicitInputs: implicitInputs
+           ).first {
+            return .failed(reason: "Step \(missing.stepIndex + 1) requires a value for '\(missing.parameter.placeholder)'.")
         }
 
         var outputs: [CommandValue?] = []
@@ -121,9 +137,6 @@ enum CommandPipelineRunner {
                 switch binding {
                 case .literal(let value):
                     resolvedArgs[paramID] = value
-                case .ask:
-                    rollback()
-                    return .failed(reason: "Step \(stepIndex + 1) requires a value.")
                 case .output(let sourceIndex, let field):
                     guard sourceIndex >= 0, sourceIndex < outputs.count else {
                         rollback()

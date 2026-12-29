@@ -709,7 +709,9 @@ extension WorkspaceRootView {
         #if targetEnvironment(macCatalyst)
         {
             launcherSession.open(LauncherPresentationState(
-                spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
+                tab: .paths,
+                pathScope: nil,
+                query: "",
                 defaultTarget: .newTab
             ))
         }

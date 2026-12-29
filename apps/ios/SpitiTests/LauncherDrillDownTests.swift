@@ -35,8 +35,8 @@ final class LauncherDrillDownTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
 
-        let parentID = LauncherItem.ID.command(.command(id: CommandID.newNote), typedTitle: nil)
-        var session = LauncherCommandOptionsSession(
+        let parentID = LauncherItem.ID.command(.command(id: CommandID.newNote))
+        var session = LauncherCommandSession(
             commandID: CommandID.newNote,
             title: "New Note",
             systemImage: "square.and.pencil",
@@ -44,8 +44,7 @@ final class LauncherDrillDownTests: XCTestCase {
             baseTarget: .command(id: CommandID.newNote, boundArguments: [NewNoteCommandArgs.directory: .string("/projects/spiti")]),
             parameters: BuiltInExecutableCommands.newNote.parameters,
             boundArguments: [NewNoteCommandArgs.directory: .string("/projects/spiti")],
-            parentLauncherItemID: parentID,
-            textParameterID: NewNoteCommandArgs.title
+            parentLauncherItemID: parentID
         )
 
         let dispRowID = "option.param.\(CommandParameterID.disposition)"
@@ -54,9 +53,9 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(targetRow.valueBadge, "Current Pane")
         XCTAssertTrue(targetRow.hasChildren)
 
-        // Drill into disposition parameter -> generic .parameter("disposition") tier
+        // Drill into disposition parameter -> generic .parameterValue tier
         XCTAssertEqual(session.drillIn(row: targetRow, allowExecute: false), .drilled)
-        XCTAssertEqual(session.currentTier, .parameter(CommandParameterID.disposition))
+        XCTAssertEqual(session.mode, .parameterValue(parameterID: CommandParameterID.disposition, executeWhenReady: false))
 
         let targetRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
         XCTAssertEqual(
@@ -69,25 +68,25 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(filtered.map(\.title), ["Split Below"])
 
         let belowRow = try XCTUnwrap(filtered.first)
-        XCTAssertEqual(session.drillIn(row: belowRow, allowExecute: false), .updatedValue)
-        XCTAssertEqual(session.currentTier, .root)
-        XCTAssertEqual(session.selectedRowID, LauncherCommandOptionsSession.executeRowID)
+        XCTAssertEqual(session.drillIn(row: belowRow, allowExecute: false), .updatedValue(refreshSelectorID: nil))
+        XCTAssertEqual(session.mode, .parameterList)
+        XCTAssertEqual(session.selectedRowID, LauncherCommandSession.executeRowID)
         XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string(Disposition.splitDown.wireValue))
 
         XCTAssertEqual(session.drillIn(row: targetRow, allowExecute: false), .drilled)
         let rightRow = try XCTUnwrap(targetRows.first(where: { $0.title == "Split Right" }))
-        XCTAssertTrue(session.applyAndExecute(row: rightRow))
+        XCTAssertTrue(session.applyAndExecute(row: rightRow).shouldExecute)
         XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string(Disposition.splitRight.wireValue))
 
         XCTAssertEqual(session.drillOut(), .exitedSession(parentItemID: parentID))
     }
 
-    func testSaveAsCommandBuildsNamedSavedPipelineWithSplitSizeAndAskSlots() throws {
+    func testSaveAsCommandBuildsNamedSavedPipelineWithSplitSizeAndUnboundPartialParameters() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
 
-        var session = LauncherCommandOptionsSession(
+        var session = LauncherCommandSession(
             commandID: CommandID.newNote,
             title: "New Note",
             systemImage: "square.and.pencil",
@@ -103,9 +102,9 @@ final class LauncherDrillDownTests: XCTestCase {
         )
 
         let rootRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
-        let saveRow = try XCTUnwrap(rootRows.first(where: { $0.id == LauncherCommandOptionsSession.saveAsCommandRowID }))
+        let saveRow = try XCTUnwrap(rootRows.first(where: { $0.id == LauncherCommandSession.saveAsCommandRowID }))
         XCTAssertEqual(session.drillIn(row: saveRow, allowExecute: false), .drilled)
-        XCTAssertEqual(session.currentTier, .saveTitle)
+        XCTAssertEqual(session.mode, .saveTitle)
         XCTAssertTrue(session.isEditingSaveTitle)
 
         XCTAssertEqual(
@@ -141,28 +140,30 @@ final class LauncherDrillDownTests: XCTestCase {
             CanonicalLogicalPath("/notes/daily/sub")
         )
 
-        var unboundSession = LauncherCommandOptionsSession(
-            commandID: CommandID.newNote,
-            title: "New Note",
-            systemImage: "square.and.pencil",
-            footerVerb: "create",
-            baseTarget: .command(id: CommandID.newNote),
-            parameters: BuiltInExecutableCommands.newNote.parameters,
+        // Saving a partially bound required-parameter command keeps the missing parameter unset (nil).
+        let partialSession = LauncherCommandSession(
+            commandID: CommandID.openURI,
+            title: "Open",
+            systemImage: "arrow.up.forward.app",
+            footerVerb: "open",
+            baseTarget: .command(id: CommandID.openURI),
+            parameters: BuiltInExecutableCommands.openURI.parameters,
+            boundArguments: [CommandParameterID.disposition: .string(Disposition.splitRight.wireValue)],
             canSaveAsCommand: true
         )
-        let folderRow = try XCTUnwrap(
-            unboundSession.rows(query: "", catalog: store.commandCatalog, completions: [])
-                .first(where: { $0.id == "option.param.\(NewNoteCommandArgs.directory)" })
+        let partialPipeline = partialSession.makeSavedPipeline(title: "Open in Split")
+        XCTAssertNil(partialPipeline.steps.first?.arguments[OpenURIArguments.Parameter.uri.rawValue])
+        XCTAssertEqual(
+            partialPipeline.steps.first?.arguments[CommandParameterID.disposition],
+            .literal(.string("split-right"))
         )
-        XCTAssertEqual(unboundSession.drillIn(row: folderRow, allowExecute: false), .drilled)
-        let askRow = try XCTUnwrap(
-            unboundSession.rows(query: "", catalog: store.commandCatalog, completions: [])
-                .first(where: { $0.kind == .clearParameter(parameterID: NewNoteCommandArgs.directory) })
+        XCTAssertEqual(
+            CommandPipeline.unboundRequiredSlots(
+                in: partialPipeline.steps,
+                descriptor: { _ in BuiltInExecutableCommands.openURI }
+            ).map(\.parameter.id),
+            [OpenURIArguments.Parameter.uri.rawValue]
         )
-        XCTAssertEqual(askRow.title, "Ask on run")
-        XCTAssertEqual(unboundSession.drillIn(row: askRow, allowExecute: false), .updatedValue)
-        let askPipeline = unboundSession.makeSavedPipeline(title: "Ask Folder Note")
-        XCTAssertEqual(askPipeline.steps.first?.arguments[NewNoteCommandArgs.directory], .ask)
     }
 
     func testTabEntersSubtreeWhileRightArrowEntersActionsDirectly() throws {
@@ -193,34 +194,35 @@ final class LauncherDrillDownTests: XCTestCase {
     }
 
     func testPopTopContextStepsBackMultiStepCompositionAndClearsDefaultOverrides() {
-        let step0 = LauncherCompositionStep(
-            canonicalCommandID: "step.zero",
+        let step0 = CommandBindingStep(
+            commandID: "step.zero",
             title: "Step 0",
             baseParameters: [CommandParameter(id: "a", placeholder: "a", kind: .text)],
-            boundArguments: ["a": .literal(.string("ok"))],
-            activeParameterIndex: 0
+            arguments: ["a": .literal(.string("ok"))]
         )
-        let step1 = LauncherCompositionStep(
-            canonicalCommandID: "step.one",
+        let step1 = CommandBindingStep(
+            commandID: "step.one",
             title: "Step 1",
             baseParameters: [CommandParameter(id: "b", placeholder: "b", kind: .text)],
-            boundArguments: [:],
-            activeParameterIndex: 0
+            arguments: [:]
         )
         var state = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
-            composition: LauncherPipelineComposition(steps: [step0, step1], activeStepIndex: 1),
+            tab: .paths,
+            pathScope: nil,
+            query: "",
+            commandSession: LauncherCommandSession(steps: [step0, step1], activeStepIndex: 1, mode: .parameterList),
             defaultTarget: .newTab
         )
 
         let firstPop = state.popTopContext(activeScope: nil, hasVisibleDescendants: false)
-        if case .updatedComposition(let comp) = firstPop {
-            XCTAssertEqual(comp.activeStepIndex, 0)
+        if case .stayedInCommandSession = firstPop {
+            XCTAssertEqual(state.commandSession?.activeStepIndex, 0)
+            XCTAssertEqual(state.commandSession?.steps.count, 1)
         } else {
             XCTFail("Expected step-back to step 0, got \(firstPop)")
         }
-        XCTAssertEqual(state.popTopContext(activeScope: nil, hasVisibleDescendants: false), .exitedComposition)
-        XCTAssertNil(state.composition)
+        XCTAssertEqual(state.popTopContext(activeScope: nil, hasVisibleDescendants: false), .exitedCommandSession(parentItemID: nil))
+        XCTAssertNil(state.commandSession)
         XCTAssertTrue(state.hasActiveHeaderContext)
         XCTAssertEqual(state.popTopContext(activeScope: nil, hasVisibleDescendants: false), .clearedDefaultTarget)
         XCTAssertFalse(state.hasActiveHeaderContext)
@@ -269,9 +271,7 @@ final class LauncherDrillDownTests: XCTestCase {
         }
 
         // 1. Root state mounts native Menu UIButton (`launcher-view-switcher`)
-        var rootState = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .recent, pathScope: nil, query: "")
-        )
+        var rootState = LauncherPresentationState(tab: .recent, pathScope: nil, query: "")
         let rootHost = UIHostingController(
             rootView: LauncherView(
                 store: store,
@@ -302,7 +302,9 @@ final class LauncherDrillDownTests: XCTestCase {
 
         // 2. ⌘T defaultTarget mounts Row 1 UIScrollView above UITextField and hides view switcher
         var state = LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .paths, pathScope: nil, query: ""),
+            tab: .paths,
+            pathScope: nil,
+            query: "",
             defaultTarget: .newTab
         )
         let binding = Binding(get: { state }, set: { state = $0 })
@@ -339,7 +341,7 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertNil(findAccessibilityID("launcher-view-switcher", in: host.view), "View switcher must hide when Row 1 is active")
 
         // 3. Command options list mounts real native UIKit list container (UICollectionView + UICollectionViewListCell + selection)
-        let optionsSession = LauncherCommandOptionsSession(
+        let optionsSession = LauncherCommandSession(
             commandID: CommandID.newNote,
             title: "New Note",
             systemImage: "square.and.pencil",
@@ -405,7 +407,7 @@ final class LauncherDrillDownTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
 
         let boundArgs: [String: CommandValue] = ["uri": .string("/projects/spiti/hello")]
-        var session = LauncherCommandOptionsSession(
+        var session = LauncherCommandSession(
             commandID: CommandID.openURI,
             title: "Open hello",
             systemImage: "doc.badge.plus",
@@ -431,7 +433,7 @@ final class LauncherDrillDownTests: XCTestCase {
 
         // Web URL defaults to New Tab and includes External Browser.
         let webArgs: [String: CommandValue] = ["uri": .string("https://example.com")]
-        var webSession = LauncherCommandOptionsSession(
+        var webSession = LauncherCommandSession(
             commandID: CommandID.openURI,
             title: "Open in Spiti+ Browser",
             systemImage: "globe",
@@ -449,7 +451,7 @@ final class LauncherDrillDownTests: XCTestCase {
 
         // System-only URL (mailto:) only allows External Browser.
         let mailArgs: [String: CommandValue] = ["uri": .string("mailto:hello@example.com")]
-        var mailSession = LauncherCommandOptionsSession(
+        var mailSession = LauncherCommandSession(
             commandID: CommandID.openURI,
             title: "Open with System",
             systemImage: "arrow.up.right.square",
@@ -466,13 +468,13 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(mailChoices.map(\.title), ["External Browser"])
     }
 
-    func testClearingFolderParameterUpdatesDisplayTitleAndPromptsOnRun() throws {
+    func testClearingFolderParameterResetsToDefaultWithoutAskRow() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
         _ = try store.createNote(atLogicalPath: "/projects/pod0/README", content: "# Pod0\n")
 
-        var session = LauncherCommandOptionsSession(
+        var session = LauncherCommandSession(
             commandID: CommandID.newNote,
             title: "New Bug report in Projects › Pod0",
             systemImage: "square.and.pencil",
@@ -493,31 +495,19 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(session.drillIn(row: folderRow, allowExecute: false), .drilled)
         let folderPickerRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
         let clearRow = try XCTUnwrap(folderPickerRows.first(where: { $0.id == "param.clear.\(NewNoteCommandArgs.directory)" }))
-        XCTAssertEqual(clearRow.title, "Ask on run (Clear)")
-        XCTAssertEqual(session.drillIn(row: clearRow, allowExecute: false), .updatedValue)
+        XCTAssertEqual(clearRow.title, "Default")
+        XCTAssertEqual(session.drillIn(row: clearRow, allowExecute: false), .updatedValue(refreshSelectorID: nil))
 
         XCTAssertNil(session.boundArguments[NewNoteCommandArgs.directory])
-        XCTAssertEqual(session.firstAskParameterID, NewNoteCommandArgs.directory)
         XCTAssertEqual(session.resolvedTitle(catalog: store.commandCatalog), "New Bug report")
         let updatedRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
         let updatedFolderRow = try XCTUnwrap(updatedRows.first(where: { $0.id == "option.param.\(NewNoteCommandArgs.directory)" }))
-        XCTAssertEqual(updatedFolderRow.valueBadge, "Ask on run")
+        XCTAssertEqual(updatedFolderRow.valueBadge, "Default")
 
-        session.executeAfterNextPick = true
-        session.tierStack = [.root, .parameter(NewNoteCommandArgs.directory)]
-        let pickRow = LauncherOptionRow(
-            id: "param.choice.directory./projects/spiti",
-            title: "Spiti+",
-            subtitle: "/projects/spiti",
-            systemImage: "folder",
-            valueBadge: nil,
-            hasChildren: false,
-            isSelectedValue: false,
-            kind: .parameterCompletion(parameterID: NewNoteCommandArgs.directory, value: "/projects/spiti")
-        )
-        XCTAssertEqual(session.drillIn(row: pickRow, allowExecute: false), .execute)
-        XCTAssertNil(session.firstAskParameterID)
-        XCTAssertEqual(session.boundArguments[NewNoteCommandArgs.directory]?.stringValue, "/projects/spiti")
+        // When unbound, drilling into folder again offers no spurious clear row.
+        XCTAssertEqual(session.drillIn(row: updatedFolderRow, allowExecute: false), .drilled)
+        let unboundPickerRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
+        XCTAssertNil(unboundPickerRows.first(where: { $0.id == "param.clear.\(NewNoteCommandArgs.directory)" }))
     }
 
     func testDispositionEncodesSplitSizeInlineInSingleToken() throws {
@@ -527,7 +517,7 @@ final class LauncherDrillDownTests: XCTestCase {
 
         let dispRowID = "option.param.\(CommandParameterID.disposition)"
 
-        var session = LauncherCommandOptionsSession(
+        var session = LauncherCommandSession(
             commandID: CommandID.newNote,
             title: "New Note",
             systemImage: "square.and.pencil",
@@ -543,7 +533,7 @@ final class LauncherDrillDownTests: XCTestCase {
         let sizedRows = session.rows(query: "split-right:360px", catalog: store.commandCatalog, completions: [])
         let sizedRow = try XCTUnwrap(sizedRows.first)
         XCTAssertEqual(sizedRow.title, "Split Right · 360px")
-        XCTAssertEqual(session.drillIn(row: sizedRow, allowExecute: false), .updatedValue)
+        XCTAssertEqual(session.drillIn(row: sizedRow, allowExecute: false), .updatedValue(refreshSelectorID: nil))
         XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string("split-right:360px"))
 
         let afterSplitRows = session.rows(query: "", catalog: store.commandCatalog, completions: [])
@@ -555,7 +545,183 @@ final class LauncherDrillDownTests: XCTestCase {
         let newTabRow = try XCTUnwrap(
             session.rows(query: "new tab", catalog: store.commandCatalog, completions: []).first
         )
-        XCTAssertEqual(session.drillIn(row: newTabRow, allowExecute: false), .updatedValue)
+        XCTAssertEqual(session.drillIn(row: newTabRow, allowExecute: false), .updatedValue(refreshSelectorID: nil))
         XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string("new-tab"))
+    }
+
+    func testRuntimePromptingContractSingleMissingJumpsAndLeftArrowUnwindsToFullParameterList() throws {
+        let params: [CommandParameter] = [
+            CommandParameter(id: "action", placeholder: "action", kind: .entity, isOptional: false),
+            CommandParameter(id: "agent", placeholder: "agent", kind: .entity, isOptional: false),
+            .disposition(capabilities: .allPaneTargets(default: .currentPane)),
+        ]
+
+        // 1. All required bound -> returns nil (caller executes immediately).
+        let fullyBoundStep = CommandBindingStep(
+            commandID: "plugin.demo.send",
+            title: "Send",
+            baseParameters: params,
+            arguments: ["action": .literal(.string("review")), "agent": .literal(.string("delta"))]
+        )
+        XCTAssertNil(LauncherCommandSession.promptingForMissingRequired(
+            steps: [fullyBoundStep],
+            baseTarget: .command(id: "plugin.demo.send")
+        ))
+
+        // 2. Single required parameter missing -> jumps straight into .parameterValue(..., executeWhenReady: true).
+        let oneMissingStep = CommandBindingStep(
+            commandID: "plugin.demo.send",
+            title: "Send",
+            baseParameters: params,
+            arguments: ["action": .literal(.string("review"))]
+        )
+        var singleMissing = try XCTUnwrap(LauncherCommandSession.promptingForMissingRequired(
+            steps: [oneMissingStep],
+            baseTarget: .command(id: "plugin.demo.send")
+        ))
+        XCTAssertEqual(singleMissing.mode, .parameterValue(parameterID: "agent", executeWhenReady: true))
+
+        // Pressing Left Arrow unwinds to the full parameter list so optional Target can also be edited before running.
+        XCTAssertEqual(singleMissing.drillOut(), .stayedInSession(restoredSelection: "option.param.agent"))
+        XCTAssertEqual(singleMissing.mode, .parameterList)
+
+        // Picking a value directly from the single-missing prompt executes immediately on Return.
+        var singleMissingExec = try XCTUnwrap(LauncherCommandSession.promptingForMissingRequired(
+            steps: [oneMissingStep],
+            baseTarget: .command(id: "plugin.demo.send")
+        ))
+        let agentChoice = LauncherOptionRow(
+            id: "param.choice.agent.delta",
+            title: "Delta",
+            subtitle: nil,
+            systemImage: "person",
+            valueBadge: nil,
+            hasChildren: false,
+            isSelectedValue: false,
+            kind: .parameterCompletion(parameterID: "agent", value: "delta")
+        )
+        XCTAssertEqual(singleMissingExec.drillIn(row: agentChoice, allowExecute: true), .execute(refreshSelectorID: nil))
+        XCTAssertEqual(singleMissingExec.boundArguments["agent"], .string("delta"))
+
+        // 3. Multiple required parameters missing -> opens .parameterList focused on the first missing parameter.
+        let multiMissingStep = CommandBindingStep(
+            commandID: "plugin.demo.send",
+            title: "Send",
+            baseParameters: params,
+            arguments: [:]
+        )
+        let multiMissing = try XCTUnwrap(LauncherCommandSession.promptingForMissingRequired(
+            steps: [multiMissingStep],
+            baseTarget: .command(id: "plugin.demo.send")
+        ))
+        XCTAssertEqual(multiMissing.mode, .parameterList)
+        XCTAssertEqual(multiMissing.selectedRowID, "option.param.action")
+    }
+
+    func testRightArrowOnSavedCommandOpensBoundParametersAndRefreshesPluginDynamicParameters() async throws {
+        final class DynamicActionPlugin: SpitiUIPlugin, PluginLauncherCommandProviding {
+            let pluginID = "dyn"
+            let displayName = "Dynamic"
+            func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
+                [
+                    PluginLauncherCommand(
+                        id: "send",
+                        title: "Send Action",
+                        systemImage: "paperplane",
+                        parameters: [
+                            CommandParameter(id: "action", placeholder: "action", kind: .entity, definesDynamicParameters: true),
+                            CommandParameter(id: "agent", placeholder: "agent", kind: .entity),
+                        ],
+                        perform: { _ in nil }
+                    ),
+                ]
+            }
+
+            func dynamicParameters(
+                for commandID: String,
+                selectorParameterID: String,
+                selectorValue: CommandValue,
+                context: any PluginHostContext
+            ) async -> DynamicParameterGroup {
+                guard commandID == "send", selectorParameterID == "action", selectorValue.stringValue == "review" else {
+                    return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
+                }
+                return DynamicParameterGroup(
+                    parentParameterID: "action",
+                    parameters: [CommandParameter(id: "location", placeholder: "location", kind: .text)]
+                )
+            }
+        }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir, uiPlugins: [DynamicActionPlugin()])
+
+        let cmdID = CommandID.plugin(pluginID: "dyn", commandID: "send")
+        let pipeline = CommandPipeline(
+            title: "Review Action",
+            steps: [CommandPipelineStep(commandID: cmdID, arguments: ["action": .literal(.string("review"))])]
+        )
+        let desc = try XCTUnwrap(store.commandCatalog.command(id: cmdID))
+        let schemas = await store.commandCatalog.resolveStepSchemas([pipeline.steps[0].schemaInput(for: desc.parameters)])
+        XCTAssertTrue(CompositeCommandRegistry.shared.save(pipeline, descriptor: { _ in desc }, schemas: schemas))
+        defer { CompositeCommandRegistry.shared.delete(id: pipeline.id) }
+
+        let savedCmd = LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                target: .pipeline(id: pipeline.id),
+                title: pipeline.title,
+                category: .navigation,
+                systemImage: "paperplane"
+            )
+        )
+        var state = LauncherPresentationState(tab: .commands, pathScope: nil, query: "Review Action")
+        let host = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: Binding(get: { state }, set: { state = $0 }),
+                globalCommandsProvider: { [savedCmd] },
+                scopedCommandsProvider: { _ in [] },
+                resolveCommandForTarget: { $0 == .pipeline(id: pipeline.id) ? savedCmd : nil },
+                onDispatch: { _ in .dismissed },
+                onDismiss: {}
+            )
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findTextField(in root: UIView) -> QuickOpenTextField.KeyCommandTextField? {
+            if let match = root as? QuickOpenTextField.KeyCommandTextField { return match }
+            for sub in root.subviews {
+                if let found = findTextField(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let field = try XCTUnwrap(findTextField(in: host.view))
+        field.handlers?.moveRightAtEnd()
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            if state.commandSession?.parameters.contains(where: { $0.id == "location" }) == true {
+                break
+            }
+        }
+
+        let session = try XCTUnwrap(state.commandSession, "Right Arrow on a saved user command must open its bound parameters")
+        XCTAssertEqual(session.savedPipelineID, pipeline.id)
+        XCTAssertEqual(session.boundArguments["action"], .string("review"))
+        XCTAssertTrue(
+            session.parameters.contains(where: { $0.id == "location" }),
+            "Dynamic plugin parameter 'location' must refresh and render inside unified command options"
+        )
     }
 }

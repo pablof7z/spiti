@@ -42,7 +42,7 @@ extension WorkspaceRootView {
         )
         let sceneID = commandBridge.registeredSceneID ?? ActiveSceneTracker.registrationID(for: windowSceneID)
         let definitions = store.pluginHost.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
-            WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
+            WorkspaceCommandRouter.shared.saveableCommandCatalog(pluginHost: store.pluginHost)
         }
         let byID = Dictionary(definitions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for step in steps {
@@ -72,11 +72,20 @@ extension WorkspaceRootView {
             schemas = [:]
         }
         guard !Task.isCancelled else { return .failed(reason: "Pipeline cancelled.") }
-        if let reason = CommandPipeline.validateBindings(
-            in: steps, descriptor: { byID[$0] },
+        if let reason = CommandPipeline.validateBindings(in: steps, descriptor: { byID[$0] }) {
+            if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
+            return .failed(reason: reason)
+        }
+        let implicitInputs: (ExecutableCommandDescriptor) -> Set<String> = {
+            Set(invocation.implicitArguments(for: $0.parameters).keys)
+        }
+        if let missing = CommandPipeline.unboundRequiredSlots(
+            in: steps,
+            descriptor: { byID[$0] },
             dynamicParameters: schemas,
-            implicitInputs: { Set(invocation.implicitArguments(for: $0.parameters).keys) }
-        ) {
+            implicitInputs: implicitInputs
+        ).first {
+            let reason = "Step \(missing.stepIndex + 1) requires a value for '\(missing.parameter.placeholder)'."
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .failed(reason: reason)
         }
@@ -88,6 +97,9 @@ extension WorkspaceRootView {
         let result = await CommandPipelineRunner.run(
             steps: steps,
             snapshot: snapshot,
+            descriptor: { byID[$0] },
+            dynamicParameters: schemas,
+            implicitInputs: implicitInputs,
             readOutput: { commandID, field, value in byID[commandID]?.outputValue(field, from: value) },
             isOptionalParameter: { commandID, parameterID in
                 if let param = byID[commandID]?.parameters.first(where: { $0.id == parameterID }) {

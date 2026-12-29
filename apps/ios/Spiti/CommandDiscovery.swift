@@ -40,6 +40,22 @@ enum CommandDiscovery {
         return result
     }
 
+    /// Commands eligible as a saved user command (all composable commands plus parameterized
+    /// standalone commands such as `launcher.open`).
+    static func saveable(
+        appCommands: [String: AppCommandRegistration], plugins: [ExecutableCommandDescriptor]
+    ) -> [ExecutableCommandDescriptor] {
+        var result = composable(appCommands: appCommands, plugins: plugins)
+        var seen = Set(result.map(\.id))
+        for desc in BuiltInExecutableCommands.all where !desc.parameters.isEmpty && seen.insert(desc.id).inserted {
+            result.append(desc)
+        }
+        for desc in plugins where !desc.parameters.isEmpty && seen.insert(desc.id).inserted {
+            result.append(desc)
+        }
+        return result
+    }
+
     /// Returns live command descriptors for all Mac app commands (app commands, built-in parameterized
     /// commands, window built-ins, and active Swift UI plugins).
     static func live(
@@ -88,13 +104,13 @@ enum CommandDiscovery {
             )
         }
 
-        let composableByID = Dictionary(
-            composable(appCommands: appCommands, plugins: plugins).map { ($0.id, $0) },
+        let saveableByID = Dictionary(
+            saveable(appCommands: appCommands, plugins: plugins).map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
         for pipeline in pipelines {
             let stepModeReason = pipeline.steps.lazy.compactMap { step -> String? in
-                guard let desc = composableByID[step.commandID] else { return nil }
+                guard let desc = saveableByID[step.commandID] else { return nil }
                 return CommandAdmission.modeUnavailableReason(for: desc, mode: mode)
             }.first
             let firstStepReason: String? = pipeline.steps.first.flatMap { step in
@@ -103,10 +119,10 @@ enum CommandDiscovery {
             }
             let reason = stepModeReason
                 ?? (!hasWindow ? noWindowReason : nil)
-                ?? CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: { composableByID[$0] })
+                ?? CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: { saveableByID[$0] })
                 ?? firstStepReason
-            let inputSchema = pipeline.promptInputSchema(descriptor: { composableByID[$0] }, dynamicParameters: pipelineSchemas)
-            let output = pipeline.steps.last.flatMap { composableByID[$0.commandID] }
+            let inputSchema = pipeline.promptInputSchema(descriptor: { saveableByID[$0] }, dynamicParameters: pipelineSchemas)
+            let output = pipeline.steps.last.flatMap { saveableByID[$0.commandID] }
             byID[pipeline.commandID] = AppCommandDescriptor(
                 id: pipeline.commandID,
                 title: pipeline.title,

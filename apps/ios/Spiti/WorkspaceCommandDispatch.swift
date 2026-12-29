@@ -101,30 +101,31 @@ extension WorkspaceSceneCommandDispatcher {
         input: CommandInvocationInput,
         canPrompt: Bool
     ) -> Bool {
-        let resolved = ParameterTypeRegistry.shared.resolveSchema(
-            base: command.parameters
+        guard canPrompt else { return false }
+        let step = CommandBindingStep(
+            commandID: command.id,
+            title: command.title,
+            systemImage: command.systemImage,
+            parameterSummary: command.parameterSummary,
+            baseParameters: store.commandCatalog.parameters(forCommandID: command.id, boundArguments: input.arguments),
+            outputFields: command.outputFields,
+            arguments: input.arguments.mapValues(CommandStepArgument.literal)
         )
-        guard canPrompt,
-              let firstUnbound = resolved.parameters.firstIndex(where: {
-                  !$0.isOptional && input.arguments[$0.id]?.isBoundValue != true && $0.defaultValue == nil
-              }) else {
+        guard let session = LauncherCommandSession.promptingForMissingRequired(
+            steps: [step],
+            baseTarget: .command(id: command.id, boundArguments: input.arguments),
+            canSaveAsCommand: true,
+            snapshot: environment.capturePipelineContext(input)
+        ) else {
             return false
         }
-        let composition = LauncherPipelineComposition(
-            canonicalCommandID: command.id,
-            title: command.title,
-            parameterSummary: command.parameterSummary,
-            baseParameters: command.parameters,
-            outputFields: command.outputFields,
-            boundArguments: input.arguments,
-            activeParameterIndex: firstUnbound,
-            snapshot: environment.capturePipelineContext(input)
-        )
         launcherSession.open(LauncherPresentationState(
-            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
+            tab: .commands,
+            pathScope: nil,
+            query: "",
             querySelection: .end,
             selectionToken: UUID(),
-            composition: composition
+            commandSession: session
         ))
         return true
     }
@@ -354,29 +355,40 @@ extension WorkspaceSceneCommandDispatcher {
                     return .executed(value)
                 case .missingParameters(let dynamicGroups, let firstUnbound, let resolvedArgs):
                     if canPrompt {
-                        let resolvedSchema = ParameterTypeRegistry.shared.resolveSchema(
-                            base: hostCmd.command.parameters,
-                            pluginDynamic: dynamicGroups
+                        let step = CommandBindingStep(
+                            commandID: hostCmd.canonicalCommandID,
+                            title: hostCmd.displayTitle,
+                            systemImage: hostCmd.command.systemImage,
+                            parameterSummary: hostCmd.command.parameterSummary,
+                            baseParameters: hostCmd.command.parameters,
+                            pluginDynamicGroups: dynamicGroups,
+                            outputFields: hostCmd.command.outputFields,
+                            arguments: resolvedArgs.mapValues(CommandStepArgument.literal)
                         )
-                        let activeParam = resolvedSchema.parameters[firstUnbound]
-                        let initialQuery = activeParam.kind == .path ? activeParam.placeholder : ""
-                        launcherSession.open(LauncherPresentationState(
-                            spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: initialQuery),
-                            querySelection: initialQuery.isEmpty ? .end : .selectAll,
-                            selectionToken: UUID(),
-                            composition: LauncherPipelineComposition(
-                                canonicalCommandID: hostCmd.canonicalCommandID,
-                                title: hostCmd.displayTitle,
-                                parameterSummary: hostCmd.command.parameterSummary,
-                                baseParameters: hostCmd.command.parameters,
-                                pluginDynamicGroups: dynamicGroups,
-                                outputFields: hostCmd.command.outputFields,
-                                boundArguments: resolvedArgs,
-                                activeParameterIndex: firstUnbound,
-                                snapshot: snapshot
-                            )
-                        ))
-                        return .executed(nil)
+                        if let session = LauncherCommandSession.promptingForMissingRequired(
+                            steps: [step],
+                            baseTarget: .command(id: hostCmd.canonicalCommandID, boundArguments: resolvedArgs),
+                            canSaveAsCommand: true,
+                            snapshot: snapshot
+                        ) {
+                            let initialQuery: String
+                            if case .parameterValue = session.mode,
+                               let activeParam = session.activeParameter,
+                               activeParam.kind == .path {
+                                initialQuery = activeParam.placeholder
+                            } else {
+                                initialQuery = ""
+                            }
+                            launcherSession.open(LauncherPresentationState(
+                                tab: .commands,
+                                pathScope: nil,
+                                query: initialQuery,
+                                querySelection: initialQuery.isEmpty ? .end : .selectAll,
+                                selectionToken: UUID(),
+                                commandSession: session
+                            ))
+                            return .executed(nil)
+                        }
                     }
                     let resolvedSchema = ParameterTypeRegistry.shared.resolveSchema(
                         base: hostCmd.command.parameters,
@@ -420,65 +432,72 @@ extension WorkspaceSceneCommandDispatcher {
                 return .staleTarget(label: label)
             }
             let steps = CommandPipelineRunner.bindRuntimeInputs(input.arguments, to: pipeline.steps)
-            if canPrompt, !CommandPipeline.askSlots(in: steps).isEmpty {
-                let descriptors = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
-                let byID = Dictionary(descriptors.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                let schemas = await ParameterizedCommandCatalog.resolvedPipelineStepSchemas(
-                    for: steps, pluginHost: store.pluginHost, descriptor: { byID[$0] }
+            let descriptors = WorkspaceCommandRouter.shared.saveableCommandCatalog(pluginHost: store.pluginHost)
+            let byID = Dictionary(descriptors.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let stepInputs = steps.compactMap { step -> CommandPipelineStep.SchemaInput? in
+                guard let command = byID[step.commandID] else { return nil }
+                return step.schemaInput(
+                    for: command.parameters,
+                    implicitArguments: input.implicitArguments(for: command.parameters)
                 )
-                var compSteps: [LauncherCompositionStep] = []
-                for (index, step) in steps.enumerated() {
-                    let desc = byID[step.commandID]
-                    var draftStep = LauncherCompositionStep(
-                        id: step.id,
-                        canonicalCommandID: step.commandID,
-                        title: desc?.title ?? "Unavailable Command",
-                        parameterSummary: desc?.parameterSummary,
-                        baseParameters: desc?.parameters ?? [],
-                        outputFields: desc?.outputFields ?? [],
-                        boundArguments: step.arguments,
-                        savedBindingIDs: Set(pipeline.steps[index].arguments.keys)
-                    )
-                    let dynamic = schemas[step.id] ?? []
-                    if !dynamic.isEmpty {
-                        draftStep.updateDynamicGroups([DynamicParameterGroup(parentParameterID: "_dynamic", parameters: dynamic)])
-                    }
-                    compSteps.append(draftStep)
-                }
-                var composition = LauncherPipelineComposition(
-                    steps: compSteps,
-                    savedPipelineID: pipeline.id,
-                    savedPipelineTitle: pipeline.title,
-                    snapshot: snapshot
-                )
-                composition.selectNextUnboundParameter()
-                guard !Task.isCancelled, canProceed() else { return .unavailable(reason: "Command cancelled") }
-                launcherSession.open(LauncherPresentationState(
-                    spec: LauncherPresetSpec(tab: .commands, pathScope: nil, query: ""),
-                    querySelection: .end,
-                    selectionToken: UUID(),
-                    composition: composition
-                ))
-                return .executed(nil)
             }
-            if input.mode == .interactive {
+            let schemaSnapshot = await store.commandCatalog.resolveStepSchemas(stepInputs, snapshot: snapshot)
+            let schemasByStepID = schemaSnapshot.byStepID
+            let groupsByStepID = schemaSnapshot.groupsByStepID
+            let missing = CommandPipeline.unboundRequiredSlots(
+                in: steps,
+                descriptor: { byID[$0] },
+                dynamicParameters: schemasByStepID,
+                implicitInputs: { Set(input.implicitArguments(for: $0.parameters).keys) }
+            )
+            if !missing.isEmpty {
+                if canPrompt {
+                    let bindingSteps = steps.map { step -> CommandBindingStep in
+                        let desc = byID[step.commandID]
+                        let params = store.commandCatalog.parameters(
+                            forCommandID: step.commandID,
+                            boundArguments: step.literalArguments
+                        )
+                        return CommandBindingStep(
+                            id: step.id,
+                            commandID: step.commandID,
+                            title: desc?.title ?? "Unavailable Command",
+                            systemImage: desc?.systemImage ?? "command",
+                            parameterSummary: desc?.parameterSummary,
+                            baseParameters: params.isEmpty ? (desc?.parameters ?? []) : params,
+                            pluginDynamicGroups: groupsByStepID[step.id] ?? [],
+                            outputFields: desc?.outputFields ?? [],
+                            arguments: step.arguments
+                        )
+                    }
+                    guard !Task.isCancelled, canProceed() else { return .unavailable(reason: "Command cancelled") }
+                    if let session = LauncherCommandSession.promptingForMissingRequired(
+                        steps: bindingSteps,
+                        baseTarget: .pipeline(id: pipeline.id),
+                        savedPipelineID: pipeline.id,
+                        savedPipelineTitle: pipeline.title,
+                        canSaveAsCommand: true,
+                        snapshot: snapshot
+                    ) {
+                        launcherSession.open(LauncherPresentationState(
+                            tab: .commands,
+                            pathScope: nil,
+                            query: "",
+                            querySelection: .end,
+                            selectionToken: UUID(),
+                            commandSession: session
+                        ))
+                        return .executed(nil)
+                    }
+                }
+                let first = missing[0]
+                return .failed(reason: "Step \(first.stepIndex + 1) requires a value for '\(first.parameter.placeholder)'.")
+            }
+            let keepsLauncherOpen = steps.count == 1 && steps[0].commandID == CommandID.launcher
+            if input.mode == .interactive && !keepsLauncherOpen {
                 await environment.dismissLauncherBeforeCommand()
             }
             return await environment.executePipelineSteps(steps, snapshot, true)
-
-        case .launcherPreset(let id):
-            guard let preset = KeymapStore.shared.preset(id: id) else {
-                let label = KeymapStore.shared.title(for: target)
-                environment.showToast("Preset not found: \(label)")
-                return .staleTarget(label: label)
-            }
-            launcherSession.open(LauncherPresentationState(
-                spec: preset.spec,
-                querySelection: .end,
-                selectionToken: UUID(),
-                composition: nil
-            ))
-            return .executed(nil)
         }
     }
 }

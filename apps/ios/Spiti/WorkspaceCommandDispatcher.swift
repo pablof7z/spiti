@@ -105,10 +105,10 @@ struct WorkspaceSceneCommandDispatcher {
         }
     }
 
-    func executeComposedPluginCommand(_ composition: LauncherPipelineComposition) {
-        let steps = composition.toPipelineSteps()
-        let validatePipeline = composition.savedPipelineID != nil || steps.count > 1
-        let snapshot = composition.snapshot ?? environment.capturePipelineContext(.interactive())
+    func executeComposedCommand(_ session: LauncherCommandSession) {
+        let steps = session.toPipelineSteps()
+        let validatePipeline = session.savedPipelineID != nil || steps.count > 1
+        let snapshot = session.snapshot ?? environment.capturePipelineContext(.interactive())
         Task { @MainActor in
             _ = await environment.executePipelineSteps(steps, snapshot, validatePipeline)
         }
@@ -409,6 +409,49 @@ struct WorkspaceSceneCommandDispatcher {
         }
     }
 
+    func dispatchLauncherOpenCommand(_ input: CommandInvocationInput) -> CommandDispatchResult {
+        let tabArg = input.stringArgument(LauncherCommandArgs.tab)
+        let scopeArg = input.stringArgument(LauncherCommandArgs.scope)
+        let queryArg = input.stringArgument(LauncherCommandArgs.query)
+        let hasExplicitArguments = (tabArg != nil) || (scopeArg != nil) || (queryArg != nil)
+
+        if !hasExplicitArguments {
+            if launcherSession.isOpen {
+                launcherSession.dismiss()
+            } else {
+                launcherSession.open()
+            }
+            return .executed(nil)
+        }
+
+        let resolvedTab: LauncherTab
+        if let tabArg {
+            guard let parsed = LauncherTab(wireValue: tabArg) else {
+                return .failed(reason: "Unknown launcher tab: \(tabArg)")
+            }
+            resolvedTab = parsed
+        } else {
+            resolvedTab = scopeArg != nil ? .paths : .recent
+        }
+
+        let resolvedScope: CanonicalLogicalPath?
+        if let scopeArg {
+            let canonical = CanonicalLogicalPath(scopeArg)
+            resolvedScope = canonical.isRoot ? nil : canonical
+        } else {
+            resolvedScope = nil
+        }
+
+        launcherSession.open(LauncherPresentationState(
+            tab: resolvedTab,
+            pathScope: resolvedScope,
+            query: queryArg ?? "",
+            querySelection: .end,
+            selectionToken: UUID()
+        ))
+        return .executed(nil)
+    }
+
     func dispatchBuiltInCommand(
         id: String,
         target: CommandTarget,
@@ -433,14 +476,6 @@ struct WorkspaceSceneCommandDispatcher {
             capabilities: environment.commandMenuCapabilities()
         ) {
             return .unavailable(reason: reason)
-        }
-        if id == CommandID.launcher {
-            if launcherSession.isOpen {
-                launcherSession.dismiss()
-            } else {
-                launcherSession.open()
-            }
-            return .executed(nil)
         }
         if launcherSession.isOpen {
             launcherSession.dismiss()

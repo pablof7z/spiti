@@ -33,6 +33,9 @@ import androidx.compose.ui.unit.dp
 import io.f7z.spiti.pluginkit.SpitiLocalStore
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 
 @Serializable
 data class WorkspaceShortcut(val keyCode: Int, val modifiers: Int) {
@@ -91,7 +94,6 @@ sealed interface LauncherTarget {
             Open -> WorkspaceCommandID.LAUNCHER
             is Command -> if (arguments.isEmpty()) id else "$id?${arguments.entries.sortedBy { it.key }.joinToString("&") { "${it.key}=${it.value}" }}"
             is Path -> "path:$logicalPath"
-            is Preset -> "preset:$id"
         }
 
     @Serializable
@@ -102,25 +104,12 @@ sealed interface LauncherTarget {
 
     @Serializable
     data class Path(val logicalPath: String) : LauncherTarget
-
-    @Serializable
-    data class Preset(val id: String) : LauncherTarget
-
 }
 
 @Serializable
 enum class LauncherMode(val label: String) {
     QUICK_OPEN("Quick Open"), SEARCH("Search"), COMMANDS("Commands"),
 }
-
-@Serializable
-data class LauncherPreset(
-    val id: String,
-    val name: String,
-    val mode: LauncherMode,
-    val query: String,
-    val scopePath: String?,
-)
 
 @Serializable
 data class WorkspaceShortcutBinding(
@@ -133,7 +122,6 @@ data class WorkspaceShortcutBinding(
 data class WorkspaceKeymap(
     val opener: WorkspaceShortcut? = null,
     val bindings: List<WorkspaceShortcutBinding> = emptyList(),
-    val presets: List<LauncherPreset> = emptyList(),
 ) {
     val openerLabel: String get() = (opener ?: defaultOpener).label
 
@@ -172,8 +160,7 @@ class WorkspaceHotkeys(private val localStore: SpitiLocalStore, context: Context
     private fun load(context: Context): WorkspaceKeymap {
         val stored = localStore.string(STORAGE_KEY)
         if (stored != null) {
-            return runCatching { json.decodeFromString(WorkspaceKeymap.serializer(), stored) }
-                .getOrDefault(WorkspaceKeymap())
+            return decodeKeymapResiliently(stored)
         }
         val preferences = context.getSharedPreferences("workspace-hotkeys", Context.MODE_PRIVATE)
         val keyCode = preferences.getInt("palette-key", KeyEvent.KEYCODE_UNKNOWN)
@@ -182,6 +169,18 @@ class WorkspaceHotkeys(private val localStore: SpitiLocalStore, context: Context
         val migrated = WorkspaceKeymap(opener = opener)
         persist(migrated)
         return migrated
+    }
+
+    private fun decodeKeymapResiliently(stored: String): WorkspaceKeymap {
+        val root = runCatching { json.parseToJsonElement(stored) as? JsonObject }.getOrNull()
+            ?: return WorkspaceKeymap()
+        val opener = root["opener"]?.let { el ->
+            runCatching { json.decodeFromJsonElement<WorkspaceShortcut>(el) }.getOrNull()
+        }
+        val bindings = (root["bindings"] as? JsonArray).orEmpty().mapNotNull { el ->
+            runCatching { json.decodeFromJsonElement<WorkspaceShortcutBinding>(el) }.getOrNull()
+        }
+        return WorkspaceKeymap(opener = opener, bindings = bindings)
     }
 
     private fun persist(next: WorkspaceKeymap) {
@@ -213,13 +212,6 @@ class WorkspaceHotkeys(private val localStore: SpitiLocalStore, context: Context
         else keymap.copy(bindings = keymap.bindings.filterNot { it.target == target })
         update(next)
     }
-
-    fun savePreset(preset: LauncherPreset) = update(keymap.copy(presets = keymap.presets + preset))
-
-    fun removePreset(id: String) = update(keymap.copy(
-        presets = keymap.presets.filterNot { it.id == id },
-        bindings = keymap.bindings.filterNot { it.target == LauncherTarget.Preset(id) },
-    ))
 
     private fun isReservedEditingShortcut(shortcut: WorkspaceShortcut): Boolean {
         val editingModifier = shortcut.modifiers == KeyEvent.META_CTRL_ON ||

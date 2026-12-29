@@ -525,10 +525,6 @@ final class KeymapStore: ObservableObject {
         get { commandPreferences.overrides }
         set { commandPreferences.overrides = newValue }
     }
-    private(set) var presets: [LauncherPreset] {
-        get { commandPreferences.presets }
-        set { commandPreferences.presets = newValue }
-    }
     var compositeCommands: CompositeCommandRegistry { commandPreferences.compositeCommands }
     @Published private(set) var dynamicLayoutCommands: [DynamicLayoutCommand] = []
     @Published private(set) var navigationModifiers: NavigationModifierMap = .defaults
@@ -703,10 +699,6 @@ final class KeymapStore: ObservableObject {
         if let layoutCmd = dynamicLayoutCommands.first(where: { $0.target == target }) {
             return layoutCmd.title
         }
-        if case .launcherPreset(let id) = target,
-           let preset = preset(id: id) {
-            return preset.title
-        }
         if case .pipeline(let id) = target,
            let pipeline = compositeCommands.pipeline(id: id) {
             return pipeline.title
@@ -720,8 +712,6 @@ final class KeymapStore: ObservableObject {
         case .parameterizedCommand(let id, let args):
             let summary = args.sorted { $0.key < $1.key }.map(\.value.displayText).joined(separator: " ")
             return summary.isEmpty ? id : "\(id) (\(summary))"
-        case .launcherPreset:
-            return "Deleted Launcher Command"
         case .pipeline:
             return "Deleted Saved Command"
         }
@@ -813,7 +803,7 @@ final class KeymapStore: ObservableObject {
                     }
                     return false
                 }
-            case .command, .launcherPreset, .pipeline:
+            case .command, .pipeline:
                 return false
             }
         }
@@ -856,7 +846,7 @@ final class KeymapStore: ObservableObject {
                     }
                 }
                 updatedTarget = remapped == boundArguments ? target : .command(id: id, boundArguments: remapped)
-            case .command, .launcherPreset, .pipeline:
+            case .command, .pipeline:
                 updatedTarget = target
             }
 
@@ -880,20 +870,8 @@ final class KeymapStore: ObservableObject {
             }
         }
 
-        var nextPresets = presets
-        for idx in nextPresets.indices {
-            if let pathScope = nextPresets[idx].spec.pathScope {
-                let next = relocation.resolve(pathScope.path)
-                if next != pathScope.path {
-                    nextPresets[idx].spec.pathScope = LauncherPathScope(path: next, mode: pathScope.mode)
-                    changed = true
-                }
-            }
-        }
-
         if changed {
             overrides = nextOverrides
-            presets = nextPresets
         }
         let compositesChanged = compositeCommands.relocatePaths(
             parameterIDs: { id in pathParameterIDs(id).union(uriParameterIDs(id)) },
@@ -1012,52 +990,5 @@ private struct OptionalHotkeyShortcutModifier: ViewModifier {
 extension View {
     func hotkeyShortcut(_ shortcut: KeyboardShortcut?) -> some View {
         modifier(OptionalHotkeyShortcutModifier(shortcut: shortcut))
-    }
-}
-
-/// Coordinates saved command changes with their bound hotkey overrides.
-extension KeymapStore {
-    // MARK: - Launcher Presets
-
-    func preset(id: UUID) -> LauncherPreset? {
-        presets.first(where: { $0.id == id })
-    }
-
-    func savePreset(_ preset: LauncherPreset) {
-        guard !preset.title.isEmpty else { return }
-        Self.upsert(preset, in: &presets)
-        persistSavedCommand(.launcherPreset(id: preset.id), title: preset.title)
-    }
-
-    /// Atomically removes the preset and any shortcut override bound to it.
-    func deletePreset(id: UUID) {
-        deleteSavedCommand(id: id, target: .launcherPreset(id: id), from: \.presets)
-    }
-
-    private static func upsert<Record: Identifiable>(
-        _ record: Record, in records: inout [Record]
-    ) {
-        if let index = records.firstIndex(where: { $0.id == record.id }) {
-            records[index] = record
-        } else {
-            records.insert(record, at: 0)
-        }
-    }
-
-    private func persistSavedCommand(_ target: CommandTarget, title: String) {
-        commandPreferences.updateShortcutTitle(for: target, title: title)
-        persistAndNotify()
-    }
-
-    private func deleteSavedCommand<Record: Identifiable>(
-        id: UUID, target: CommandTarget,
-        from records: ReferenceWritableKeyPath<KeymapStore, [Record]>
-    ) where Record.ID == UUID {
-        let count = self[keyPath: records].count
-        self[keyPath: records].removeAll { $0.id == id }
-        let removedOverride = overrides.removeValue(forKey: target) != nil
-        if self[keyPath: records].count != count || removedOverride {
-            persistAndNotify()
-        }
     }
 }

@@ -1,6 +1,9 @@
 import Foundation
 import SpitiPluginKit
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Distinguishes interactive UI triggers (`⌘P`, hotkeys, menus) from headless/programmatic
 /// callers (`spiti run`, hooks, pipeline steps).
@@ -355,6 +358,7 @@ final class WorkspaceCommandRouter: ObservableObject {
 
     private let tracker: ActiveSceneTracker
     private let sceneRegistry: SceneRegistry<SceneEntry>
+    private let keySceneIDProvider: @MainActor () -> String?
     private var windowOpener: AppWindowOpener?
     private var appCommands: [String: AppCommandRegistration] = [:]
     private let readinessWaiter = ReadinessWaiter<SceneReadinessKey, String>()
@@ -372,12 +376,28 @@ final class WorkspaceCommandRouter: ObservableObject {
 
     @Published private(set) var menuCapabilities = CommandMenuCapabilities()
 
-    init(tracker: ActiveSceneTracker = .shared) {
+    init(
+        tracker: ActiveSceneTracker = .shared,
+        keySceneIDProvider: (@MainActor () -> String?)? = nil
+    ) {
         self.tracker = tracker
         self.sceneRegistry = SceneRegistry<SceneEntry>(tracker: tracker)
+        self.keySceneIDProvider = keySceneIDProvider ?? Self.defaultKeySceneID
         self.activeSceneLifecycleObserverID = tracker.addLifecycleObserver { [weak self] event in
             self?.handleSceneFocusLifecycle(event)
         }
+    }
+
+    private static func defaultKeySceneID() -> String? {
+        #if targetEnvironment(macCatalyst)
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            if windowScene.keyWindow?.isKeyWindow == true {
+                return windowScene.session.persistentIdentifier
+            }
+        }
+        #endif
+        return nil
     }
 
     deinit {
@@ -698,6 +718,10 @@ final class WorkspaceCommandRouter: ObservableObject {
         CommandDiscovery.composable(appCommands: appCommands, plugins: pluginHost.pluginExecutableCommandDescriptors())
     }
 
+    func saveableCommandCatalog(pluginHost: SpitiPluginHost) -> [ExecutableCommandDescriptor] {
+        CommandDiscovery.saveable(appCommands: appCommands, plugins: pluginHost.pluginExecutableCommandDescriptors())
+    }
+
     func listCommandDescriptors(
         excluding daemonCommandIDs: Set<String> = [], includeDynamicParameters: Bool = true
     ) async -> [AppCommandDescriptor] {
@@ -710,9 +734,9 @@ final class WorkspaceCommandRouter: ObservableObject {
         let pipelines = CompositeCommandRegistry.shared.all
         let schemas: [UUID: [CommandParameter]]
         if includeDynamicParameters, let host, hasWindow {
-            let commands = CommandDiscovery.composable(appCommands: registeredCommands, plugins: plugins)
+            let commands = CommandDiscovery.saveable(appCommands: registeredCommands, plugins: plugins)
             let byID = Dictionary(commands.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let steps = pipelines.filter { !CommandPipeline.askSlots(in: $0.steps).isEmpty }.flatMap(\.steps)
+            let steps = pipelines.flatMap(\.steps)
             schemas = await ParameterizedCommandCatalog.resolvedPipelineStepSchemas(
                 for: steps, pluginHost: host, descriptor: { byID[$0] }
             )
@@ -734,6 +758,12 @@ final class WorkspaceCommandRouter: ObservableObject {
     }
 
     private func activeEligibleSceneID() -> String? {
+        #if targetEnvironment(macCatalyst)
+        if let keySceneID = keySceneIDProvider(),
+           sceneRegistry.entry(for: keySceneID)?.dispatcher != nil {
+            return keySceneID
+        }
+        #endif
         while let id = eligibleForegroundScenes.first {
             if sceneRegistry.entry(for: id)?.dispatcher != nil {
                 return id

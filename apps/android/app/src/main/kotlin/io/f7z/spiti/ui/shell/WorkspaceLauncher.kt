@@ -8,22 +8,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,14 +52,12 @@ import io.f7z.spiti.pluginkit.PluginLauncherPrompt
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
 import io.f7z.spiti.ui.commands.LauncherMode
-import io.f7z.spiti.ui.commands.LauncherPreset
 import io.f7z.spiti.ui.commands.LauncherTarget
 import io.f7z.spiti.ui.commands.ShortcutAssignment
 import io.f7z.spiti.ui.commands.ShortcutRecorder
 import io.f7z.spiti.ui.commands.WorkspaceCommand
 import io.f7z.spiti.ui.commands.WorkspaceCommandPalette
 import io.f7z.spiti.ui.commands.WorkspaceHotkeys
-import java.util.UUID
 
 class WorkspaceLauncherSession {
     var isOpen by mutableStateOf(false)
@@ -111,14 +103,6 @@ class WorkspaceLauncherSession {
         prompt = null
         isOpen = false
     }
-
-    fun preset(name: String): LauncherPreset = LauncherPreset(
-        id = UUID.randomUUID().toString(),
-        name = name,
-        mode = mode,
-        query = if (mode == LauncherMode.COMMANDS) commandField.text else searchField.text,
-        scopePath = if (mode == LauncherMode.COMMANDS) null else scopePath,
-    )
 }
 
 data class LauncherCommandPrompt(val command: LauncherTarget.Command, val request: PluginLauncherPrompt)
@@ -136,8 +120,6 @@ internal fun WorkspaceLauncher(
     recentCommands: List<String>,
     onDispatch: (LauncherTarget, String?) -> Unit,
 ) {
-    var savingPreset by remember { mutableStateOf(false) }
-    var managingPresets by remember { mutableStateOf(false) }
     var assignment by remember { mutableStateOf<ShortcutAssignment?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     var scopeMenuOpen by remember { mutableStateOf(false) }
@@ -190,18 +172,6 @@ internal fun WorkspaceLauncher(
                                             onClick = { launcher.mode = mode; menuOpen = false },
                                         )
                                     }
-                                    if (hotkeys.keymap.presets.isNotEmpty()) {
-                                        HorizontalDivider()
-                                        hotkeys.keymap.presets.forEach { preset ->
-                                            DropdownMenuItem(
-                                                text = { Text(preset.name) },
-                                                onClick = {
-                                                    menuOpen = false
-                                                    onDispatch(LauncherTarget.Preset(preset.id), null)
-                                                },
-                                            )
-                                        }
-                                    }
                                 }
                             }
                             if (launcher.mode != LauncherMode.COMMANDS) {
@@ -227,24 +197,6 @@ internal fun WorkspaceLauncher(
                                                 onClick = { launcher.scopePath = path; scopeMenuOpen = false },
                                             )
                                         }
-                                    }
-                                }
-                            }
-                            Box {
-                                var more by remember { mutableStateOf(false) }
-                                IconButton(onClick = { more = true }, modifier = Modifier.testTag("launcher-more")) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = "Launcher options")
-                                }
-                                DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                                    DropdownMenuItem(
-                                        text = { Text("Save launcher preset") },
-                                        onClick = { more = false; savingPreset = true },
-                                    )
-                                    if (hotkeys.keymap.presets.isNotEmpty()) {
-                                        DropdownMenuItem(
-                                            text = { Text("Manage launcher presets") },
-                                            onClick = { more = false; managingPresets = true },
-                                        )
                                     }
                                 }
                             }
@@ -318,60 +270,6 @@ internal fun WorkspaceLauncher(
         }
     }
 
-    if (savingPreset) {
-        var name by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { savingPreset = false },
-            title = { Text("Save launcher preset") },
-            text = {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Name") },
-                    singleLine = true,
-                    modifier = Modifier.testTag("launcher-preset-name"),
-                )
-            },
-            confirmButton = {
-                TextButton(enabled = name.isNotBlank(), modifier = Modifier.testTag("launcher-save-preset"), onClick = {
-                    val preset = launcher.preset(name.trim())
-                    hotkeys.savePreset(preset)
-                    savingPreset = false
-                    assignment = ShortcutAssignment(LauncherTarget.Preset(preset.id), preset.name)
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { savingPreset = false }) { Text("Cancel") } },
-        )
-    }
-
-    if (managingPresets) {
-        AlertDialog(
-            onDismissRequest = { managingPresets = false },
-            title = { Text("Launcher presets") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    hotkeys.keymap.presets.forEach { preset ->
-                        val target = LauncherTarget.Preset(preset.id)
-                        ListItem(
-                            headlineContent = { Text(preset.name) },
-                            supportingContent = {
-                                TextButton(onClick = { assignment = ShortcutAssignment(target, preset.name) }) {
-                                    Text(hotkeys.keymap.bindingFor(target)?.shortcut?.label ?: "Assign shortcut")
-                                }
-                            },
-                            trailingContent = {
-                                TextButton(
-                                    onClick = { hotkeys.removePreset(preset.id) },
-                                    modifier = Modifier.testTag("launcher-remove-preset-${preset.name}"),
-                                ) { Text("Remove") }
-                            },
-                        )
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { managingPresets = false }) { Text("Done") } },
-        )
-    }
     assignment?.let { active -> ShortcutRecorder(active, hotkeys) { assignment = null } }
 }
 

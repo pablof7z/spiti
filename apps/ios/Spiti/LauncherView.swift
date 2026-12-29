@@ -21,47 +21,37 @@ struct LauncherView: View {
     @ObservedObject private var composites = CompositeCommandRegistry.shared
     @State private var selectedItemID: LauncherItem.ID?
     @State private var keyboardScrollToken: Int = 0
-    @State private var compositionSession = LauncherCompositionSession()
+    @State private var bindingEngine = CommandParameterBindingEngine()
     @State private var selectedPipeCommandID: String?
 
-    private var isRefreshingComposition: Bool { compositionSession.isRefreshing }
+    private var isRefreshingSession: Bool { bindingEngine.isRefreshing }
 
-    private var isEditingCompositionText: Bool {
-        presentation.composition?.activeParameter?.kind == .text
+    private var isEditingCommandText: Bool {
+        presentation.commandSession?.isEditingTextParameter == true
     }
 
-    private static let commandOptionsStepID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
-
-    private var completionRequest: LauncherCompositionSession.CompletionRequest? {
-        if let options = presentation.commandOptions,
-           let parameter = options.activeParameter,
-           parameter.kind != .text || parameter.semanticType == .disposition {
-            return LauncherCompositionSession.CompletionRequest(
-                sessionID: presentation.selectionToken, stepID: Self.commandOptionsStepID,
-                commandID: options.commandID, parameter: parameter,
-                allowsFreeformPath: parameter.acceptsFreeformPath ?? true,
-                scopePath: presentation.spec.pathScope?.path,
-                query: query, arguments: options.boundArguments
-            )
-        }
-        guard let draft = presentation.composition,
-              let parameter = draft.activeParameter,
-              parameter.kind == .entity || parameter.kind == .path || parameter.semanticType == .disposition else { return nil }
-        let scopePath = draft.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.spec.pathScope?.path
-        return LauncherCompositionSession.CompletionRequest(
-            sessionID: presentation.selectionToken, stepID: draft.activeStep.id,
-            commandID: draft.canonicalCommandID, parameter: parameter,
+    private var completionRequest: CommandParameterBindingEngine.CompletionRequest? {
+        guard let session = presentation.commandSession,
+              let parameter = session.activeParameter,
+              parameter.kind != .text || parameter.semanticType == .disposition else { return nil }
+        let scopePath = session.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.pathScope
+        return CommandParameterBindingEngine.CompletionRequest(
+            sessionID: presentation.selectionToken,
+            stepID: session.activeStep.id,
+            commandID: session.activeStep.commandID,
+            parameter: parameter,
             allowsFreeformPath: parameter.acceptsFreeformPath ?? true,
             scopePath: scopePath,
-            query: query, arguments: draft.boundArguments
+            query: query,
+            arguments: session.activeStep.literalArguments
         )
     }
 
-    private var compositionCompletions: [PluginCommandCompletion] {
-        compositionSession.completions(for: completionRequest)
+    private var sessionCompletions: [PluginCommandCompletion] {
+        bindingEngine.completions(for: completionRequest)
     }
 
-    private var isLoadingCompletions: Bool { compositionSession.isLoading(completionRequest) }
+    private var isLoadingCompletions: Bool { bindingEngine.isLoading(completionRequest) }
     @State private var pinnedTargetsSnapshot: [CommandTarget]
     @State private var historySnapshot: [CommandTarget: LauncherHistoryEntry]
     @State private var executableCommands: [CommandTarget: LauncherCommand] = [:]
@@ -73,15 +63,24 @@ struct LauncherView: View {
     @State private var cachedVisibleParentScopes: Set<CanonicalLogicalPath> = []
     private struct CommandsVersion: Equatable {
         let revision: Int
-        let presets: [LauncherPreset]
         let pipelines: [CommandPipeline]
         let scope: CanonicalLogicalPath?
         let showHiddenPaths: Bool
     }
 
+    private struct FilterKey: Equatable {
+        let tab: LauncherTab
+        let pathScope: CanonicalLogicalPath?
+        let query: String
+    }
+
+    private var filterKey: FilterKey {
+        FilterKey(tab: presentation.tab, pathScope: presentation.pathScope, query: presentation.query)
+    }
+
     @State private var cachedCommandsVersion: CommandsVersion? = nil
     @State private var urlFeedback: String?
-    @State private var parentSelectionStack: [LauncherItem.ID] = []
+    @State private var parentSelectionStack: [(itemID: LauncherItem.ID, previousTab: LauncherTab)] = []
     @State private var pendingRestoredSelectionID: LauncherItem.ID?
     @State private var rankedInput: LauncherInput?
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
@@ -94,12 +93,9 @@ struct LauncherView: View {
     @State private var pendingConflict: HotkeyConflictPrompt?
     @State private var isSearchFocused: Bool = true
 
-    // Save current launcher view as meta-command preset
-    @State private var showingSavePresetAlert: Bool = false
-    @State private var presetNameDraft: String = ""
-    @State private var renamingPreset: LauncherPreset? = nil
+    // Rename saved user command
     @State private var renamingPipeline: CommandPipeline? = nil
-    @State private var renamePresetDraft: String = ""
+    @State private var renameCommandDraft: String = ""
 
     init(
         store: WorkspaceStore,
@@ -133,33 +129,33 @@ struct LauncherView: View {
     }
 
     private var selectedTab: LauncherTab {
-        presentation.spec.tab
+        presentation.tab
     }
 
     private var query: String {
-        presentation.spec.query
+        presentation.query
     }
 
     private var queryBinding: Binding<String> {
         Binding(
-            get: { presentation.spec.query },
+            get: { presentation.query },
             set: { text in
                 guard text != query else { return }
                 urlFeedback = nil
-                presentation.spec.query = text
+                presentation.query = text
             }
         )
     }
 
     private var tabBinding: Binding<LauncherTab> {
         Binding(
-            get: { presentation.spec.tab },
+            get: { presentation.tab },
             set: { selectTab($0) }
         )
     }
 
     private var activeScope: LauncherScope? {
-        guard let pathScope = presentation.spec.pathScope else { return nil }
+        guard let pathScope = presentation.pathScope else { return nil }
         return LauncherRanker.scope(
             for: pathScope,
             entries: cachedActiveEntries.isEmpty ? store.index.entries.filter(\.isDiscoveryAdmitted) : cachedActiveEntries,
@@ -184,7 +180,7 @@ struct LauncherView: View {
     }
 
     private func rankedItems(for tab: LauncherTab) -> [LauncherItem] {
-        guard presentation.composition == nil, rankedInput?.text == query else { return [] }
+        guard presentation.commandSession == nil, rankedInput?.text == query else { return [] }
         return rankedItemsByTab[tab] ?? []
     }
 
@@ -197,38 +193,31 @@ struct LauncherView: View {
     }
 
     private var searchPlaceholder: String {
-        if let options = presentation.commandOptions {
-            switch options.currentTier {
-            case .root: return "Filter options or press ↩ to \(options.footerVerb)…"
-            case .parameter(let id):
-                if let param = options.parameters.first(where: { $0.id == id }) {
+        if let session = presentation.commandSession {
+            switch session.mode {
+            case .parameterList:
+                return "Filter options or press ↩ to \(session.footerVerb)…"
+            case .pipeCommandPicker:
+                return "Choose next command…"
+            case .saveTitle:
+                return session.resolvedTitle(catalog: store.commandCatalog)
+            case .parameterValue(let id, _):
+                if let param = session.activeStep.resolvedSchema.parameter(id: id) {
                     if param.semanticType == .disposition {
                         return "Choose target…"
                     }
-                    return param.kind == .text ? "Type \(param.placeholder)…" : "Choose \(param.placeholder)…"
+                    switch param.kind {
+                    case .entity: return "Choose \(param.placeholder)…"
+                    case .path: return "Choose \(param.placeholder)…"
+                    case .text: return "Type \(param.placeholder)…"
+                    }
                 }
                 return "Filter options…"
-            case .saveTitle:
-                return options.resolvedTitle(catalog: store.commandCatalog)
             }
-        }
-        if let comp = presentation.composition {
-            if comp.isPickingNextPipeCommand { return "Choose next command…" }
-            if let param = comp.activeParameter {
-                switch param.kind {
-                case .entity:
-                    return "Choose \(param.placeholder)…"
-                case .path:
-                    return "Type path for \(comp.title)…"
-                case .text:
-                    return param.placeholder
-                }
-            }
-            return "Press Return to run \(comp.title)…"
         }
         if let scope = activeScope {
             let target = scope.breadcrumbs.last?.title ?? ""
-            return scope.mode == .actions
+            return selectedTab == .commands
                 ? "Actions for \(target)…"
                 : "Search or run in \(target)…"
         }
@@ -280,41 +269,23 @@ struct LauncherView: View {
                 .accessibilityHidden(true)
             }
         }
-        .alert("Save Launcher Command", isPresented: $showingSavePresetAlert) {
-            TextField("Command name", text: $presetNameDraft)
-            Button("Save") {
-                commitSavePreset()
-            }
-            Button("Cancel", role: .cancel) {
-                isSearchFocused = true
-            }
-        } message: {
-            Text("Creates a reusable command that opens the Launcher in this exact tab, scope, and search query.")
-        }
         .alert(
             "Rename Command",
             isPresented: Binding(
-                get: { renamingPreset != nil || renamingPipeline != nil },
-                set: { if !$0 { renamingPreset = nil; renamingPipeline = nil } }
+                get: { renamingPipeline != nil },
+                set: { if !$0 { renamingPipeline = nil } }
             )
         ) {
-            TextField("Command name", text: $renamePresetDraft)
+            TextField("Command name", text: $renameCommandDraft)
             Button("Save") {
-                let trimmed = renamePresetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    if var preset = renamingPreset {
-                        preset.title = trimmed
-                        keymap.savePreset(preset)
-                    } else if let pipeline = renamingPipeline {
-                        composites.rename(id: pipeline.id, title: trimmed)
-                    }
+                let trimmed = renameCommandDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, let pipeline = renamingPipeline {
+                    composites.rename(id: pipeline.id, title: trimmed)
                 }
-                renamingPreset = nil
                 renamingPipeline = nil
                 isSearchFocused = true
             }
             Button("Cancel", role: .cancel) {
-                renamingPreset = nil
                 renamingPipeline = nil
                 isSearchFocused = true
             }
@@ -322,19 +293,22 @@ struct LauncherView: View {
         .onAppear {
             isSearchFocused = true
             refreshTabs(resetSelection: true, recordPerf: false)
+            if let session = presentation.commandSession {
+                refreshAllSessionDynamicSchemas(for: session)
+            }
             if LauncherPerfProbe.shared.isEnabled {
                 LauncherPerfProbe.shared.markLauncherReady(entryCount: store.index.entries.filter(\.isDiscoveryAdmitted).count)
             }
         }
         .onDisappear {
-            compositionSession.reset()
+            bindingEngine.reset()
             stopRecording(restoreFocus: false)
         }
-        .onChange(of: presentation.spec) { previous, current in
+        .onChange(of: filterKey) { previous, current in
             if previous.query != current.query {
                 urlFeedback = nil
-                if let comp = presentation.composition, comp.isPickingNextPipeCommand {
-                    let ranked = rankedPipeCommands(for: comp)
+                if let session = presentation.commandSession, session.isPickingNextPipeCommand {
+                    let ranked = rankedPipeCommands(for: session)
                     if selectedPipeCommandID == nil || !ranked.contains(where: { $0.descriptor.id == selectedPipeCommandID }) {
                         selectedPipeCommandID = ranked.first?.descriptor.id
                     }
@@ -342,15 +316,18 @@ struct LauncherView: View {
             }
             refreshTabs(resetSelection: true, recordPerf: true)
         }
-        .onChange(of: presentation.composition) { _, _ in
+        .onChange(of: presentation.commandSession) { _, _ in
             urlFeedback = nil
         }
         .onChange(of: presentation.selectionToken) { _, _ in
-            compositionSession.reset()
+            bindingEngine.reset()
             parentSelectionStack.removeAll()
             urlFeedback = nil
             isSearchFocused = true
             refreshTabs(resetSelection: true)
+            if let session = presentation.commandSession {
+                refreshAllSessionDynamicSchemas(for: session)
+            }
         }
         .onChange(of: store.showHiddenPaths) { _, _ in
             refreshTabs(resetSelection: false)
@@ -358,22 +335,18 @@ struct LauncherView: View {
         .onChange(of: store.revisionTick) { _, _ in
             refreshTabs(resetSelection: false)
         }
-        .onChange(of: keymap.presets) { _, _ in
-            refreshTabs(resetSelection: false)
-        }
         .onChange(of: composites.all) { _, _ in
             refreshTabs(resetSelection: false)
         }
         .task(id: completionRequest) {
-            await compositionSession.loadCompletions(completionRequest, catalog: store.commandCatalog) { completionRequest }
+            await bindingEngine.loadCompletions(completionRequest, catalog: store.commandCatalog) { completionRequest }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("launcher-modal")
     }
 
     private var isRootTabsActive: Bool {
-        presentation.composition == nil
-            && presentation.commandOptions == nil
+        presentation.commandSession == nil
             && activeScope == nil
             && !LauncherRanker.parseCommandPrefix(query).isCommandMode
     }
@@ -394,7 +367,6 @@ struct LauncherView: View {
         let scope = activeScope
         let commandsVersion = CommandsVersion(
             revision: store.revisionTick,
-            presets: keymap.presets,
             pipelines: composites.all,
             scope: scope?.logicalPath,
             showHiddenPaths: store.showHiddenPaths
@@ -413,23 +385,11 @@ struct LauncherView: View {
             scopedDescriptors = cachedScopedDescriptors
         } else {
             let filtered = store.index.entries.filter(\.isDiscoveryAdmitted)
-            let savePresetCommand = LauncherCommand(
-                descriptor: LauncherCommandDescriptor(
-                    target: .command(id: CommandID.launcherSavePreset),
-                    title: "Save Current Launcher View as Command…",
-                    subtitle: "Create a bindable meta-command for this tab, scope, and query",
-                    category: .navigation,
-                    systemImage: "bookmark.circle",
-                    keywords: ["preset", "meta", "save", "launcher", "command", "hotkey"],
-                    footerVerb: "save"
-                )
-            )
-
-            let globalWithViews = globalCommandsProvider() + [savePresetCommand]
+            let globalWithViews = globalCommandsProvider()
 
             let scopedCmds: [LauncherCommand]
             if let scopePath = scope?.logicalPath {
-                scopedCmds = scopedCommandsProvider(scopePath) + [savePresetCommand]
+                scopedCmds = scopedCommandsProvider(scopePath)
             } else {
                 scopedCmds = []
             }
@@ -444,7 +404,7 @@ struct LauncherView: View {
             let allTrackedTargets = Set(pinnedTargetsSnapshot).union(historySnapshot.keys)
             for target in allTrackedTargets where commandsByTarget[target] == nil {
                 switch target {
-                case .launcherPreset, .parameterizedCommand, .pipeline:
+                case .parameterizedCommand, .pipeline:
                     if let resolved = resolveCommandForTarget(target) {
                         commandsByTarget[target] = resolved
                     }
@@ -503,7 +463,7 @@ struct LauncherView: View {
                 scopedCommands: scopedDescriptors,
                 resolvedKeyCommands: targetDescriptors,
                 activeFolder: activeFolder,
-                scope: scope.map { LauncherPathScope(path: $0.logicalPath, mode: $0.mode) },
+                scope: scope?.logicalPath,
                 limit: 50,
                 includeHidden: store.showHiddenPaths,
                 isHiddenFolder: { store.isHidden(in: $0) },
@@ -570,12 +530,11 @@ struct LauncherView: View {
 
     private var headerContextScrollTrigger: Int {
         var hasher = Hasher()
-        hasher.combine(presentation.spec.pathScope)
-        hasher.combine(presentation.commandOptions?.tierStack)
-        hasher.combine(presentation.composition?.steps.count)
-        hasher.combine(presentation.composition?.activeStepIndex)
-        hasher.combine(presentation.composition?.activeParameterIndex)
-        hasher.combine(presentation.composition?.activeStep.boundArguments.count)
+        hasher.combine(presentation.pathScope)
+        hasher.combine(presentation.commandSession?.steps.count)
+        hasher.combine(presentation.commandSession?.activeStepIndex)
+        hasher.combine(presentation.commandSession?.mode)
+        hasher.combine(presentation.commandSession?.activeStep.arguments.count)
         hasher.combine(presentation.defaultTarget)
         return hasher.finalize()
     }
@@ -583,7 +542,7 @@ struct LauncherView: View {
     private var searchHeader: some View {
         LauncherSearchHeaderView(
             hasActiveHeaderContext: presentation.hasActiveHeaderContext,
-            showsBackButton: presentation.commandOptions != nil || presentation.composition != nil,
+            showsBackButton: presentation.commandSession != nil,
             scrollAnchorTrigger: headerContextScrollTrigger,
             selectedTab: selectedTab,
             query: queryBinding,
@@ -591,7 +550,7 @@ struct LauncherView: View {
             isSearchFocused: $isSearchFocused,
             querySelection: presentation.querySelection,
             selectionToken: presentation.selectionToken,
-            isEditingCompositionText: isEditingCompositionText,
+            isEditingCompositionText: isEditingCommandText,
             isCompact: horizontalSizeClass == .compact,
             onSelectTab: { selectTab($0) },
             onMoveUp: { moveSelection(by: -1) },
@@ -611,20 +570,23 @@ struct LauncherView: View {
             onLauncherCommand: { commandID in
                 handleLauncherScopedCommand(commandID)
             },
-            onClearQuery: { presentation.spec.query = "" },
+            onClearQuery: { presentation.query = "" },
             onTapBack: { popScopeLevel() },
             onClearContext: { clearAllHeaderContext() },
             onCancel: dismissLauncher
         ) {
-            if let options = presentation.commandOptions {
-                LauncherCommandOptionsHeaderView(
-                    session: options,
-                    displayTitle: options.resolvedTitle(catalog: store.commandCatalog)
-                ) {
-                    popScopeLevel()
+            if let session = presentation.commandSession {
+                if session.isMultiStep {
+                    commandSessionPipelineHeader(session)
+                } else {
+                    LauncherCommandOptionsHeaderView(
+                        session: session,
+                        displayTitle: session.resolvedTitle(catalog: store.commandCatalog),
+                        canPipe: canPipeNextStep(session),
+                        onTapBack: { popScopeLevel() },
+                        onBeginPipe: { _ = beginPipeSelection() }
+                    )
                 }
-            } else if let comp = presentation.composition {
-                compositionHeaderPrefix(comp)
             } else {
                 if let defaultTarget = presentation.defaultTarget {
                     LauncherDefaultTargetPill(
@@ -645,13 +607,17 @@ struct LauncherView: View {
                 if let scope = activeScope {
                     LauncherScopeBar(
                         scope: scope,
+                        isActionsMode: selectedTab == .commands,
                         resolvedBreadcrumbs: resolvedBreadcrumbs(from: scope.breadcrumbs),
                         hasDescendants: cachedVisibleParentScopes.contains(scope.logicalPath),
                         onSelectIndex: { index in
                             if let truncated = scope.truncated(to: index) {
-                                presentation.spec.pathScope = LauncherPathScope(path: truncated.logicalPath, mode: truncated.mode)
+                                presentation.pathScope = truncated.logicalPath
+                                if selectedTab == .commands {
+                                    presentation.tab = .paths
+                                }
                             } else {
-                                presentation.spec.pathScope = nil
+                                presentation.pathScope = nil
                             }
                             isSearchFocused = true
                         }
@@ -662,448 +628,272 @@ struct LauncherView: View {
     }
 
     private func clearAllHeaderContext() {
-        compositionSession.reset()
+        bindingEngine.reset()
         parentSelectionStack.removeAll()
         pendingRestoredSelectionID = nil
-        presentation.commandOptions = nil
-        presentation.composition = nil
-        presentation.spec.pathScope = nil
+        presentation.commandSession = nil
+        presentation.pathScope = nil
         presentation.defaultTarget = nil
-        presentation.spec.query = ""
+        presentation.query = ""
         isSearchFocused = true
     }
 
-    // MARK: - Composable Plugin Command Pills & Scoped Completion
-
-    private func compositionDisplayLabel(_ comp: LauncherPipelineComposition) -> String {
-        if comp.steps.count > 1 {
-            return comp.steps.map(\.title).joined(separator: " | ")
-        }
-        return store.commandCatalog.formattedTitle(
-            canonicalCommandID: comp.canonicalCommandID,
-            boundArguments: comp.boundArguments,
-            includePluginPrefix: false
-        )
-    }
+    // MARK: - Unified Command Session (Options, Prompting, Dynamic Schemas & Piping)
 
     @ViewBuilder
-    private func compositionHeaderPrefix(_ comp: LauncherPipelineComposition) -> some View {
+    private func commandSessionPipelineHeader(_ session: LauncherCommandSession) -> some View {
         LauncherPipelineHeaderView(
-            composition: comp,
+            session: session,
             commandCatalog: store.commandCatalog,
-            canPipe: canPipeNextStep(comp),
-            onFocusSlot: { stepIndex, paramIdx in
-                guard !isRefreshingComposition else { return }
-                compositionSession.reset()
-                var updated = comp
-                updated.isPickingNextPipeCommand = false
+            canPipe: canPipeNextStep(session),
+            onFocusSlot: { stepIndex, paramID in
+                guard !isRefreshingSession else { return }
+                var updated = session
                 updated.activeStepIndex = stepIndex
-                updated.activeParameterIndex = paramIdx
-                presentation.composition = updated
-                presentation.spec.query = ""
-                isSearchFocused = true
+                updated.mode = .parameterValue(parameterID: paramID, executeWhenReady: false)
+                updated.selectedRowID = nil
+                presentation.commandSession = updated
+                if updated.isEditingTextParameter {
+                    presentation.query = updated.activeStep.literalArguments[paramID]?.stringValue ?? ""
+                } else {
+                    presentation.query = ""
+                }
+                isSearchFocused = !updated.isEditingTextParameter
             },
             onBindOutput: { stepIndex, parameterID, binding in
-                guard !isRefreshingComposition else { return }
-                var updated = comp
+                guard !isRefreshingSession else { return }
+                var updated = session
                 updated.activeStepIndex = stepIndex
-                updated.activeStep.setBinding(binding, for: parameterID)
-                updateCompositionParameters(updated, advance: true, executeIfReady: false)
+                let effect = updated.activeStep.setBinding(binding, for: parameterID)
+                updated.mode = .parameterList
+                updated.selectedRowID = LauncherCommandSession.executeRowID
+                presentation.commandSession = updated
+                presentation.query = ""
+                if let selectorID = effect.refreshSelectorID {
+                    refreshSessionDynamicSchemas(
+                        step: updated.activeStep,
+                        snapshot: updated.snapshot,
+                        selectorIDs: [selectorID],
+                        executeWhenReady: false
+                    )
+                }
+                isSearchFocused = true
             },
             onBeginPipe: { _ = beginPipeSelection() }
         )
     }
 
-    private func committedForPipeIfTextReady(_ comp: LauncherPipelineComposition) -> LauncherPipelineComposition? {
-        if comp.activeParameter == nil { return comp }
-        guard let param = comp.activeParameter, param.kind == .text else { return nil }
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || param.isOptional else { return nil }
-        var updated = comp
-        if !trimmed.isEmpty {
-            updated.activeStep.setArgument(.string(trimmed), for: param.id)
+    private func canPipeNextStep(_ session: LauncherCommandSession) -> Bool {
+        guard !isRefreshingSession else { return false }
+        let eligible = Set(composableCommands(for: session).map(\.id))
+        if session.canPipeNextStep(eligibleCommandIDs: eligible) {
+            return true
         }
-        updated.selectNextUnboundParameter()
-        return updated.activeParameter == nil ? updated : nil
-    }
-
-    private func canPipeNextStep(_ comp: LauncherPipelineComposition) -> Bool {
-        guard !isRefreshingComposition, let ready = committedForPipeIfTextReady(comp) else { return false }
-        return ready.canPipeNextStep(eligibleCommandIDs: Set(composableCommands(for: ready).map(\.id)))
+        guard case .parameterValue(let paramID, _) = session.mode,
+              let param = session.activeParameter,
+              param.kind == .text,
+              param.semanticType != .disposition else {
+            return false
+        }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || param.isOptional else { return false }
+        var probe = session
+        if !trimmed.isEmpty {
+            probe.activeStep.setLiteral(.string(trimmed), for: paramID)
+        }
+        probe.mode = .parameterList
+        return probe.canPipeNextStep(eligibleCommandIDs: eligible)
     }
 
     private func beginPipeSelection() -> Bool {
-        guard !isRefreshingComposition else { return false }
-        let applyPipe: (LauncherPipelineComposition) -> Bool = { comp in
-            presentation.commandOptions = nil
-            presentation.composition = comp
-            presentation.spec.query = ""
-            selectedPipeCommandID = rankedPipeCommands(for: comp).first?.descriptor.id
+        guard !isRefreshingSession else { return false }
+        let applyPipe: (LauncherCommandSession) -> Bool = { session in
+            presentation.commandSession = session
+            presentation.query = ""
+            selectedPipeCommandID = rankedPipeCommands(for: session).first?.descriptor.id
             isSearchFocused = true
             return true
         }
-        if let comp = presentation.composition {
-            guard var ready = committedForPipeIfTextReady(comp),
-                  ready.canPipeNextStep(eligibleCommandIDs: Set(composableCommands(for: ready).map(\.id))) else { return false }
-            ready.isPickingNextPipeCommand = true
-            return applyPipe(ready)
+        if var session = presentation.commandSession {
+            if case .parameterValue(let paramID, _) = session.mode,
+               let param = session.activeParameter,
+               param.kind == .text,
+               param.semanticType != .disposition {
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty || param.isOptional else { return false }
+                if !trimmed.isEmpty {
+                    session.activeStep.setLiteral(.string(trimmed), for: paramID)
+                }
+                session.mode = .parameterList
+            }
+            let eligible = Set(composableCommands(for: session).map(\.id))
+            guard let piped = LauncherCommandSession.startingPipe(from: session, eligibleCommandIDs: eligible) else {
+                return false
+            }
+            return applyPipe(piped)
         }
         let snapshot = presentation.invocationSnapshot
         let catalog = store.pluginHost.withCommandContext(path: snapshot?.logicalPath, selection: snapshot?.selection) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
-        if let options = presentation.commandOptions {
-            guard let desc = catalog.first(where: { $0.id == options.commandID }),
-                  let comp = LauncherPipelineComposition.startingPipe(from: options, descriptor: desc, snapshot: snapshot) else { return false }
-            return applyPipe(comp)
-        }
-        guard selectedTab == .commands || activeScope?.mode == .actions || LauncherRanker.parseCommandPrefix(query).isCommandMode,
+        guard selectedTab == .commands || LauncherRanker.parseCommandPrefix(query).isCommandMode,
               let target = selectedItem?.target,
-              let comp = LauncherPipelineComposition.startingPipe(fromTarget: target, catalog: catalog, snapshot: snapshot) else { return false }
-        return applyPipe(comp)
+              let session = LauncherCommandSession.startingPipe(fromTarget: target, catalog: catalog, snapshot: snapshot) else {
+            return false
+        }
+        return applyPipe(session)
     }
 
-    private func composableCommands(for draft: LauncherPipelineComposition) -> [ExecutableCommandDescriptor] {
-        store.pluginHost.withCommandContext(path: draft.snapshot?.logicalPath, selection: draft.snapshot?.selection) {
+    private func composableCommands(for session: LauncherCommandSession) -> [ExecutableCommandDescriptor] {
+        store.pluginHost.withCommandContext(path: session.snapshot?.logicalPath, selection: session.snapshot?.selection) {
             WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
         }
     }
 
-    private func rankedPipeCommands(for draft: LauncherPipelineComposition) -> [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)] {
+    private func saveableCommands(for snapshot: CommandPipelineRunner.SnapshotContext?) -> [ExecutableCommandDescriptor] {
+        store.pluginHost.withCommandContext(path: snapshot?.logicalPath, selection: snapshot?.selection) {
+            WorkspaceCommandRouter.shared.saveableCommandCatalog(pluginHost: store.pluginHost)
+        }
+    }
+
+    private func rankedPipeCommands(for session: LauncherCommandSession) -> [(descriptor: ExecutableCommandDescriptor, autoMatchCount: Int)] {
         PipelineCommandChooser.rankPipeCandidates(
-            composableCommands(for: draft),
-            upstreamFields: draft.upstreamFields(before: draft.steps.count), query: query
+            composableCommands(for: session),
+            upstreamFields: session.upstreamFields(before: session.steps.count),
+            query: query
         )
     }
 
     private func selectPipeCommand(_ descriptor: ExecutableCommandDescriptor) {
-        guard !isRefreshingComposition, var draft = presentation.composition, draft.isPickingNextPipeCommand else { return }
-        draft.appendPipedCommand(descriptor)
+        guard !isRefreshingSession, var session = presentation.commandSession, session.isPickingNextPipeCommand else { return }
+        session.appendPipedCommand(descriptor)
         selectedPipeCommandID = nil
-        updateCompositionParameters(draft, advance: true, executeIfReady: false)
+        presentation.commandSession = session
+        presentation.query = ""
+        refreshSessionDynamicSchemas(
+            step: session.activeStep,
+            snapshot: session.snapshot,
+            selectorIDs: nil,
+            executeWhenReady: false
+        )
+        isSearchFocused = !session.isEditingTextParameter
+    }
+
+    private func refreshAllSessionDynamicSchemas(for session: LauncherCommandSession) {
+        for step in session.steps where !step.pluginDynamicSelectorIDs.isEmpty {
+            refreshSessionDynamicSchemas(
+                step: step,
+                snapshot: session.snapshot,
+                selectorIDs: nil,
+                executeWhenReady: false
+            )
+        }
+    }
+
+    private func refreshSessionDynamicSchemas(
+        step: CommandBindingStep,
+        snapshot: CommandPipelineRunner.SnapshotContext?,
+        selectorIDs: [String]?,
+        executeWhenReady: Bool,
+        explicitModifiers: NavigationModifiers? = nil
+    ) {
+        let stepID = step.id
+        let originToken = presentation.selectionToken
+        bindingEngine.refreshDynamicSchemas(
+            for: step,
+            selectorIDs: selectorIDs,
+            catalog: store.commandCatalog,
+            snapshot: snapshot,
+            isCurrent: {
+                presentation.selectionToken == originToken
+                    && presentation.commandSession?.steps.contains(where: { $0.id == stepID }) == true
+            },
+            onGroup: { selectorID, group in
+                guard var live = presentation.commandSession,
+                      let idx = live.steps.firstIndex(where: { $0.id == stepID }) else { return }
+                live.steps[idx].applyDynamicGroup(group, forSelectorID: selectorID)
+                presentation.commandSession = live
+            },
+            onAllSettled: {
+                guard executeWhenReady, var live = presentation.commandSession else { return }
+                if live.prepareForExecution() {
+                    executeCommandSession(live, explicitModifiers: explicitModifiers)
+                } else {
+                    presentation.commandSession = live
+                    presentation.query = ""
+                    isSearchFocused = !live.isEditingTextParameter
+                }
+            }
+        )
     }
 
     @ViewBuilder
-    private func compositionResultsView(_ comp: LauncherPipelineComposition) -> some View {
-        if comp.isPickingNextPipeCommand {
+    private func commandSessionResultsView(_ session: LauncherCommandSession) -> some View {
+        if session.isPickingNextPipeCommand {
             LauncherPipePickerListView(
-                ranked: rankedPipeCommands(for: comp),
+                ranked: rankedPipeCommands(for: session),
                 selection: $selectedPipeCommandID,
                 scrollToken: keyboardScrollToken,
                 onSelectCommand: selectPipeCommand
             )
-        } else if let activeParam = comp.activeParameter {
-            switch activeParam.kind {
-            case .entity, .path:
-                if compositionCompletions.isEmpty && !isLoadingCompletions {
-                    ContentUnavailableView(
-                        "No Matching \(activeParam.placeholder.capitalized)",
-                        systemImage: "magnifyingglass",
-                        description: Text("Try a different search term.")
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollViewReader { scrollProxy in
-                        List(selection: $compositionSession.selectedCompletionID) {
-                            ForEach(compositionCompletions) { option in
-                                Button {
-                                    selectCompositionCompletion(option)
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        if let img = option.systemImage {
-                                            Image(systemName: img)
-                                                .font(.system(size: 14, weight: .medium))
-                                                .foregroundStyle(.secondary)
-                                                .frame(width: 22)
-                                        }
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(option.title)
-                                                .font(.system(size: 13.5, weight: .medium))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            if let subtitle = option.subtitle, !subtitle.isEmpty {
-                                                Text(subtitle)
-                                                    .font(.system(size: 11.5))
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
-                                            }
-                                        }
-                                        Spacer(minLength: 8)
-                                        if let badge = option.badge {
-                                            Text(badge)
-                                                .font(.system(size: 11, weight: .medium))
-                                                .foregroundStyle(.secondary)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 3)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                        .fill(Color(uiColor: .secondarySystemFill))
-                                                )
-                                        }
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .id(option.id)
-                                .tag(option.id)
-                                .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                                .accessibilityIdentifier("launcher-completion-\(option.id)")
-                            }
-                        }
-                        .listStyle(.plain)
-                        .scrollContentBackground(.hidden)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityIdentifier("launcher-composition-list")
-                        .onChange(of: keyboardScrollToken) { _, _ in
-                            if let id = compositionSession.selectedCompletionID {
-                                scrollProxy.scrollTo(id, anchor: .center)
-                            }
-                        }
-                    }
+        } else if session.isEditingTextParameter, let activeParam = session.activeParameter {
+            CompositionPromptTextView(
+                text: queryBinding,
+                placeholder: activeParam.placeholder,
+                focusToken: session.activeStepIndex,
+                onSubmit: { modifiers in
+                    commitCommandSessionTextParameter(allowExecute: true, explicitModifiers: modifiers)
+                },
+                onCommitWithoutExecuting: {
+                    commitCommandSessionTextParameter(allowExecute: false, explicitModifiers: nil)
+                },
+                onBackspaceWhenEmpty: {
+                    popScopeLevel()
+                },
+                onCancel: dismissLauncher,
+                onLauncherCommand: { commandID in
+                    handleLauncherScopedCommand(commandID)
                 }
-
-            case .text:
-                CompositionPromptTextView(
-                    text: queryBinding,
-                    placeholder: activeParam.placeholder,
-                    focusToken: comp.activeParameterIndex,
-                    onSubmit: { modifiers in
-                        advanceCompositionSlot(executeIfReady: true, explicitModifiers: modifiers)
-                    },
-                    onCommitWithoutExecuting: {
-                        advanceCompositionSlot(executeIfReady: false)
-                    },
-                    onBackspaceWhenEmpty: {
-                        popScopeLevel()
-                    },
-                    onCancel: dismissLauncher,
-                    onLauncherCommand: { commandID in
-                        handleLauncherScopedCommand(commandID)
-                    }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                #if !targetEnvironment(macCatalyst)
-                .safeAreaInset(edge: .bottom, alignment: .leading) {
-                    Button("Continue") {
-                        advanceCompositionSlot(executeIfReady: true)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.spitiAccent)
-                    .disabled(isRefreshingComposition || (!activeParam.isOptional && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                    .padding(12)
-                    .accessibilityIdentifier("launcher-composition-submit")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            #if !targetEnvironment(macCatalyst)
+            .safeAreaInset(edge: .bottom, alignment: .leading) {
+                Button("Continue") {
+                    commitCommandSessionTextParameter(allowExecute: true, explicitModifiers: nil)
                 }
-                #endif
-                .onAppear {
-                    isSearchFocused = false
-                }
-                .onChange(of: comp.activeParameterIndex) { _, _ in
+                .buttonStyle(.borderedProminent)
+                .tint(Color.spitiAccent)
+                .disabled(isRefreshingSession || (!activeParam.isOptional && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                .padding(12)
+                .accessibilityIdentifier("launcher-composition-submit")
+            }
+            #endif
+            .onAppear {
+                isSearchFocused = false
+            }
+            .onChange(of: session.mode) { _, _ in
+                if session.isEditingTextParameter {
                     isSearchFocused = false
                 }
             }
         } else {
-            List {
-                Button {
-                    runReadyComposition(comp)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.turn.down.left")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .frame(width: 22)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(compositionDisplayLabel(comp))
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(.primary)
-                            if let path = comp.contextLogicalPath {
-                                Text(path)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        Text("↵ Run")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color(uiColor: .secondarySystemFill))
-                    )
-                }
-                .buttonStyle(.plain)
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .accessibilityIdentifier("launcher-composition-ready-row")
-
-                if comp.steps.count > 1, comp.savedPipelineID == nil {
-                    Button {
-                        savePipelineCommand(comp)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "star")
-                                .font(.system(size: 14, weight: .medium))
-                                .frame(width: 22)
-                            Text("Save as Command")
-                                .font(.system(size: 13.5, weight: .medium))
-                            Spacer()
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .accessibilityIdentifier("launcher-composition-save-pipeline-row")
-                }
+            let rows = currentCommandOptionRows(for: session)
+            LauncherCommandOptionsListView(
+                session: session,
+                rows: rows,
+                selectedRowID: session.selectedRowID ?? rows.first?.id,
+                isLoadingCompletions: isLoadingCompletions
+            ) { row in
+                applyCommandOptionRow(row, allowExecute: true)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
         }
     }
 
-    private func recordCompositionUse(_ composition: LauncherPipelineComposition) {
-        if let target = composition.reusableTarget {
+    private func recordSessionUse(_ session: LauncherCommandSession) {
+        if let target = session.reusableTarget {
             historyStore.recordUse(target: target)
-        } else if composition.steps.count == 1 {
-            historyStore.recordUse(target: .command(id: composition.canonicalCommandID))
-        }
-    }
-
-    private func resolvedCompositionDisposition(
-        for comp: LauncherPipelineComposition,
-        explicitModifiers: NavigationModifiers?
-    ) -> Disposition? {
-        guard comp.steps.count == 1,
-              let capabilities = store.commandCatalog.openTargetCapabilities(forCommandID: comp.canonicalCommandID) else {
-            return nil
-        }
-        let modifiers: NavigationModifiers
-        #if targetEnvironment(macCatalyst)
-        if let explicitModifiers {
-            MacKeyModifiers.clear()
-            modifiers = explicitModifiers
-        } else {
-            modifiers = MacKeyModifiers.consumeCurrent()
-        }
-        #else
-        modifiers = []
-        #endif
-        return WorkspaceNavigationPolicy.modifierDisposition(
-            for: capabilities, surface: .launcher, modifiers: modifiers, modifierMap: keymap.navigationModifiers
-        )?.defaultDisposition ?? presentation.defaultTarget
-    }
-
-    private func selectCompositionCompletion(
-        _ completion: PluginCommandCompletion,
-        executeIfReady: Bool = false,
-        modifiers: NavigationModifiers? = nil
-    ) {
-        guard !isRefreshingComposition, var comp = presentation.composition, let activeParam = comp.activeParameter,
-              compositionCompletions.contains(where: { $0.id == completion.id }) else { return }
-        comp.activeStep.setArgument(.string(completion.id), for: activeParam.id)
-        updateCompositionParameters(comp, advance: true, executeIfReady: executeIfReady, modifiers: modifiers)
-    }
-
-    private func savePipelineCommand(_ comp: LauncherPipelineComposition) {
-        guard !isRefreshingComposition else { return }
-        compositionSession.save(
-            comp.makeSavedPipeline(), commands: composableCommands(for: comp), catalog: store.commandCatalog,
-            registry: composites, snapshot: comp.snapshot,
-            isCurrent: { presentation.composition == comp }, onSaved: { _ in onDismiss() }
-        )
-    }
-
-    private func updateCompositionParameters(
-        _ draft: LauncherPipelineComposition,
-        advance: Bool,
-        executeIfReady: Bool,
-        modifiers: NavigationModifiers? = nil
-    ) {
-        let originSession = presentation.selectionToken
-        presentation.composition = draft
-        presentation.spec.query = ""
-        compositionSession.refresh(
-            draft, advance: advance, catalog: store.commandCatalog,
-            isCurrent: { presentation.selectionToken == originSession && presentation.composition == draft }
-        ) { updated in
-            presentation.composition = updated
-            if executeIfReady && updated.isFullyBound {
-                runReadyComposition(updated, modifiers: modifiers)
-            } else {
-                isSearchFocused = true
-            }
-        }
-    }
-
-    private func runReadyComposition(
-        _ composition: LauncherPipelineComposition, modifiers: NavigationModifiers? = nil
-    ) {
-        guard !isRefreshingComposition else { return }
-        var steps = composition.toPipelineSteps()
-        if steps.count == 1,
-           let disp = resolvedCompositionDisposition(for: composition, explicitModifiers: modifiers),
-           steps[0].arguments[CommandParameterID.disposition] == nil {
-            steps[0].arguments[CommandParameterID.disposition] = .literal(.string(disp.wireValue))
-        }
-        clearMacKeyModifiers()
-        isSearchFocused = false
-        recordCompositionUse(composition)
-        let validate = composition.savedPipelineID != nil || steps.count > 1
-        dispatchRequest(.pipeline(steps: steps, snapshot: composition.snapshot, validate: validate))
-    }
-
-    private func advanceCompositionSlot(
-        executeIfReady: Bool,
-        explicitModifiers: NavigationModifiers? = nil
-    ) {
-        guard !isRefreshingComposition, var comp = presentation.composition else { return }
-        if comp.isPickingNextPipeCommand {
-            let ranked = rankedPipeCommands(for: comp)
-            if let chosen = ranked.first(where: { $0.descriptor.id == selectedPipeCommandID }) ?? ranked.first {
-                selectPipeCommand(chosen.descriptor)
-            }
-            return
-        }
-        if let activeParam = comp.activeParameter {
-            switch activeParam.kind {
-            case .entity:
-                if let chosen = compositionCompletions.first(where: { $0.id == compositionSession.selectedCompletionID })
-                    ?? compositionCompletions.first {
-                    selectCompositionCompletion(chosen, executeIfReady: executeIfReady, modifiers: explicitModifiers)
-                }
-                return
-            case .path:
-                if let chosen = compositionCompletions.first(where: { $0.id == compositionSession.selectedCompletionID })
-                    ?? compositionCompletions.first {
-                    selectCompositionCompletion(chosen, executeIfReady: executeIfReady, modifiers: explicitModifiers)
-                    return
-                }
-                guard activeParam.allowsFreeformPath else { return }
-                let scopePath = comp.contextLogicalPath.map { CanonicalLogicalPath($0) } ?? presentation.spec.pathScope?.path
-                let resolved = CanonicalLogicalPath.resolvedPromptPath(scopePath: scopePath, input: query)?.authoredPath
-                    ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !resolved.isEmpty else { return }
-                comp.activeStep.setArgument(.string(resolved), for: activeParam.id)
-            case .text:
-                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    comp.activeStep.setArgument(.string(trimmed), for: activeParam.id)
-                } else if activeParam.isOptional {
-                    comp.activeStep.setBinding(nil, for: activeParam.id)
-                } else {
-                    return
-                }
-            }
-            updateCompositionParameters(comp, advance: true, executeIfReady: executeIfReady, modifiers: explicitModifiers)
-        } else if executeIfReady && comp.isFullyBound {
-            runReadyComposition(comp, modifiers: explicitModifiers)
+        } else if session.steps.count == 1 {
+            historyStore.recordUse(target: store.commandCatalog.reusableTarget(for: session.baseTarget))
         }
     }
 
@@ -1111,18 +901,8 @@ struct LauncherView: View {
 
     @ViewBuilder
     private func resultsContainer(activeItemID: LauncherItem.ID?) -> some View {
-        if let options = presentation.commandOptions {
-            let rows = currentCommandOptionRows(for: options)
-            LauncherCommandOptionsListView(
-                session: options,
-                rows: rows,
-                selectedRowID: options.selectedRowID ?? rows.first?.id,
-                isLoadingCompletions: isLoadingCompletions
-            ) { row in
-                applyCommandOptionRow(row, allowExecute: true)
-            }
-        } else if let comp = presentation.composition {
-            compositionResultsView(comp)
+        if let session = presentation.commandSession {
+            commandSessionResultsView(session)
         } else if isCompactSwipePagerActive {
             TabView(selection: tabBinding) {
                 ForEach(LauncherTab.allCases) { pageTab in
@@ -1196,8 +976,8 @@ struct LauncherView: View {
                                     keymap.setBinding(nil, for: target)
                                 }
                             },
-                            onRenamePreset: presetRenameHandler(for: item),
-                            onDeletePreset: presetDeleteHandler(for: item)
+                            onRenameSavedCommand: savedCommandRenameHandler(for: item),
+                            onDeleteSavedCommand: savedCommandDeleteHandler(for: item)
                         )
                         .id(item.id)
                         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
@@ -1220,7 +1000,7 @@ struct LauncherView: View {
     }
 
     private var invalidURLMessage: String? {
-        guard presentation.composition == nil, rankedInput?.text == query,
+        guard presentation.commandSession == nil, rankedInput?.text == query,
               rankedInput?.mode == .invalidURL else { return nil }
         return String(localized: "This URL can’t be opened")
     }
@@ -1228,7 +1008,7 @@ struct LauncherView: View {
     @ViewBuilder
     private func emptyStateView(for tab: LauncherTab) -> some View {
         if invalidURLMessage == nil {
-            if activeScope?.mode == .actions {
+            if activeScope != nil && selectedTab == .commands {
                 ContentUnavailableView(
                     "No Matching Actions",
                     systemImage: "bolt",
@@ -1273,7 +1053,7 @@ struct LauncherView: View {
     private var showsFooterBar: Bool {
         pendingConflict != nil
             || recordingTarget != nil
-            || (showsKeyboardHints && (isEditingCompositionText || horizontalSizeClass != .compact))
+            || (showsKeyboardHints && (isEditingCommandText || horizontalSizeClass != .compact))
     }
 
     @ViewBuilder
@@ -1319,7 +1099,7 @@ struct LauncherView: View {
                         .foregroundStyle(recordingHint == nil ? Color.primary : Color.orange)
                         .fontWeight(.medium)
                         .accessibilityIdentifier("launcher-footer-recording")
-                } else if isEditingCompositionText {
+                } else if isEditingCommandText {
                     #if targetEnvironment(macCatalyst)
                     HStack(spacing: 12) {
                         keyHint("↩", label: "Continue")
@@ -1348,8 +1128,8 @@ struct LauncherView: View {
 
                 Spacer(minLength: 8)
 
-                let canPinOrHotkey = presentation.commandOptions == nil
-                    && (presentation.composition == nil || presentation.composition?.savedPipelineID != nil)
+                let canPinOrHotkey = presentation.commandSession == nil
+                    || presentation.commandSession?.savedPipelineID != nil
                 if horizontalSizeClass != .compact && recordingTarget == nil {
                     HStack(spacing: 10) {
                         if let activeItem,
@@ -1390,7 +1170,8 @@ struct LauncherView: View {
     // MARK: - Inline Hotkey Capture
 
     private func startRecording(for item: LauncherItem) {
-        guard let target = item.target else { return }
+        guard let rawTarget = item.target else { return }
+        let target = store.commandCatalog.reusableTarget(for: rawTarget)
         pendingConflict = nil
         recordingHint = nil
         recordingTitle = item.displayTitle
@@ -1434,66 +1215,32 @@ struct LauncherView: View {
         }
     }
 
-    // MARK: - Save Preset
+    // MARK: - Saved User Commands (Rename & Delete)
 
-    private func presetRenameHandler(for item: LauncherItem) -> (() -> Void)? {
-        switch item.target {
-        case .launcherPreset(let id):
-            guard let preset = keymap.preset(id: id) else { return nil }
-            return { stopRecording(restoreFocus: false); renamePresetDraft = preset.title; renamingPreset = preset }
-        case .pipeline(let id):
-            guard let pipeline = composites.pipeline(id: id) else { return nil }
-            return { stopRecording(restoreFocus: false); renamePresetDraft = pipeline.title; renamingPipeline = pipeline }
-        default: return nil
+    private func savedCommandRenameHandler(for item: LauncherItem) -> (() -> Void)? {
+        guard case .pipeline(let id) = item.target,
+              let pipeline = composites.pipeline(id: id) else { return nil }
+        return {
+            stopRecording(restoreFocus: false)
+            renameCommandDraft = pipeline.title
+            renamingPipeline = pipeline
         }
     }
 
-    private func presetDeleteHandler(for item: LauncherItem) -> (() -> Void)? {
-        switch item.target {
-        case .launcherPreset(let id):
-            return { if recordingTarget == item.target { stopRecording(restoreFocus: false) }; keymap.deletePreset(id: id) }
-        case .pipeline(let id):
-            return { if recordingTarget == item.target { stopRecording(restoreFocus: false) }; composites.delete(id: id) }
-        default: return nil
+    private func savedCommandDeleteHandler(for item: LauncherItem) -> (() -> Void)? {
+        guard case .pipeline(let id) = item.target else { return nil }
+        return {
+            if recordingTarget == item.target { stopRecording(restoreFocus: false) }
+            composites.delete(id: id)
         }
-    }
-
-    private func beginSavePreset() {
-        let scopeName = activeScope?.breadcrumbs.last?.title
-        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let scopeName, !trimmedQuery.isEmpty {
-            presetNameDraft = "\(scopeName): \(trimmedQuery)"
-        } else if let scopeName {
-            presetNameDraft = "\(selectedTab.title) in \(scopeName)"
-        } else if !trimmedQuery.isEmpty {
-            presetNameDraft = "\(selectedTab.title): \(trimmedQuery)"
-        } else {
-            presetNameDraft = "Open \(selectedTab.title)"
-        }
-        isSearchFocused = false
-        showingSavePresetAlert = true
-    }
-
-    private func commitSavePreset() {
-        let trimmed = presetNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            isSearchFocused = true
-            return
-        }
-        let preset = LauncherPreset(title: trimmed, spec: presentation.spec)
-        keymap.savePreset(preset)
-        isSearchFocused = true
     }
 
     // MARK: - Actions & Navigation
 
     private func handleLauncherScopedCommand(_ commandID: String) {
-        if presentation.commandOptions != nil {
-            return
-        }
-        if let comp = presentation.composition {
-            guard let target = comp.reusableTarget else { return }
-            let label = compositionDisplayLabel(comp)
+        if let session = presentation.commandSession {
+            guard let target = session.reusableTarget else { return }
+            let label = session.resolvedTitle(catalog: store.commandCatalog)
             switch commandID {
             case CommandID.launcherTogglePin:
                 pinStore.togglePin(target)
@@ -1516,8 +1263,6 @@ struct LauncherView: View {
             if let item = selectedItem, item.target != nil {
                 startRecording(for: item)
             }
-        case CommandID.launcherSavePreset:
-            beginSavePreset()
         default:
             break
         }
@@ -1529,37 +1274,32 @@ struct LauncherView: View {
     }
 
     private func selectTab(_ tab: LauncherTab) {
-        guard presentation.commandOptions == nil, presentation.composition == nil else { return }
+        guard presentation.commandSession == nil else { return }
         let current = activeScope
         let hasDescendants = current.map { cachedVisibleParentScopes.contains($0.logicalPath) } ?? false
-        let nextScope = LauncherScope.resolvedScope(
+        let resolved = LauncherScope.resolvedState(
             forSwitchingTo: tab,
-            current: current,
+            currentTab: selectedTab,
+            currentScope: current,
             hasVisibleDescendants: hasDescendants
         )
-        let nextPathScope = nextScope.map { LauncherPathScope(path: $0.logicalPath, mode: $0.mode) }
-        guard presentation.spec.tab != tab || presentation.spec.pathScope != nextPathScope else { return }
+        let nextPathScope = resolved.scope?.logicalPath
+        guard presentation.tab != resolved.tab || presentation.pathScope != nextPathScope else { return }
         var next = presentation
-        next.spec.pathScope = nextPathScope
-        next.spec.tab = tab
+        next.pathScope = nextPathScope
+        next.tab = resolved.tab
         presentation = next
     }
 
     private func moveSelection(by delta: Int) {
-        if var options = presentation.commandOptions {
-            let ids = currentCommandOptionRows(for: options).map(\.id)
-            options.selectedRowID = offsetSelection(options.selectedRowID ?? ids.first, by: delta, in: ids)
-            presentation.commandOptions = options
-            keyboardScrollToken &+= 1
-            return
-        }
-        if let draft = presentation.composition {
-            if draft.isPickingNextPipeCommand {
-                let ids = rankedPipeCommands(for: draft).map(\.descriptor.id)
+        if var session = presentation.commandSession {
+            if session.isPickingNextPipeCommand {
+                let ids = rankedPipeCommands(for: session).map(\.descriptor.id)
                 selectedPipeCommandID = offsetSelection(selectedPipeCommandID, by: delta, in: ids)
             } else {
-                let ids = compositionCompletions.map(\.id)
-                compositionSession.selectedCompletionID = offsetSelection(compositionSession.selectedCompletionID, by: delta, in: ids)
+                let ids = currentCommandOptionRows(for: session).map(\.id)
+                session.selectedRowID = offsetSelection(session.selectedRowID ?? ids.first, by: delta, in: ids)
+                presentation.commandSession = session
             }
             keyboardScrollToken &+= 1
             return
@@ -1574,17 +1314,13 @@ struct LauncherView: View {
     }
 
     private func completeSelectedItem(mode: LauncherDrillMode = .tab) {
-        if presentation.commandOptions != nil {
+        if presentation.commandSession != nil {
             drillInSelectedCommandOption(allowExecute: false)
-            return
-        }
-        if presentation.composition != nil {
-            advanceCompositionSlot(executeIfReady: false)
             return
         }
         guard let item = selectedItem else { return }
         let requiresPrompting = item.target.map { store.commandCatalog.requiresPrompting(for: $0) } ?? false
-        if item.isCommand, (mode == .rightArrow || !requiresPrompting), openCommandOptionsIfSupported(for: item) {
+        if item.isCommand, (mode == .rightArrow || !requiresPrompting), openCommandSessionIfSupported(for: item) {
             return
         }
         switch LauncherRanker.tabTransition(
@@ -1598,22 +1334,26 @@ struct LauncherView: View {
         case .composeCommand:
             activate(item)
         case .enterSubtree(let logicalPath):
-            parentSelectionStack.append(item.id)
-            presentation.spec.pathScope = LauncherPathScope(path: logicalPath, mode: .subtree)
-            presentation.spec.query = ""
+            parentSelectionStack.append((item.id, selectedTab))
+            presentation.pathScope = logicalPath
+            if presentation.tab == .commands {
+                presentation.tab = .paths
+            }
+            presentation.query = ""
         case .lockTargetActions(let logicalPath):
-            parentSelectionStack.append(item.id)
-            presentation.spec.pathScope = LauncherPathScope(path: logicalPath, mode: .actions)
-            presentation.spec.query = ""
+            parentSelectionStack.append((item.id, selectedTab))
+            presentation.pathScope = logicalPath
+            presentation.tab = .commands
+            presentation.query = ""
         case .fillQuery(let title):
-            presentation.spec.query = title
+            presentation.query = title
         case .none:
             break
         }
     }
 
     private func popScopeLevel() {
-        guard !isRefreshingComposition else { return }
+        guard !isRefreshingSession else { return }
         let hadScope = activeScope != nil
         let hadQuery = !query.isEmpty
         let outcome = presentation.popTopContext(
@@ -1621,127 +1361,247 @@ struct LauncherView: View {
             hasVisibleDescendants: activeScope.map { cachedVisibleParentScopes.contains($0.logicalPath) } ?? false
         )
         switch outcome {
-        case .poppedOptionsTier:
-            compositionSession.reset()
-        case .exitedOptions(let parentItemID):
-            compositionSession.reset()
+        case .stayedInCommandSession:
+            isSearchFocused = !(presentation.commandSession?.isEditingTextParameter == true)
+        case .exitedCommandSession(let parentItemID):
+            bindingEngine.reset()
+            isSearchFocused = true
             if let parentItemID {
                 if hadQuery {
                     pendingRestoredSelectionID = parentItemID
                 }
                 selectedItemID = parentItemID
             }
-        case .updatedComposition(let comp):
-            compositionSession.reset()
-            updateCompositionParameters(comp, advance: false, executeIfReady: false)
-        case .exitedComposition:
-            compositionSession.reset()
         case .poppedScope:
-            if hadScope, let restoredSelection = parentSelectionStack.popLast() {
-                pendingRestoredSelectionID = restoredSelection
-                selectedItemID = restoredSelection
+            if hadScope, let restored = parentSelectionStack.popLast() {
+                if presentation.pathScope == nil {
+                    presentation.tab = restored.previousTab
+                }
+                pendingRestoredSelectionID = restored.itemID
+                selectedItemID = restored.itemID
             }
         case .clearedDefaultTarget, .noop:
             break
         }
     }
 
-    // MARK: - Command Options Drill-Down
+    // MARK: - Unified Command Session Drill-Down & Execution
 
-    private func currentCommandOptionRows(for options: LauncherCommandOptionsSession) -> [LauncherOptionRow] {
-        options.rows(
+    private func currentCommandOptionRows(for session: LauncherCommandSession) -> [LauncherOptionRow] {
+        session.rows(
             query: query,
             catalog: store.commandCatalog,
-            completions: compositionCompletions
+            completions: sessionCompletions
         )
     }
 
-    private func openCommandOptionsIfSupported(for item: LauncherItem) -> Bool {
-        guard case .command(let descriptor, let typedTitle) = item.kind else { return false }
+    private func openCommandSessionIfSupported(for item: LauncherItem) -> Bool {
+        guard case .command(let descriptor) = item.kind else { return false }
+        let snapshot = presentation.invocationSnapshot
+
+        if case .pipeline(let pipelineID) = descriptor.target {
+            guard let pipeline = composites.pipeline(id: pipelineID), !pipeline.steps.isEmpty else {
+                return false
+            }
+            let saveable = saveableCommands(for: snapshot)
+            let byID = Dictionary(saveable.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let steps: [CommandBindingStep] = pipeline.steps.map { step in
+                let desc = byID[step.commandID] ?? store.commandCatalog.command(id: step.commandID)
+                let baseParams = store.commandCatalog.parameters(
+                    forCommandID: step.commandID,
+                    boundArguments: step.literalArguments
+                )
+                let resolvedParams = baseParams.isEmpty ? (desc?.parameters ?? []) : baseParams
+                return CommandBindingStep(
+                    id: step.id,
+                    commandID: step.commandID,
+                    title: desc?.title ?? CommandRegistry.builtInsByID[step.commandID]?.title ?? step.commandID,
+                    systemImage: desc?.systemImage ?? "command",
+                    footerVerb: descriptor.footerVerb,
+                    parameterSummary: desc?.parameterSummary,
+                    baseParameters: resolvedParams,
+                    outputFields: desc?.outputFields ?? [],
+                    arguments: step.arguments
+                )
+            }
+            guard !steps.allSatisfy(\.baseParameters.isEmpty) else { return false }
+            let session = LauncherCommandSession(
+                steps: steps,
+                activeStepIndex: 0,
+                mode: .parameterList,
+                baseTarget: .pipeline(id: pipeline.id),
+                parentLauncherItemID: item.id,
+                savedPipelineID: pipeline.id,
+                savedPipelineTitle: pipeline.title,
+                canSaveAsCommand: true,
+                snapshot: snapshot
+            )
+            presentation.commandSession = session
+            presentation.query = ""
+            refreshAllSessionDynamicSchemas(for: session)
+            return true
+        }
+
         let (canonicalID, initialBoundArgs): (String, [String: CommandValue]) = {
             switch descriptor.target {
             case .command(let id): return (id, [:])
             case .parameterizedCommand(let id, let bound): return (id, bound)
-            default: return (descriptor.target.storageID, [:])
+            case .pipeline: return ("", [:])
             }
         }()
         let parameters = store.commandCatalog.parameters(
             forCommandID: canonicalID,
             boundArguments: initialBoundArgs
         )
-        guard LauncherCommandOptionsSession.supportsOptions(parameters: parameters) else {
+        guard LauncherCommandSession.supportsOptions(parameters: parameters) else {
             return false
         }
 
-        var boundArgs = presentation.applyingDefaultTarget(to: initialBoundArgs, parameters: parameters)
-        let textParamID = parameters.launcherTextParameterID
-        if let textParamID, let typedTitle, !typedTitle.isEmpty, boundArgs[textParamID] == nil {
-            boundArgs[textParamID] = .string(typedTitle)
-        }
-        let isSaveableTarget: Bool = switch descriptor.target {
-        case .command, .parameterizedCommand: true
-        default: false
-        }
-        let canSaveAsCommand = isSaveableTarget
-            && WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
-                .contains(where: { $0.id == CommandID.normalize(canonicalID) })
+        let boundArgs = presentation.applyingDefaultTarget(to: initialBoundArgs, parameters: parameters)
+        let normalizedID = CommandID.normalize(canonicalID)
+        let saveableIDs = Set(saveableCommands(for: snapshot).map(\.id))
+        let canSaveAsCommand = saveableIDs.contains(normalizedID)
+        let execDesc = store.commandCatalog.command(id: canonicalID)
 
-        presentation.commandOptions = LauncherCommandOptionsSession(
+        let session = LauncherCommandSession(
             commandID: canonicalID,
             title: descriptor.title,
             systemImage: descriptor.systemImage,
             footerVerb: descriptor.footerVerb,
+            parameterSummary: execDesc?.parameterSummary,
             baseTarget: descriptor.target,
             parameters: parameters,
+            outputFields: execDesc?.outputFields ?? [],
             boundArguments: boundArgs,
+            mode: .parameterList,
             parentLauncherItemID: item.id,
-            textParameterID: textParamID,
-            canSaveAsCommand: canSaveAsCommand
+            canSaveAsCommand: canSaveAsCommand,
+            snapshot: snapshot
         )
-        presentation.spec.query = ""
+        presentation.commandSession = session
+        presentation.query = ""
+        refreshAllSessionDynamicSchemas(for: session)
         return true
     }
 
     private func drillInSelectedCommandOption(allowExecute: Bool) {
-        guard let options = presentation.commandOptions else { return }
-        let rows = currentCommandOptionRows(for: options)
-        let targetRow = rows.first(where: { $0.id == options.selectedRowID }) ?? rows.first
+        guard let session = presentation.commandSession else { return }
+        if session.isPickingNextPipeCommand {
+            let ranked = rankedPipeCommands(for: session)
+            if let chosen = ranked.first(where: { $0.descriptor.id == selectedPipeCommandID }) ?? ranked.first {
+                selectPipeCommand(chosen.descriptor)
+            }
+            return
+        }
+        let rows = currentCommandOptionRows(for: session)
+        let targetRow = rows.first(where: { $0.id == session.selectedRowID }) ?? rows.first
         guard let targetRow else { return }
         applyCommandOptionRow(targetRow, allowExecute: allowExecute)
     }
 
     private func applyCommandOptionRow(_ row: LauncherOptionRow, allowExecute: Bool) {
-        guard var options = presentation.commandOptions else { return }
-        switch options.drillIn(row: row, allowExecute: allowExecute) {
-        case .drilled, .updatedValue:
-            compositionSession.reset()
-            presentation.commandOptions = options
-            if options.isEditingTextParameter, let param = options.activeParameter {
-                presentation.spec.query = options.boundArguments[param.id]?.stringValue ?? ""
+        guard !isRefreshingSession, var session = presentation.commandSession else { return }
+        switch session.drillIn(row: row, allowExecute: allowExecute) {
+        case .drilled:
+            presentation.commandSession = session
+            if session.isEditingTextParameter, let param = session.activeParameter {
+                presentation.query = session.activeStep.literalArguments[param.id]?.stringValue ?? ""
+                isSearchFocused = false
             } else {
-                presentation.spec.query = ""
+                presentation.query = ""
+                isSearchFocused = true
             }
-        case .execute:
-            executeCommandOptions(options, explicitModifiers: nil)
+        case .updatedValue(let refreshSelectorID):
+            presentation.commandSession = session
+            presentation.query = ""
+            isSearchFocused = true
+            if let refreshSelectorID {
+                refreshSessionDynamicSchemas(
+                    step: session.activeStep,
+                    snapshot: session.snapshot,
+                    selectorIDs: [refreshSelectorID],
+                    executeWhenReady: false
+                )
+            }
+        case .execute(let refreshSelectorID):
+            presentation.commandSession = session
+            presentation.query = ""
+            if let refreshSelectorID {
+                refreshSessionDynamicSchemas(
+                    step: session.activeStep,
+                    snapshot: session.snapshot,
+                    selectorIDs: [refreshSelectorID],
+                    executeWhenReady: true
+                )
+            } else {
+                executeCommandSession(session, explicitModifiers: nil)
+            }
         case .savePipeline(let title):
-            saveCommandOptionsAsPipeline(options, title: title)
+            saveCommandSessionAsPipeline(session, title: title)
         case .noop:
             break
         }
     }
 
-    private func saveCommandOptionsAsPipeline(_ options: LauncherCommandOptionsSession, title: String) {
-        let pipeline = options.makeSavedPipeline(title: title)
-        let commands = WorkspaceCommandRouter.shared.commandPipelineCatalog(pluginHost: store.pluginHost)
-        compositionSession.save(
-            pipeline, commands: commands, catalog: store.commandCatalog, registry: composites,
-            isCurrent: { presentation.commandOptions == options }
+    private func commitCommandSessionTextParameter(
+        allowExecute: Bool,
+        explicitModifiers: NavigationModifiers?
+    ) {
+        guard !isRefreshingSession, var session = presentation.commandSession else { return }
+        switch session.commitTextParameter(value: query, allowExecute: allowExecute) {
+        case .execute(let refreshSelectorID):
+            presentation.commandSession = session
+            presentation.query = ""
+            if let refreshSelectorID {
+                refreshSessionDynamicSchemas(
+                    step: session.activeStep,
+                    snapshot: session.snapshot,
+                    selectorIDs: [refreshSelectorID],
+                    executeWhenReady: true,
+                    explicitModifiers: explicitModifiers
+                )
+            } else {
+                executeCommandSession(session, explicitModifiers: explicitModifiers)
+            }
+        case .drilled:
+            presentation.commandSession = session
+            presentation.query = ""
+            isSearchFocused = !session.isEditingTextParameter
+        case .updatedValue(let refreshSelectorID):
+            presentation.commandSession = session
+            presentation.query = ""
+            isSearchFocused = true
+            if let refreshSelectorID {
+                refreshSessionDynamicSchemas(
+                    step: session.activeStep,
+                    snapshot: session.snapshot,
+                    selectorIDs: [refreshSelectorID],
+                    executeWhenReady: false
+                )
+            }
+        case .savePipeline(let title):
+            saveCommandSessionAsPipeline(session, title: title)
+        case .noop:
+            break
+        }
+    }
+
+    private func saveCommandSessionAsPipeline(_ session: LauncherCommandSession, title: String) {
+        let pipeline = session.makeSavedPipeline(title: title)
+        let commands = saveableCommands(for: session.snapshot)
+        bindingEngine.save(
+            pipeline,
+            commands: commands,
+            catalog: store.commandCatalog,
+            registry: composites,
+            snapshot: session.snapshot,
+            isCurrent: { presentation.commandSession == session }
         ) { saved in
-            compositionSession.reset()
-            presentation.commandOptions = nil
-            presentation.spec.tab = .commands
-            presentation.spec.pathScope = nil
-            presentation.spec.query = saved.title
+            bindingEngine.reset()
+            presentation.commandSession = nil
+            presentation.tab = .commands
+            presentation.pathScope = nil
+            presentation.query = saved.title
             refreshTabs(resetSelection: false)
             let savedTarget = CommandTarget.pipeline(id: saved.id)
             let savedItemID = rankedItemsByTab[.commands]?.first(where: { $0.target == savedTarget })?.id
@@ -1751,22 +1611,19 @@ struct LauncherView: View {
         }
     }
 
-    private func executeCommandOptions(
-        _ options: LauncherCommandOptionsSession,
+    private func executeCommandSession(
+        _ session: LauncherCommandSession,
         explicitModifiers: NavigationModifiers?
     ) {
-        if let missingParamID = options.firstAskParameterID {
-            var prompting = options
-            prompting.executeAfterNextPick = true
-            prompting.tierStack = [.root, .parameter(missingParamID)]
-            prompting.selectionStack = ["option.param.\(missingParamID)"]
-            prompting.selectedRowID = nil
-            compositionSession.reset()
-            presentation.commandOptions = prompting
-            presentation.spec.query = ""
-            isSearchFocused = true
+        guard !isRefreshingSession else { return }
+        var readySession = session
+        guard readySession.prepareForExecution() else {
+            presentation.commandSession = readySession
+            presentation.query = ""
+            isSearchFocused = !readySession.isEditingTextParameter
             return
         }
+
         let modifiers: NavigationModifiers
         #if targetEnvironment(macCatalyst)
         if let explicitModifiers {
@@ -1779,109 +1636,106 @@ struct LauncherView: View {
         modifiers = []
         #endif
 
-        var effectiveArgs = options.boundArguments
-        if let capabilities = OpenTargetCapabilities(from: options.parameters),
-           let modifierOverride = WorkspaceNavigationPolicy.modifierDisposition(
-               for: capabilities,
-               surface: .launcher,
-               modifiers: modifiers,
-               modifierMap: keymap.navigationModifiers
-           ) {
-            effectiveArgs[CommandParameterID.disposition] = .string(modifierOverride.wireValue)
+        var steps = readySession.toPipelineSteps()
+        if steps.count == 1 {
+            if let capabilities = OpenTargetCapabilities(from: readySession.parameters),
+               let modifierOverride = WorkspaceNavigationPolicy.modifierDisposition(
+                   for: capabilities,
+                   surface: .launcher,
+                   modifiers: modifiers,
+                   modifierMap: keymap.navigationModifiers
+               ) {
+                steps[0].arguments[CommandParameterID.disposition] = .literal(.string(modifierOverride.wireValue))
+            } else if let defaultDisp = presentation.defaultTarget,
+                      let capabilities = OpenTargetCapabilities(from: readySession.parameters),
+                      capabilities.supports(defaultDisp.kind),
+                      steps[0].arguments[CommandParameterID.disposition] == nil {
+                steps[0].arguments[CommandParameterID.disposition] = .literal(.string(defaultDisp.wireValue))
+            }
         }
 
         clearMacKeyModifiers()
-        historyStore.recordUse(target: options.baseTarget)
+        recordSessionUse(readySession)
 
-        if let execDescriptor = store.commandCatalog.command(id: options.commandID),
-           !options.baseParameters.isEmpty {
-            var comp = LauncherPipelineComposition(
-                canonicalCommandID: execDescriptor.id,
-                title: execDescriptor.title,
-                parameterSummary: execDescriptor.parameterSummary,
-                baseParameters: options.baseParameters,
-                pluginDynamicGroups: options.pluginDynamicGroups,
-                outputFields: execDescriptor.outputFields,
-                boundArguments: effectiveArgs,
-                activeParameterIndex: options.baseParameters.count,
-                snapshot: presentation.invocationSnapshot
-            )
-            if let firstUnbound = comp.activeStep.firstUnboundParameterIndex {
-                comp.activeParameterIndex = firstUnbound
-                presentation.commandOptions = nil
-                presentation.composition = comp
-                presentation.spec.query = ""
-                isSearchFocused = options.baseParameters[firstUnbound].kind != .text
+        if steps.count == 1 && readySession.savedPipelineID == nil {
+            let effectiveArgs = steps[0].literalArguments
+            let commandID = steps[0].commandID
+            if store.commandCatalog.command(id: commandID) != nil && !readySession.baseParameters.isEmpty {
+                isSearchFocused = false
+                dispatchRequest(.pipeline(
+                    steps: steps,
+                    snapshot: readySession.snapshot ?? presentation.invocationSnapshot,
+                    validate: false
+                ))
                 return
             }
             isSearchFocused = false
-            dispatchRequest(.pipeline(
-                steps: comp.toPipelineSteps(),
-                snapshot: comp.snapshot,
-                validate: false
+            dispatchRequest(.command(
+                target: readySession.baseTarget,
+                arguments: effectiveArgs,
+                snapshot: readySession.snapshot ?? presentation.invocationSnapshot
             ))
             return
         }
 
         isSearchFocused = false
-        dispatchRequest(.command(
-            target: options.baseTarget,
-            arguments: effectiveArgs,
-            snapshot: presentation.invocationSnapshot
+        let validate = readySession.savedPipelineID != nil || steps.count > 1
+        dispatchRequest(.pipeline(
+            steps: steps,
+            snapshot: readySession.snapshot ?? presentation.invocationSnapshot,
+            validate: validate
         ))
     }
 
     private func submitSelectedItem(explicitModifiers: NavigationModifiers? = nil) {
-        if let options = presentation.commandOptions {
-            if options.isEditingSaveTitle {
-                var updated = options
-                let fallback = updated.resolvedTitle(catalog: store.commandCatalog)
-                if case .savePipeline(let title) = updated.commitSaveTitle(value: query, fallbackTitle: fallback) {
-                    saveCommandOptionsAsPipeline(updated, title: title)
+        if let session = presentation.commandSession {
+            if session.isPickingNextPipeCommand {
+                let ranked = rankedPipeCommands(for: session)
+                if let chosen = ranked.first(where: { $0.descriptor.id == selectedPipeCommandID }) ?? ranked.first {
+                    selectPipeCommand(chosen.descriptor)
                 }
                 return
             }
-            if options.isEditingTextParameter {
-                var updated = options
-                switch updated.commitTextParameter(value: query) {
-                case .execute:
-                    presentation.commandOptions = updated
-                    presentation.spec.query = ""
-                    executeCommandOptions(updated, explicitModifiers: explicitModifiers)
-                case .drilled, .updatedValue:
-                    compositionSession.reset()
-                    presentation.commandOptions = updated
-                    presentation.spec.query = ""
-                case .savePipeline(let title):
-                    saveCommandOptionsAsPipeline(updated, title: title)
-                case .noop:
-                    break
+            if session.isEditingSaveTitle {
+                var updated = session
+                let fallback = updated.resolvedTitle(catalog: store.commandCatalog)
+                if case .savePipeline(let title) = updated.commitSaveTitle(value: query, fallbackTitle: fallback) {
+                    saveCommandSessionAsPipeline(updated, title: title)
                 }
+                return
+            }
+            if session.isEditingTextParameter {
+                commitCommandSessionTextParameter(allowExecute: true, explicitModifiers: explicitModifiers)
                 return
             }
             if explicitModifiers != nil {
-                if options.currentTier != .root {
-                    let rows = currentCommandOptionRows(for: options)
-                    if let targetRow = rows.first(where: { $0.id == options.selectedRowID }) ?? rows.first {
-                        var updated = options
-                        if updated.applyAndExecute(row: targetRow) {
-                            presentation.commandOptions = updated
-                            executeCommandOptions(
-                                updated,
-                                explicitModifiers: explicitModifiers
-                            )
+                if case .parameterValue = session.mode {
+                    let rows = currentCommandOptionRows(for: session)
+                    if let targetRow = rows.first(where: { $0.id == session.selectedRowID }) ?? rows.first {
+                        var updated = session
+                        let outcome = updated.applyAndExecute(row: targetRow)
+                        if outcome.shouldExecute {
+                            presentation.commandSession = updated
+                            presentation.query = ""
+                            if let selectorID = outcome.refreshSelectorID {
+                                refreshSessionDynamicSchemas(
+                                    step: updated.activeStep,
+                                    snapshot: updated.snapshot,
+                                    selectorIDs: [selectorID],
+                                    executeWhenReady: true,
+                                    explicitModifiers: explicitModifiers
+                                )
+                            } else {
+                                executeCommandSession(updated, explicitModifiers: explicitModifiers)
+                            }
                             return
                         }
                     }
                 }
-                executeCommandOptions(options, explicitModifiers: explicitModifiers)
+                executeCommandSession(session, explicitModifiers: explicitModifiers)
                 return
             }
             drillInSelectedCommandOption(allowExecute: true)
-            return
-        }
-        if presentation.composition != nil {
-            advanceCompositionSlot(executeIfReady: true, explicitModifiers: explicitModifiers)
             return
         }
         refreshRankingIfInputChanged()
@@ -1893,13 +1747,17 @@ struct LauncherView: View {
     }
 
     private func submitTypedCreateIfPossible() {
-        if presentation.composition != nil {
-            advanceCompositionSlot(executeIfReady: true)
+        if let session = presentation.commandSession {
+            if session.isEditingTextParameter {
+                commitCommandSessionTextParameter(allowExecute: true, explicitModifiers: nil)
+            } else {
+                drillInSelectedCommandOption(allowExecute: true)
+            }
             return
         }
         refreshRankingIfInputChanged()
         guard let input = rankedInput else { return }
-        let isActionsMode = activeScope?.mode == .actions
+        let isActionsMode = activeScope != nil && selectedTab == .commands
         if let item = selectedItem, (item.isCommand && item.target?.openLogicalPath == nil) || !input.canCreateNote || selectedTab == .commands || isActionsMode {
             activate(item)
             return
@@ -1943,7 +1801,7 @@ struct LauncherView: View {
                 onDismiss()
             case .prompt(let nextPresentation):
                 presentation = nextPresentation
-                isSearchFocused = true
+                isSearchFocused = !(nextPresentation.commandSession?.isEditingTextParameter == true)
             case .failed(let message):
                 urlFeedback = message
                 isSearchFocused = true
@@ -1967,7 +1825,8 @@ struct LauncherView: View {
     }
 
     private func togglePin(for item: LauncherItem) {
-        guard let target = item.target else { return }
+        guard let rawTarget = item.target else { return }
+        let target = store.commandCatalog.reusableTarget(for: rawTarget)
         pinStore.togglePin(target)
         pinnedTargetsSnapshot = pinStore.pinnedTargets()
         refreshTabs(resetSelection: false)
@@ -2008,25 +1867,15 @@ struct LauncherView: View {
             historyStore.recordUse(target: dest.historyTarget)
             isSearchFocused = false
             dispatchOpenURI(dest.uri, disposition: resolvedDisposition)
-        case .command(let descriptor, let typedTitle):
+        case .command(let descriptor):
             clearMacKeyModifiers()
-            if descriptor.target == .globalCommand(CommandID.launcherSavePreset) {
-                beginSavePreset()
-                return
-            }
-            historyStore.recordUse(target: descriptor.target)
-            if case .launcherPreset = descriptor.target {
-                // Preset keeps the Launcher open and updates in place.
-            } else {
-                isSearchFocused = false
-            }
+            historyStore.recordUse(target: store.commandCatalog.reusableTarget(for: descriptor.target))
+            isSearchFocused = false
             dispatchRequest(.commandRequest(
                 target: descriptor.target,
-                typedTitle: typedTitle,
                 presentation: presentation,
                 capabilities: activation.capabilities,
-                modifierOverride: activation.modifierOverride,
-                catalog: store.commandCatalog
+                modifierOverride: activation.modifierOverride
             ))
         }
     }
@@ -2102,7 +1951,7 @@ struct LauncherView: View {
                 let directory = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 return store.folderIconImage(forDirectory: directory).map(LauncherResolvedIcon.image)
             }
-        case .command(let descriptor, _):
+        case .command(let descriptor):
             return .system(descriptor.systemImage)
         }
     }
@@ -2207,8 +2056,8 @@ private struct LauncherRowView: View {
     let onTogglePin: () -> Void
     let onStartRecordHotkey: () -> Void
     let onClearHotkey: () -> Void
-    let onRenamePreset: (() -> Void)?
-    let onDeletePreset: (() -> Void)?
+    let onRenameSavedCommand: (() -> Void)?
+    let onDeleteSavedCommand: (() -> Void)?
 
     @State private var isHovered = false
 
@@ -2315,20 +2164,20 @@ private struct LauncherRowView: View {
                     )
                 }
 
-                if onRenamePreset != nil || onDeletePreset != nil {
+                if onRenameSavedCommand != nil || onDeleteSavedCommand != nil {
                     Divider()
 
-                    if let onRenamePreset {
+                    if let onRenameSavedCommand {
                         Button {
-                            onRenamePreset()
+                            onRenameSavedCommand()
                         } label: {
                             Label("Rename Command…", systemImage: "pencil")
                         }
                     }
 
-                    if let onDeletePreset {
+                    if let onDeleteSavedCommand {
                         Button(role: .destructive) {
-                            onDeletePreset()
+                            onDeleteSavedCommand()
                         } label: {
                             Label("Delete Command", systemImage: "trash")
                         }
@@ -2352,8 +2201,8 @@ private struct LauncherRowView: View {
     @ViewBuilder
     private var subtitleRow: some View {
         if let command = item.commandDescriptor {
-            if let typedTitle = item.commandTypedTitle, !typedTitle.isEmpty {
-                Text("Create “\(typedTitle)”")
+            if let boundText = command.boundLauncherText, !boundText.isEmpty {
+                Text("Create “\(boundText)”")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

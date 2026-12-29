@@ -84,9 +84,10 @@ final class ParameterizedCommandCatalog {
             return requiresPrompting(commandID: id, boundArguments: merged)
         case .pipeline(let id):
             guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return false }
-            return !CommandPipeline.askSlots(in: pipeline.steps).isEmpty
-        case .launcherPreset:
-            return false
+            return !CommandPipeline.unboundRequiredSlots(
+                in: pipeline.steps,
+                descriptor: { command(id: $0) }
+            ).isEmpty
         }
     }
 
@@ -109,10 +110,21 @@ final class ParameterizedCommandCatalog {
             return !(command(id: id)?.parameters.isEmpty ?? true)
         case .pipeline(let id):
             guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return false }
-            return !CommandPipeline.askSlots(in: pipeline.steps).isEmpty
-        case .launcherPreset:
-            return false
+            return pipeline.steps.contains { !(command(id: $0.commandID)?.parameters.isEmpty ?? true) }
         }
+    }
+
+    /// Strips `reuse == .perInvocation` arguments from a parameterized target before saving
+    /// to MRU history, personal pins, or keyboard shortcuts.
+    func reusableTarget(for target: CommandTarget) -> CommandTarget {
+        guard case .parameterizedCommand(let id, let bound) = target,
+              let desc = command(id: id) else {
+            return target
+        }
+        let perInvocationIDs = Set(desc.parameters.filter { $0.reuse == .perInvocation }.map(\.id))
+        guard !perInvocationIDs.isEmpty else { return target }
+        let stripped = bound.filter { !perInvocationIDs.contains($0.key) }
+        return .command(id: id, boundArguments: stripped)
     }
 
     static func completeCommandArgument(
@@ -417,8 +429,6 @@ final class ParameterizedCommandCatalog {
             } else {
                 base = openTargetCapabilities(forCommandID: step.commandID)
             }
-        case .launcherPreset:
-            return nil
         }
         guard let base else { return nil }
         if let defaultOverride, base.supports(defaultOverride) {
@@ -467,6 +477,32 @@ final class ParameterizedCommandCatalog {
             arguments: boundArguments, pluginHost: store?.pluginHost
         )
         return schema.groups ?? []
+    }
+
+    func dynamicParameterGroup(
+        for canonicalCommandID: String,
+        selectorParameterID: String,
+        selectorValue: CommandValue,
+        snapshot: CommandPipelineRunner.SnapshotContext? = nil
+    ) async -> DynamicParameterGroup {
+        let normalized = CommandID.normalize(canonicalCommandID)
+        guard let host = store?.pluginHost else {
+            return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
+        }
+        if let snapshot {
+            return await host.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
+                await host.dynamicParameters(
+                    for: normalized,
+                    selectorParameterID: selectorParameterID,
+                    selectorValue: selectorValue
+                )
+            }
+        }
+        return await host.dynamicParameters(
+            for: normalized,
+            selectorParameterID: selectorParameterID,
+            selectorValue: selectorValue
+        )
     }
 
     func formattedTitle(

@@ -160,7 +160,7 @@ struct PathPinnedCommandsSettingsView: View {
 }
 
 /// Presentation-only sheet delegating parameter editing, dynamic schema refresh,
-/// and completion loading to shared `StepParameterEditor`.
+/// and completion loading to shared `CommandParameterBindingEngine`.
 struct PathPinnedCommandEditorSheet: View {
     let store: WorkspaceStore
     let existingPin: PathPinnedCommand?
@@ -170,7 +170,7 @@ struct PathPinnedCommandEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedCommandID: String
-    @State private var editor: StepParameterEditor
+    @State private var editor: CommandParameterBindingEngine
     @State private var label: String
     @State private var icon: String
 
@@ -197,12 +197,19 @@ struct PathPinnedCommandEditorSheet: View {
         store: WorkspaceStore,
         commandID: String,
         initialBindings: [String: CommandStepArgument]
-    ) -> StepParameterEditor {
-        let baseParams = store.commandCatalog.command(id: commandID)?.parameters ?? []
-        return StepParameterEditor(
+    ) -> CommandParameterBindingEngine {
+        let desc = store.commandCatalog.command(id: commandID)
+        let baseParams = desc?.parameters ?? []
+        let step = CommandBindingStep(
             commandID: commandID,
+            title: desc?.title ?? commandID,
+            systemImage: desc?.systemImage ?? "command",
             baseParameters: baseParams,
-            initialBindings: initialBindings,
+            outputFields: desc?.outputFields ?? [],
+            arguments: initialBindings
+        )
+        return CommandParameterBindingEngine(
+            step: step,
             dynamicSchemaProvider: { [weak store] cmdID, selectorID, selectorValue, flag in
                 guard !flag.isCancelled, let host = store?.pluginHost else {
                     return DynamicParameterGroup(parentParameterID: selectorID, parameters: [])
@@ -406,7 +413,7 @@ struct PathPinnedCommandEditorSheet: View {
         )
     }
 
-    private func primeEditor(_ targetEditor: StepParameterEditor) {
+    private func primeEditor(_ targetEditor: CommandParameterBindingEngine) {
         targetEditor.refreshAllPluginDynamicSchemas()
         for param in targetEditor.parameters where param.kind != .text || param.semanticType == .disposition {
             targetEditor.loadCompletions(for: param.id, query: "")

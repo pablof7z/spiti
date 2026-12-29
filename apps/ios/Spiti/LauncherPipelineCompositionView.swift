@@ -4,16 +4,16 @@ import UIKit
 
 /// Lightweight Row 1 composition header rendered inside `LauncherContextHeaderBar`.
 struct LauncherPipelineHeaderView: View {
-    let composition: LauncherPipelineComposition
+    let session: LauncherCommandSession
     let commandCatalog: ParameterizedCommandCatalog
     let canPipe: Bool
-    let onFocusSlot: (_ stepIndex: Int, _ parameterIndex: Int) -> Void
+    let onFocusSlot: (_ stepIndex: Int, _ parameterID: String) -> Void
     let onBindOutput: (_ stepIndex: Int, _ parameterID: String, _ binding: CommandStepArgument) -> Void
     let onBeginPipe: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            if let logicalPath = composition.contextLogicalPath, !logicalPath.isEmpty {
+            if let logicalPath = session.contextLogicalPath, !logicalPath.isEmpty {
                 let displayName = CanonicalLogicalPath(logicalPath).leaf ?? logicalPath
                 Label(displayName.isEmpty ? logicalPath : displayName, systemImage: "doc.text")
                     .font(.system(size: 12, weight: .medium))
@@ -23,7 +23,7 @@ struct LauncherPipelineHeaderView: View {
                     .accessibilityIdentifier("launcher-composition-context-badge")
             }
 
-            ForEach(Array(composition.steps.enumerated()), id: \.element.id) { stepIndex, step in
+            ForEach(Array(session.steps.enumerated()), id: \.element.id) { stepIndex, step in
                 if stepIndex > 0 {
                     Text("|")
                         .font(.system(size: 13, weight: .bold, design: .monospaced))
@@ -34,7 +34,7 @@ struct LauncherPipelineHeaderView: View {
                 stepPills(stepIndex: stepIndex, step: step)
             }
 
-            if composition.isPickingNextPipeCommand {
+            if session.isPickingNextPipeCommand {
                 Text("|")
                     .font(.system(size: 13, weight: .bold, design: .monospaced))
                     .foregroundStyle(Color.spitiAccent)
@@ -63,35 +63,39 @@ struct LauncherPipelineHeaderView: View {
     }
 
     @ViewBuilder
-    private func stepPills(stepIndex: Int, step: LauncherCompositionStep) -> some View {
-        let isActiveStep = (stepIndex == composition.activeStepIndex) && !composition.isPickingNextPipeCommand
+    private func stepPills(stepIndex: Int, step: CommandBindingStep) -> some View {
+        let isActiveStep = (stepIndex == session.activeStepIndex) && !session.isPickingNextPipeCommand
+        let activeParamID: String? = {
+            guard isActiveStep, case .parameterValue(let id, _) = session.mode else { return nil }
+            return id
+        }()
         Text(step.title)
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(isActiveStep ? .primary : .secondary)
 
-        ForEach(Array(step.allParameters.enumerated()), id: \.element.id) { idx, param in
-            let isActive = isActiveStep && (idx == step.activeParameterIndex)
+        ForEach(step.parameters) { param in
+            let isActive = activeParamID == param.id
             if param.kind == .text && isActive {
                 EmptyView()
-            } else if let binding = step.boundArguments[param.id] {
+            } else if let binding = step.arguments[param.id] {
                 let label: String = {
                     switch binding {
                     case .literal(let v):
                         return commandCatalog.displayArgument(
-                            for: step.canonicalCommandID,
+                            for: step.commandID,
+                            parameter: param,
                             parameterID: param.id,
-                            value: v
+                            value: v,
+                            boundArguments: step.literalArguments
                         )
                     case .output(let srcIdx, let field):
                         return PipelineUpstreamField.bindingLabel(
-                            stepIndex: srcIdx, fieldID: field, in: composition.upstreamFields(before: stepIndex)
+                            stepIndex: srcIdx, fieldID: field, in: session.upstreamFields(before: stepIndex)
                         )
-                    case .ask:
-                        return "Ask"
                     }
                 }()
                 Button {
-                    onFocusSlot(stepIndex, idx)
+                    onFocusSlot(stepIndex, param.id)
                 } label: {
                     Text(label)
                         .font(.system(size: 13, weight: .semibold))
@@ -119,23 +123,23 @@ struct LauncherPipelineHeaderView: View {
                     )
             }
         }
-        let upstream = composition.upstreamFields(before: stepIndex)
+        let upstream = session.upstreamFields(before: stepIndex)
         let outputs = { (parameter: CommandParameter) in
             upstream.filter { $0.field.semanticType == parameter.semanticType }
         }
-        let menuSlots = Array(step.allParameters.enumerated()).filter { index, parameter in
-            !outputs(parameter).isEmpty || (parameter.isOptional && step.boundArguments[parameter.id] == nil
-                && !(isActiveStep && index == step.activeParameterIndex))
+        let menuSlots = step.parameters.filter { parameter in
+            !outputs(parameter).isEmpty || (parameter.isOptional && step.arguments[parameter.id] == nil
+                && activeParamID != parameter.id)
         }
         if !menuSlots.isEmpty {
             Menu {
-                ForEach(menuSlots, id: \.element.id) { index, parameter in
+                ForEach(menuSlots) { parameter in
                     let fields = outputs(parameter)
                     if fields.isEmpty {
-                        Button(parameter.placeholder) { onFocusSlot(stepIndex, index) }
+                        Button(parameter.placeholder) { onFocusSlot(stepIndex, parameter.id) }
                     } else {
                         Menu(parameter.placeholder) {
-                            Button("Enter Value") { onFocusSlot(stepIndex, index) }
+                            Button("Enter Value") { onFocusSlot(stepIndex, parameter.id) }
                             PipelineOutputBindingActions(fields: fields) { binding in
                                 onBindOutput(stepIndex, parameter.id, binding)
                             }
@@ -349,7 +353,11 @@ struct CompositionPromptTextView: UIViewRepresentable {
                     if key.modifierFlags.contains(.shift) { handlers?.backspaceWhenEmpty() } else { handlers?.commitWithoutExecuting() }
                     return
                 }
-                if key.keyCode == .keyboardDeleteOrBackspace, (text ?? "").isEmpty { handlers?.backspaceWhenEmpty(); return }
+                if (key.keyCode == .keyboardDeleteOrBackspace || key.keyCode == .keyboardLeftArrow),
+                   (text ?? "").isEmpty {
+                    handlers?.backspaceWhenEmpty()
+                    return
+                }
             }
             super.pressesBegan(presses, with: event)
         }

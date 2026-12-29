@@ -178,16 +178,24 @@ fun WorkspaceShellScreen(
                     }
                 }
             }
-            is LauncherTarget.Preset -> {
-                val preset = hotkeys.keymap.presets.firstOrNull { it.id == target.id }
-                when {
-                    preset == null -> launcherError = "This launcher preset is unavailable."
-                    WorkspaceScope.fromLogicalPath(preset.scopePath, current.index.notePaths) == null ->
-                        launcherError = "This preset’s scope is unavailable in the active workspace."
-                    else -> launcher.open(preset.mode, preset.query, preset.scopePath)
-                }
-            }
             is LauncherTarget.Command -> {
+                if (target.id == WorkspaceCommandID.LAUNCHER) {
+                    val scopeArg = target.arguments["scope"]?.takeIf { it.isNotBlank() }
+                    val queryArg = target.arguments["query"].orEmpty()
+                    val tabArg = target.arguments["tab"]?.trim()?.lowercase()
+                    val mode = when (tabArg) {
+                        "commands" -> LauncherMode.COMMANDS
+                        "search" -> LauncherMode.SEARCH
+                        "paths", "recent", "pinned" -> LauncherMode.QUICK_OPEN
+                        else -> if (scopeArg != null || queryArg.isNotEmpty()) LauncherMode.SEARCH else LauncherMode.COMMANDS
+                    }
+                    if (scopeArg != null && WorkspaceScope.fromLogicalPath(scopeArg, current.index.notePaths) == null) {
+                        launcherError = "This scope is unavailable in the active workspace."
+                    } else {
+                        launcher.open(mode, queryArg, scopeArg)
+                    }
+                    return
+                }
                 val perform = commands(current).firstOrNull { it.target == target }?.perform
                 if (perform == null) {
                     launcher.cancelPrompt()
