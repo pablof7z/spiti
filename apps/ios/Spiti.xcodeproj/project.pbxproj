@@ -63,6 +63,7 @@
 		2683D2DC8BC3F32E13479AC7 /* NoteMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EE4C2EA495605EA0157E9E2 /* NoteMarkdown.swift */; };
 		27EB3FDE61DAF02FAC0AE7DB /* SegmentedChecklistSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B45E791E3FD1BF207DEFA24 /* SegmentedChecklistSection.swift */; };
 		28EB1D2EBE1E521974806A8A /* MacMenuBarBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42AC9E08CD5EABF90CE83616 /* MacMenuBarBridge.swift */; };
+		28ED5CEAA98E6D82FFE6386D /* SpitiReviewWindowCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B187625CBC5A8D00775E61E0 /* SpitiReviewWindowCapture.swift */; };
 		29D7D213A9F1D802A55163E1 /* CodeBlockEditEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C5811FC574517AA1968653F /* CodeBlockEditEngine.swift */; };
 		29FB98EFD82F72F9250ECE26 /* SpitiCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 341515A2F1CC8E7BF4F77931 /* SpitiCommands.swift */; };
 		2A8B07B2F003E743BDF5DB47 /* CalendarMonthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A8427A5D810D45FC1FF47D /* CalendarMonthView.swift */; };
@@ -126,6 +127,7 @@
 		4B4A7E0D6CCCEA347E7C35C4 /* WorkspaceSplitHierarchyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31932E979ED65904A4E71C4B /* WorkspaceSplitHierarchyTests.swift */; };
 		4B605C4FD2A9BD060E5EB316 /* CollaboratorColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 385973C08D55914AA251C8E6 /* CollaboratorColor.swift */; };
 		4CB0711AF0A896495778ECDC /* CommandOutputs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52CB99451CA6CDAE913EDC8A /* CommandOutputs.swift */; };
+		4CD374D7367829EECA0E7742 /* WorkspaceCommandFileBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20ED7393AD14D471905DEAC5 /* WorkspaceCommandFileBridge.swift */; };
 		4E47CF00FDFF8B1132B00EB9 /* LoroDraftsInterrogateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D4E9A6DC75877CD0DEBB18E /* LoroDraftsInterrogateTests.swift */; };
 		4E67595F9E3E771508A20395 /* LayeredSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = D69C2AC195634E2F5EEF9255 /* LayeredSettings.swift */; };
 		4E997974C67D50E8875905B3 /* SeenChangeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61674132C0DF568548615582 /* SeenChangeStore.swift */; };
@@ -256,7 +258,6 @@
 		A3BA371A6B42289291733E99 /* DevicePairingCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51C618B9D440AE09E9FC789D /* DevicePairingCoordinator.swift */; };
 		A4126C4E6410FFEEED1C3FD4 /* LayoutEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DFDBC2CC93B4EDDD75BBDBF /* LayoutEditorSheet.swift */; };
 		A4C7EC6F048A23D1977A75C4 /* WorkspaceNavigator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9E9DA17A1E9B43BA49F441A /* WorkspaceNavigator.swift */; };
-		A54F9ACEED812213E64CAB3A /* CompositeCommandRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 497BE47745CDFCE6FBB54FFE /* CompositeCommandRegistry.swift */; };
 		A5723C23FC7EF67A8B69580C /* AppleCalendarMirrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82E5480D376C41F0C5DFAB52 /* AppleCalendarMirrorTests.swift */; };
 		A69EFD7B15B0ED26A12D2E71 /* EditorPreferencesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CA5DD364625A2DCE1ECA716 /* EditorPreferencesStore.swift */; };
 		A7A232546674F59055A8DD04 /* OmnibarBDDWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDDB651580013130C75FD1F1 /* OmnibarBDDWorkflowTests.swift */; };
@@ -515,6 +516,7 @@
 		1E80AE55BEDD6B7EAE0D10B1 /* WorkspaceMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceMedia.swift; sourceTree = "<group>"; };
 		1FE1A275B62BBAD2D349E2D6 /* LayeredSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayeredSettingsTests.swift; sourceTree = "<group>"; };
 		200D6345776F186859B7097E /* PendingCommandPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingCommandPane.swift; sourceTree = "<group>"; };
+		20ED7393AD14D471905DEAC5 /* WorkspaceCommandFileBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceCommandFileBridge.swift; sourceTree = "<group>"; };
 		2150134F517170D5194F1351 /* KeymapStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeymapStore.swift; sourceTree = "<group>"; };
 		21661D94F17A0922A95FC031 /* AttachmentViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentViews.swift; sourceTree = "<group>"; };
 		227A921255E8EB33E03FA032 /* LiveCollaboration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveCollaboration.swift; sourceTree = "<group>"; };
@@ -575,7 +577,6 @@
 		47C759ABBA1FE04FB48A040C /* ProfileSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileSettingsView.swift; sourceTree = "<group>"; };
 		48C7E9559DF47EBDB2D1014B /* BrowserCookieImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserCookieImporterTests.swift; sourceTree = "<group>"; };
 		4920F9A0516E640B48D61742 /* PropertyRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PropertyRegistry.swift; sourceTree = "<group>"; };
-		497BE47745CDFCE6FBB54FFE /* CompositeCommandRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompositeCommandRegistry.swift; sourceTree = "<group>"; };
 		49E06BB72C0A34A1A34752B7 /* EditorProjectionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorProjectionController.swift; sourceTree = "<group>"; };
 		4A2CA79042419ACA9996642D /* PropertyKeyPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PropertyKeyPickerView.swift; sourceTree = "<group>"; };
 		4A5555491EF7BD0D85B6AA0F /* PinnedCommandsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedCommandsTests.swift; sourceTree = "<group>"; };
@@ -715,6 +716,7 @@
 		AFA5313B81DBCECE0FA8CFA6 /* TypedPropertyRegistryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypedPropertyRegistryTests.swift; sourceTree = "<group>"; };
 		B049FE23A8D56EAFA2344658 /* MacHooksSettingsClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHooksSettingsClient.swift; sourceTree = "<group>"; };
 		B0B2417F5657E932BAA5F251 /* DelimiterPairEditEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DelimiterPairEditEngine.swift; sourceTree = "<group>"; };
+		B187625CBC5A8D00775E61E0 /* SpitiReviewWindowCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiReviewWindowCapture.swift; sourceTree = "<group>"; };
 		B250800ABA228F9D785B4F5B /* SpitiTTS29Plugin */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SpitiTTS29Plugin; path = ../../plugins/tts29/SpitiTTS29Plugin; sourceTree = SOURCE_ROOT; };
 		B26DE8F084DEAC9850647207 /* HotkeyCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyCapture.swift; sourceTree = "<group>"; };
 		B2708966BE0123C4ECC58F20 /* ShareExtensionViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionViewController.swift; sourceTree = "<group>"; };
@@ -916,7 +918,6 @@
 				7DD269E51E67A98D67A07566 /* CommandRouter.swift */,
 				5CFCE74FCAB9C6F6C8CDFBD2 /* CommandTarget.swift */,
 				D02FE86275C1412FF4063A47 /* CompactPageHeaderView.swift */,
-				497BE47745CDFCE6FBB54FFE /* CompositeCommandRegistry.swift */,
 				7EB15F8CA0BAC9EEA187EDAC /* ContactImporter.swift */,
 				648BBF44EB910D9049E7626E /* ContactMessagingURL.swift */,
 				CAD5EE10D4520A8439CBEF13 /* ContactsView.swift */,
@@ -1067,6 +1068,7 @@
 				341515A2F1CC8E7BF4F77931 /* SpitiCommands.swift */,
 				FEF7A97AF73E9447CAB5DD11 /* SpitiDeepLink.swift */,
 				42AEDD1FC8E37BDA23E16662 /* SpitiReviewFixtures.swift */,
+				B187625CBC5A8D00775E61E0 /* SpitiReviewWindowCapture.swift */,
 				ED91714E6D34989984CBC46D /* SpitiTheme.swift */,
 				A542BCD0EAFBF6667EF2D951 /* StandaloneMarkdownSurfaces.swift */,
 				37D5337D479E6F0EDCCF0FB5 /* TableColumnLayout.swift */,
@@ -1368,6 +1370,7 @@
 				0A9D2DE1FBA044F867BFB770 /* PathSettingsBridge.swift */,
 				36834EA8FB8EA2B10D5CFEA1 /* SpitiPluginHostTransport.swift */,
 				345EAC9EC2A36B4FBD2EAE93 /* SpitiPluginNoteDataBridge.swift */,
+				20ED7393AD14D471905DEAC5 /* WorkspaceCommandFileBridge.swift */,
 			);
 			path = Bridges;
 			sourceTree = "<group>";
@@ -1803,7 +1806,6 @@
 				6F56724CB1A9F87557FE2B5B /* CommandRouter.swift in Sources */,
 				C605C8766A0B006FB4E82C28 /* CommandTarget.swift in Sources */,
 				DA6911F1F4413802EF288FCE /* CompactPageHeaderView.swift in Sources */,
-				A54F9ACEED812213E64CAB3A /* CompositeCommandRegistry.swift in Sources */,
 				E45A73BA3272DEC020D4FF10 /* ContactImporter.swift in Sources */,
 				1FA27104C7E47FB87203C6A8 /* ContactMessagingURL.swift in Sources */,
 				E69B25955A2FABDBECC81F72 /* ContactsView.swift in Sources */,
@@ -1967,6 +1969,7 @@
 				6FBA5B3A751990B50D3B9296 /* SpitiPluginNoteDataBridge.swift in Sources */,
 				AA04AD6F90780BE9B8730741 /* SpitiPluginWindowToolbar.swift in Sources */,
 				0A61D3CA681E93C144910D26 /* SpitiReviewFixtures.swift in Sources */,
+				28ED5CEAA98E6D82FFE6386D /* SpitiReviewWindowCapture.swift in Sources */,
 				07FA5B5C599E9543458DA40F /* SpitiTheme.swift in Sources */,
 				DFA081CDCE427D56528FA77C /* StandaloneMarkdownSurfaces.swift in Sources */,
 				980E83B1AC58072224FB58FD /* TableColumnLayout.swift in Sources */,
@@ -1992,6 +1995,7 @@
 				D8717715F5282F71DA5D07BE /* WorkspaceCommandCatalog.swift in Sources */,
 				134D7FE8E4BBC8321BCDD9E6 /* WorkspaceCommandDispatch.swift in Sources */,
 				8091F4669E087F85692C3ACC /* WorkspaceCommandDispatcher.swift in Sources */,
+				4CD374D7367829EECA0E7742 /* WorkspaceCommandFileBridge.swift in Sources */,
 				A8D897BC300BCC32FC3DEE7F /* WorkspaceCompositeExecution.swift in Sources */,
 				85C7D6DD2F14AF66E4462D0D /* WorkspaceIdentityStore.swift in Sources */,
 				5DCD8375DB3FF61DC11542D5 /* WorkspaceIndex.swift in Sources */,

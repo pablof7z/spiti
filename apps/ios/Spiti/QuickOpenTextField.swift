@@ -38,7 +38,7 @@ struct QuickOpenTextField: UIViewRepresentable {
     func makeUIView(context: Context) -> KeyCommandTextField {
         let field = KeyCommandTextField()
         field.delegate = context.coordinator
-        field.placeholder = placeholder
+        field.setGuidancePlaceholder(placeholder)
         field.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 16))
         field.adjustsFontForContentSizeCategory = true
         field.autocorrectionType = .no
@@ -57,8 +57,8 @@ struct QuickOpenTextField: UIViewRepresentable {
 
     func updateUIView(_ uiView: KeyCommandTextField, context: Context) {
         context.coordinator.parent = self
-        if uiView.placeholder != placeholder {
-            uiView.placeholder = placeholder
+        if uiView.attributedPlaceholder?.string != placeholder {
+            uiView.setGuidancePlaceholder(placeholder)
         }
         let textChanged = uiView.text != text
         if textChanged {
@@ -190,6 +190,13 @@ struct QuickOpenTextField: UIViewRepresentable {
 
     final class KeyCommandTextField: UITextField {
         weak var handlers: Coordinator?
+
+        func setGuidancePlaceholder(_ text: String) {
+            attributedPlaceholder = NSAttributedString(
+                string: text,
+                attributes: [.foregroundColor: UIColor.secondaryLabel]
+            )
+        }
 
         var isInDismissingViewController: Bool {
             var responder: UIResponder? = next

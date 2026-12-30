@@ -1,5 +1,6 @@
 #if targetEnvironment(macCatalyst)
 import Foundation
+import NotesPeer
 import SpitiPluginKit
 import UIKit
 
@@ -191,6 +192,118 @@ extension WorkspacePool {
         )
     }
 
+    func handleCommandFile(_ request: MacCommandFileRequest) async -> MacAppCommandResponse {
+        if request.operation == .copy {
+            return await copyCommandFile(request)
+        }
+        let location = WorkspaceLocation.localFolder(request.workspace)
+        guard groupRegistry.entry(forLocation: location) != nil else {
+            return .unavailable("The requested command workspace is unavailable.")
+        }
+        do {
+            let session = try await openSession(for: location, priority: .utility)
+            guard groupRegistry.entry(forLocation: location)?.isLocalOnly == true else {
+                return .unavailable("The requested local command workspace is unavailable.")
+            }
+            let notes = session.store.notes
+            let result = try await Task.detached(priority: .utility) {
+                try Self.applyCommandFileRequest(request, to: notes)
+            }.value
+            switch request.operation {
+            case .replace, .delete:
+                if let path = request.path {
+                    session.store.settings.commandFileDidChange(at: path)
+                }
+            case .create:
+                session.store.pinnedCommandsRevisionTick += 1
+            default:
+                break
+            }
+            return .success(result: result)
+        } catch {
+            return .failure(String(describing: error))
+        }
+    }
+
+    private func copyCommandFile(_ request: MacCommandFileRequest) async -> MacAppCommandResponse {
+        guard let destination = request.destination, let path = request.path,
+              let revision = request.revision, let operationID = request.operationID else {
+            return .failure("A destination, command path, read revision, and operation ID are required.")
+        }
+        let target = WorkspaceLocation.localFolder(destination)
+        let origin = WorkspaceLocation.localFolder(request.workspace)
+        guard groupRegistry.entry(forLocation: target) != nil else {
+            return .unavailable("The requested destination workspace is unavailable.")
+        }
+        guard groupRegistry.entry(forLocation: origin) != nil else {
+            return .unavailable("The requested command workspace is unavailable.")
+        }
+
+        do {
+            let destinationSession = try await openSession(for: target, priority: .utility)
+            let sourceSession = try await openSession(for: origin, priority: .utility)
+            guard groupRegistry.entry(forLocation: target) != nil,
+                  groupRegistry.entry(forLocation: origin) != nil else {
+                return .unavailable("The requested command workspace is unavailable.")
+            }
+            let sourceNotes = sourceSession.store.notes
+            let destinationNotes = destinationSession.store.notes
+            let supportedLeaves = destinationSession.store.commandCatalog.allCommands().map(\.id)
+            let copyID = try await Task.detached(priority: .utility) {
+                try sourceNotes.copyCommandFile(
+                    path: path,
+                    sourceRevision: revision,
+                    destination: destinationNotes,
+                    operation: operationID.uuidString,
+                    supportedLeaves: supportedLeaves,
+                    reviewedNotePaths: request.reviewedNotePaths ?? [:]
+                )
+            }.value
+            destinationSession.store.pinnedCommandsRevisionTick += 1
+            return .success(result: .object(["path": .string(copyID)]))
+        } catch {
+            return .failure(String(describing: error))
+        }
+    }
+
+    private nonisolated static func applyCommandFileRequest(
+        _ request: MacCommandFileRequest, to notes: LocalNotes
+    ) throws -> CommandValue {
+        let file: CommandFile
+        switch request.operation {
+        case .list:
+            return .array(try notes.listCommandFiles().map(CommandValue.string))
+        case .read:
+            guard let path = request.path else {
+                throw MacAppCommandError.invalidParameter("A command file path is required.")
+            }
+            file = try notes.readCommandFile(path: path)
+        case .create:
+            guard let operationID = request.operationID, let document = request.document else {
+                throw MacAppCommandError.invalidParameter("An operation ID and command body are required.")
+            }
+            file = try notes.createCommandFile(operation: operationID.uuidString, body: document)
+        case .replace:
+            guard let path = request.path, let revision = request.revision, let document = request.document else {
+                throw MacAppCommandError.invalidParameter("A command path, read revision, and document are required.")
+            }
+            file = try notes.replaceCommandFile(path: path, revision: revision, document: document)
+        case .copy:
+            throw MacAppCommandError.invalidParameter("Copy requires the destination workspace.")
+        case .delete:
+            guard let path = request.path, let revision = request.revision else {
+                throw MacAppCommandError.invalidParameter("A command path and read revision are required.")
+            }
+            try notes.deleteCommandFile(path: path, revision: revision)
+            return .object(["path": .string(path), "deleted": .bool(true)])
+        }
+        return .object([
+            "path": .string(file.path),
+            "revision": .string(file.revision),
+            "document": .string(file.document),
+        ])
+    }
+
     func handleRunCommand(_ command: MacAppRunCommand) async -> MacAppCommandResponse {
         let router = commandRouter
         let target = CommandTarget.command(id: command.id)
@@ -203,18 +316,21 @@ extension WorkspacePool {
             invocationContext: command.invocationContext
         )
 
-        // Resolve opaque `workspace_address` strictly at the GroupRegistry boundary.
-        let targetGroupID: UUID?
-        if let rawAddress = command.workspaceAddress {
-            guard let address = SpitiWorkspaceAddress(wireHost: rawAddress),
-                  let entry = groupRegistry.entry(forWorkspaceAddress: address) else {
-                return .unavailable("Workspace '\(rawAddress)' is not linked on this device.")
-            }
-            targetGroupID = entry.groupID
-        } else {
-            targetGroupID = nil
+        let targetGroupID = command.workspaceGroupID
+        if let targetGroupID, groupRegistry.entry(forGroupID: targetGroupID) == nil {
+            return .unavailable("The requested workspace is not linked on this device.")
         }
         input.workspaceGroupID = targetGroupID
+        input.allowPrompt = command.allowPrompt && command.activate
+
+        if let localWorkspaceID = command.localWorkspaceID {
+            guard targetGroupID == nil, WorkspaceCommandFileBridge.contains(command.id) else {
+                return .failure("A local workspace requires a saved command ID and no linked workspace.")
+            }
+            return await runLocalSavedCommand(
+                target, in: .localFolder(localWorkspaceID), input: input, activate: command.activate
+            )
+        }
 
         let destination = router.dispatchDestination(
             for: target, allowUnmanagedWindow: targetGroupID == nil
@@ -258,6 +374,34 @@ extension WorkspacePool {
 
         let result = await router.dispatch(target, input: input, activate: command.activate)
         return finishCommand(result, activate: command.activate)
+    }
+
+    private func runLocalSavedCommand(
+        _ target: CommandTarget, in location: WorkspaceLocation, input: CommandInvocationInput, activate: Bool
+    ) async -> MacAppCommandResponse {
+        guard groupRegistry.entry(forLocation: location)?.isLocalOnly == true else {
+            return .unavailable("The requested local command workspace is unavailable.")
+        }
+        let windowID: UUID?
+        if let existingWindowID = windowRegistry.primaryWindowID(for: location) {
+            windowID = existingWindowID
+        } else if activate, commandRouter.openWorkspaceWindowIfAvailable(location) {
+            windowID = await windowRegistry.waitForWindow(at: location)
+        } else {
+            windowID = nil
+        }
+        guard let windowID, let sceneID = await waitForCommandScene(windowID: windowID),
+              windowRegistry.location(for: windowID) == location,
+              windowRegistry.sceneID(for: windowID) == sceneID,
+              groupRegistry.entry(forLocation: location)?.isLocalOnly == true,
+              let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) else {
+            return .unavailable("No command window for the requested local workspace.")
+        }
+        if input.allowPrompt,
+           let session = UIApplication.shared.openSessions.first(where: { $0.persistentIdentifier == sceneID }) {
+            UIApplication.shared.requestSceneSessionActivation(session, userActivity: nil, options: nil, errorHandler: nil)
+        }
+        return finishCommand(await dispatcher.dispatch(target, input: input), activate: activate)
     }
 
     func finishCommand(_ result: CommandDispatchResult, activate: Bool = false) -> MacAppCommandResponse {

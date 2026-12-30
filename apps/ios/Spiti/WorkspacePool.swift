@@ -497,19 +497,18 @@ final class WorkspacePool: ObservableObject {
         switch command {
         case .ping:
             return .success
-        case .listCommands(let includeDynamicParameters):
+        case .listCommands:
             do {
                 let daemonCommands = try await MacControlHostBridge.shared.listCommands()
-                let commands = await commandRouter.listCommandDescriptors(
-                    excluding: Set(daemonCommands.map(\.id)),
-                    includeDynamicParameters: includeDynamicParameters
-                )
+                let commands = commandRouter.listCommandDescriptors(excluding: Set(daemonCommands.map(\.id)))
                 return .success(commands: commands)
             } catch {
                 return .failure(error.localizedDescription)
             }
         case .run(let run):
             return await handleRunCommand(run)
+        case .commandFile(let request):
+            return await handleCommandFile(request)
         }
     }
 
@@ -799,7 +798,7 @@ final class WorkspacePool: ObservableObject {
 
     #if targetEnvironment(macCatalyst)
     func registerAllSessionsWithControlHost() async {
-        guard !ProcessInfo.isBenchmarkIsolated,
+        guard sharingEnabled, !ProcessInfo.isBenchmarkIsolated,
               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
         else {
             return
@@ -824,7 +823,7 @@ final class WorkspacePool: ObservableObject {
     }
 
     private func registerSessionWithControlHost(_ session: WorkspaceSession) {
-        guard !ProcessInfo.isBenchmarkIsolated,
+        guard sharingEnabled, !ProcessInfo.isBenchmarkIsolated,
               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
               let groupID = session.store.groupID
         else {

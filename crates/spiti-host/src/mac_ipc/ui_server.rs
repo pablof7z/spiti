@@ -121,7 +121,7 @@ impl MacHostServer {
                                 let Ok(Ok(n)) = read_res else {
                                     return;
                                 };
-                                if n == 0 || line.len() > 64 * 1024 {
+                                if n == 0 || line.len() > super::MAX_MAC_UI_REQUEST_BYTES {
                                     return;
                                 }
                                 let trimmed = line.trim();

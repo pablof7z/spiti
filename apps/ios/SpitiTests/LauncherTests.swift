@@ -339,6 +339,34 @@ final class LauncherTests: XCTestCase {
 
     // MARK: - Tab 4: Paths Only at Root & Scoped Drill-Down (`Projects > Pod0 > Ideas > Agent > open`)
 
+    func testPathActionsKeepsTheSavedPinOrderAfterRecentUse() {
+        let scope = CanonicalLogicalPath("/Projects/Trip")
+        let open = LauncherCommandDescriptor(
+            target: .openURI(scope.authoredPath), title: "Open", category: .navigation, systemImage: "doc"
+        )
+        let newView = LauncherCommandDescriptor(
+            target: .command(id: CommandID.newView), title: "New View", category: .pinned, systemImage: "pin"
+        )
+        let layout = LauncherCommandDescriptor(
+            target: .command(id: "/.commands/focus-layout"), title: "Focus Layout",
+            category: .pinned, systemImage: "pin"
+        )
+        let settings = LauncherCommandDescriptor(
+            target: .command(id: CommandID.pageSettings), title: "Page Settings",
+            category: .settings, systemImage: "gear"
+        )
+        let history = [layout, settings].reduce(into: [CommandTarget: LauncherHistoryEntry]()) { entries, command in
+            entries[command.target] = LauncherHistoryEntry(target: command.target, useCount: 1, lastUsedAt: .now)
+        }
+
+        let rows = LauncherRanker.rank(
+            tab: .commands, input: LauncherRanker.resolveInput(""), entries: [],
+            history: history, scopedCommands: [open, newView, layout, settings], scope: scope
+        )
+
+        XCTAssertEqual(rows.map(\.target), [open.target, newView.target, layout.target, settings.target])
+    }
+
     func testPathsTabIsPathsOnlyAtRootAndShowsChildrenCommandsPinnedCommandsAndNewNoteInScope() {
         let entries = [
             makeEntry(path: "projects.md", title: "Projects", icon: "🛠️"),
@@ -1208,6 +1236,20 @@ final class LauncherTests: XCTestCase {
             "action": .literal(.string("check")),
             "agent": .literal(.string("pi-dev")),
         ])
+    }
+
+    @MainActor
+    func testCommandCompletionDismissesOnlyItsOriginalPresentation() throws {
+        let launcher = LauncherSessionController(active: LauncherPresentationState(tab: .commands))
+        let completeOldCommand = try XCTUnwrap(launcher.completionDismissal())
+        launcher.open(LauncherPresentationState(tab: .commands))
+
+        completeOldCommand()
+        XCTAssertTrue(launcher.isOpen)
+
+        let completeCurrentCommand = try XCTUnwrap(launcher.completionDismissal())
+        completeCurrentCommand()
+        XCTAssertFalse(launcher.isOpen)
     }
 
     @MainActor

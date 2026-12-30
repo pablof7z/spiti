@@ -21,7 +21,7 @@ use tokio::time::timeout;
 use super::mac_app::{exchange_connect_only, resolve_app_socket_path};
 use super::{
     mac_app::{ResponseWait, send_app_command},
-    resolve_group, rpc,
+    resolve_group,
 };
 use crate::spiti_cli::RunArgs;
 
@@ -106,24 +106,48 @@ pub(crate) async fn run_app_command(
     let command_id = raw_command.to_ascii_lowercase();
     let parsed_arguments = parse_run_arguments(&args.args)?;
 
+    if notes_peer::is_command_file_path(&command_id) {
+        let folder = args
+            .folder
+            .as_deref()
+            .context("saved commands require --folder")?;
+        let local_workspace_id = registered_local_workspace_id(folder)?;
+        let request = MacUiCommandRequest {
+            command: "run-local-command".to_owned(),
+            params: Some(MacUiRunParams {
+                id: command_id.clone(),
+                activate: !args.background,
+                allow_prompt: !args.no_prompt && !args.background,
+                path: args.path,
+                workspace_address: None,
+                local_workspace_id: Some(local_workspace_id),
+                invocation_context: None,
+                arguments: parsed_arguments,
+            }),
+        };
+        let response = send_app_command(
+            &request,
+            args.background,
+            "run",
+            ResponseWait::UntilComplete,
+        )
+        .await?;
+        return render_command_result(&command_id, response.result.as_ref(), args.json);
+    }
+    if args.folder.is_some() {
+        bail!("--folder requires a saved command ID");
+    }
+
     // Connect-only discovery to check ownership and reject cross-endpoint collisions
     // without launching the Mac app.
-    let mut discovery = discover_commands(daemon_socket, DISCOVERY_TIMEOUT).await;
+    let discovery = discover_commands(daemon_socket, DISCOVERY_TIMEOUT).await;
     let plugin_command =
         notes_peer::spiti_plugin_api::parse_canonical_plugin_command_id(&command_id).is_some();
     if plugin_command
         && !daemon_catalog_available(&discovery)
         && !discovery.commands.iter().any(|cmd| cmd.id == command_id)
     {
-        rpc(daemon_socket, &ControlRequest::ListCommands)
-            .await
-            .with_context(|| format!("could not discover the owner of '{command_id}'"))?;
-        discovery = discover_commands(daemon_socket, DISCOVERY_TIMEOUT).await;
-        if !daemon_catalog_available(&discovery)
-            && !discovery.commands.iter().any(|cmd| cmd.id == command_id)
-        {
-            bail!("command ownership is unavailable for '{command_id}'");
-        }
+        bail!("command owner unavailable for '{command_id}' (daemon is not reachable)");
     }
     if discovery.collisions.contains(&command_id) {
         bail!(
@@ -137,22 +161,28 @@ pub(crate) async fn run_app_command(
         .any(|command| command.id == command_id && command.source.as_deref() == Some("daemon"));
 
     if daemon_owns_command {
-        return execute_daemon_plugin_command(
+        let author = args
+            .author
+            .or_else(|| env::var("SPITI_SESSION_ID").ok())
+            .unwrap_or_else(|| "agent".to_owned());
+        let response = super::super::send_run_request(
             daemon_socket,
-            selector,
-            &command_id,
-            &args,
-            &parsed_arguments,
+            &ControlRequest::RunCommand {
+                group: selector.map(str::to_owned),
+                id: command_id.clone(),
+                path: args.path,
+                allow_prompt: !args.no_prompt && !args.background,
+                payload: serde_json::Value::Object(parsed_arguments),
+                author,
+                role: args.role.unwrap_or_else(|| "agent".to_owned()),
+            },
         )
-        .await;
+        .await?;
+        return render_command_result(&command_id, response.get("result"), args.json);
     }
 
     let workspace_address = match selector {
-        Some(group) => {
-            let (_, group_name) = resolve_group(daemon_socket, Some(group)).await?;
-            notes_peer::workspace_url::workspace_slug_for_name(group_name)
-                .or_else(|| notes_peer::workspace_url::workspace_slug_for_name(group.to_owned()))
-        }
+        Some(group) => Some(resolve_group(daemon_socket, Some(group)).await?.0),
         None => None,
     };
     let request = MacUiCommandRequest {
@@ -160,8 +190,10 @@ pub(crate) async fn run_app_command(
         params: Some(MacUiRunParams {
             id: command_id.clone(),
             activate: !args.background,
+            allow_prompt: !args.no_prompt && !args.background,
             path: args.path.clone(),
             workspace_address,
+            local_workspace_id: None,
             invocation_context: None,
             arguments: parsed_arguments,
         }),
@@ -175,6 +207,24 @@ pub(crate) async fn run_app_command(
     )
     .await?;
     render_command_result(&command_id, response.result.as_ref(), args.json)
+}
+
+#[cfg(target_os = "macos")]
+fn registered_local_workspace_id(folder: &Path) -> Result<String> {
+    use spiti_host::local_workspaces;
+
+    let base = local_workspaces::default_workspaces_base_dir()?;
+    let records = local_workspaces::load_registry(&base)?;
+    Ok(
+        super::command_file::resolve_registered_folder(folder, &records)?
+            .id
+            .clone(),
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn registered_local_workspace_id(_folder: &Path) -> Result<String> {
+    bail!("local command execution requires the Spiti+ Mac app")
 }
 
 fn daemon_catalog_available(discovery: &DiscoveryReport) -> bool {
@@ -234,68 +284,6 @@ fn render_command_result(
         }
     }
     Ok(())
-}
-
-async fn execute_daemon_plugin_command(
-    daemon_socket: &Path,
-    selector: Option<&str>,
-    command_id: &str,
-    args: &RunArgs,
-    parsed_arguments: &serde_json::Map<String, serde_json::Value>,
-) -> Result<()> {
-    let (plugin_id, action) =
-        notes_peer::spiti_plugin_api::parse_canonical_plugin_command_id(command_id)
-            .context("daemon command must use plugin.<plugin_id>.<action>")?;
-    execute_daemon_plugin_action(
-        daemon_socket,
-        selector,
-        command_id,
-        plugin_id,
-        action,
-        args,
-        parsed_arguments,
-    )
-    .await
-}
-
-async fn execute_daemon_plugin_action(
-    daemon_socket: &Path,
-    selector: Option<&str>,
-    command_id: &str,
-    plugin_id: &str,
-    action: &str,
-    args: &RunArgs,
-    parsed_arguments: &serde_json::Map<String, serde_json::Value>,
-) -> Result<()> {
-    let path = args
-        .path
-        .as_deref()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .with_context(|| format!("`spiti run {command_id}` requires `--path <PATH>`"))?
-        .to_owned();
-    let payload = serde_json::Value::Object(parsed_arguments.clone());
-    let author = args
-        .author
-        .clone()
-        .or_else(|| env::var("SPITI_SESSION_ID").ok())
-        .unwrap_or_else(|| "agent".to_string());
-    let role = args.role.clone().unwrap_or_else(|| "agent".to_string());
-    let resp = rpc(
-        daemon_socket,
-        &ControlRequest::PluginAction {
-            group: selector.map(str::to_owned),
-            plugin_id: plugin_id.to_owned(),
-            action: action.to_owned(),
-            path,
-            payload,
-            author,
-            role,
-        },
-    )
-    .await?;
-    let inner = resp.get("result");
-    render_command_result(&command_id, inner, args.json)
 }
 
 async fn discover_commands(daemon_socket: &Path, io_timeout: Duration) -> DiscoveryReport {
@@ -399,9 +387,9 @@ async fn query_mac_app_commands_connect_only(
             );
         }
     };
-    let req: MacUiCommandRequest<()> = MacUiCommandRequest {
+    let req = MacUiCommandRequest {
         command: "list-commands".to_owned(),
-        params: None,
+        params: Some(serde_json::json!({ "include_dynamic_parameters": false })),
     };
     match timeout(io_timeout, exchange_connect_only(&sock_path, &req)).await {
         Ok(Ok(resp)) if resp.ok => {

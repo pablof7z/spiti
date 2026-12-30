@@ -502,7 +502,7 @@ final class MacHooksSettingsViewModel: ObservableObject {
 
     func refreshAvailableCommands() async {
         let daemon = (try? await service.listCommands()) ?? []
-        let app = await WorkspaceCommandRouter.shared.listCommandDescriptors(excluding: Set(daemon.map(\.id)))
+        let app = WorkspaceCommandRouter.shared.listCommandDescriptors(excluding: Set(daemon.map(\.id)))
         let merged: [AppCommandDescriptor]
         do {
             merged = try await service.mergeCommandCatalogs(daemon + app)

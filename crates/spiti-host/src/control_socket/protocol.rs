@@ -95,12 +95,13 @@ pub enum ControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         baseline_session_id: Option<String>,
     },
-    PluginAction {
+    RunCommand {
         #[serde(default)]
         group: Option<String>,
-        plugin_id: String,
-        action: String,
-        path: String,
+        id: String,
+        path: Option<String>,
+        #[serde(default)]
+        allow_prompt: bool,
         #[serde(default)]
         payload: serde_json::Value,
         #[serde(default)]

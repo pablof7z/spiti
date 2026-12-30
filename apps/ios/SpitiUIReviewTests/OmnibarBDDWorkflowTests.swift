@@ -1,5 +1,6 @@
 #if canImport(AppKit)
 import AppKit
+import CoreFoundation
 #elseif canImport(UIKit)
 import UIKit
 #endif
@@ -33,12 +34,21 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func launchSidebarShowcase() -> XCUIApplication {
+    private func launchSidebarShowcase(
+        unlinkedCommands: Bool = false,
+        deletedCommandPin: Bool = false
+    ) -> XCUIApplication {
         continueAfterFailure = false
         let app = makeApplication()
         let reviewID = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = reviewID
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        if unlinkedCommands {
+            app.launchEnvironment["SPITI_UI_REVIEW_UNLINKED_COMMANDS"] = "1"
+        }
+        if deletedCommandPin {
+            app.launchEnvironment["SPITI_UI_REVIEW_DELETED_COMMAND_PIN"] = "1"
+        }
         app.launchArguments = ["--ui-review-id", reviewID, "--ui-review-scenario", "sidebar-showcase"]
         app.launch()
         #if os(macOS)
@@ -58,8 +68,38 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         #endif
     }
 
-    private func capture(_ name: String, in app: XCUIApplication) {
+    #if os(macOS)
+    private var nextCapture = 1
+    #endif
+
+    @MainActor
+    private func capture(_ name: String, in app: XCUIApplication, pinSettings: Bool = false) {
+        #if os(macOS)
+        guard let reviewID = app.launchEnvironment["SPITI_UI_REVIEW_ID"], UUID(uuidString: reviewID) != nil else {
+            XCTFail("Missing synthetic workspace identifier for \(name)")
+            return
+        }
+        let arrived = XCTestExpectation(description: "App captured \(name)")
+        let observer = Unmanaged.passUnretained(arrived).toOpaque()
+        let request = pinSettings ? "capture-pin-settings" : "capture"
+        let notification = CFNotificationName(rawValue: "app.pfer.spiti.ui-review.\(request).\(reviewID)" as CFString)
+        let acknowledgment = CFNotificationName(rawValue: "app.pfer.spiti.ui-review.captured.\(reviewID)" as CFString)
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterAddObserver(center, observer, { _, observer, _, _, _ in
+            guard let observer else { return }
+            Unmanaged<XCTestExpectation>.fromOpaque(observer).takeUnretainedValue().fulfill()
+        }, acknowledgment.rawValue, nil, .deliverImmediately)
+        defer { CFNotificationCenterRemoveObserver(center, observer, acknowledgment, nil) }
+        CFNotificationCenterPostNotification(center, notification, nil, nil, true)
+        guard XCTWaiter.wait(for: [arrived], timeout: 5) == .completed else {
+            XCTFail("Synthetic app window did not produce \(name)")
+            return
+        }
+        let attachment = XCTAttachment(string: "\(reviewID)/review-window-\(nextCapture).png")
+        nextCapture += 1
+        #else
         let attachment = XCTAttachment(screenshot: app.screenshot())
+        #endif
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -508,8 +548,8 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         #if !(os(macOS) || targetEnvironment(macCatalyst))
         throw XCTSkip("Exercises Mac Catalyst partial command save and runtime prompting.")
         #else
-        // Given a clean workspace
-        let app = launchSidebarShowcase()
+        // Given an unlinked workspace where commands are saved as workspace files
+        let app = launchSidebarShowcase(unlinkedCommands: true)
 
         // When configuring Open with Target = Split Right and required Path or URI left unset
         _ = openOmnibar(in: app)
@@ -554,7 +594,14 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
             .containing(NSPredicate(format: "label CONTAINS[c] 'Open Split Quick'"))
             .firstMatch
         XCTAssertTrue(savedRow.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Omnibar Saved Partial Command Before Reopening", in: app)
         dismissOmnibar(in: app)
+        app.terminate()
+        app.launch()
+        #if os(macOS)
+        app.activate()
+        #endif
+        XCTAssertTrue(app.descendants(matching: .any)["sidebar-note-projects.md"].firstMatch.waitForExistence(timeout: 15))
 
         // When reopening Cmd+P and running the saved partial command
         _ = openOmnibar(in: app)
@@ -604,7 +651,7 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         throw XCTSkip("Exercises Mac Catalyst commands.edit and commands.delete flows.")
         #else
         // Given a clean workspace
-        let app = launchSidebarShowcase()
+        let app = launchSidebarShowcase(unlinkedCommands: true)
 
         func saveQuickCommand(baseQuery: String, savedName: String) {
             _ = openOmnibar(in: app)
@@ -689,7 +736,13 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         pressKey(.return, modifiers: .command, in: app)
         XCTAssertTrue(app.descendants(matching: .any)["launcher-modal"].firstMatch.waitForNonExistence(timeout: 5))
 
-        // Then Gamma Cmd appears renamed (with 🚀 icon) and Alpha Cmd is gone
+        // Reopen the same workspace and confirm the edited command persisted.
+        app.terminate()
+        app.launch()
+        #if os(macOS)
+        app.activate()
+        #endif
+        XCTAssertTrue(app.descendants(matching: .any)["sidebar-note-projects.md"].firstMatch.waitForExistence(timeout: 15))
         _ = openOmnibar(in: app)
         app.typeText(">Gamma Cmd")
         let gammaRow = app.descendants(matching: .any)
@@ -808,4 +861,158 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         capture("Omnibar Layout Switch New Window", in: app)
         #endif
     }
+
+    @MainActor
+    func testScenario9SavedLayoutPinOpensWorkspacePickerAfterReopening() throws {
+        #if !(os(macOS) || targetEnvironment(macCatalyst))
+        throw XCTSkip("Exercises Mac Catalyst path pinning and workspace layout selection.")
+        #else
+        let app = launchSidebarShowcase(unlinkedCommands: true)
+        let elements = app.descendants(matching: .any)
+        _ = openOmnibar(in: app)
+        app.typeText(">Layout: Switch to")
+        pressKey(.rightArrow, in: app)
+
+        let saveRow = optionRow("option.save-as-command", in: app)
+        XCTAssertTrue(saveRow.waitForExistence(timeout: 5), app.debugDescription)
+        for _ in 0..<5 where !isRowSelected(saveRow) {
+            pressKey(.downArrow, in: app)
+        }
+        XCTAssertTrue(isRowSelected(saveRow), app.debugDescription)
+        pressKey(.return, in: app)
+        XCTAssertTrue(elements["launcher-options-save-title-prompt"].firstMatch.waitForExistence(timeout: 5))
+        app.typeText("Focus Layout")
+        pressKey(.return, in: app)
+        let saved = elements.matching(identifier: "launcher-row-cmd:action")
+            .containing(NSPredicate(format: "label CONTAINS[c] 'Focus Layout'")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5), app.debugDescription)
+        dismissOmnibar(in: app)
+
+        let projects = elements["sidebar-note-projects.md"].firstMatch
+        activateElement(projects)
+        _ = openOmnibar(in: app)
+        app.typeText(">Page Settings")
+        let pageSettings = elements.matching(identifier: "launcher-row-cmd:action")
+            .containing(NSPredicate(format: "label == 'Page Settings' OR label BEGINSWITH 'Page Settings,'")).firstMatch
+        XCTAssertTrue(pageSettings.waitForExistence(timeout: 5), app.debugDescription)
+        pressKey(.return, in: app)
+        let pinSettings = elements["path-settings-pinned-commands-row"].firstMatch
+        XCTAssertTrue(pinSettings.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(pinSettings)
+        let addPin = elements["path-pinned-commands-add-button"].firstMatch
+        XCTAssertTrue(addPin.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(addPin)
+        let focusCommand = app.buttons.matching(NSPredicate(format: "label == %@", "Focus Layout")).firstMatch
+        XCTAssertTrue(focusCommand.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(focusCommand)
+        let pinActions = elements.matching(NSPredicate(format: "identifier BEGINSWITH 'path-pin-actions-/.commands/'")).firstMatch
+        XCTAssertTrue(pinActions.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(addPin)
+        let copyPath = app.buttons.matching(NSPredicate(format: "label == %@", "Copy Absolute Path")).firstMatch
+        XCTAssertTrue(copyPath.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(copyPath)
+        let copyPathPinActions = elements["path-pin-actions-note.copy-full-path"].firstMatch
+        XCTAssertTrue(copyPathPinActions.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertLessThan(pinActions.frame.midY, copyPathPinActions.frame.midY, app.debugDescription)
+        capture("Pinned Commands Before Reorder", in: app, pinSettings: true)
+
+        activateElement(copyPathPinActions)
+        let moveUp = elements["Move Up"].firstMatch
+        XCTAssertTrue(moveUp.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(moveUp)
+        waitUntil(message: "Expected Copy Absolute Path above Focus Layout.\n\(app.debugDescription)") {
+            copyPathPinActions.frame.midY < pinActions.frame.midY
+        }
+        capture("Pinned Commands After Reorder", in: app, pinSettings: true)
+        let closeSettings = elements["path-settings-close"].firstMatch
+        XCTAssertTrue(closeSettings.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(closeSettings)
+
+        app.terminate()
+        app.launch()
+        #if os(macOS)
+        app.activate()
+        #endif
+        let reopenedScene = app.windows.matching(identifier: "SceneWindow").firstMatch
+        XCTAssertTrue(reopenedScene.waitForExistence(timeout: 15), app.debugDescription)
+        activateElement(elements["sidebar-group-switcher"].firstMatch)
+        XCTAssertTrue(projects.waitForExistence(timeout: 5), app.debugDescription)
+        _ = openOmnibar(in: app)
+        app.typeText("Tile samples")
+        let descendant = elements.matching(identifier: "launcher-row-note")
+            .containing(NSPredicate(format: "label CONTAINS[c] 'Tile samples'")).firstMatch
+        XCTAssertTrue(descendant.waitForExistence(timeout: 5), app.debugDescription)
+        pressKey(.rightArrow, in: app)
+        XCTAssertTrue(elements["launcher-scope-breadcrumbs"].firstMatch.waitForExistence(timeout: 5))
+        let inheritedPin = elements.matching(identifier: "launcher-row-cmd:action")
+            .containing(NSPredicate(format: "label CONTAINS[c] 'Focus Layout'")).firstMatch
+        XCTAssertTrue(inheritedPin.waitForExistence(timeout: 5), app.debugDescription)
+        let inheritedCopyPathPin = elements.matching(identifier: "launcher-row-cmd:action")
+            .containing(NSPredicate(format: "label CONTAINS[c] 'Copy Absolute Path'")).firstMatch
+        XCTAssertTrue(inheritedCopyPathPin.exists, app.debugDescription)
+        XCTAssertLessThan(inheritedCopyPathPin.frame.midY, inheritedPin.frame.midY, app.debugDescription)
+        capture("Saved Focus Layout Pin on Descendant", in: app)
+
+        app.typeText("Focus Layout")
+        let windows = app.windows.matching(identifier: "SceneWindow")
+        let windowCount = windows.count
+        pressKey(.return, in: app)
+        let focus = optionRow("param.choice.layout.focus", in: app)
+        let defaultLayout = optionRow("param.choice.layout.default", in: app)
+        XCTAssertTrue(focus.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(defaultLayout.exists, app.debugDescription)
+        XCTAssertEqual(windows.count, windowCount)
+        capture("Inherited Focus Layout Picker", in: app)
+        app.typeText("Focus")
+        pressKey(.return, in: app)
+        let launcher = elements["launcher-modal"].firstMatch
+        let projectOne = elements["sidebar-note-projects/project-1.md"].firstMatch
+        waitUntil(timeout: 8, message: "Expected Focus to scope the current window to Projects.\n\(app.debugDescription)") {
+            !launcher.exists && !projects.exists && projectOne.exists
+        }
+        XCTAssertEqual(windows.count, windowCount)
+        capture("Focus Layout After Inherited Pin", in: app)
+        #endif
+    }
+
+    @MainActor
+    func testScenario10DeletedPinRequiresExplicitReplacement() throws {
+        #if !os(macOS)
+        throw XCTSkip("Exercises the Mac Path Settings command picker.")
+        #else
+        let app = launchSidebarShowcase(unlinkedCommands: true, deletedCommandPin: true)
+        let elements = app.descendants(matching: .any)
+        activateElement(elements["sidebar-note-projects.md"].firstMatch)
+        _ = openOmnibar(in: app)
+        app.typeText(">Page Settings")
+        let pageSettings = elements.matching(identifier: "launcher-row-cmd:action")
+            .containing(NSPredicate(format: "label == 'Page Settings' OR label BEGINSWITH 'Page Settings,'")).firstMatch
+        XCTAssertTrue(pageSettings.waitForExistence(timeout: 5), app.debugDescription)
+        pressKey(.return, in: app)
+        let pinSettings = elements["path-settings-pinned-commands-row"].firstMatch
+        XCTAssertTrue(pinSettings.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(pinSettings)
+
+        let pinActions = elements.matching(NSPredicate(format: "identifier BEGINSWITH 'path-pin-actions-/.commands/'"))
+        let unavailable = elements["Unavailable Saved Command"].firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(pinActions.firstMatch.exists, app.debugDescription)
+        let originalPin = pinActions.firstMatch.identifier
+        capture("Unavailable Saved Command Before Replacement", in: app, pinSettings: true)
+        activateElement(pinActions.firstMatch)
+        let chooseReplacement = elements["Choose Replacement"].firstMatch
+        XCTAssertTrue(chooseReplacement.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(chooseReplacement)
+        let replacement = app.buttons.matching(NSPredicate(format: "label == %@", "Focus Layout")).firstMatch
+        XCTAssertTrue(replacement.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(replacement)
+
+        XCTAssertTrue(unavailable.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(pinActions.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertNotEqual(pinActions.firstMatch.identifier, originalPin)
+        XCTAssertEqual(pinActions.count, 1)
+        capture("Saved Command Pin After Replacement", in: app, pinSettings: true)
+        #endif
+    }
+
 }

@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// Stores saved command definitions and shortcut overrides in a single durable snapshot.
+/// Stores personal shortcut overrides and navigation modifiers in UserDefaults.
 @MainActor
 final class CommandPreferencesFile: ObservableObject {
     static let shared = CommandPreferencesFile(defaults: SpitiAppPreferences.resolve())
@@ -10,15 +10,10 @@ final class CommandPreferencesFile: ObservableObject {
     static let navigationModifiersStorageKey = "spiti.navigationModifierMap.v1"
 
     @Published var overrides: [CommandTarget: KeymapOverride]
-    let compositeCommands: CompositeCommandRegistry
-    var didPersistComposite: (() -> Void)?
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        let loaded = Self.load(from: defaults)
-        overrides = loaded.overrides
-        compositeCommands = CompositeCommandRegistry(pipelines: loaded.pipelines)
-        compositeCommands.didChange = { [weak self] change in self?.commitCompositeChange(change) }
+        overrides = Self.load(from: defaults)
     }
 
     private struct OverrideRecord: Codable {
@@ -28,19 +23,17 @@ final class CommandPreferencesFile: ObservableObject {
 
     private struct DecodedPayload: Decodable {
         var overrides: [LossyElement<OverrideRecord>]?
-        var pipelines: [LossyElement<CommandPipeline>]?
     }
 
     private struct EncodedPayload: Encodable {
         var overrides: [OverrideRecord]
-        var pipelines: [CommandPipeline]
     }
 
-    private static func load(from defaults: UserDefaults) -> (overrides: [CommandTarget: KeymapOverride], pipelines: [CommandPipeline]) {
+    private static func load(from defaults: UserDefaults) -> [CommandTarget: KeymapOverride] {
         guard let data = defaults.data(forKey: storageKey),
               let payload = try? JSONDecoder().decode(DecodedPayload.self, from: data)
         else {
-            return ([:], [])
+            return [:]
         }
         let validOverrides = (payload.overrides ?? []).compactMap(\.value)
         var map: [CommandTarget: KeymapOverride] = [:]
@@ -48,20 +41,18 @@ final class CommandPreferencesFile: ObservableObject {
         for record in validOverrides {
             map[record.target] = record.override
         }
-        let pipelines = (payload.pipelines ?? []).compactMap(\.value)
-        return (map, pipelines)
+        return map
     }
 
     func persist() {
-        let pipelines = compositeCommands.all
-        if overrides.isEmpty && pipelines.isEmpty {
+        if overrides.isEmpty {
             defaults.removeObject(forKey: Self.storageKey)
             return
         }
         let records = overrides
             .map { OverrideRecord(target: $0.key, override: $0.value) }
             .sorted { $0.target.storageID < $1.target.storageID }
-        let payload = EncodedPayload(overrides: records, pipelines: pipelines)
+        let payload = EncodedPayload(overrides: records)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         if let data = try? encoder.encode(payload) {
@@ -73,20 +64,6 @@ final class CommandPreferencesFile: ObservableObject {
         if case .custom(let binding, _) = overrides[target] {
             overrides[target] = .custom(binding: binding, lastKnownTitle: title)
         }
-    }
-
-    private func commitCompositeChange(_ change: CompositeCommandRegistry.Change) {
-        switch change {
-        case .saved(let pipeline):
-            updateShortcutTitle(for: .pipeline(id: pipeline.id), title: pipeline.title)
-        case .deleted(let id, let removedDefinition):
-            let removedOverride = overrides.removeValue(forKey: .pipeline(id: id)) != nil
-            guard removedDefinition || removedOverride else { return }
-        case .relocated:
-            break
-        }
-        persist()
-        didPersistComposite?()
     }
 
     static func loadNavigationModifiers(from defaults: UserDefaults) -> NavigationModifierMap {

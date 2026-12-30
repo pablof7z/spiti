@@ -1019,8 +1019,8 @@ struct WorkspaceDocumentScreen: View {
             }
             toolbarActions.onOpenTreeSheet = onOpenTreeSheet
             toolbarActions.onRunPinnedCommand = runPinnedCommand.map { handler in { resolved in handler(resolved, activePath) } }
-            toolbarActions.labelForPinnedCommand = { store.commandCatalog.displayTitle(for: $0.pin) }
-            toolbarActions.iconForPinnedCommand = { store.commandCatalog.displayIcon(for: $0.pin) }
+            toolbarActions.labelForPinnedCommand = { store.commandCatalog.displayTitle(for: $0) }
+            toolbarActions.iconForPinnedCommand = { store.commandCatalog.displayIcon(for: $0) }
             toolbarActions.avatarForCollaborator = { endpoint, name in
                 let data = store.roster?.avatarData(forPeerEndpoint: endpoint, fallbackName: name)
                 return WorkspaceMedia.avatarImage(for: data)
@@ -1792,8 +1792,8 @@ private final class DocumentToolbarActionsBox {
     var onSelectHierarchy: (WorkspaceHierarchyTarget) -> Void = { _ in }
     var onOpenTreeSheet: (() -> Void)?
     var onRunPinnedCommand: ((ResolvedPinnedCommand) -> Void)?
-    var labelForPinnedCommand: (ResolvedPinnedCommand) -> String = { $0.pin.label ?? $0.pin.id }
-    var iconForPinnedCommand: (ResolvedPinnedCommand) -> String = { $0.pin.icon ?? "pin.fill" }
+    var labelForPinnedCommand: (ResolvedPinnedCommand) -> String = { $0.pinID }
+    var iconForPinnedCommand: (ResolvedPinnedCommand) -> String = { _ in "pin.fill" }
     var avatarForCollaborator: (String, String) -> UIImage? = { _, _ in nil }
     var onDone: () -> Void = {}
     var onToggleProperties: () -> Void = {}

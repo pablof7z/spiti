@@ -462,6 +462,24 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 serde_json::to_vec(&inspection)
                     .map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
+            "inspect_invoked_action" => {
+                #[derive(serde::Deserialize)]
+                struct InspectionRequest {
+                    settings: crate::actions::MosaicoGroupSettings,
+                    action_id: String,
+                    has_selection: bool,
+                }
+                let request: InspectionRequest = serde_json::from_str(params_json)
+                    .map_err(|error| PluginError::InvalidAction(error.to_string()))?;
+                let action = request
+                    .settings
+                    .resolve_action(&request.action_id)
+                    .ok_or_else(|| PluginError::NotFound(request.action_id.clone()))?;
+                let inspection =
+                    crate::actions::inspect_invoked_action(action.clone(), request.has_selection)?;
+                serde_json::to_vec(&inspection)
+                    .map_err(|error| PluginError::ProviderFailure(error.to_string()))
+            }
             "preview_action" => {
                 #[derive(serde::Deserialize)]
                 struct PreviewParams {
@@ -731,19 +749,12 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     })?,
                     None => crate::actions::MosaicoGroupSettings::default(),
                 };
-                let action = group_settings
-                    .actions
-                    .iter()
-                    .find(|a| {
-                        a.id.eq_ignore_ascii_case(&send.action)
-                            || a.title.eq_ignore_ascii_case(&send.action)
-                    })
-                    .ok_or_else(|| {
-                        PluginError::NotFound(format!(
-                            "Mosaico action `{}` not configured in group settings",
-                            send.action
-                        ))
-                    })?;
+                let action = group_settings.resolve_action(&send.action).ok_or_else(|| {
+                    PluginError::NotFound(format!(
+                        "Mosaico action `{}` not configured in group settings",
+                        send.action
+                    ))
+                })?;
 
                 let invocation_context = ctx.invocation_context.clone().or_else(|| {
                     Some(spiti_plugin_api::CommandInvocationContext::Editor {

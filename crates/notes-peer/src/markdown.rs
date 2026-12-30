@@ -25,7 +25,10 @@ use crate::{
         infer_property_type_str, is_system_property_key_str, normalize_property_date_str,
         normalize_property_key_str, parse_member_reference, resolve_member_property_choice,
     },
-    workspace_path::{AssetPath, AttachmentKind, SETTINGS_FILE_NAME, SettingsPath, WorkspacePath},
+    workspace_path::{
+        AssetPath, AttachmentKind, COMMANDS_DIR_NAME, SETTINGS_FILE_NAME, SettingsPath,
+        WorkspacePath,
+    },
 };
 
 pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
@@ -2837,8 +2840,15 @@ fn walk_workspace_files<F: FnMut(String, bool)>(
                 continue;
             };
             let normalized: String = name.nfc().collect();
-            let is_settings_file = normalized == SETTINGS_FILE_NAME;
-            if normalized.starts_with('.') && !(include_settings && is_settings_file) {
+            let is_commands_dir = prefix.is_empty() && normalized == COMMANDS_DIR_NAME;
+            let in_commands_dir = prefix == format!("{COMMANDS_DIR_NAME}/");
+            let is_settings_file = normalized == SETTINGS_FILE_NAME
+                || (in_commands_dir
+                    && !normalized.starts_with('.')
+                    && normalized.ends_with(".json"));
+            if normalized.starts_with('.')
+                && !(include_settings && (is_settings_file || is_commands_dir))
+            {
                 continue;
             }
             let path = format!("{prefix}{normalized}");
@@ -2856,7 +2866,10 @@ fn walk_workspace_files<F: FnMut(String, bool)>(
                 known => known,
             };
             match file_type {
-                fs::FileType::Directory if !normalized.starts_with('.') => {
+                fs::FileType::Directory
+                    if (!normalized.starts_with('.') && !in_commands_dir)
+                        || (include_settings && is_commands_dir) =>
+                {
                     if let Some(stack) = ignore.as_deref()
                         && stack.is_ignored(&path, true)
                     {

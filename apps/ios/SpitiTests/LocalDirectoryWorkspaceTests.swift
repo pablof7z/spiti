@@ -159,6 +159,132 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
     }
 
     #if targetEnvironment(macCatalyst)
+    func testMacSavedCommandRunUsesTheRequestedLocalWorkspaceWindow() async throws {
+        final class Recorder: WorkspaceCommandDispatcher, CommandTargetCatalog {
+            var requests: [(CommandTarget, CommandInvocationInput)] = []
+
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+                requests.append((target, input))
+                return .executed(.string("home"))
+            }
+
+            func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+                ResolvedCommandTargetInfo(title: "Capture", subtitle: nil, systemImage: "command", isStale: false)
+            }
+        }
+
+        let temp = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let pool = WorkspacePool(storageDirectory: temp.appendingPathComponent("State"), sharingEnabled: false)
+        let router = WorkspaceCommandRouter()
+        pool.commandRouter = router
+
+        var recorders: [Recorder] = []
+        var workspaceIDs: [String] = []
+        var windows: [UUID] = []
+        for name in ["Home", "Studio"] {
+            let folder = temp.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let opened = try await pool.openLocalFolder(at: folder)
+            workspaceIDs.append(try XCTUnwrap(opened.location.localFolderShortID))
+            let window = UUID()
+            let scene = window.uuidString
+            let recorder = Recorder()
+            _ = router.register(
+                sceneID: scene, dispatcher: recorder,
+                capabilities: CommandMenuCapabilities(hasActiveWorkspace: true), catalog: recorder
+            )
+            pool.registerWindow(window, location: opened.location, isActive: true, windowSceneID: scene)
+            recorders.append(recorder)
+            windows.append(window)
+        }
+        let id = "/.commands/capture"
+        let request = try JSONSerialization.data(withJSONObject: [
+            "command": "run-local-command",
+            "params": [
+                "id": id, "activate": false, "local_workspace_id": workspaceIDs[0],
+                "path": "/Projects/Trip", "arguments": ["1.uri": "/Inbox"],
+            ],
+        ])
+        let command = try JSONDecoder().decode(MacAppCommand.self, from: request)
+        let response = await pool.handleCommand(command)
+        XCTAssertEqual(response.result, .string("home"))
+        XCTAssertEqual(recorders[0].requests.count, 1)
+        XCTAssertEqual(recorders[0].requests.first?.0, .command(id: id))
+        XCTAssertEqual(recorders[0].requests.first?.1.logicalPath, "/Projects/Trip")
+        XCTAssertEqual(recorders[0].requests.first?.1.arguments, ["1.uri": .string("/Inbox")])
+        XCTAssertTrue(recorders[1].requests.isEmpty)
+
+        _ = pool.windowRegistry.unregisterWindow(id: windows[0])
+        let unavailable = await pool.handleCommand(command)
+        XCTAssertTrue(unavailable.unavailable)
+        XCTAssertEqual(recorders[0].requests.count, 1)
+        XCTAssertTrue(recorders[1].requests.isEmpty)
+    }
+
+    func testMacCommandFileIngressEditsTheRegisteredLocalWorkspace() async throws {
+        let temp = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let folder = temp.appendingPathComponent("Workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pool = WorkspacePool(
+            storageDirectory: temp.appendingPathComponent("State"),
+            sharingEnabled: false
+        )
+        let opened = try await pool.openLocalFolder(at: folder)
+        let workspace = try XCTUnwrap(opened.location.localFolderShortID)
+
+        func request(_ parameters: [String: String]) async throws -> MacAppCommandResponse {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "command": "command-file",
+                "params": parameters.merging(["workspace": workspace]) { supplied, _ in supplied },
+            ])
+            let command = try JSONDecoder().decode(MacAppCommand.self, from: data)
+            return await pool.handleCommand(command)
+        }
+        let created = try await request([
+            "operation": "create",
+            "operation_id": UUID().uuidString,
+            "document": #"{"title":"Focus Layout","steps":[{"number":0,"command":"layout.switch"}],"next_input_number":1}"#,
+        ])
+        XCTAssertTrue(created.ok, created.error ?? "")
+        let path = try XCTUnwrap(created.result?.field("path")?.stringValue)
+        let read = try await request(["operation": "read", "path": path])
+        let revision = try XCTUnwrap(read.result?.field("revision")?.stringValue)
+        let document = try XCTUnwrap(read.result?.field("document")?.stringValue)
+        let studioFolder = temp.appendingPathComponent("Studio", isDirectory: true)
+        try FileManager.default.createDirectory(at: studioFolder, withIntermediateDirectories: true)
+        let studio = try await pool.openLocalFolder(at: studioFolder)
+        let studioID = try XCTUnwrap(studio.location.localFolderShortID)
+        let copy = [
+            "operation": "copy", "path": path, "revision": revision,
+            "destination": studioID, "operation_id": UUID().uuidString,
+        ]
+        let copied = try await request(copy)
+        XCTAssertTrue(copied.ok, copied.error ?? "")
+        let copiedPath = try XCTUnwrap(copied.result?.field("path")?.stringValue)
+        XCTAssertNotEqual(copiedPath, path)
+        XCTAssertEqual(try studio.session.store.notes.listCommandFiles(), [copiedPath])
+
+        let edit = [
+            "operation": "replace", "path": path, "revision": revision,
+            "document": document.replacingOccurrences(of: "Focus Layout", with: "Deep Focus"),
+        ]
+        let updated = try await request(edit)
+        XCTAssertTrue(updated.ok, updated.error ?? "")
+        XCTAssertEqual(updated.result?.field("path")?.stringValue, path)
+        let stale = try await request(edit)
+        XCTAssertFalse(stale.ok)
+        XCTAssertTrue(stale.error?.localizedCaseInsensitiveContains("conflict") == true)
+        let retried = try await request(copy)
+        XCTAssertTrue(retried.ok, retried.error ?? "")
+        XCTAssertEqual(retried.result?.field("path")?.stringValue, copiedPath)
+        let copiedFile = try studio.session.store.notes.readCommandFile(path: copiedPath)
+        XCTAssertTrue(copiedFile.document.contains("Focus Layout"))
+        XCTAssertEqual(try studio.session.store.notes.listCommandFiles(), [copiedPath])
+        XCTAssertTrue(try opened.session.store.notes.notes().isEmpty)
+    }
+
     func testMacAppCommandDecodesRun() throws {
         let runJSON = #"{"command":"run","params":{"id":"workspace.open-uri","arguments":{"uri":"spiti://local/projects/spiti","disposition":"split-right:33%"},"activate":false}}"#
         let decoded = try JSONDecoder().decode(MacAppCommand.self, from: Data(runJSON.utf8))

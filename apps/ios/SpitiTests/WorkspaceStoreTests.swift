@@ -1782,9 +1782,8 @@ final class ObservableReactivityRegressionTests: XCTestCase {
             pinnedInvalidated = true
         }
 
-        let pin = PathPinnedCommand(id: "pin-1", commandID: CommandID.newNote, label: "Quick Note")
         let target = SettingsPathTarget(scopePath: "/work", isDirectory: true, displayTitle: "work")
-        try sync.setSharedPathPinnedCommands([pin], for: target)
+        try store.setSharedPathPinnedCommands([CommandID.newNote], for: target)
         XCTAssertEqual(store.resolvedPinnedCommands(forNotePath: "work/doc.md").count, 1)
         XCTAssertTrue(pinnedInvalidated)
 
@@ -1802,6 +1801,32 @@ final class ObservableReactivityRegressionTests: XCTestCase {
         XCTAssertTrue(store.hasAnyHiddenPaths)
         XCTAssertTrue(store.isHidden(scopePath: "/work"))
         XCTAssertTrue(hiddenInvalidated)
+    }
+
+    func testPathSettingsPinnedCommandsInheritOrderAndClear() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rootTarget = SettingsPathTarget(scopePath: "/", isDirectory: true, displayTitle: "Workspace Root")
+        let projectsTarget = SettingsPathTarget(scopePath: "/Projects", isDirectory: true, displayTitle: "Projects")
+        let tripTarget = SettingsPathTarget(scopePath: "/Projects/Trip", isDirectory: false, displayTitle: "Trip")
+
+        try store.setSharedPathPinnedCommands([CommandID.goHome], for: rootTarget)
+        try store.setSharedPathPinnedCommands([CommandID.layoutSwitch, CommandID.goHome], for: projectsTarget)
+        let scope = CanonicalLogicalPath(tripTarget.scopePath)
+        XCTAssertEqual(store.resolvedPinnedCommands(in: scope).map(\.target), [
+            .command(id: CommandID.layoutSwitch), .command(id: CommandID.goHome),
+        ])
+
+        try store.setSharedPathPinnedCommands([CommandID.newNote], for: tripTarget)
+        XCTAssertEqual(store.resolvedPinnedCommands(in: scope).map(\.target), [
+            .command(id: CommandID.newNote), .command(id: CommandID.layoutSwitch), .command(id: CommandID.goHome),
+        ])
+
+        try store.setSharedPathPinnedCommands(nil, for: tripTarget)
+        XCTAssertNil(store.explicitPinnedCommandIDs(for: tripTarget))
+        XCTAssertEqual(store.resolvedPinnedCommands(in: scope).map(\.target), [
+            .command(id: CommandID.layoutSwitch), .command(id: CommandID.goHome),
+        ])
     }
 
     @Observable

@@ -988,21 +988,17 @@ final class WorkspaceStore {
     }
 
     func resolvedPinnedCommands(in scope: CanonicalLogicalPath) -> [ResolvedPinnedCommand] {
-        settings.resolvedPinnedCommands(in: scope, topologyRevision: directoryTopologyRevision)
+        settings.resolvedPinnedCommands(in: scope, topologyRevision: directoryTopologyRevision) {
+            PinnedCommandResolver.resolve(in: scope, shared: sharedPathSettings)
+        }
     }
 
-    func definedPinnedCommands(forScopePath scopePath: String) -> [PathPinnedCommand] {
-        LayeredSettingsResolver.explicitSharedPinnedCommands(
-            at: scopePath,
+    func pathPinnedCommandsCount(for target: SettingsPathTarget) -> Int {
+        _ = pinnedCommandsRevisionTick
+        return PinnedCommandResolver.explicitIDs(
+            at: CanonicalLogicalPath(target.scopePath),
             in: sharedPathSettings
-        )
-    }
-
-    func inheritedPinnedCommands(forScopePath scopePath: String) -> [ResolvedPinnedCommand] {
-        PathPinnedCommandResolver.resolveInherited(
-            in: CanonicalLogicalPath(scopePath),
-            shared: sharedPathSettings
-        )
+        )?.count ?? 0
     }
 
     /// Template notes available for discovery in the active workspace.

@@ -68,6 +68,18 @@ public struct MosaicoActionInspection: Equatable, Codable, Sendable {
 
 @MainActor
 public enum MosaicoActionsStore {
+    private struct InvocationInspectionRequest: Encodable, Sendable {
+        let settings: MosaicoGroupSettingsDTO
+        let actionID: String
+        let hasSelection: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case settings
+            case actionID = "action_id"
+            case hasSelection = "has_selection"
+        }
+    }
+
     private struct PreviewRequest: Encodable, Sendable {
         let prompt: String
         let context: RenderContext
@@ -112,6 +124,25 @@ public enum MosaicoActionsStore {
             pluginID: "mosaico",
             queryID: "inspect_action",
             params: action,
+            as: MosaicoActionInspection.self
+        )
+    }
+
+    static func inspectInvokedAction(
+        id: String,
+        context: any PluginHostContext
+    ) async -> MosaicoActionInspection? {
+        guard let path = context.selectedLogicalPath, context.workspace.pathExists(path) else { return nil }
+        let selection = context.editor.currentSelection
+        let hasSelection = selection?.logicalPath == path
+            && selection?.selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        let request = InvocationInspectionRequest(
+            settings: MosaicoGroupSettingsDTO(actions: loadActions(context: context)),
+            actionID: id,
+            hasSelection: hasSelection
+        )
+        return try? await context.queryPlugin(
+            pluginID: "mosaico", queryID: "inspect_invoked_action", params: request,
             as: MosaicoActionInspection.self
         )
     }

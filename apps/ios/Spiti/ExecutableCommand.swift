@@ -338,8 +338,8 @@ enum BuiltInExecutableCommands {
         complete: { parameter, query, store in
             parameter == DeleteCommandArgs.command ? SavedCommandCompletions.completions(query: query, store: store) : []
         },
-        display: { parameter, value, _ in
-            parameter == DeleteCommandArgs.command ? SavedCommandCompletions.displayTitle(for: value) : nil
+        display: { parameter, value, store in
+            parameter == DeleteCommandArgs.command ? SavedCommandCompletions.displayTitle(for: value, store: store) : nil
         },
         dispatch: { dispatcher, input, canPrompt in
             await dispatcher.dispatchDeleteCommand(input, canPrompt: canPrompt)
@@ -359,10 +359,10 @@ enum BuiltInExecutableCommands {
         complete: { parameter, query, store in
             parameter == EditCommandArgs.command ? SavedCommandCompletions.completions(query: query, store: store) : []
         },
-        display: { parameter, value, _ in
+        display: { parameter, value, store in
             switch parameter {
             case EditCommandArgs.command:
-                return SavedCommandCompletions.displayTitle(for: value)
+                return SavedCommandCompletions.displayTitle(for: value, store: store)
             case EditCommandArgs.name, EditCommandArgs.icon:
                 return value.nonEmptyTrimmedString
             default:
@@ -548,7 +548,9 @@ enum BuiltInExecutableCommands {
 private enum SavedCommandCompletions {
     static func completions(query: String, store: WorkspaceStore?) -> [PluginCommandCompletion] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return CompositeCommandRegistry.shared.all.compactMap { pipeline in
+        let definitions: [(id: String, title: String, icon: String?, steps: [CommandPipelineStep])] =
+            (store?.commandCatalog.savedCommands() ?? []).map { ($0.id, $0.title, $0.icon, $0.steps) }
+        return definitions.compactMap { pipeline in
             let subtitle: String
             let defaultSystemImage: String
             if pipeline.steps.count == 1, let step = pipeline.steps.first {
@@ -579,7 +581,7 @@ private enum SavedCommandCompletions {
                 return nil
             }
             return PluginCommandCompletion(
-                id: pipeline.id.uuidString.lowercased(),
+                id: pipeline.id,
                 title: pipeline.title,
                 subtitle: subtitle,
                 systemImage: CommandPipeline.normalizedIcon(pipeline.icon) ?? defaultSystemImage,
@@ -588,11 +590,14 @@ private enum SavedCommandCompletions {
         }
     }
 
-    static func displayTitle(for value: CommandValue) -> String? {
+    static func displayTitle(for value: CommandValue, store: WorkspaceStore?) -> String? {
         let ids = value.stringArrayValues
         guard !ids.isEmpty else { return nil }
         let titles = ids.map { raw in
-            UUID(uuidString: raw).flatMap { CompositeCommandRegistry.shared.pipeline(id: $0)?.title } ?? raw
+            if WorkspaceCommandFileBridge.contains(raw) {
+                return store?.commandCatalog.savedCommand(id: raw)?.title ?? "Unavailable Saved Command"
+            }
+            return raw
         }
         return titles.count <= 2 ? titles.joined(separator: ", ") : "\(titles.count) commands"
     }

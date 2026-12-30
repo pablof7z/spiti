@@ -55,7 +55,7 @@ final class ParameterizedCommandCatalog {
             guard def.executable != nil || !def.parameters.isEmpty else { return nil }
             return def.executableDescriptor()
         }
-        return (builtIns + plugins).filter { !$0.parameters.isEmpty }
+        return (builtIns + plugins).sorted { pickerTitle(for: $0).localizedStandardCompare(pickerTitle(for: $1)) == .orderedAscending }
     }
 
     func command(id: String) -> ExecutableCommandDescriptor? {
@@ -75,47 +75,26 @@ final class ParameterizedCommandCatalog {
             ?? pluginHost?.pluginExecutableCommandDescriptors().first { $0.id == id }
     }
 
-    /// True if executing `target` with `boundArguments` requires interactive prompting
-    /// for at least one required, unbound parameter without a default value.
-    func requiresPrompting(
-        for target: CommandTarget,
-        boundArguments: [String: CommandValue] = [:]
-    ) -> Bool {
+    /// Statically visible inputs for launcher navigation and display.
+    func missingRequiredInputs(for target: CommandTarget) -> [CommandPipeline.UnboundRequiredSlot] {
+        let steps: [CommandPipelineStep]
         switch target {
         case .command(let id):
-            return requiresPrompting(commandID: id, boundArguments: boundArguments)
-        case .parameterizedCommand(let id, let existing):
-            let merged = existing.merging(boundArguments) { _, incoming in incoming }
-            return requiresPrompting(commandID: id, boundArguments: merged)
-        case .pipeline(let id):
-            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return false }
-            return !CommandPipeline.unboundRequiredSlots(
-                in: pipeline.steps,
-                descriptor: { command(id: $0) }
-            ).isEmpty
+            steps = [CommandPipelineStep(commandID: id)]
+        case .parameterizedCommand(let id, let arguments):
+            steps = [CommandPipelineStep(commandID: id, arguments: arguments.mapValues(CommandStepArgument.literal))]
+        case .pipeline:
+            return []
         }
-    }
-
-    func requiresPrompting(
-        commandID: String,
-        boundArguments: [String: CommandValue] = [:]
-    ) -> Bool {
-        guard let desc = command(id: commandID) else { return false }
-        let resolved = ParameterTypeRegistry.shared.resolveSchema(
-            base: desc.parameters
-        )
-        return resolved.parameters.contains { param in
-            !param.isOptional && boundArguments[param.id] == nil && param.defaultValue == nil
-        }
+        return CommandPipeline.unboundRequiredSlots(in: steps, descriptor: { command(id: $0) })
     }
 
     func hasAnyParameters(for target: CommandTarget) -> Bool {
         switch target {
         case .command(let id), .parameterizedCommand(let id, _):
             return !(command(id: id)?.parameters.isEmpty ?? true)
-        case .pipeline(let id):
-            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return false }
-            return pipeline.steps.contains { !(command(id: $0.commandID)?.parameters.isEmpty ?? true) }
+        case .pipeline:
+            return false
         }
     }
 
@@ -355,9 +334,6 @@ final class ParameterizedCommandCatalog {
 
     static func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [CommandParameter] {
         let id = CommandID.normalize(id)
-        if let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) {
-            return pipeline.promptParameters(descriptor: { descriptor(id: $0, pluginHost: pluginHost) })
-        }
         return descriptor(id: id, pluginHost: pluginHost)?.parameters ?? []
     }
 
@@ -368,22 +344,15 @@ final class ParameterizedCommandCatalog {
         func lookup(_ commandID: String) -> ExecutableCommandDescriptor? {
             descriptor(id: commandID, pluginHost: pluginHost)
         }
-        guard let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) else {
-            let base = lookup(id)?.parameters ?? []
-            let dynamic = await resolveCommandSchema(
-                id: id, parameters: base, arguments: boundArguments, pluginHost: pluginHost
-            )
-            let resolved = ParameterTypeRegistry.shared.resolveSchema(
-                base: base,
-                pluginDynamic: dynamic.groups ?? []
-            )
-            return resolved.parameters
-        }
-        let schemas = await resolvedPipelineStepSchemas(
-            for: CommandPipelineRunner.bindRuntimeInputs(boundArguments, to: pipeline.steps),
-            pluginHost: pluginHost, descriptor: lookup
+        let base = lookup(id)?.parameters ?? []
+        let dynamic = await resolveCommandSchema(
+            id: id, parameters: base, arguments: boundArguments, pluginHost: pluginHost
         )
-        return pipeline.promptParameters(descriptor: lookup, dynamicParameters: schemas)
+        let resolved = ParameterTypeRegistry.shared.resolveSchema(
+            base: base,
+            pluginDynamic: dynamic.groups ?? []
+        )
+        return resolved.parameters
     }
 
     static func resolvedPipelineStepSchemas(
@@ -536,18 +505,8 @@ final class ParameterizedCommandCatalog {
             } else {
                 base = openTargetCapabilities(forCommandID: id)
             }
-        case .pipeline(let id):
-            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id),
-                  pipeline.steps.count == 1,
-                  let step = pipeline.steps.first else {
-                return nil
-            }
-            if CommandID.normalize(step.commandID) == CommandID.openURI,
-               let rawURI = step.literalArguments[OpenURIArguments.Parameter.uri.rawValue]?.nonEmptyTrimmedString {
-                base = openURICapabilities(forURI: rawURI, surface: .launcher)
-            } else {
-                base = openTargetCapabilities(forCommandID: step.commandID)
-            }
+        case .pipeline:
+            return nil
         }
         guard let base else { return nil }
         if let defaultOverride, base.supports(defaultOverride) {
@@ -643,21 +602,39 @@ final class ParameterizedCommandCatalog {
         ).plainText
     }
 
-    func displayTitle(for pin: PathPinnedCommand) -> String {
-        if let label = pin.label, !label.isEmpty { return label }
-        let args = pin.arguments.mapValues(CommandValue.string)
-        if !args.isEmpty {
-            return formattedTitle(canonicalCommandID: pin.commandID, boundArguments: args)
-        }
-        if let spec = command(id: pin.commandID) {
-            return spec.title
-        }
-        return KeymapStore.shared.title(for: pin.commandTarget)
+    func savedCommand(id: String) -> WorkspaceCommandFileBridge.SavedCommand? {
+        guard WorkspaceCommandFileBridge.contains(id), let store else { return nil }
+        _ = store.pinnedCommandsRevisionTick
+        return try? WorkspaceCommandFileBridge.read(id, from: store.notes)
     }
 
-    func displayIcon(for pin: PathPinnedCommand) -> String {
-        if let icon = pin.icon, !icon.isEmpty { return icon }
-        return command(id: pin.commandID)?.systemImage ?? "pin.fill"
+    func savedCommands() -> [WorkspaceCommandFileBridge.SavedCommand] {
+        guard let store else { return [] }
+        _ = store.pinnedCommandsRevisionTick
+        return ((try? store.notes.listCommandFiles()) ?? []).compactMap { savedCommand(id: $0) }
+    }
+
+    func pinTitle(commandID: String) -> String {
+        if WorkspaceCommandFileBridge.contains(commandID) {
+            return savedCommand(id: commandID)?.title ?? "Unavailable Saved Command"
+        }
+        return command(id: commandID)?.title ?? KeymapStore.shared.title(for: .command(id: commandID))
+    }
+
+    func pinIcon(commandID: String) -> String {
+        if let icon = savedCommand(id: commandID)?.icon, !NoteDocument.isEmoji(icon) { return icon }
+        return command(id: commandID)?.systemImage ?? "pin.fill"
+    }
+
+    func displayTitle(for pin: ResolvedPinnedCommand) -> String {
+        if case .parameterizedCommand(_, let arguments) = pin.target {
+            return formattedTitle(canonicalCommandID: pin.commandID, boundArguments: arguments)
+        }
+        return pinTitle(commandID: pin.commandID)
+    }
+
+    func displayIcon(for pin: ResolvedPinnedCommand) -> String {
+        pinIcon(commandID: pin.commandID)
     }
 
     enum NewNoteResolution: Equatable {

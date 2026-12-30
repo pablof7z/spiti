@@ -449,42 +449,14 @@ final class CommandPipelineNativeUITests: XCTestCase {
                           "KanbanColumnsEditorSheet must mount native UICollectionViewListCell rows")
         }
 
-        // 4. PathPinnedCommandsSettingsView + PathPinnedCommandEditorSheet native Form + canonical persistence
-        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let target = SettingsPathTarget(scopePath: "/projects/spiti", isDirectory: true, displayTitle: "Spiti+")
+        try store.setSharedPathPinnedCommands([CommandID.openURI], for: target)
         withMountedViews(NavigationStack {
-            PathPinnedCommandsSettingsView(
-                store: store,
-                sync: sync,
-                target: SettingsPathTarget(scopePath: "/projects/spiti", isDirectory: true, displayTitle: "Spiti+")
-            )
+            PathPinnedCommandsSettingsView(store: store, target: target)
         }, height: 840) { views in
             XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView },
-                          "PathPinnedCommandsSettingsView must mount a native UICollectionView/UITableView")
+                          "Path Settings must mount a native list for command IDs")
         }
-        let pin = PathPinnedCommand(
-            id: UUID().uuidString,
-            commandID: CommandID.openURI,
-            arguments: [
-                "uri": "/projects/spiti",
-                CommandParameterID.disposition: Disposition.splitRight(.fraction(0.33)).wireValue,
-            ],
-            label: "Open Split",
-            icon: nil,
-            order: 0
-        )
-        withMountedViews(
-            PathPinnedCommandEditorSheet(store: store, existingPin: pin, onSave: { _ in }, onDelete: nil),
-            height: 840
-        ) { views in
-            XCTAssertTrue(views.contains { $0 is UICollectionView },
-                          "PathPinnedCommandEditorSheet must mount a native UICollectionView backing Form")
-            XCTAssertTrue(views.contains { $0 is UICollectionViewListCell },
-                          "PathPinnedCommandEditorSheet must mount native UICollectionViewListCell rows")
-            XCTAssertTrue(views.contains { $0 is UITextField },
-                          "PathPinnedCommandEditorSheet must mount native UITextField controls")
-        }
-        let encoded = try JSONEncoder().encode(pin)
-        let decoded = try JSONDecoder().decode(PathPinnedCommand.self, from: encoded)
-        XCTAssertEqual(decoded.arguments[CommandParameterID.disposition], "split-right:33%")
+        XCTAssertEqual(store.explicitPinnedCommandIDs(for: target), [CommandID.openURI])
     }
 }

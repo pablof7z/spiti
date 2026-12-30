@@ -322,28 +322,6 @@ final class WorkspaceSyncCoordinator {
         }
     }
 
-    func setSharedPathPinnedCommands(_ pins: [PathPinnedCommand], for target: SettingsPathTarget) throws {
-        if isLinked && !canRenameGroup {
-            throw WorkspaceError.ApprovalRequired
-        }
-        let updates = LayeredSettingsResolver.updatedSharedDirectoryNodesForPinnedCommands(
-            pins,
-            target: target,
-            shared: store.sharedPathSettings
-        )
-        for update in updates {
-            try PathSettingsBridge.save(
-                path: update.directoryPath,
-                node: update.node,
-                to: store.notes
-            )
-        }
-        try store.reload()
-        if isLinked {
-            store.notes.nudgeSync()
-        }
-    }
-
     func setActive(_ active: Bool) {
         store.setAppActive(active)
         guard active != self.active else { return }

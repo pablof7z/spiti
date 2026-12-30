@@ -3,101 +3,21 @@ import XCTest
 @testable import Spiti
 
 final class PinnedCommandsTests: XCTestCase {
-    func testPathPinnedCommandWireFormatAndCanonicalDispositionArguments() throws {
-        let pin = PathPinnedCommand(
-            id: "bug-report",
-            commandID: CommandID.newNote,
-            arguments: [
-                NewNoteCommandArgs.template: "/templates/bug",
-                NewNoteCommandArgs.directory: "work",
-                CommandParameterID.disposition: Disposition.splitRight(.fraction(0.33)).wireValue,
-            ],
-            label: "Bug Report",
-            icon: "ant",
-            order: 0
-        )
-        var node = SettingsNode()
-        node.pinnedCommands = [pin]
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let encodedData = try encoder.encode(node)
-        let json = try XCTUnwrap(String(data: encodedData, encoding: .utf8))
-        XCTAssertTrue(json.contains("\"pinned_commands\""))
-        XCTAssertTrue(json.contains("\"command_id\""))
-        XCTAssertTrue(json.contains("\"workspace.new-note\""))
-        XCTAssertTrue(json.contains("\"split-right:33%\""))
-        XCTAssertFalse(json.contains("\"quick_actions\""))
-        XCTAssertFalse(json.contains("\"split_right\""))
-
-        let parsed = try JSONDecoder().decode(SettingsNode.self, from: encodedData)
-        let decodedPins = try XCTUnwrap(parsed.pinnedCommands)
-        XCTAssertEqual(decodedPins.count, 1)
-        XCTAssertEqual(decodedPins[0].id, "bug-report")
-        XCTAssertEqual(decodedPins[0].commandID, CommandID.newNote)
-        XCTAssertEqual(decodedPins[0].arguments[CommandParameterID.disposition], "split-right:33%")
-        XCTAssertEqual(decodedPins[0].label, "Bug Report")
-        XCTAssertEqual(decodedPins[0].icon, "ant")
-    }
-
-    func testPathPinnedCommandResolverAncestorMergeDeepestWins() {
-        var rootNode = SettingsNode()
-        rootNode.pinnedCommands = [
-            PathPinnedCommand(
-                id: "new-bug",
-                commandID: CommandID.newNote,
-                arguments: [
-                    NewNoteCommandArgs.directory: "work",
-                    CommandParameterID.disposition: Disposition.splitRight.wireValue,
-                ],
-                label: "Root Bug",
-                order: 0
-            ),
-            PathPinnedCommand(
-                id: "open-inbox",
-                commandID: CommandID.openURI,
-                arguments: [
-                    "uri": "/inbox",
-                    CommandParameterID.disposition: Disposition.newTab.wireValue,
-                ],
-                label: "Inbox",
-                order: 1
-            ),
-        ]
-
-        var spitiNode = SettingsNode()
-        spitiNode.pinnedCommands = [
-            PathPinnedCommand(
-                id: "new-bug",
-                commandID: CommandID.newNote,
-                arguments: [
-                    NewNoteCommandArgs.template: "/templates/spiti-bug",
-                    CommandParameterID.disposition: Disposition.currentPane.wireValue,
-                ],
-                label: "Spiti Bug",
-                order: 0
-            ),
-        ]
-
-        let shared: [String: SettingsNode] = [
-            "/": rootNode,
-            "/projects/spiti": spitiNode,
-        ]
-
-        let resolved = PathPinnedCommandResolver.resolve(
+    func testPinnedCommandsResolveOrderedIDsAcrossAncestors() throws {
+        let root = try JSONDecoder().decode(SettingsNode.self, from: Data("""
+        {"pinned_commands":["workspace.new-note","workspace.open-uri"]}
+        """.utf8))
+        let project = try JSONDecoder().decode(SettingsNode.self, from: Data("""
+        {"pinned_commands":["layout.switch","workspace.new-note"]}
+        """.utf8))
+        let resolved = PinnedCommandResolver.resolve(
             in: CanonicalLogicalPath("/projects/spiti/editor"),
-            shared: shared
+            shared: ["/": root, "/projects/spiti": project]
         )
-        XCTAssertEqual(resolved.map(\.pin.id), ["new-bug", "open-inbox"])
-        XCTAssertEqual(resolved[0].pin.label, "Spiti Bug")
+        XCTAssertEqual(resolved.map(\.commandID), [CommandID.layoutSwitch, CommandID.newNote, CommandID.openURI])
         XCTAssertEqual(resolved[0].definedAtScopePath, CanonicalLogicalPath("/projects/spiti"))
-        XCTAssertEqual(resolved[1].definedAtScopePath, .root)
-
-        let inherited = PathPinnedCommandResolver.resolveInherited(
-            in: CanonicalLogicalPath("/projects/spiti"),
-            shared: shared
-        )
-        XCTAssertEqual(inherited.map(\.pin.id), ["open-inbox"])
+        XCTAssertEqual(resolved[1].definedAtScopePath, CanonicalLogicalPath("/projects/spiti"))
+        XCTAssertEqual(resolved[2].definedAtScopePath, CanonicalLogicalPath("/"))
     }
 
     func testLauncherPinStorePersistsTarget() {

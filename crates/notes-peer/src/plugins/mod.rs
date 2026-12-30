@@ -361,6 +361,11 @@ impl PluginRegistry {
         })
     }
 
+    pub fn headless_command<'a>(&self, id: &'a str) -> Option<(&'a str, &'a str)> {
+        let parts = spiti_plugin_api::parse_canonical_plugin_command_id(id)?;
+        self.owns_headless_command(id).then_some(parts)
+    }
+
     pub fn command_descriptors(&self) -> Result<Vec<CommandDescriptor>, PluginError> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();

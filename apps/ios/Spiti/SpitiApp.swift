@@ -410,10 +410,16 @@ struct SpitiApp: App {
             }
         }
         #endif
+        var sharingEnabled = !SpitiAppPreferences.isRunningUnitTestHost
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+        if SpitiReviewFixtures.reviewStorageDirectory() != nil, UIReviewScenario.current == .sidebarShowcase {
+            sharingEnabled = false
+        }
+        #endif
         let pool = WorkspacePool(
             storageDirectory: dir,
             preferences: prefs,
-            sharingEnabled: !SpitiAppPreferences.isRunningUnitTestHost
+            sharingEnabled: sharingEnabled
         )
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         SpitiReviewFixtures.configurePool(pool)

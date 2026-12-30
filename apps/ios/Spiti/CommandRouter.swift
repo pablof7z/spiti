@@ -29,6 +29,7 @@ struct CommandInvocationInput: Equatable, Sendable {
     var logicalPath: String?
     var arguments: [String: CommandValue]
     var invocationContext: CommandValue?
+    var allowPrompt: Bool
     var dismissNavigationOverlays = false
     var sourcePaneID: UUID?
     var workspaceGroupID: UUID?
@@ -43,6 +44,7 @@ struct CommandInvocationInput: Equatable, Sendable {
         invocationContext: CommandValue? = nil
     ) {
         self.mode = mode
+        self.allowPrompt = mode == .interactive
         self.logicalPath = logicalPath
         self.arguments = arguments
         self.invocationContext = invocationContext
@@ -233,7 +235,7 @@ extension CommandTargetCatalog {
 @MainActor
 protocol WorkspaceCommandDispatcher: AnyObject {
     func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult
-    func dismissLauncherIfOpen()
+    func commandCompletionDismissal() -> (@MainActor () -> Void)?
     func openResolvedURI(
         _ uri: String,
         disposition: Disposition,
@@ -246,7 +248,7 @@ protocol WorkspaceCommandDispatcher: AnyObject {
 }
 
 extension WorkspaceCommandDispatcher {
-    func dismissLauncherIfOpen() {}
+    func commandCompletionDismissal() -> (@MainActor () -> Void)? { nil }
 
     func openResolvedURI(
         _ uri: String,
@@ -665,11 +667,7 @@ final class WorkspaceCommandRouter: ObservableObject {
            (input.pipelineStepIndex ?? 0) == 0 {
             return .unavailable(reason: "The workspace changed while the saved command was running.")
         }
-        var (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
-        if case .command(let id) = normalizedTarget,
-           let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) {
-            normalizedTarget = .pipeline(id: pipeline.id)
-        }
+        let (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
         var effectiveInput = input
         effectiveInput.arguments = mergedArgs
 
@@ -699,14 +697,18 @@ final class WorkspaceCommandRouter: ObservableObject {
             if !registration.isAvailable() {
                 return .unavailable(reason: registration.unavailableReason() ?? "Command unavailable")
             }
-            // Prompting-aware dismissal: only dismiss the launcher if the app command is not
-            // going to prompt for missing required parameters.
-            if effectiveInput.mode == .interactive,
-               effectiveInput.pipelineExecution == nil,
-               !willAppCommandPrompt(registration: registration, input: effectiveInput) {
-                activeSceneEntry?.dispatcher?.dismissLauncherIfOpen()
+            let completePresentation: (@MainActor () -> Void)?
+            if effectiveInput.mode == .interactive, effectiveInput.pipelineExecution == nil {
+                let origin = sceneID == nil ? activeSceneEntry : sceneID.flatMap { sceneRegistry.entry(for: $0) }
+                completePresentation = origin?.dispatcher?.commandCompletionDismissal()
+            } else {
+                completePresentation = nil
             }
-            return await registration.perform(effectiveInput, sceneID, activate)
+            let result = await registration.perform(effectiveInput, sceneID, activate)
+            if result.isExecuted {
+                completePresentation?()
+            }
+            return result
         case .workspace:
             break
         }
@@ -737,30 +739,14 @@ final class WorkspaceCommandRouter: ObservableObject {
         CommandDiscovery.saveable(appCommands: appCommands, plugins: pluginHost.pluginExecutableCommandDescriptors())
     }
 
-    func listCommandDescriptors(
-        excluding daemonCommandIDs: Set<String> = [], includeDynamicParameters: Bool = true
-    ) async -> [AppCommandDescriptor] {
+    func listCommandDescriptors(excluding daemonCommandIDs: Set<String> = []) -> [AppCommandDescriptor] {
         let scene = activeSceneEntry
-        let host = scene?.catalog?.commandPluginHost
-        let registeredCommands = appCommands
-        let hasWindow = scene?.dispatcher != nil
-        let capabilities = scene?.capabilities ?? CommandMenuCapabilities()
-        let plugins = host?.pluginExecutableCommandDescriptors() ?? []
-        let pipelines = CompositeCommandRegistry.shared.all
-        let schemas: [UUID: [CommandParameter]]
-        if includeDynamicParameters, let host, hasWindow {
-            let commands = CommandDiscovery.saveable(appCommands: registeredCommands, plugins: plugins)
-            let byID = Dictionary(commands.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let steps = pipelines.flatMap(\.steps)
-            schemas = await ParameterizedCommandCatalog.resolvedPipelineStepSchemas(
-                for: steps, pluginHost: host, descriptor: { byID[$0] }
-            )
-        } else {
-            schemas = [:]
-        }
         return CommandDiscovery.live(
-            appCommands: registeredCommands, windowAvailable: hasWindow, capabilities: capabilities,
-            plugins: plugins, pipelines: pipelines, pipelineSchemas: schemas,
+            appCommands: appCommands,
+            windowAvailable: scene?.dispatcher != nil,
+            capabilities: scene?.capabilities ?? CommandMenuCapabilities(),
+            plugins: scene?.catalog?.commandPluginHost?.pluginExecutableCommandDescriptors() ?? [],
+            pipelines: [],
             excluding: daemonCommandIDs
         )
     }
@@ -865,12 +851,6 @@ final class WorkspaceCommandRouter: ObservableObject {
             pruneIneligibleScene(sceneID)
         }
         syncActiveCapabilities()
-    }
-
-    private func willAppCommandPrompt(registration: AppCommandRegistration, input: CommandInvocationInput) -> Bool {
-        registration.descriptor.parameters.contains { param in
-            !param.isOptional && input.arguments[param.id] == nil && param.defaultValue == nil
-        }
     }
 
     private func syncActiveCapabilities() {

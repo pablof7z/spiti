@@ -848,10 +848,11 @@ final class CommandParameterBindingEngine {
         _ pipeline: CommandPipeline,
         commands: [ExecutableCommandDescriptor],
         catalog: ParameterizedCommandCatalog,
-        registry: CompositeCommandRegistry,
         snapshot: CommandPipelineRunner.SnapshotContext? = nil,
         isCurrent: @escaping () -> Bool,
-        onSaved: @escaping (CommandPipeline) -> Void
+        persist: @escaping (CommandPipeline, (String) -> ExecutableCommandDescriptor?, PipelineSchemaSnapshot) throws -> CommandTarget?,
+        onSaved: @escaping (CommandTarget) -> Void,
+        onFailure: @escaping (String) -> Void
     ) {
         saveCancellationFlag?.cancel()
         saveTask?.cancel()
@@ -880,8 +881,15 @@ final class CommandParameterBindingEngine {
             let schemas = await catalog.resolveStepSchemas(inputs, snapshot: snapshot)
             guard !flag.isCancelled, !Task.isCancelled,
                   let self, self.mutation == token, isCurrent() else { return }
-            if registry.save(pipeline, descriptor: descriptorLookup, schemas: schemas) {
-                onSaved(registry.pipeline(id: pipeline.id) ?? pipeline)
+            let validation = pipeline.authoringValidation(descriptor: descriptorLookup, schemas: schemas)
+            guard validation.canSave else {
+                onFailure(validation.bindingError ?? "Could not save this command.")
+                return
+            }
+            do {
+                if let target = try persist(pipeline, descriptorLookup, schemas) { onSaved(target) }
+            } catch {
+                onFailure(error.localizedDescription)
             }
         }
     }

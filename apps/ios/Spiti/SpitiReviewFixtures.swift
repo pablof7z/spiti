@@ -41,6 +41,11 @@ enum UIReviewScenario: String {
 }
 
 enum SpitiReviewFixtures {
+    private static var isUnlinkedCommandReview: Bool {
+        UIReviewScenario.current == .sidebarShowcase
+            && ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_UNLINKED_COMMANDS"] == "1"
+    }
+
     static var downloadStatus: WorkspaceDownload.Status? {
         guard reviewStorageDirectory() != nil,
               UIReviewScenario.current == .sampleWorkspace,
@@ -54,6 +59,9 @@ enum SpitiReviewFixtures {
 
     @MainActor
     static func configurePool(_ pool: WorkspacePool) {
+        #if targetEnvironment(macCatalyst)
+        SpitiReviewWindowCapture.registerWindowCapture()
+        #endif
         if reviewStorageDirectory() != nil, UIReviewScenario.current == .sampleWorkspace,
            ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_AGENT_EDITS"] == "1" {
             pool.onSessionCreated = { session in
@@ -168,12 +176,10 @@ enum SpitiReviewFixtures {
         profileStore: UserProfileStore
     ) async throws -> WorkspaceStore {
         let directory = location.directory(in: storageDirectory)
-        let namespace = folder == nil ? location.storageIdentifier : nil
         guard folder == nil else {
             return try WorkspaceStore(
                 rootDirectory: directory,
                 folder: folder,
-                cacheNamespace: namespace,
                 profileStore: profileStore
             )
         }
@@ -183,14 +189,12 @@ enum SpitiReviewFixtures {
             let fault = SimulatedWorkspaceSaveFault()
             store = try WorkspaceStore(
                 rootDirectory: directory,
-                cacheNamespace: namespace,
                 profileStore: profileStore,
                 beforeSave: fault.check
             )
         } else {
             store = try WorkspaceStore(
                 rootDirectory: directory,
-                cacheNamespace: namespace,
                 profileStore: profileStore
             )
         }
@@ -221,7 +225,7 @@ enum SpitiReviewFixtures {
             || scenario == .typingPerfLarge
             || scenario == .typingPerfLinklist
             || scenario == .padShowcase,
-           store.groupName == nil {
+           store.groupName == nil, !isUnlinkedCommandReview {
             let notes = store.notes
             try? store.setDisplayName("Alex")
             try? notes.createGroup(name: "Household", displayName: "Alex", localFixture: true)
@@ -596,6 +600,28 @@ enum SpitiReviewFixtures {
             """)
 
         case .sidebarShowcase:
+            if isUnlinkedCommandReview {
+                try store.upsertLayout(WorkspaceLayoutDefinition(
+                    id: WorkspaceLayoutID(rawValue: "focus"),
+                    order: 1,
+                    name: "Focus",
+                    icon: "🎯",
+                    rootPaths: ["/projects"],
+                    pinnedPaths: []
+                ))
+                if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_DELETED_COMMAND_PIN"] == "1" {
+                    let projectsTarget = SettingsPathTarget(scopePath: "/projects", isDirectory: true, displayTitle: "Projects")
+                    if store.explicitPinnedCommandIDs(for: projectsTarget) == nil {
+                        let body = """
+                        {"title":"Focus Layout","steps":[{"number":0,"command":"layout.switch","bindings":{}}],"next_input_number":1}
+                        """
+                        let original = try store.notes.createCommandFile(operation: UUID().uuidString, body: body)
+                        try store.setSharedPathPinnedCommands([original.path], for: projectsTarget)
+                        try store.notes.deleteCommandFile(path: original.path, revision: original.revision)
+                        _ = try store.notes.createCommandFile(operation: UUID().uuidString, body: body)
+                    }
+                }
+            }
             let calendar = Calendar.current
             let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date())
             store.edit("home.md", text: """

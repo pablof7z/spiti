@@ -31,6 +31,9 @@ extension WorkspaceRootView {
         snapshot: CommandPipelineRunner.SnapshotContext,
         validatePipeline: Bool = true
     ) async -> CommandDispatchResult {
+        guard snapshot.savedCommandRevision?.matches(store.notes) != false else {
+            return .unavailable(reason: "The saved command changed. Run it again.")
+        }
         let execution = CommandPipelineExecution(
             snapshot: snapshot, workspaceSession: ObjectIdentifier(store.pluginHost),
             workspaceGroupID: store.groupID, isMultiStep: steps.count > 1
@@ -51,26 +54,36 @@ extension WorkspaceRootView {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .unavailable(reason: reason)
         }
-        let invocation = CommandInvocationInput(mode: snapshot.mode, logicalPath: snapshot.logicalPath)
-        let schemas: [UUID: [CommandParameter]]
-        if validatePipeline {
-            let host = store.pluginHost
-            schemas = await host.withActiveScene(sceneID) {
-                await host.withCommandContext(path: snapshot.logicalPath, selection: snapshot.selection) {
-                    await ParameterizedCommandCatalog.resolvedPipelineStepSchemas(
-                        for: steps, pluginHost: host, descriptor: { byID[$0] },
-                        implicitArguments: { invocation.implicitArguments(for: $0.parameters) }
-                    )
-                }
-            }
-        } else {
-            schemas = [:]
-        }
-        guard !Task.isCancelled else { return .failed(reason: "Pipeline cancelled.") }
         if let reason = CommandPipeline.validateBindings(in: steps, descriptor: { byID[$0] }) {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .failed(reason: reason)
         }
+        let invocation = CommandInvocationInput(mode: snapshot.mode, logicalPath: snapshot.logicalPath)
+        let schemas: [UUID: [CommandParameter]]
+        if validatePipeline {
+            let inputs = steps.compactMap { step -> CommandPipelineStep.SchemaInput? in
+                guard let command = byID[step.commandID] else { return nil }
+                return step.schemaInput(
+                    for: command.parameters,
+                    implicitArguments: invocation.implicitArguments(for: command.parameters)
+                )
+            }
+            let host = store.pluginHost
+            let schemaSnapshot = await host.withActiveScene(sceneID) {
+                await store.commandCatalog.resolveStepSchemas(inputs, snapshot: snapshot)
+            }
+            guard !Task.isCancelled else { return .failed(reason: "Pipeline cancelled.") }
+            if let unknown = CommandPipeline.unrecognizedBindingKey(
+                in: steps, descriptor: { byID[$0] }, schemas: schemaSnapshot,
+                implicitArguments: { invocation.implicitArguments(for: $0.parameters) }
+            ) {
+                return .failed(reason: "Unknown command input '\(unknown)'.")
+            }
+            schemas = schemaSnapshot.byStepID
+        } else {
+            schemas = [:]
+        }
+        guard !Task.isCancelled else { return .failed(reason: "Pipeline cancelled.") }
         let implicitInputs: (ExecutableCommandDescriptor) -> Set<String> = {
             Set(invocation.implicitArguments(for: $0.parameters).keys)
         }
@@ -84,28 +97,19 @@ extension WorkspaceRootView {
             if snapshot.mode == .interactive { showCommandPaletteToast(reason) }
             return .failed(reason: reason)
         }
-        let dynamicParamsByCommandID: [String: [CommandParameter]] = steps.reduce(into: [:]) { acc, step in
-            if let resolved = schemas[step.id] {
-                acc[step.commandID, default: []].append(contentsOf: resolved)
-            }
-        }
         let result = await CommandPipelineRunner.run(
             steps: steps,
             snapshot: snapshot,
-            descriptor: { byID[$0] },
-            dynamicParameters: schemas,
-            implicitInputs: implicitInputs,
             readOutput: { commandID, field, value in byID[commandID]?.outputValue(field, from: value) },
-            isOptionalParameter: { commandID, parameterID in
-                if let param = byID[commandID]?.parameters.first(where: { $0.id == parameterID }) {
-                    return param.isOptional
-                }
-                if let dynamicParam = dynamicParamsByCommandID[commandID]?.first(where: { $0.id == parameterID }) {
-                    return dynamicParam.isOptional
-                }
-                return false
+            isOptionalParameter: { index, parameterID in
+                let base = byID[steps[index].commandID]?.parameters ?? []
+                let parameters = base + (schemas[steps[index].id] ?? [])
+                return parameters.first(where: { $0.id == parameterID })?.isOptional == true
             },
             executeStep: { index, commandID, arguments, snap in
+                guard snap.savedCommandRevision?.matches(store.notes) != false else {
+                    return .unavailable(reason: "The saved command changed. Run it again.")
+                }
                 var stepInput = CommandInvocationInput(
                     mode: snap.mode,
                     logicalPath: snap.logicalPath,

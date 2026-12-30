@@ -318,9 +318,14 @@ pub(crate) enum Command {
             "spiti run plugin.pad.reply thread_id=t1 'body=Looks good' --path /projects/spiti/work/plugins/pad-plugin -g personal",
             "spiti run app.add-device --background",
             "spiti run workspace.new-note",
+            "spiti run /.commands/focus-layout-ID --folder ~/Notes --no-prompt",
         ])
     )]
     Run(RunArgs),
+
+    /// Read and edit saved commands in a registered local workspace
+    #[command(display_order = 112)]
+    CommandFile(crate::spiti_commands::command_file::CommandFileArgs),
 
     /// Wait for the next change to a note or any of its descendants
     #[command(
@@ -552,9 +557,17 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) background: bool,
 
+    /// Fail when required inputs are missing, without presenting an input picker
+    #[arg(long)]
+    pub(crate) no_prompt: bool,
+
     /// Target logical note path for path-scoped commands (e.g. `plugin.pad.list`)
     #[arg(long, value_name = "PATH")]
     pub(crate) path: Option<String>,
+
+    /// Run a saved command in the registered local workspace containing this folder
+    #[arg(long, value_name = "DIRECTORY", conflicts_with_all = ["group", "list", "complete"])]
+    pub(crate) folder: Option<PathBuf>,
 
     /// Optional author identity for plugin actions (defaults to SPITI_SESSION_ID or "agent")
     #[arg(long, value_name = "AUTHOR")]
@@ -1590,6 +1603,40 @@ pub(crate) fn generate_completions(shell: Shell) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_picks_a_local_folder_or_a_linked_workspace() {
+        let parsed = parse_cli_from([
+            "spiti",
+            "run",
+            "/.commands/capture",
+            "1.uri=/Inbox",
+            "--folder",
+            "/tmp/Home/Projects",
+            "--no-prompt",
+        ]);
+        let ParseOutcome::Run(cli) = parsed else {
+            panic!("expected run command");
+        };
+        let Some(Command::Run(args)) = cli.command else {
+            panic!("expected command arguments");
+        };
+        assert_eq!(args.folder, Some(PathBuf::from("/tmp/Home/Projects")));
+        assert_eq!(args.args, ["1.uri=/Inbox"]);
+        assert!(args.no_prompt);
+        assert!(!matches!(
+            parse_cli_from([
+                "spiti",
+                "run",
+                "/.commands/capture",
+                "--folder",
+                "/tmp/Home",
+                "--workspace",
+                "Studio",
+            ]),
+            ParseOutcome::Run(_)
+        ));
+    }
 
     #[test]
     fn clap_schema_is_valid() {

@@ -201,9 +201,7 @@ struct WorkspaceRootView: View {
             commandBridge.dispatchHandler = { target, input in
                 await dispatchCommandTargetAsync(target, input: input)
             }
-            commandBridge.dismissLauncherHandler = {
-                launcherSession.dismiss()
-            }
+            commandBridge.launcherSession = launcherSession
             commandBridge.catalogHandler = { target in
                 makeCommandDispatcher().catalog.resolveCatalogInfo(for: target)
             }
@@ -871,6 +869,11 @@ struct WorkspaceRootView: View {
                 },
                 onDismiss: { launcherSession.dismiss() }
             )
+            .onReceive(store.settings.commandFileChangePublisher) { path in
+                if launcherSession.invalidateSavedCommand(at: path, isCurrent: { $0.matches(store.notes) }) {
+                    showCommandPaletteToast("The saved command changed. Run it again.")
+                }
+            }
         }
     }
 

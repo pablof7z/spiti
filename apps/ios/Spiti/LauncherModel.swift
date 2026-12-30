@@ -1300,11 +1300,14 @@ enum LauncherRanker {
 
         if query.isEmpty {
             var leadingOpenItems: [LauncherCommandDescriptor] = []
+            var pathPins: [LauncherCommandDescriptor] = []
             var recentItems: [(date: Date, cmd: LauncherCommandDescriptor)] = []
             var restItems: [LauncherCommandDescriptor] = []
             for cmd in commands {
                 if let activeScope, cmd.target.openLogicalPath == activeScope {
                     leadingOpenItems.append(cmd)
+                } else if activeScope != nil && cmd.category == .pinned {
+                    pathPins.append(cmd)
                 } else if let hist = context.history[cmd.target] {
                     recentItems.append((hist.lastUsedAt, cmd))
                 } else {
@@ -1312,7 +1315,7 @@ enum LauncherRanker {
                 }
             }
             recentItems.sort { $0.date > $1.date }
-            let ordered = leadingOpenItems + recentItems.map(\.cmd) + restItems
+            let ordered = leadingOpenItems + pathPins + recentItems.map(\.cmd) + restItems
             return ordered.prefix(context.limit).map { cmd in
                 LauncherItem(
                     kind: .command(descriptor: cmd),

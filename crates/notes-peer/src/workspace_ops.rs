@@ -482,6 +482,12 @@ pub fn move_note_tree(
     raw_dest_dir: &str,
     scope: &PathScope,
 ) -> Result<WorkspaceMoveOutcome> {
+    ensure!(
+        !crate::is_command_file_path(source_note_path)
+            && !source_dir.is_some_and(crate::is_command_file_path)
+            && !crate::is_command_file_path(raw_dest_dir),
+        "command file paths are immutable"
+    );
     let dest_dir = raw_dest_dir.trim().trim_matches('/');
     let all_notes = load_all_live_notes(store)?;
     let existing_note_paths: Vec<WorkspacePath> = all_notes

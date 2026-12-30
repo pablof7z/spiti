@@ -20,7 +20,6 @@ struct LauncherView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var keymap = KeymapStore.shared
-    @ObservedObject private var composites = CompositeCommandRegistry.shared
     @State private var selectedItemID: LauncherItem.ID?
     @State private var keyboardScrollToken: Int = 0
     @State private var bindingEngine = CommandParameterBindingEngine()
@@ -78,6 +77,7 @@ struct LauncherView: View {
     @State private var cachedComposableCommandIDs: Set<String> = []
     private struct CommandsVersion: Equatable {
         let revision: Int
+        let pinnedCommandsRevision: Int
         let pipelines: [CommandPipeline]
         let scope: CanonicalLogicalPath?
         let showHiddenPaths: Bool
@@ -108,7 +108,7 @@ struct LauncherView: View {
     @State private var isSearchFocused: Bool = true
 
     // Rename saved user command
-    @State private var renamingPipeline: CommandPipeline? = nil
+    @State private var commandRenameTarget: WorkspaceCommandFileBridge.SavedCommand?
     @State private var renameCommandDraft: String = ""
 
     init(
@@ -308,21 +308,23 @@ struct LauncherView: View {
         .alert(
             "Rename Command",
             isPresented: Binding(
-                get: { renamingPipeline != nil },
-                set: { if !$0 { renamingPipeline = nil } }
+                get: { commandRenameTarget != nil },
+                set: { if !$0 { commandRenameTarget = nil } }
             )
         ) {
             TextField("Command name", text: $renameCommandDraft)
             Button("Save") {
                 let trimmed = renameCommandDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty, let pipeline = renamingPipeline {
-                    composites.rename(id: pipeline.id, title: trimmed)
+                if !trimmed.isEmpty, let command = commandRenameTarget {
+                    mutateWorkspaceCommand(at: command.id) {
+                        try WorkspaceCommandFileBridge.rename(command, to: trimmed, in: store.notes)
+                    }
                 }
-                renamingPipeline = nil
+                commandRenameTarget = nil
                 isSearchFocused = true
             }
             Button("Cancel", role: .cancel) {
-                renamingPipeline = nil
+                commandRenameTarget = nil
                 isSearchFocused = true
             }
         }
@@ -394,7 +396,7 @@ struct LauncherView: View {
                 refreshTabs(resetSelection: false)
             }
         }
-        .onChange(of: composites.all) { _, _ in
+        .onChange(of: store.pinnedCommandsRevisionTick) { _, _ in
             if presentation.commandSession == nil {
                 refreshTabs(resetSelection: false)
             }
@@ -428,7 +430,8 @@ struct LauncherView: View {
         let scope = activeScope
         let commandsVersion = CommandsVersion(
             revision: store.revisionTick,
-            pipelines: composites.all,
+            pinnedCommandsRevision: store.pinnedCommandsRevisionTick,
+            pipelines: [],
             scope: scope?.logicalPath,
             showHiddenPaths: store.showHiddenPaths
         )
@@ -1242,7 +1245,7 @@ struct LauncherView: View {
                             .foregroundStyle(.primary)
                         Text("\(activeItem.footerVerb.capitalized) \(suffix)")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.primary)
                     }
                     .accessibilityIdentifier("launcher-footer-feedforward")
                 }
@@ -1268,7 +1271,7 @@ struct LauncherView: View {
                         }
                     }
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.primary)
                     .accessibilityHidden(true)
                 }
             }
@@ -1313,7 +1316,7 @@ struct LauncherView: View {
                                 keyHint("⌘↩", label: verb)
                             }
                             keyHint("⇧↩", label: "New line")
-                            keyHint("Esc", label: "Back")
+                            keyHint("Esc", label: session.isCollectingSavedCommandInput ? "Cancel" : "Back")
                         } else {
                             if session.isEditingMultiSelectParameter {
                                 keyHint("Space", label: "Toggle")
@@ -1325,7 +1328,7 @@ struct LauncherView: View {
                             if !executeWhenReady {
                                 keyHint("⌘↩", label: verb)
                             }
-                            keyHint("Esc", label: "Back")
+                            keyHint("Esc", label: session.isCollectingSavedCommandInput ? "Cancel" : "Back")
                         }
 
                     case .dispositionSplitSize(_, _, let executeWhenReady):
@@ -1345,7 +1348,7 @@ struct LauncherView: View {
                     }
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier(
                     session.isEditingTextParameter
@@ -1371,7 +1374,7 @@ struct LauncherView: View {
                     }
                 }
                 .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.primary)
                 .accessibilityHidden(true)
             }
         }
@@ -1439,20 +1442,33 @@ struct LauncherView: View {
     // MARK: - Saved User Commands (Rename & Delete)
 
     private func savedCommandRenameHandler(for item: LauncherItem) -> (() -> Void)? {
-        guard case .pipeline(let id) = item.target,
-              let pipeline = composites.pipeline(id: id) else { return nil }
+        guard case .command(let id) = item.target,
+              let command = store.commandCatalog.savedCommand(id: id) else { return nil }
         return {
             stopRecording(restoreFocus: false)
-            renameCommandDraft = pipeline.title
-            renamingPipeline = pipeline
+            renameCommandDraft = command.title
+            commandRenameTarget = command
         }
     }
 
     private func savedCommandDeleteHandler(for item: LauncherItem) -> (() -> Void)? {
-        guard case .pipeline(let id) = item.target else { return nil }
+        guard case .command(let id) = item.target,
+              let command = store.commandCatalog.savedCommand(id: id) else { return nil }
         return {
             if recordingTarget == item.target { stopRecording(restoreFocus: false) }
-            composites.delete(id: id)
+            mutateWorkspaceCommand(at: command.id) {
+                try store.notes.deleteCommandFile(path: command.id, revision: command.revision.revision)
+            }
+        }
+    }
+
+    private func mutateWorkspaceCommand(at path: String, _ mutation: () throws -> Void) {
+        do {
+            try mutation()
+            store.settings.commandFileDidChange(at: path)
+            refreshTabs(resetSelection: false)
+        } catch {
+            urlFeedback = error.localizedDescription
         }
     }
 
@@ -1490,7 +1506,7 @@ struct LauncherView: View {
     }
 
     private func handleEscape() {
-        if presentation.commandSession != nil {
+        if let session = presentation.commandSession, !session.isCollectingSavedCommandInput {
             popScopeLevel()
         } else {
             dismissLauncher()
@@ -1551,7 +1567,7 @@ struct LauncherView: View {
             return
         }
         guard let item = selectedItem else { return }
-        let requiresPrompting = item.target.map { store.commandCatalog.requiresPrompting(for: $0) } ?? false
+        let requiresPrompting = item.target.map { !store.commandCatalog.missingRequiredInputs(for: $0).isEmpty } ?? false
         if item.isCommand, (mode == .rightArrow || !requiresPrompting), openCommandSessionIfSupported(for: item) {
             return
         }
@@ -1633,51 +1649,6 @@ struct LauncherView: View {
     private func openCommandSessionIfSupported(for item: LauncherItem) -> Bool {
         guard case .command(let descriptor) = item.kind else { return false }
         let snapshot = presentation.invocationSnapshot
-
-        if case .pipeline(let pipelineID) = descriptor.target {
-            guard let pipeline = composites.pipeline(id: pipelineID), !pipeline.steps.isEmpty else {
-                return false
-            }
-            let saveable = saveableCommands(for: snapshot)
-            let byID = Dictionary(saveable.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let steps: [CommandBindingStep] = pipeline.steps.map { step in
-                let desc = byID[step.commandID] ?? store.commandCatalog.command(id: step.commandID)
-                let baseParams = store.commandCatalog.parameters(
-                    forCommandID: step.commandID,
-                    boundArguments: step.literalArguments
-                )
-                let resolvedParams = baseParams.isEmpty ? (desc?.parameters ?? []) : baseParams
-                return CommandBindingStep(
-                    id: step.id,
-                    commandID: step.commandID,
-                    title: desc?.title ?? CommandRegistry.builtInsByID[step.commandID]?.title ?? step.commandID,
-                    systemImage: desc?.systemImage ?? "command",
-                    footerVerb: descriptor.footerVerb,
-                    parameterSummary: desc?.parameterSummary,
-                    baseParameters: resolvedParams,
-                    outputFields: desc?.outputFields ?? [],
-                    arguments: step.arguments
-                )
-            }
-            guard !steps.allSatisfy(\.baseParameters.isEmpty) else { return false }
-            let session = LauncherCommandSession(
-                steps: steps,
-                activeStepIndex: 0,
-                mode: .parameterList,
-                baseTarget: .pipeline(id: pipeline.id),
-                parentLauncherItemID: item.id,
-                savedPipelineID: pipeline.id,
-                savedPipelineTitle: pipeline.title,
-                canSaveAsCommand: true,
-                snapshot: snapshot
-            )
-            refreshComposableCommandsCacheIfNeeded(for: session)
-            presentation.commandSession = session
-            presentation.query = ""
-            isSearchFocused = !session.isEditingTextParameter
-            refreshAllSessionDynamicSchemas(for: session)
-            return true
-        }
 
         let (canonicalID, initialBoundArgs): (String, [String: CommandValue]) = {
             switch descriptor.target {
@@ -1959,22 +1930,27 @@ struct LauncherView: View {
             pipeline,
             commands: commands,
             catalog: store.commandCatalog,
-            registry: composites,
             snapshot: session.snapshot,
-            isCurrent: { presentation.commandSession == session }
-        ) { saved in
-            bindingEngine.reset()
-            presentation.commandSession = nil
-            presentation.tab = .commands
-            presentation.pathScope = nil
-            presentation.query = saved.title
-            refreshTabs(resetSelection: false)
-            let savedTarget = CommandTarget.pipeline(id: saved.id)
-            let savedItemID = rankedItemsByTab[.commands]?.first(where: { $0.target == savedTarget })?.id
-            pendingRestoredSelectionID = savedItemID
-            selectedItemID = savedItemID
-            isSearchFocused = true
-        }
+            isCurrent: { presentation.commandSession == session },
+            persist: { pipeline, descriptor, _ in
+                let path = try WorkspaceCommandFileBridge.create(pipeline, descriptor: descriptor, in: store.notes)
+                store.pinnedCommandsRevisionTick += 1
+                return .command(id: path)
+            },
+            onSaved: { savedTarget in
+                bindingEngine.reset()
+                presentation.commandSession = nil
+                presentation.tab = .commands
+                presentation.pathScope = nil
+                presentation.query = pipeline.title
+                refreshTabs(resetSelection: false)
+                let savedItemID = rankedItemsByTab[.commands]?.first(where: { $0.target == savedTarget })?.id
+                pendingRestoredSelectionID = savedItemID
+                selectedItemID = savedItemID
+                isSearchFocused = true
+            },
+            onFailure: { urlFeedback = $0 }
+        )
     }
 
     private func executeCommandSession(
@@ -2025,7 +2001,7 @@ struct LauncherView: View {
         clearMacKeyModifiers()
         recordSessionUse(readySession)
 
-        if steps.count == 1 && readySession.savedPipelineID == nil {
+        if steps.count == 1 && readySession.savedPipelineID == nil && readySession.snapshot?.savedCommandRevision == nil {
             let effectiveArgs = steps[0].literalArguments
             let commandID = steps[0].commandID
             if store.commandCatalog.command(id: commandID) != nil && !readySession.baseParameters.isEmpty {
@@ -2044,7 +2020,7 @@ struct LauncherView: View {
             return
         }
 
-        let validate = readySession.savedPipelineID != nil || steps.count > 1
+        let validate = readySession.savedPipelineID != nil || readySession.snapshot?.savedCommandRevision != nil || steps.count > 1
         dispatchRequest(.pipeline(
             steps: steps,
             snapshot: readySession.snapshot ?? presentation.invocationSnapshot,

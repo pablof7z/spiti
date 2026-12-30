@@ -32,10 +32,14 @@ pub fn new_ui_command_bridge_slot() -> UiCommandBridgeSlot {
 pub struct MacUiRunParams {
     pub id: String,
     pub activate: bool,
+    #[serde(default)]
+    pub allow_prompt: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_address: Option<String>,
+    pub workspace_address: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_workspace_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invocation_context: Option<CommandInvocationContext>,
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]

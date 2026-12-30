@@ -837,6 +837,10 @@ if (summary["guardrails_exit_code"] or summary["xcodebuild_exit_code"]
     sys.exit(1)
 PY
 
+  if [[ "$feature" == "omnibar-e2e" && "$platform" == "mac" ]]; then
+    python3 "$SCRIPT_DIR/export-omnibar-captures.py" "$result_bundle" "$evidence_dir"
+  fi
+
   echo "Drive succeeded. Evidence preserved at: $evidence_dir"
 }
 

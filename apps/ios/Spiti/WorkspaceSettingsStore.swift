@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Observation
 
@@ -34,6 +35,17 @@ final class WorkspaceSettingsStore {
         }
     }
 
+    @ObservationIgnored private let commandFileChanges = PassthroughSubject<String, Never>()
+
+    var commandFileChangePublisher: AnyPublisher<String, Never> {
+        commandFileChanges.eraseToAnyPublisher()
+    }
+
+    func commandFileDidChange(at path: String) {
+        pinnedCommandsRevisionTick += 1
+        commandFileChanges.send(path)
+    }
+
     var showHiddenPaths: Bool = false
     private(set) var settingsCacheRevision: Int = 0
 
@@ -66,7 +78,8 @@ final class WorkspaceSettingsStore {
 
     func resolvedPinnedCommands(
         in scope: CanonicalLogicalPath,
-        topologyRevision: Int
+        topologyRevision: Int,
+        resolve: () -> [ResolvedPinnedCommand]
     ) -> [ResolvedPinnedCommand] {
         _ = settingsCacheRevision
         _ = pinnedCommandsRevisionTick
@@ -77,10 +90,7 @@ final class WorkspaceSettingsStore {
         if let cached = cachedResolvedPinnedCommands[scope] {
             return cached
         }
-        let resolved = PathPinnedCommandResolver.resolve(
-            in: scope,
-            shared: sharedPathSettings
-        )
+        let resolved = resolve()
         cachedResolvedPinnedCommands[scope] = resolved
         return resolved
     }

@@ -525,7 +525,6 @@ final class KeymapStore: ObservableObject {
         get { commandPreferences.overrides }
         set { commandPreferences.overrides = newValue }
     }
-    var compositeCommands: CompositeCommandRegistry { commandPreferences.compositeCommands }
     @Published private(set) var dynamicLayoutCommands: [DynamicLayoutCommand] = []
     @Published private(set) var navigationModifiers: NavigationModifierMap = .defaults
 
@@ -552,7 +551,6 @@ final class KeymapStore: ObservableObject {
         commandPreferencesObservation = preferences.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
-        preferences.didPersistComposite = { [weak self] in self?.notifyMenuSystemChanged() }
     }
 
     // MARK: - Binding Lookup & Suppression
@@ -628,6 +626,7 @@ final class KeymapStore: ObservableObject {
         if case .command(let id) = target {
             return CommandRegistry.builtInsByID[id] != nil
                 || CommandID.isPluginCommand(id)
+                || WorkspaceCommandFileBridge.contains(id)
         }
         return true
     }
@@ -698,10 +697,6 @@ final class KeymapStore: ObservableObject {
         }
         if let layoutCmd = dynamicLayoutCommands.first(where: { $0.target == target }) {
             return layoutCmd.title
-        }
-        if case .pipeline(let id) = target,
-           let pipeline = compositeCommands.pipeline(id: id) {
-            return pipeline.title
         }
         if let cached = overrides[target]?.lastKnownTitle, !cached.isEmpty {
             return cached
@@ -873,19 +868,7 @@ final class KeymapStore: ObservableObject {
         if changed {
             overrides = nextOverrides
         }
-        let compositesChanged = compositeCommands.relocatePaths(
-            parameterIDs: { id in pathParameterIDs(id).union(uriParameterIDs(id)) },
-            rewrite: { arg in
-                let afterPath = relocation.rewriteCommandPathArgument(arg)
-                if afterPath != arg { return afterPath }
-                return WorkspaceURINavigation.relocateCommandURIArgument(
-                    arg,
-                    workspaceAddress: workspaceAddress,
-                    relocation: relocation
-                )
-            }
-        )
-        if changed && !compositesChanged { persistAndNotify() }
+        if changed { persistAndNotify() }
     }
 
     func syncDynamicLayoutCommands(_ layouts: [WorkspaceLayoutDefinition]) {

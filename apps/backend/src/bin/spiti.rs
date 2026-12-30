@@ -85,6 +85,7 @@ async fn run(cli: Cli) -> Result<()> {
     let command = cli.command.expect("ParseOutcome::Run always has a command");
 
     match command {
+        Command::CommandFile(args) => spiti_commands::command_file::run(args).await,
         Command::Completions(args) => {
             generate_completions(args.shell);
             Ok(())
@@ -1127,7 +1128,11 @@ async fn rpc_call_inner(
     allow_autostart: bool,
 ) -> Result<serde_json::Value> {
     let line = rpc_exchange_line(socket, request, read_timeout, allow_autostart).await?;
-    let value: serde_json::Value = serde_json::from_str(&line)?;
+    decode_rpc_reply(&line)
+}
+
+fn decode_rpc_reply(line: &str) -> Result<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_str(line)?;
     if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
         Ok(value)
     } else {
@@ -1230,6 +1235,32 @@ async fn rpc_exchange_line(
             bail!("timed out connecting to Spiti socket {}", socket.display());
         }
     };
+    exchange_rpc_on_stream(stream, request, read_timeout).await
+}
+
+pub(crate) async fn send_run_request(
+    socket: &Path,
+    request: &ControlRequest,
+) -> Result<serde_json::Value> {
+    let stream = timeout(Duration::from_secs(5), UnixStream::connect(socket))
+        .await
+        .context("command owner unavailable (daemon connection timed out)")?
+        .context("command owner unavailable (could not connect to daemon)")?;
+    let line = exchange_rpc_on_stream(stream, request, Some(Duration::from_secs(60)))
+        .await
+        .context("lost the daemon response to run; execution outcome is unknown")?;
+    ensure!(
+        line.ends_with('\n'),
+        "incomplete daemon response to run; execution outcome is unknown"
+    );
+    decode_rpc_reply(&line)
+}
+
+async fn exchange_rpc_on_stream(
+    stream: UnixStream,
+    request: &ControlRequest,
+    read_timeout: Option<Duration>,
+) -> Result<String> {
     let (read_half, mut write_half) = stream.into_split();
     let mut payload = serde_json::to_vec(request)?;
     payload.push(b'\n');
@@ -1435,6 +1466,11 @@ fn has_blocked_tree_result(resp: &serde_json::Value) -> bool {
 }
 
 async fn run_move(socket: &Path, group: Option<String>, args: MoveArgs) -> Result<()> {
+    ensure!(
+        !notes_peer::is_command_file_path(&args.src)
+            && !notes_peer::is_command_file_path(&args.dst),
+        "Use the command file editor to change a command title. Command file paths are immutable."
+    );
     let resolved = resolved_cli_write_session();
     let session = resolved.as_ref().and_then(|s| s.attribution.clone());
     let baseline_session_id = resolved.map(|s| s.baseline_session_id);
