@@ -26,7 +26,7 @@ final class CaptureIngestionTests: XCTestCase {
         }
 
         let pool = WorkspacePool(storageDirectory: storageDir, preferences: defaults, sharingEnabled: false)
-        let rootLocation = WorkspaceLocation.workspace(UUID())
+        let rootLocation = pool.lastActiveLocation
         let session = try await pool.openSession(for: rootLocation)
         _ = session.store.createNote(inDirectory: "Inbox", title: "Seed", body: "# Seed\n")
 
