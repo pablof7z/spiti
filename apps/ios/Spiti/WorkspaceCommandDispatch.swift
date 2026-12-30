@@ -112,7 +112,7 @@ extension WorkspaceSceneCommandDispatcher {
         guard let session = LauncherCommandSession.promptingForMissingRequired(
             steps: [step],
             baseTarget: .command(id: command.id, boundArguments: input.arguments),
-            canSaveAsCommand: true,
+            canSaveAsCommand: false,
             snapshot: environment.capturePipelineContext(input)
         ) else {
             return false
@@ -198,100 +198,6 @@ extension WorkspaceSceneCommandDispatcher {
         }
     }
 
-    func dispatchDeleteCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
-        let rawIDs = input.arguments[DeleteCommandArgs.command]?.stringArrayValues ?? []
-        guard !rawIDs.isEmpty else {
-            if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.deleteCommand, input: input, canPrompt: canPrompt) {
-                return .executed(nil)
-            }
-            return .failed(reason: "Choose one or more saved commands to delete.")
-        }
-        var requested = Set<String>()
-        let ids = rawIDs.filter { requested.insert($0).inserted }
-        let files = ids.compactMap { store.commandCatalog.savedCommand(id: $0) }
-        guard files.count == ids.count else {
-            return .failed(reason: "A saved command is unavailable. Reopen the picker.")
-        }
-        do {
-            for file in files {
-                try store.notes.deleteCommandFile(path: file.id, revision: file.revision.revision)
-                store.settings.commandFileDidChange(at: file.id)
-            }
-        } catch {
-            return .failed(reason: error.localizedDescription)
-        }
-        await environment.dismissLauncherBeforeCommand()
-        environment.showToast(files.count == 1 ? "Deleted 1 saved command" : "Deleted \(files.count) saved commands")
-        return .executed(.array(ids.map(CommandValue.string)))
-    }
-
-    func dispatchEditCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
-        let rawID = input.arguments[EditCommandArgs.command]?.nonEmptyTrimmedString
-        guard let rawID, let file = store.commandCatalog.savedCommand(id: rawID) else {
-            if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.editCommand, input: input, canPrompt: canPrompt) {
-                return .executed(nil)
-            }
-            return .failed(reason: "Choose a saved command to edit.")
-        }
-
-        let newName = input.arguments[EditCommandArgs.name]?.nonEmptyTrimmedString
-        let hasIconArgument = input.arguments[EditCommandArgs.icon] != nil
-        let newIcon = input.arguments[EditCommandArgs.icon]?.nonEmptyTrimmedString
-
-        guard newName != nil || hasIconArgument else {
-            if canPrompt {
-                let editDesc = BuiltInExecutableCommands.editCommand
-                let boundArgs: [String: CommandValue] = [EditCommandArgs.command: .string(rawID)]
-                let step = CommandBindingStep(
-                    commandID: editDesc.id,
-                    title: editDesc.title,
-                    systemImage: editDesc.systemImage,
-                    footerVerb: BuiltInExecutableCommands.editCommandDefinition.launcherFooterVerb,
-                    parameterSummary: editDesc.parameterSummary,
-                    baseParameters: editDesc.parameters,
-                    outputFields: editDesc.outputFields,
-                    arguments: boundArgs.mapValues(CommandStepArgument.literal)
-                )
-                var snapshot = environment.capturePipelineContext(input)
-                snapshot.commandEditRevision = file.revision
-                let session = LauncherCommandSession(
-                    steps: [step],
-                    activeStepIndex: 0,
-                    mode: .parameterList,
-                    selectedRowID: LauncherCommandSession.parameterRowID(stepCount: 1, stepIndex: 0, parameterID: EditCommandArgs.name),
-                    baseTarget: .command(id: editDesc.id, boundArguments: boundArgs),
-                    canSaveAsCommand: false,
-                    snapshot: snapshot
-                )
-                launcherSession.open(LauncherPresentationState(
-                    tab: .commands,
-                    pathScope: nil,
-                    query: "",
-                    querySelection: .end,
-                    selectionToken: UUID(),
-                    commandSession: session
-                ))
-                return .executed(nil)
-            }
-            return .failed(reason: "Provide a new name or icon to update.")
-        }
-
-        if let expected = input.pipelineExecution?.snapshot.commandEditRevision, expected != file.revision {
-            return .failed(reason: "The saved command changed. Reopen it before editing.")
-        }
-        do {
-            try WorkspaceCommandFileBridge.updateMetadata(
-                file, title: newName, icon: newIcon, replaceIcon: hasIconArgument, in: store.notes
-            )
-            store.settings.commandFileDidChange(at: file.id)
-        } catch {
-            return .failed(reason: error.localizedDescription)
-        }
-        await environment.dismissLauncherBeforeCommand()
-        environment.showToast("Updated “\(newName ?? file.title)”")
-        return .executed(.string(file.id))
-    }
-
     func dispatchClipboardCopyCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
         guard let text = input.stringArgument(ClipboardCopyArgs.text) else {
             if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.clipboardCopy, input: input, canPrompt: canPrompt) {
@@ -343,21 +249,6 @@ extension WorkspaceSceneCommandDispatcher {
 
         switch target {
         case .command(let id):
-            if WorkspaceCommandFileBridge.contains(id) {
-                do {
-                    let saved = try WorkspaceCommandFileBridge.read(id, from: store.notes, resolveBindings: true)
-                    var accepted = snapshot
-                    accepted.savedCommandRevision = saved.revision
-                    return await dispatchSavedSteps(
-                        saved.steps, title: saved.title, target: target, input: input,
-                        snapshot: accepted, canPrompt: canPrompt, canProceed: canProceed
-                    )
-                } catch CommandFileError.Invalid(let detail) {
-                    return .unavailable(reason: detail)
-                } catch {
-                    return .staleTarget(label: "Saved command")
-                }
-            }
             let isDownstreamStep = (input.pipelineStepIndex ?? 0) > 0
             if let builtIn = CommandRegistry.builtInsByID[id], isDownstreamStep, builtIn.requiresMountedEditor {
                 _ = await environment.activeEditorTarget.waitUntilReady(
@@ -464,7 +355,7 @@ extension WorkspaceSceneCommandDispatcher {
                         if let session = LauncherCommandSession.promptingForMissingRequired(
                             steps: [step],
                             baseTarget: .command(id: hostCmd.canonicalCommandID, boundArguments: resolvedArgs),
-                            canSaveAsCommand: true,
+                            canSaveAsCommand: false,
                             snapshot: snapshot
                         ) {
                             let initialQuery: String
@@ -523,117 +414,5 @@ extension WorkspaceSceneCommandDispatcher {
             }
             return .staleTarget(label: label)
         }
-    }
-
-    private func dispatchSavedSteps(
-        _ savedSteps: [CommandPipelineStep],
-        title: String, target: CommandTarget, input: CommandInvocationInput,
-        snapshot: CommandPipelineRunner.SnapshotContext,
-        canPrompt: Bool, canProceed: () -> Bool
-    ) async -> CommandDispatchResult {
-        guard input.pipelineExecution == nil else {
-            return .failed(reason: "A saved command cannot contain another saved command.")
-        }
-        let pipelineID: UUID?
-        if case .pipeline(let id) = target { pipelineID = id } else { pipelineID = nil }
-        let steps: [CommandPipelineStep]
-        do {
-            steps = try CommandPipelineRunner.bindRuntimeInputs(input.arguments, to: savedSteps)
-        } catch {
-            return .failed(reason: error.localizedDescription)
-        }
-        let descriptors = WorkspaceCommandRouter.shared.saveableCommandCatalog(pluginHost: store.pluginHost)
-        let byID = Dictionary(descriptors.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        if let reason = CommandPipeline.unavailableStepReason(in: steps, descriptor: { byID[$0] }) {
-            return .unavailable(reason: reason)
-        }
-        if snapshot.savedCommandRevision != nil,
-           let dynamicStep = steps.first(where: { step in
-               byID[step.commandID]?.parameters.contains { $0.definesDynamicParameters == true } == true
-           }) {
-            return .unavailable(reason: "Saved command schema verification is unavailable for \(dynamicStep.commandID).")
-        }
-        if let reason = CommandPipeline.validateBindings(in: steps, descriptor: { byID[$0] }) {
-            return .failed(reason: reason)
-        }
-        if let reason = steps.lazy.compactMap({ step in
-            byID[step.commandID].flatMap { CommandAdmission.modeUnavailableReason(for: $0, mode: input.mode) }
-        }).first {
-            return .unavailable(reason: reason)
-        }
-        let stepInputs = steps.compactMap { step -> CommandPipelineStep.SchemaInput? in
-            guard let command = byID[step.commandID] else { return nil }
-            return step.schemaInput(
-                for: command.parameters,
-                implicitArguments: input.implicitArguments(for: command.parameters)
-            )
-        }
-        let schemaSnapshot = await store.commandCatalog.resolveStepSchemas(stepInputs, snapshot: snapshot)
-        guard !Task.isCancelled, canProceed() else { return .unavailable(reason: "Command cancelled") }
-        guard snapshot.savedCommandRevision?.matches(store.notes) != false else {
-            return .unavailable(reason: "The saved command changed. Run it again.")
-        }
-        if let unknown = CommandPipeline.unrecognizedBindingKey(
-            in: steps, descriptor: { byID[$0] }, schemas: schemaSnapshot,
-            implicitArguments: { input.implicitArguments(for: $0.parameters) }
-        ) {
-            return .failed(reason: "Unknown command input '\(unknown)'.")
-        }
-        let schemasByStepID = schemaSnapshot.byStepID
-        let groupsByStepID = schemaSnapshot.groupsByStepID
-        let missing = CommandPipeline.unboundRequiredSlots(
-            in: steps,
-            descriptor: { byID[$0] },
-            dynamicParameters: schemasByStepID,
-            implicitInputs: { Set(input.implicitArguments(for: $0.parameters).keys) }
-        )
-        if !missing.isEmpty {
-            if canPrompt {
-                let bindingSteps = steps.map { step -> CommandBindingStep in
-                    let desc = byID[step.commandID]
-                    let params = store.commandCatalog.parameters(
-                        forCommandID: step.commandID,
-                        boundArguments: step.literalArguments
-                    )
-                    return CommandBindingStep(
-                        id: step.id,
-                        commandID: step.commandID,
-                        title: desc?.title ?? "Unavailable Command",
-                        systemImage: desc?.systemImage ?? "command",
-                        parameterSummary: desc?.parameterSummary,
-                        baseParameters: params.isEmpty ? (desc?.parameters ?? []) : params,
-                        pluginDynamicGroups: groupsByStepID[step.id] ?? [],
-                        outputFields: desc?.outputFields ?? [],
-                        arguments: step.arguments
-                    )
-                }
-                guard !Task.isCancelled, canProceed() else { return .unavailable(reason: "Command cancelled") }
-                if let session = LauncherCommandSession.promptingForMissingRequired(
-                    steps: bindingSteps,
-                    baseTarget: target,
-                    savedPipelineID: pipelineID,
-                    savedPipelineTitle: title,
-                    canSaveAsCommand: pipelineID != nil,
-                    snapshot: snapshot
-                ) {
-                    launcherSession.open(LauncherPresentationState(
-                        tab: .commands,
-                        pathScope: nil,
-                        query: "",
-                        querySelection: .end,
-                        selectionToken: UUID(),
-                        commandSession: session
-                    ))
-                    return .executed(nil)
-                }
-            }
-            let keys = missing.map(\.runtimeInputKey).joined(separator: ", ")
-            return .failed(reason: "Missing required command inputs: \(keys).")
-        }
-        let keepsLauncherOpen = steps.count == 1 && steps[0].commandID == CommandID.launcher
-        if input.mode == .interactive && !keepsLauncherOpen {
-            await environment.dismissLauncherBeforeCommand()
-        }
-        return await environment.executePipelineSteps(steps, snapshot, true)
     }
 }

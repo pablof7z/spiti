@@ -85,7 +85,6 @@ async fn run(cli: Cli) -> Result<()> {
     let command = cli.command.expect("ParseOutcome::Run always has a command");
 
     match command {
-        Command::CommandFile(args) => spiti_commands::command_file::run(args).await,
         Command::Completions(args) => {
             generate_completions(args.shell);
             Ok(())
@@ -1466,11 +1465,6 @@ fn has_blocked_tree_result(resp: &serde_json::Value) -> bool {
 }
 
 async fn run_move(socket: &Path, group: Option<String>, args: MoveArgs) -> Result<()> {
-    ensure!(
-        !notes_peer::is_command_file_path(&args.src)
-            && !notes_peer::is_command_file_path(&args.dst),
-        "Use the command file editor to change a command title. Command file paths are immutable."
-    );
     let resolved = resolved_cli_write_session();
     let session = resolved.as_ref().and_then(|s| s.attribution.clone());
     let baseline_session_id = resolved.map(|s| s.baseline_session_id);

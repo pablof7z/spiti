@@ -108,10 +108,6 @@ struct LauncherView: View {
     @State private var pendingConflict: HotkeyConflictPrompt?
     @State private var isSearchFocused: Bool = true
 
-    // Rename saved user command
-    @State private var commandRenameTarget: WorkspaceCommandFileBridge.SavedCommand?
-    @State private var renameCommandDraft: String = ""
-
     init(
         store: WorkspaceStore,
         pinStore: LauncherPinStore,
@@ -304,29 +300,6 @@ struct LauncherView: View {
                 .opacity(0.01)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-            }
-        }
-        .alert(
-            "Rename Command",
-            isPresented: Binding(
-                get: { commandRenameTarget != nil },
-                set: { if !$0 { commandRenameTarget = nil } }
-            )
-        ) {
-            TextField("Command name", text: $renameCommandDraft)
-            Button("Save") {
-                let trimmed = renameCommandDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty, let command = commandRenameTarget {
-                    mutateWorkspaceCommand(at: command.id) {
-                        try WorkspaceCommandFileBridge.rename(command, to: trimmed, in: store.notes)
-                    }
-                }
-                commandRenameTarget = nil
-                isSearchFocused = true
-            }
-            Button("Cancel", role: .cancel) {
-                commandRenameTarget = nil
-                isSearchFocused = true
             }
         }
         .onAppear {
@@ -1113,9 +1086,7 @@ struct LauncherView: View {
                                 if let target = item.target {
                                     keymap.setBinding(nil, for: target)
                                 }
-                            },
-                            onRenameSavedCommand: savedCommandRenameHandler(for: item),
-                            onDeleteSavedCommand: savedCommandDeleteHandler(for: item)
+                            }
                         )
                         .id(item.id)
                         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
@@ -1327,7 +1298,7 @@ struct LauncherView: View {
                                 keyHint("⌘↩", label: verb)
                             }
                             keyHint("⇧↩", label: "New line")
-                            keyHint("Esc", label: session.isCollectingSavedCommandInput ? "Cancel" : "Back")
+                            keyHint("Esc", label: "Back")
                         } else {
                             if session.isEditingMultiSelectParameter {
                                 keyHint("Space", label: "Toggle")
@@ -1339,7 +1310,7 @@ struct LauncherView: View {
                             if !executeWhenReady {
                                 keyHint("⌘↩", label: verb)
                             }
-                            keyHint("Esc", label: session.isCollectingSavedCommandInput ? "Cancel" : "Back")
+                            keyHint("Esc", label: "Back")
                         }
 
                     case .dispositionSplitSize(_, _, let executeWhenReady):
@@ -1450,39 +1421,6 @@ struct LauncherView: View {
         }
     }
 
-    // MARK: - Saved User Commands (Rename & Delete)
-
-    private func savedCommandRenameHandler(for item: LauncherItem) -> (() -> Void)? {
-        guard case .command(let id) = item.target,
-              let command = store.commandCatalog.savedCommand(id: id) else { return nil }
-        return {
-            stopRecording(restoreFocus: false)
-            renameCommandDraft = command.title
-            commandRenameTarget = command
-        }
-    }
-
-    private func savedCommandDeleteHandler(for item: LauncherItem) -> (() -> Void)? {
-        guard case .command(let id) = item.target,
-              let command = store.commandCatalog.savedCommand(id: id) else { return nil }
-        return {
-            if recordingTarget == item.target { stopRecording(restoreFocus: false) }
-            mutateWorkspaceCommand(at: command.id) {
-                try store.notes.deleteCommandFile(path: command.id, revision: command.revision.revision)
-            }
-        }
-    }
-
-    private func mutateWorkspaceCommand(at path: String, _ mutation: () throws -> Void) {
-        do {
-            try mutation()
-            store.settings.commandFileDidChange(at: path)
-            refreshTabs(resetSelection: false)
-        } catch {
-            urlFeedback = error.localizedDescription
-        }
-    }
-
     // MARK: - Actions & Navigation
 
     private func handleLauncherScopedCommand(_ commandID: String) {
@@ -1517,7 +1455,7 @@ struct LauncherView: View {
     }
 
     private func handleEscape() {
-        if let session = presentation.commandSession, !session.isCollectingSavedCommandInput {
+        if presentation.commandSession != nil {
             popScopeLevel()
         } else {
             dismissLauncher()
@@ -1677,9 +1615,6 @@ struct LauncherView: View {
         }
 
         let boundArgs = presentation.applyingDefaultTarget(to: initialBoundArgs, parameters: parameters)
-        let normalizedID = CommandID.normalize(canonicalID)
-        let saveableIDs = Set(saveableCommands(for: snapshot).map(\.id))
-        let canSaveAsCommand = saveableIDs.contains(normalizedID)
         let execDesc = store.commandCatalog.command(id: canonicalID)
 
         let session = LauncherCommandSession(
@@ -1694,7 +1629,7 @@ struct LauncherView: View {
             boundArguments: boundArgs,
             mode: .parameterList,
             parentLauncherItemID: item.id,
-            canSaveAsCommand: canSaveAsCommand,
+            canSaveAsCommand: false,
             snapshot: snapshot
         )
         refreshComposableCommandsCacheIfNeeded(for: session)
@@ -1804,8 +1739,8 @@ struct LauncherView: View {
             } else {
                 executeCommandSession(session, explicitModifiers: nil)
             }
-        case .savePipeline(let title):
-            saveCommandSessionAsPipeline(session, title: title)
+        case .savePipeline:
+            break
         case .noop:
             if session != presentation.commandSession {
                 presentation.commandSession = session
@@ -1851,8 +1786,8 @@ struct LauncherView: View {
                     executeWhenReady: false
                 )
             }
-        case .savePipeline(let title):
-            saveCommandSessionAsPipeline(session, title: title)
+        case .savePipeline:
+            break
         case .noop:
             if session != presentation.commandSession {
                 presentation.commandSession = session
@@ -1892,11 +1827,6 @@ struct LauncherView: View {
             return
         }
         if session.isEditingSaveTitle {
-            var updated = session
-            let fallback = updated.resolvedTitle(catalog: store.commandCatalog, liveTargets: liveTargets)
-            if case .savePipeline(let title) = updated.commitSaveTitle(value: query, fallbackTitle: fallback) {
-                saveCommandSessionAsPipeline(updated, title: title)
-            }
             return
         }
         if session.isEditingTextParameter {
@@ -1932,36 +1862,6 @@ struct LauncherView: View {
         case .pipeCommandPicker, .saveTitle:
             break
         }
-    }
-
-    private func saveCommandSessionAsPipeline(_ session: LauncherCommandSession, title: String) {
-        let pipeline = session.makeSavedPipeline(title: title)
-        let commands = saveableCommands(for: session.snapshot)
-        bindingEngine.save(
-            pipeline,
-            commands: commands,
-            catalog: store.commandCatalog,
-            snapshot: session.snapshot,
-            isCurrent: { presentation.commandSession == session },
-            persist: { pipeline, descriptor, _ in
-                let path = try WorkspaceCommandFileBridge.create(pipeline, descriptor: descriptor, in: store.notes)
-                store.pinnedCommandsRevisionTick += 1
-                return .command(id: path)
-            },
-            onSaved: { savedTarget in
-                bindingEngine.reset()
-                presentation.commandSession = nil
-                presentation.tab = .commands
-                presentation.pathScope = nil
-                presentation.query = pipeline.title
-                refreshTabs(resetSelection: false)
-                let savedItemID = rankedItemsByTab[.commands]?.first(where: { $0.target == savedTarget })?.id
-                pendingRestoredSelectionID = savedItemID
-                selectedItemID = savedItemID
-                isSearchFocused = true
-            },
-            onFailure: { urlFeedback = $0 }
-        )
     }
 
     private func executeCommandSession(
@@ -2012,7 +1912,7 @@ struct LauncherView: View {
         clearMacKeyModifiers()
         recordSessionUse(readySession)
 
-        if steps.count == 1 && readySession.savedPipelineID == nil && readySession.snapshot?.savedCommandRevision == nil {
+        if steps.count == 1 && readySession.savedPipelineID == nil {
             let effectiveArgs = steps[0].literalArguments
             let commandID = steps[0].commandID
             if store.commandCatalog.command(id: commandID) != nil && !readySession.baseParameters.isEmpty {
@@ -2031,7 +1931,7 @@ struct LauncherView: View {
             return
         }
 
-        let validate = readySession.savedPipelineID != nil || readySession.snapshot?.savedCommandRevision != nil || steps.count > 1
+        let validate = readySession.savedPipelineID != nil || steps.count > 1
         dispatchRequest(.pipeline(
             steps: steps,
             snapshot: readySession.snapshot ?? presentation.invocationSnapshot,
@@ -2049,11 +1949,6 @@ struct LauncherView: View {
                 return
             }
             if session.isEditingSaveTitle {
-                var updated = session
-                let fallback = updated.resolvedTitle(catalog: store.commandCatalog, liveTargets: liveTargets)
-                if case .savePipeline(let title) = updated.commitSaveTitle(value: query, fallbackTitle: fallback) {
-                    saveCommandSessionAsPipeline(updated, title: title)
-                }
                 return
             }
             if session.isEditingTextParameter {

@@ -348,7 +348,7 @@ final class LauncherTests: XCTestCase {
             target: .command(id: CommandID.newView), title: "New View", category: .pinned, systemImage: "pin"
         )
         let layout = LauncherCommandDescriptor(
-            target: .command(id: "/.commands/focus-layout"), title: "Focus Layout",
+            target: .command(id: CommandID.layoutSwitch), title: "Focus Layout",
             category: .pinned, systemImage: "pin"
         )
         let settings = LauncherCommandDescriptor(

@@ -134,14 +134,6 @@ enum BuiltInExecutableCommands {
         CommandRegistry.builtInsByID[CommandID.clipboardCopy]!.executableDescriptor()
     }
 
-    static var deleteCommand: ExecutableCommandDescriptor {
-        CommandRegistry.builtInsByID[CommandID.deleteCommand]!.executableDescriptor()
-    }
-
-    static var editCommand: ExecutableCommandDescriptor {
-        CommandRegistry.builtInsByID[CommandID.editCommand]!.executableDescriptor()
-    }
-
     static var launcherOpen: ExecutableCommandDescriptor {
         CommandRegistry.builtInsByID[CommandID.launcher]!.executableDescriptor()
     }
@@ -324,56 +316,6 @@ enum BuiltInExecutableCommands {
         }
     )
 
-    static let deleteCommandDefinition = Definition(
-        id: CommandID.deleteCommand,
-        title: "Delete User Command",
-        subtitle: "Delete saved user commands",
-        systemImage: "trash",
-        parameterSummary: "Delete {\(DeleteCommandArgs.command)}",
-        launcherCategory: .settings,
-        launcherKeywords: ["delete", "remove", "saved", "command", "pipeline", "user", "trash"],
-        launcherFooterVerb: "delete",
-        showsCreationLocation: false,
-        isDestructive: true,
-        complete: { parameter, query, store in
-            parameter == DeleteCommandArgs.command ? SavedCommandCompletions.completions(query: query, store: store) : []
-        },
-        display: { parameter, value, store in
-            parameter == DeleteCommandArgs.command ? SavedCommandCompletions.displayTitle(for: value, store: store) : nil
-        },
-        dispatch: { dispatcher, input, canPrompt in
-            await dispatcher.dispatchDeleteCommand(input, canPrompt: canPrompt)
-        }
-    )
-
-    static let editCommandDefinition = Definition(
-        id: CommandID.editCommand,
-        title: "Edit User Command",
-        subtitle: "Change a saved command’s name or icon",
-        systemImage: "pencil",
-        parameterSummary: "Edit {\(EditCommandArgs.command)}",
-        launcherCategory: .settings,
-        launcherKeywords: ["edit", "rename", "icon", "emoji", "symbol", "saved", "command", "pipeline", "user"],
-        launcherFooterVerb: "save",
-        showsCreationLocation: false,
-        complete: { parameter, query, store in
-            parameter == EditCommandArgs.command ? SavedCommandCompletions.completions(query: query, store: store) : []
-        },
-        display: { parameter, value, store in
-            switch parameter {
-            case EditCommandArgs.command:
-                return SavedCommandCompletions.displayTitle(for: value, store: store)
-            case EditCommandArgs.name, EditCommandArgs.icon:
-                return value.nonEmptyTrimmedString
-            default:
-                return nil
-            }
-        },
-        dispatch: { dispatcher, input, canPrompt in
-            await dispatcher.dispatchEditCommand(input, canPrompt: canPrompt)
-        }
-    )
-
     static let launcherOpenDefinition = Definition(
         id: CommandID.launcher,
         title: "Launcher",
@@ -541,65 +483,6 @@ enum BuiltInExecutableCommands {
             return raw
         }
         return nil
-    }
-}
-
-@MainActor
-private enum SavedCommandCompletions {
-    static func completions(query: String, store: WorkspaceStore?) -> [PluginCommandCompletion] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let definitions: [(id: String, title: String, icon: String?, steps: [CommandPipelineStep])] =
-            (store?.commandCatalog.savedCommands() ?? []).map { ($0.id, $0.title, $0.icon, $0.steps) }
-        return definitions.compactMap { pipeline in
-            let subtitle: String
-            let defaultSystemImage: String
-            if pipeline.steps.count == 1, let step = pipeline.steps.first {
-                let formatted = store?.commandCatalog.formattedTitle(
-                    canonicalCommandID: step.commandID,
-                    boundArguments: step.literalArguments
-                ) ?? ""
-                subtitle = formatted.isEmpty
-                    ? (CommandRegistry.builtInsByID[step.commandID]?.title ?? step.commandID)
-                    : formatted
-                defaultSystemImage = store?.commandCatalog.command(id: step.commandID)?.systemImage ?? "command"
-            } else {
-                let joined = pipeline.steps.compactMap { step -> String? in
-                    let formatted = store?.commandCatalog.formattedTitle(
-                        canonicalCommandID: step.commandID,
-                        boundArguments: step.literalArguments
-                    ) ?? ""
-                    return formatted.isEmpty
-                        ? (CommandRegistry.builtInsByID[step.commandID]?.title ?? step.commandID)
-                        : formatted
-                }.joined(separator: " | ")
-                subtitle = joined.isEmpty ? "Saved command (\(pipeline.steps.count) steps)" : joined
-                defaultSystemImage = "arrow.triangle.branch"
-            }
-            if !q.isEmpty,
-               !pipeline.title.lowercased().contains(q),
-               !subtitle.lowercased().contains(q) {
-                return nil
-            }
-            return PluginCommandCompletion(
-                id: pipeline.id,
-                title: pipeline.title,
-                subtitle: subtitle,
-                systemImage: CommandPipeline.normalizedIcon(pipeline.icon) ?? defaultSystemImage,
-                section: "Saved Commands"
-            )
-        }
-    }
-
-    static func displayTitle(for value: CommandValue, store: WorkspaceStore?) -> String? {
-        let ids = value.stringArrayValues
-        guard !ids.isEmpty else { return nil }
-        let titles = ids.map { raw in
-            if WorkspaceCommandFileBridge.contains(raw) {
-                return store?.commandCatalog.savedCommand(id: raw)?.title ?? "Unavailable Saved Command"
-            }
-            return raw
-        }
-        return titles.count <= 2 ? titles.joined(separator: ", ") : "\(titles.count) commands"
     }
 }
 

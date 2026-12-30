@@ -295,7 +295,6 @@ pub async fn execute_hook(
                 allow_prompt: false,
                 path: Some(note_path.clone()),
                 workspace_address: Some(workspace_group_id),
-                local_workspace_id: None,
                 invocation_context: Some(invocation_ctx),
                 arguments: rendered_arg_values,
             };

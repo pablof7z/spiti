@@ -259,49 +259,6 @@ enum CommandRegistry {
             host: .dynamicShortcutsMenu,
             availability: .init(requiresWindow: false)
         ),
-        executable(
-            BuiltInExecutableCommands.deleteCommandDefinition,
-            parameters: [
-                CommandParameter(
-                    id: DeleteCommandArgs.command,
-                    placeholder: "command",
-                    kind: .entity,
-                    semanticType: .string,
-                    isOptional: false,
-                    allowsMultiple: true
-                ),
-            ],
-            host: .dynamicShortcutsMenu,
-            availability: .init(requiresWindow: false)
-        ),
-        executable(
-            BuiltInExecutableCommands.editCommandDefinition,
-            parameters: [
-                CommandParameter(
-                    id: EditCommandArgs.command,
-                    placeholder: "command",
-                    kind: .entity,
-                    semanticType: .string,
-                    isOptional: false
-                ),
-                CommandParameter(
-                    id: EditCommandArgs.name,
-                    placeholder: "name",
-                    kind: .text,
-                    semanticType: .string,
-                    isOptional: true
-                ),
-                CommandParameter(
-                    id: EditCommandArgs.icon,
-                    placeholder: "icon",
-                    kind: .text,
-                    semanticType: .string,
-                    isOptional: true
-                ),
-            ],
-            host: .dynamicShortcutsMenu,
-            availability: .init(requiresWindow: false)
-        ),
         BuiltInCommandDefinition(
             id: CommandID.newWindow, title: "New Window", subtitle: "Open a new workspace window",
             scope: .global, host: .menuBar, isMacOnly: true,

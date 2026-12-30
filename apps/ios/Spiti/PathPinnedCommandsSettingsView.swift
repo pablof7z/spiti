@@ -120,9 +120,6 @@ struct PathPinnedCommandsSettingsView: View {
     private func commandPicker(_ request: PinPicker) -> some View {
         NavigationStack {
             List {
-                ForEach(store.commandCatalog.savedCommands().filter { !request.existingIDs.contains($0.id) }, id: \.id) { command in
-                    pickerRow(request, id: command.id, title: command.title, icon: store.commandCatalog.pinIcon(commandID: command.id))
-                }
                 ForEach(store.commandCatalog.allCommands().filter { !request.existingIDs.contains($0.id) }) { command in
                     pickerRow(request, id: command.id, title: store.commandCatalog.pickerTitle(for: command), icon: command.systemImage)
                 }
@@ -149,22 +146,12 @@ struct PathPinnedCommandsSettingsView: View {
     @ViewBuilder
     private func pinRows(for pinTarget: SettingsPathTarget, ids: [String]) -> some View {
         ForEach(Array(ids.enumerated()), id: \.element) { index, commandID in
-            let isMissing = WorkspaceCommandFileBridge.contains(commandID)
-                && store.commandCatalog.savedCommand(id: commandID) == nil
             HStack {
                 Label(
                     store.commandCatalog.pinTitle(commandID: commandID),
-                    systemImage: isMissing ? "exclamationmark.triangle" : store.commandCatalog.pinIcon(commandID: commandID)
+                    systemImage: store.commandCatalog.pinIcon(commandID: commandID)
                 )
-                .foregroundStyle(isMissing ? .secondary : .primary)
                 Spacer()
-                if isMissing {
-                    Button("Repair") {
-                        picker = PinPicker(target: pinTarget, existingIDs: ids, replacing: commandID)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
                 if index > 0 {
                     Button {
                         var moved = ids

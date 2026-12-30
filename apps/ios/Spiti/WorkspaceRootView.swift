@@ -830,11 +830,6 @@ struct WorkspaceRootView: View {
                 },
                 onDismiss: { launcherSession.dismiss() }
             )
-            .onReceive(store.settings.commandFileChangePublisher) { path in
-                if launcherSession.invalidateSavedCommand(at: path, isCurrent: { $0.matches(store.notes) }) {
-                    showCommandPaletteToast("The saved command changed. Run it again.")
-                }
-            }
         }
     }
 

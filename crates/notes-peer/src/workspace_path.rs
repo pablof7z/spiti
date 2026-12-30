@@ -173,7 +173,6 @@ pub(crate) fn resolve_storage_directory(target: &str, anchor_directory: &str) ->
 }
 
 pub const SETTINGS_FILE_NAME: &str = ".settings.json";
-pub const COMMANDS_DIR_NAME: &str = ".commands";
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WorkspacePath(String);
@@ -471,17 +470,6 @@ impl SettingsPath {
         if path == SETTINGS_FILE_NAME {
             return Ok(Self(path.to_owned()));
         }
-        if let Some(file) = path.strip_prefix(&format!("{COMMANDS_DIR_NAME}/")) {
-            let Some(stem) = file.strip_suffix(".json") else {
-                anyhow::bail!("command file path must end with .json");
-            };
-            ensure!(
-                !stem.is_empty() && !file.contains('/'),
-                "command file path must name one file under .commands/"
-            );
-            validate_portable_path(file)?;
-            return Ok(Self(path.to_owned()));
-        }
         let Some(dir) = path.strip_suffix(&format!("/{SETTINGS_FILE_NAME}")) else {
             anyhow::bail!("settings path must end with .settings.json");
         };
@@ -504,35 +492,8 @@ impl SettingsPath {
         Self::parse(&format!("{trimmed}/{SETTINGS_FILE_NAME}"))
     }
 
-    pub fn is_command_file(&self) -> bool {
-        self.0.starts_with(&format!("{COMMANDS_DIR_NAME}/"))
-    }
-
-    pub fn command_file_path(logical_or_storage: &str) -> Result<Self> {
-        let trimmed: String = logical_or_storage
-            .trim()
-            .trim_start_matches('/')
-            .nfc()
-            .collect();
-        let rest = trimmed
-            .strip_prefix(&format!("{COMMANDS_DIR_NAME}/"))
-            .ok_or_else(|| anyhow::anyhow!("command path must start with /.commands/"))?;
-        let file = if rest.ends_with(".json") {
-            rest.to_owned()
-        } else {
-            format!("{rest}.json")
-        };
-        Self::parse(&format!("{COMMANDS_DIR_NAME}/{file}"))
-    }
-
-    pub fn command_id(&self) -> Option<String> {
-        let file = self.0.strip_prefix(&format!("{COMMANDS_DIR_NAME}/"))?;
-        let stem = file.strip_suffix(".json")?;
-        Some(format!("/{COMMANDS_DIR_NAME}/{stem}"))
-    }
-
     pub fn scope_path(&self) -> String {
-        if self.0 == SETTINGS_FILE_NAME || self.is_command_file() {
+        if self.0 == SETTINGS_FILE_NAME {
             return "/".to_owned();
         }
         let dir = self

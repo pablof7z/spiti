@@ -106,38 +106,6 @@ pub(crate) async fn run_app_command(
     let command_id = raw_command.to_ascii_lowercase();
     let parsed_arguments = parse_run_arguments(&args.args)?;
 
-    if notes_peer::is_command_file_path(&command_id) {
-        let folder = args
-            .folder
-            .as_deref()
-            .context("saved commands require --folder")?;
-        let local_workspace_id = registered_local_workspace_id(folder)?;
-        let request = MacUiCommandRequest {
-            command: "run-local-command".to_owned(),
-            params: Some(MacUiRunParams {
-                id: command_id.clone(),
-                activate: !args.background,
-                allow_prompt: !args.no_prompt && !args.background,
-                path: args.path,
-                workspace_address: None,
-                local_workspace_id: Some(local_workspace_id),
-                invocation_context: None,
-                arguments: parsed_arguments,
-            }),
-        };
-        let response = send_app_command(
-            &request,
-            args.background,
-            "run",
-            ResponseWait::UntilComplete,
-        )
-        .await?;
-        return render_command_result(&command_id, response.result.as_ref(), args.json);
-    }
-    if args.folder.is_some() {
-        bail!("--folder requires a saved command ID");
-    }
-
     // Connect-only discovery to check ownership and reject cross-endpoint collisions
     // without launching the Mac app.
     let discovery = discover_commands(daemon_socket, DISCOVERY_TIMEOUT).await;
@@ -193,7 +161,6 @@ pub(crate) async fn run_app_command(
             allow_prompt: !args.no_prompt && !args.background,
             path: args.path.clone(),
             workspace_address,
-            local_workspace_id: None,
             invocation_context: None,
             arguments: parsed_arguments,
         }),
@@ -207,24 +174,6 @@ pub(crate) async fn run_app_command(
     )
     .await?;
     render_command_result(&command_id, response.result.as_ref(), args.json)
-}
-
-#[cfg(target_os = "macos")]
-fn registered_local_workspace_id(folder: &Path) -> Result<String> {
-    use spiti_host::local_workspaces;
-
-    let base = local_workspaces::default_workspaces_base_dir()?;
-    let records = local_workspaces::load_registry(&base)?;
-    Ok(
-        super::command_file::resolve_registered_folder(folder, &records)?
-            .id
-            .clone(),
-    )
-}
-
-#[cfg(not(target_os = "macos"))]
-fn registered_local_workspace_id(_folder: &Path) -> Result<String> {
-    bail!("local command execution requires the Spiti+ Mac app")
 }
 
 fn daemon_catalog_available(discovery: &DiscoveryReport) -> bool {

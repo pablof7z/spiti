@@ -20,9 +20,6 @@ use crate::{
     workspace_path::WorkspacePath,
 };
 
-#[path = "command_files.rs"]
-pub mod command_files;
-
 const MAX_CHANGE_LOG: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

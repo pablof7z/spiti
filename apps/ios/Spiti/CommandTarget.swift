@@ -23,8 +23,6 @@ enum CommandID {
     static let openURI = "workspace.open-uri"
     static let switchGroup = "workspace.switch-group"
     static let clipboardCopy = "clipboard.copy"
-    static let deleteCommand = "commands.delete"
-    static let editCommand = "commands.edit"
 
     // Path actions
     static let togglePinNote = "note.toggle-pin"
@@ -212,18 +210,6 @@ enum LayoutSwitchArgs {
 /// Canonical parameter IDs for the built-in `clipboard.copy` parameterized command.
 enum ClipboardCopyArgs {
     static let text = "text"
-}
-
-/// Canonical parameter IDs for the built-in `commands.delete` parameterized command.
-enum DeleteCommandArgs {
-    static let command = "command"
-}
-
-/// Canonical parameter IDs for the built-in `commands.edit` parameterized command.
-enum EditCommandArgs {
-    static let command = "command"
-    static let name = "name"
-    static let icon = "icon"
 }
 
 /// Canonical parameter IDs for the built-in `launcher.open` parameterized command.
@@ -562,17 +548,6 @@ final class LauncherSessionController {
         if !isOpen {
             isOpen = true
         }
-    }
-
-    @discardableResult
-    func invalidateSavedCommand(
-        at path: String, isCurrent: (WorkspaceCommandRevision) -> Bool
-    ) -> Bool {
-        guard isOpen,
-              let revision = presentation.commandSession?.snapshot?.savedCommandRevision,
-              revision.path == path, !isCurrent(revision) else { return false }
-        dismiss()
-        return true
     }
 
     func completionDismissal() -> (@MainActor () -> Void)? {

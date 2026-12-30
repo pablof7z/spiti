@@ -317,8 +317,6 @@ struct LauncherRowView: View {
     let onTogglePin: () -> Void
     let onStartRecordHotkey: () -> Void
     let onClearHotkey: () -> Void
-    let onRenameSavedCommand: (() -> Void)?
-    let onDeleteSavedCommand: (() -> Void)?
 
     @State private var isHovered = false
 
@@ -434,26 +432,6 @@ struct LauncherRowView: View {
                         item.isLauncherPinned ? "Unpin from Launcher" : "Pin in Launcher",
                         systemImage: item.isLauncherPinned ? "pin.slash" : "pin"
                     )
-                }
-
-                if onRenameSavedCommand != nil || onDeleteSavedCommand != nil {
-                    Divider()
-
-                    if let onRenameSavedCommand {
-                        Button {
-                            onRenameSavedCommand()
-                        } label: {
-                            Label("Rename Command…", systemImage: "pencil")
-                        }
-                    }
-
-                    if let onDeleteSavedCommand {
-                        Button(role: .destructive) {
-                            onDeleteSavedCommand()
-                        } label: {
-                            Label("Delete Command", systemImage: "trash")
-                        }
-                    }
                 }
             }
         }

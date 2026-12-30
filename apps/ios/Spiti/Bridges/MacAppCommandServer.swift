@@ -10,7 +10,6 @@ struct MacAppRunCommand: Equatable, Sendable {
     let allowPrompt: Bool
     let path: String?
     let workspaceGroupID: UUID?
-    let localWorkspaceID: String?
     let invocationContext: CommandValue?
     let arguments: [String: CommandValue]
 
@@ -20,7 +19,6 @@ struct MacAppRunCommand: Equatable, Sendable {
         allowPrompt: Bool = false,
         path: String? = nil,
         workspaceGroupID: UUID? = nil,
-        localWorkspaceID: String? = nil,
         invocationContext: CommandValue? = nil,
         arguments: [String: CommandValue] = [:]
     ) {
@@ -29,7 +27,6 @@ struct MacAppRunCommand: Equatable, Sendable {
         self.allowPrompt = allowPrompt
         self.path = path
         self.workspaceGroupID = workspaceGroupID
-        self.localWorkspaceID = localWorkspaceID
         self.invocationContext = invocationContext
         self.arguments = arguments
     }
@@ -49,31 +46,9 @@ enum MacAppCommandError: LocalizedError, Equatable, Sendable {
     }
 }
 
-struct MacCommandFileRequest: Decodable, Equatable, Sendable {
-    enum Operation: String, Decodable, Equatable, Sendable {
-        case list, read, create, replace, copy, delete
-    }
-
-    let workspace: String
-    let operation: Operation
-    let path: String?
-    let revision: String?
-    let document: String?
-    let operationID: UUID?
-    let destination: String?
-    let reviewedNotePaths: [String: String]?
-
-    private enum CodingKeys: String, CodingKey {
-        case workspace, operation, path, revision, document, destination
-        case operationID = "operation_id"
-        case reviewedNotePaths = "reviewed_note_paths"
-    }
-}
-
 enum MacAppCommand: Decodable, Equatable, Sendable {
     case ping
     case listCommands
-    case commandFile(MacCommandFileRequest)
     case run(MacAppRunCommand)
 
     private enum CodingKeys: String, CodingKey {
@@ -87,7 +62,6 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         let allowPrompt: Bool?
         let path: String?
         let workspaceGroupID: UUID?
-        let localWorkspaceID: String?
         let invocationContext: CommandValue?
         let arguments: [String: CommandValue]?
 
@@ -97,7 +71,6 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
             case allowPrompt = "allow_prompt"
             case path
             case workspaceGroupID = "workspace_address"
-            case localWorkspaceID = "local_workspace_id"
             case invocationContext = "invocation_context"
             case arguments
         }
@@ -111,21 +84,11 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
             self = .ping
         case "list-commands":
             self = .listCommands
-        case "command-file":
-            self = .commandFile(try container.decode(MacCommandFileRequest.self, forKey: .params))
-        case "run", "run-local-command":
+        case "run":
             let rawParams = try container.decodeIfPresent(RawRunParams.self, forKey: .params)
             let normalizedID = CommandID.normalize(rawParams?.id ?? "")
             guard !normalizedID.isEmpty else {
                 throw MacAppCommandError.invalidParameter("Missing or invalid 'id' parameter.")
-            }
-            if command == "run-local-command" {
-                guard let workspaceID = rawParams?.localWorkspaceID, !workspaceID.isEmpty,
-                      rawParams?.workspaceGroupID == nil, WorkspaceCommandFileBridge.contains(normalizedID) else {
-                    throw MacAppCommandError.invalidParameter("A saved command ID and local workspace are required.")
-                }
-            } else if rawParams?.localWorkspaceID != nil || WorkspaceCommandFileBridge.contains(normalizedID) {
-                throw MacAppCommandError.invalidParameter("Saved commands require a local workspace target.")
             }
             self = .run(MacAppRunCommand(
                 id: normalizedID,
@@ -133,7 +96,6 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
                 allowPrompt: rawParams?.allowPrompt ?? false,
                 path: rawParams?.path,
                 workspaceGroupID: rawParams?.workspaceGroupID,
-                localWorkspaceID: rawParams?.localWorkspaceID,
                 invocationContext: rawParams?.invocationContext,
                 arguments: rawParams?.arguments ?? [:]
             ))

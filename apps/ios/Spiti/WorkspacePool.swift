@@ -482,8 +482,6 @@ final class WorkspacePool: ObservableObject {
             }
         case .run(let run):
             return await handleRunCommand(run)
-        case .commandFile(let request):
-            return await handleCommandFile(request)
         }
     }
 

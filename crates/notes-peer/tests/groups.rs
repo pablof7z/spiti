@@ -517,7 +517,7 @@ async fn people_validate_successor_rejects_erased_revocation_tombstones_on_remot
 }
 
 #[tokio::test]
-async fn command_files_and_path_settings_pins_sync_across_peers() -> Result<()> {
+async fn path_settings_pins_sync_across_peers() -> Result<()> {
     use notes_peer::LocalNotes;
 
     let fixture = tempdir()?;
@@ -533,13 +533,10 @@ async fn command_files_and_path_settings_pins_sync_across_peers() -> Result<()> 
         .into_owned();
     let founder = LocalNotes::open(founder_path)?;
     let peer = LocalNotes::open(peer_path.clone())?;
-    let file = founder.create_command_file(
-        uuid::Uuid::new_v4().to_string(),
-        r#"{"title":"Shared Focus","steps":[{"number":0,"command":"layout.switch"}],"next_input_number":1}"#.into(),
-    )?;
+    let command_id = "layout.switch";
     founder.set_path_settings(
         "/".into(),
-        Some(serde_json::json!({"pinned_commands": [file.path.clone()]}).to_string()),
+        Some(serde_json::json!({"pinned_commands": [command_id]}).to_string()),
     )?;
     founder.save_note("shared.md".into(), "# Ordinary note".into())?;
 
@@ -550,21 +547,12 @@ async fn command_files_and_path_settings_pins_sync_across_peers() -> Result<()> 
     peer.synchronize().await?;
 
     assert_eq!(peer.notes()?[0].path, "shared.md");
-    assert_eq!(peer.list_command_files()?, [file.path.clone()]);
-    assert_eq!(
-        peer.read_command_file(file.path.clone())?.document,
-        file.document
-    );
     let peer_settings = peer.path_settings()?;
     assert!(
         peer_settings
             .get("/")
-            .is_some_and(|json| json.contains(&file.path)),
+            .is_some_and(|json| json.contains(command_id)),
         "expected synced pinned_commands in root .settings.json, got {peer_settings:?}"
-    );
-    assert!(
-        !peer_settings.keys().any(|k| k.contains(".commands")),
-        "command files must not leak into path_settings()"
     );
 
     founder.pause().await;

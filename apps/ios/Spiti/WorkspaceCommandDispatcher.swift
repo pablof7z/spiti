@@ -99,10 +99,7 @@ struct WorkspaceSceneCommandDispatcher {
         Task { @MainActor in
             var input = CommandInvocationInput.interactive(logicalPath: path, arguments: args)
             input.sourcePaneID = sourcePaneID
-            let result = await routeWorkspaceCommand(resolved.target, input: input)
-            if case .staleTarget = result, WorkspaceCommandFileBridge.contains(resolved.commandID) {
-                environment.showToast("Saved command unavailable. Remove or replace its pin in Path Settings.")
-            }
+            _ = await routeWorkspaceCommand(resolved.target, input: input)
         }
     }
 

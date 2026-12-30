@@ -602,28 +602,12 @@ final class ParameterizedCommandCatalog {
         ).plainText
     }
 
-    func savedCommand(id: String) -> WorkspaceCommandFileBridge.SavedCommand? {
-        guard WorkspaceCommandFileBridge.contains(id), let store else { return nil }
-        _ = store.pinnedCommandsRevisionTick
-        return try? WorkspaceCommandFileBridge.read(id, from: store.notes)
-    }
-
-    func savedCommands() -> [WorkspaceCommandFileBridge.SavedCommand] {
-        guard let store else { return [] }
-        _ = store.pinnedCommandsRevisionTick
-        return ((try? store.notes.listCommandFiles()) ?? []).compactMap { savedCommand(id: $0) }
-    }
-
     func pinTitle(commandID: String) -> String {
-        if WorkspaceCommandFileBridge.contains(commandID) {
-            return savedCommand(id: commandID)?.title ?? "Unavailable Saved Command"
-        }
-        return command(id: commandID)?.title ?? KeymapStore.shared.title(for: .command(id: commandID))
+        command(id: commandID)?.title ?? KeymapStore.shared.title(for: .command(id: commandID))
     }
 
     func pinIcon(commandID: String) -> String {
-        if let icon = savedCommand(id: commandID)?.icon, !NoteDocument.isEmoji(icon) { return icon }
-        return command(id: commandID)?.systemImage ?? "pin.fill"
+        command(id: commandID)?.systemImage ?? "pin.fill"
     }
 
     func displayTitle(for pin: ResolvedPinnedCommand) -> String {

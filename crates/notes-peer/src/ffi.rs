@@ -563,7 +563,7 @@ impl LocalNotes {
             let Some(winner) = group.iter().min_by_key(|entry| entry.document) else {
                 continue;
             };
-            if winner.path.is_command_file() || !scope.matches_settings_path(&winner.path) {
+            if !scope.matches_settings_path(&winner.path) {
                 continue;
             }
             let merged = Self::read_settings_claims(store, &group, false)?;

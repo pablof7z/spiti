@@ -545,17 +545,6 @@ struct WorkspaceCommandCatalog {
             )
         }
 
-        commands += store.commandCatalog.savedCommands().map { command in
-            LauncherCommand(descriptor: LauncherCommandDescriptor(
-                target: .command(id: command.id),
-                title: command.title,
-                category: .navigation,
-                systemImage: store.commandCatalog.pinIcon(commandID: command.id),
-                emojiIcon: command.icon.flatMap { NoteDocument.isEmoji($0) ? $0 : nil },
-                keywords: ["saved", "command", command.title],
-                footerVerb: "run"
-            ))
-        }
         return commands
     }
 
