@@ -1261,7 +1261,7 @@ struct LauncherView: View {
                             .foregroundStyle(.primary)
                         Text("\(activeItem.footerVerb.capitalized) \(suffix)")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.primary)
                     }
                     .accessibilityIdentifier("launcher-footer-feedforward")
                 }
@@ -1287,7 +1287,7 @@ struct LauncherView: View {
                         }
                     }
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.primary)
                     .accessibilityHidden(true)
                 }
             }
@@ -1364,7 +1364,7 @@ struct LauncherView: View {
                     }
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier(
                     session.isEditingTextParameter
@@ -1390,7 +1390,7 @@ struct LauncherView: View {
                     }
                 }
                 .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.primary)
                 .accessibilityHidden(true)
             }
         }
