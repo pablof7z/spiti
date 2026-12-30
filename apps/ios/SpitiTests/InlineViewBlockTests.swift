@@ -819,4 +819,45 @@ final class InlineViewBlockTests: XCTestCase {
         XCTAssertEqual(standalone.title, "Project Todos")
         XCTAssertEqual(standalone.filter.children.count, baseTodos.filter.children.count + 1)
     }
+
+    func testLinkListPresentationProjectsStatusBadgeAndArchivedTakesPrecedence() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        store.edit(
+            "active.md",
+            text: "---\nstatus: in-progress\nshort-description: Work underway\n---\n# Active Item"
+        )
+        store.edit("archived.md", text: "---\nstatus: planning\n---\n# Archived Item")
+        store.edit("plain.md", text: "# Plain Item")
+        try store.setArchived(true, path: "archived.md")
+
+        let active = try XCTUnwrap(store.index.entries.first(where: { $0.path == "active.md" }))
+        let archived = try XCTUnwrap(store.index.entries.first(where: { $0.path == "archived.md" }))
+        let plain = try XCTUnwrap(store.index.entries.first(where: { $0.path == "plain.md" }))
+
+        let activeRow = LinkListDisplayRow.forPresentation(
+            nil, entry: active, title: active.title, isExternal: false,
+            listHasAnyIcon: false, accessibilityIdentifier: "active-link-row"
+        )
+        XCTAssertEqual(activeRow.statusBadge, "in-progress")
+        XCTAssertEqual(activeRow.subtitle, "Work underway")
+
+        let archivedRow = LinkListDisplayRow.forPresentation(
+            nil, entry: archived, title: archived.title, isExternal: false,
+            listHasAnyIcon: false, accessibilityIdentifier: "archived-link-row"
+        )
+        XCTAssertEqual(archivedRow.statusBadge, "Archived")
+
+        let plainRow = LinkListDisplayRow.forPresentation(
+            nil, entry: plain, title: plain.title, isExternal: false,
+            listHasAnyIcon: false, accessibilityIdentifier: "plain-link-row"
+        )
+        XCTAssertNil(plainRow.statusBadge)
+
+        let viewRow = LinkListDisplayRow.forEntry(
+            active, title: active.title, iconImage: nil, isExternal: false,
+            listHasAnyIcon: false, accessibilityIdentifier: "view-row"
+        )
+        XCTAssertNil(viewRow.statusBadge)
+    }
 }

@@ -254,6 +254,18 @@ struct LinkListDisplayRow: Equatable {
         return raw
     }
 
+    static func resolvedStatusBadge(for entry: WorkspaceEntrySummary?) -> String? {
+        if entry?.isArchived == true {
+            return "Archived"
+        }
+        guard let raw = entry?.frontmatterProperties["status"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
     @MainActor
     static func forPresentation(
         _ presentation: PluginLinkPresentation?,
@@ -269,7 +281,7 @@ struct LinkListDisplayRow: Equatable {
             let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
             return descriptions.short ?? descriptions.long
         }()
-        let statusBadge = entry?.isArchived == true ? "Archived" : nil
+        let statusBadge = resolvedStatusBadge(for: entry)
         return LinkListDisplayRow(
             title: title,
             subtitle: subtitle,

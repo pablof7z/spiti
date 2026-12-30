@@ -1628,7 +1628,7 @@ private struct SegmentedLinkListEditCellView: View {
         let _ = store?.pluginHost.linkPresentationInvalidator.revision
         let resolved = store?.linkedNoteSummary(item.target, from: controller.parentPath)
         let presentation = store?.linkPresentation(for: item.target, from: controller.parentPath)
-        let statusBadge = resolved?.isArchived == true ? "Archived" : nil
+        let statusBadge = LinkListDisplayRow.resolvedStatusBadge(for: resolved)
         let isExternal = WorkspacePath.isExternalURL(item.target)
 
         inlineEditRow(
