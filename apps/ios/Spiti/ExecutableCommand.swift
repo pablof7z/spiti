@@ -14,7 +14,7 @@ enum PathActionCommandArgs {
 /// Single authoritative descriptor for any parameterized or value-returning command
 /// (built-in, UI plugin, or daemon headless command).
 ///
-/// Consumed uniformly by Omnibar composition & `|` piping, `MacHooksSettingsView`,
+/// Consumed uniformly by Omnibar composition & `|` piping
 /// and `WorkspaceCommandRouter.listCommandDescriptors()`.
 struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable {
     let id: String

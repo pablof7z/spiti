@@ -502,6 +502,7 @@ struct SpitiApp: App {
         WindowGroup(id: "workspace", for: WorkspaceWindowRequest.self) { $requestedWindow in
             WorkspaceWindowHost(
                 pool: pool,
+                captureDrainer: captureDrainer,
                 requestedWindow: requestedWindow,
                 openSettingsWindow: openSettingsWindow,
                 closeSettingsWindow: closeSettingsWindow
@@ -644,6 +645,7 @@ private struct WorkspaceWindowHost: View {
     private static let logger = Logger(subsystem: "app.pfer.spiti", category: "SpitiApp")
 
     @ObservedObject var pool: WorkspacePool
+    let captureDrainer: CaptureSpoolDrainer
     let requestedWindow: WorkspaceWindowRequest?
     let openSettingsWindow: () -> Void
     let closeSettingsWindow: () -> Void
@@ -663,11 +665,13 @@ private struct WorkspaceWindowHost: View {
 
     init(
         pool: WorkspacePool,
+        captureDrainer: CaptureSpoolDrainer,
         requestedWindow: WorkspaceWindowRequest?,
         openSettingsWindow: @escaping () -> Void,
         closeSettingsWindow: @escaping () -> Void
     ) {
         self.pool = pool
+        self.captureDrainer = captureDrainer
         self.requestedWindow = requestedWindow
         self.openSettingsWindow = openSettingsWindow
         self.closeSettingsWindow = closeSettingsWindow
@@ -765,7 +769,7 @@ private struct WorkspaceWindowHost: View {
             if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
                !ProcessInfo.isBenchmarkIsolated {
                 CaptureIndexPublisher.publish(from: pool)
-                _ = await CaptureSpoolDrainer().drain(into: pool)
+                _ = await captureDrainer.drain(into: pool)
             }
             #endif
         }
@@ -840,7 +844,7 @@ private struct WorkspaceWindowHost: View {
                    !ProcessInfo.isBenchmarkIsolated {
                     CaptureIndexPublisher.publish(from: pool)
                     Task {
-                        _ = await CaptureSpoolDrainer().drain(into: pool)
+                        _ = await captureDrainer.drain(into: pool)
                         CaptureIndexPublisher.publish(from: pool)
                     }
                 }
@@ -1022,7 +1026,6 @@ private struct WorkspaceWindowHost: View {
                 openOwnedURI: sceneOwnedURIOpener,
                 existingNoteIsAvailable: pool.existingNoteIsAvailable
             )
-            .environment(session.calendarMirror)
             .id(ObjectIdentifier(sync))
             .sheet(isPresented: $showingAddDevice) {
                 NavigationStack {
@@ -1420,7 +1423,6 @@ private struct DetachedWorkspaceWindowHost: View {
                         }
                     }
                 )
-                .environment(session.calendarMirror)
                 .id(ObjectIdentifier(session.coordinator))
             case .failed(let failure):
                 ContentUnavailableView {

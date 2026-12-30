@@ -151,9 +151,6 @@ struct ViewDisplayToolbarControls: View {
     @Binding var isShowingFilterPills: Bool
     var onRenameCalendar: (() -> Void)?
     var onEditCalendarIcon: (() -> Void)?
-    var isAppleCalendarMirrored: Bool = false
-    var appleCalendarStatus: String? = nil
-    var onToggleAppleCalendarMirror: (() -> Void)? = nil
     var icsExportItem: ICalendarExportItem? = nil
     var onEditKanbanColumns: (() -> Void)? = nil
     var showHiddenPathsToggle: Bool = false
@@ -174,9 +171,6 @@ struct ViewDisplayToolbarControls: View {
         isShowingFilterPills: Binding<Bool> = .constant(false),
         onRenameCalendar: (() -> Void)? = nil,
         onEditCalendarIcon: (() -> Void)? = nil,
-        isAppleCalendarMirrored: Bool = false,
-        appleCalendarStatus: String? = nil,
-        onToggleAppleCalendarMirror: (() -> Void)? = nil,
         icsExportItem: ICalendarExportItem? = nil,
         onEditKanbanColumns: (() -> Void)? = nil,
         showHiddenPathsToggle: Bool = false,
@@ -196,9 +190,6 @@ struct ViewDisplayToolbarControls: View {
         self._isShowingFilterPills = isShowingFilterPills
         self.onRenameCalendar = onRenameCalendar
         self.onEditCalendarIcon = onEditCalendarIcon
-        self.isAppleCalendarMirrored = isAppleCalendarMirrored
-        self.appleCalendarStatus = appleCalendarStatus
-        self.onToggleAppleCalendarMirror = onToggleAppleCalendarMirror
         self.icsExportItem = icsExportItem
         self.onEditKanbanColumns = onEditKanbanColumns
         self.showHiddenPathsToggle = showHiddenPathsToggle
@@ -303,22 +294,8 @@ struct ViewDisplayToolbarControls: View {
                         Label("Change View Icon", systemImage: "face.smiling")
                     }
                 }
-                if onToggleAppleCalendarMirror != nil || icsExportItem != nil {
-                    Divider()
-                }
-                if let onToggleAppleCalendarMirror {
-                    Button(action: onToggleAppleCalendarMirror) {
-                        Label(
-                            isAppleCalendarMirrored ? "Shown in Apple Calendar" : "Show in Apple Calendar",
-                            systemImage: isAppleCalendarMirrored ? "checkmark.circle.fill" : "calendar.badge.plus"
-                        )
-                    }
-                    .accessibilityIdentifier("apple-calendar-mirror-toggle")
-                    if let appleCalendarStatus, !appleCalendarStatus.isEmpty {
-                        Text(appleCalendarStatus)
-                    }
-                }
                 if let icsExportItem {
+                    Divider()
                     ShareLink(
                         item: icsExportItem,
                         preview: SharePreview(icsExportItem.filename, image: Image(systemName: "calendar"))

@@ -946,7 +946,6 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     # Ceiling counts may only decrease (delete legacy shims on sight; never add new ones).
     legacy_re = re.compile(r"\blegacy[a-z0-9_]*|backward[s]?[-_ ]?compat|compat[-_ ]?shim", re.IGNORECASE)
     legacy_ceilings: dict[str, int] = {
-        "apps/ios/Spiti/AppleCalendarMirror.swift": 0,
         "apps/ios/Spiti/DevicePairingCoordinator.swift": 3,
         "apps/ios/Spiti/GroupRegistry.swift": 0,
         "apps/ios/Spiti/SpitiApp.swift": 0,
@@ -1638,7 +1637,6 @@ SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/Spiti/LayeredSettings.swift": 1424,
     "apps/ios/Spiti/WorkspaceSidebarTree.swift": 1407,
     "apps/ios/Spiti/PerformanceDiagnosticsView.swift": 1386,
-    "apps/ios/Spiti/AppleCalendarMirror.swift": 1337,
     "apps/ios/Spiti/SegmentedDocumentCodec.swift": 1319,
     "apps/ios/Spiti/SegmentedChecklistSection.swift": 1287,
     "apps/ios/Spiti/SpitiReviewFixtures.swift": 1236,
@@ -2041,7 +2039,6 @@ BIG_O_HEAVY_ALLOC_RATCHET: dict[str, int] = {
 }
 
 BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
-    "apps/ios/Spiti/AppleCalendarMirror.swift": 1,
     "apps/ios/Spiti/CommandPipeline.swift": 1,
     "apps/ios/Spiti/KanbanColumnsEditorSheet.swift": 6,
     "apps/ios/Spiti/KeymapStore.swift": 2,
@@ -2274,7 +2271,6 @@ def check_big_o_perf_heuristics(root: pathlib.Path) -> list[str]:
 TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/backend/deploy/hooks/dispatch-mosaico.py": 1,
     "apps/backend/scripts/verify-note-query.py": 1,
-    "apps/ios/Spiti/AppleCalendarMirror.swift": 1,
     "apps/ios/Spiti/AudioPlaybackCoordinator.swift": 2,
     "apps/ios/Spiti/CommandParameterBindingEngine.swift": 1,
     "apps/ios/Spiti/ContactImporter.swift": 1,
@@ -2591,7 +2587,6 @@ def check_no_unannotated_timers_or_sleeps(root: pathlib.Path) -> list[str]:
         ("apps/ios/SpitiCaptureKit", ".swift"),
         ("apps/ios/SpitiMacBridge", ".swift"),
         ("apps/ios/SpitiShareExtension", ".swift"),
-        ("apps/ios/SpitiQuickShareExtension", ".swift"),
         ("plugins", ".swift"),
         ("crates", ".rs"),
         ("apps/backend/src", ".rs"),

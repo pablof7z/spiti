@@ -51,7 +51,7 @@ public struct CaptureDirectorySnapshot: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let updatedAt: Date
     public let workspaces: [CaptureWorkspaceSummary]
-    /// UI pre-selection hint for `SpitiShareExtension` only; never read by `SpitiQuickShareExtension`.
+    /// UI pre-selection hint for `SpitiShareExtension`.
     public let defaultQuickShare: CaptureDestination?
 
     public init(

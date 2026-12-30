@@ -52,7 +52,6 @@ struct WorkspaceSplitView: View {
     #if targetEnvironment(macCatalyst)
     @State private var macSplitContainerSize: CGSize = .zero
     @State private var macPaneFramesByTab: [UUID: [UUID: CGRect]] = [:]
-    @StateObject private var hookErrorMonitor = MacHookErrorMonitor()
     #endif
 
     private var resolvedActiveLayoutID: WorkspaceLayoutID {
@@ -188,23 +187,6 @@ struct WorkspaceSplitView: View {
             }
         }
         #if targetEnvironment(macCatalyst)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if showsSidebar, !hookErrorMonitor.visibleErrors.isEmpty {
-                MacHookFailureBanner(errors: hookErrorMonitor.visibleErrors) {
-                    hookErrorMonitor.dismissAll()
-                }
-            }
-        }
-        .onAppear {
-            if showsSidebar {
-                hookErrorMonitor.start()
-            }
-        }
-        .onDisappear {
-            if showsSidebar {
-                hookErrorMonitor.stop()
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             hoverPreviewController.clear()
         }
@@ -216,11 +198,6 @@ struct WorkspaceSplitView: View {
                 if let newTabID {
                     onPaneFramesChange?(macPaneFramesByTab[newTabID] ?? [:])
                 }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            if showsSidebar {
-                hookErrorMonitor.refresh()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .spitiToggleSidebar)) { notification in

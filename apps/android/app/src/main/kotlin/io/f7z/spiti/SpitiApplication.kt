@@ -1,7 +1,6 @@
 package io.f7z.spiti
 
 import android.app.Application
-import io.f7z.spiti.calendar.DeviceCalendarMirror
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.peer.AndroidDnsInit
 import io.f7z.spiti.peer.LocalStorageLayout
@@ -17,9 +16,6 @@ class SpitiApplication : Application() {
     lateinit var workspaceStore: WorkspaceStore
         private set
 
-    lateinit var deviceCalendarMirror: DeviceCalendarMirror
-        private set
-
     override fun onCreate() {
         super.onCreate()
         NotesInviteLinkParser.deepLinkCodec = SpitiDeepLinkNativeCodec
@@ -29,7 +25,6 @@ class SpitiApplication : Application() {
             context = this,
             storageLayout = storageLayout,
         )
-        deviceCalendarMirror = DeviceCalendarMirror(this, workspaceStore.uiState)
     }
 
     /**

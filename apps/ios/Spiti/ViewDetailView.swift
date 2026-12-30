@@ -38,16 +38,12 @@ struct ViewDetailView: View {
     @State private var showingFilterPopover = false
     @State private var compactFilterEditor: CompactFilterEditor?
     @State private var stickyRetention = ViewStickyRetention()
-    @State private var appleCalendarErrorMessage: String?
-    @State private var appleCalendarNeedsSettings = false
-    @State private var showingDisableAppleCalendarDialog = false
     @State private var calendarRenameTitle = ""
     @State private var isRenamingCalendar = false
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
-    @Environment(AppleCalendarMirrorController.self) private var calendarMirror: AppleCalendarMirrorController?
 
     private final class EvaluationCache {
         var key: WorkspaceStore.ViewEvaluationKey?
@@ -333,26 +329,6 @@ struct ViewDetailView: View {
                     }
                     .disabled(calendarRenameTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                .confirmationDialog(
-                    "Stop showing “\(activeView.title)” in Apple Calendar?",
-                    isPresented: $showingDisableAppleCalendarDialog,
-                    titleVisibility: .visible
-                ) {
-                    Button("Remove Calendar from Apple Calendar", role: .destructive) {
-                        calendarMirror?.disable(viewID: activeView.id, removeCalendar: true)
-                    }
-                    Button("Keep Events, Stop Syncing") {
-                        calendarMirror?.disable(viewID: activeView.id, removeCalendar: false)
-                    }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    let calendarName = calendarMirror?.config(for: activeView.id)?.calendarTitle
-                        ?? AppleCalendarMirrorCoordinator.managedCalendarTitle(
-                            viewTitle: activeView.title,
-                            groupName: store.groupName
-                        )
-                    Text("You can remove “\(calendarName)” or leave its current events in Apple Calendar without further updates.")
-                }
                 .alert(
                     "Couldn’t Save View",
                     isPresented: Binding(
@@ -363,22 +339,6 @@ struct ViewDetailView: View {
                     Button("OK", role: .cancel) {}
                 } message: {
                     Text(saveErrorMessage ?? "Please try again.")
-                }
-                .alert(
-                    "Apple Calendar",
-                    isPresented: Binding(
-                        get: { appleCalendarErrorMessage != nil },
-                        set: { if !$0 { appleCalendarErrorMessage = nil; appleCalendarNeedsSettings = false } }
-                    )
-                ) {
-                    if appleCalendarNeedsSettings, let settingsURL = URL(string: UIApplication.openSettingsURLString) {
-                        Button("Open Settings") {
-                            openURL(settingsURL)
-                        }
-                    }
-                    Button("OK", role: .cancel) {}
-                } message: {
-                    Text(appleCalendarErrorMessage ?? "")
                 }
         } else if case .invalidDefinition(let message) = resolution {
             NativeUnavailableMessage(
@@ -602,8 +562,6 @@ struct ViewDetailView: View {
     ) -> some View {
         let shellTarget = PathShellTarget.view(path: path, hasSavedDocument: store.exists(path))
         let capabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
-        let isMirrored = calendarMirror?.isEnabled(for: activeView.id) ?? false
-        let mirrorStatus = calendarMirror?.statusSubtitle(for: activeView.id)
         let exportItem: ICalendarExportItem? = {
             guard activeView.viewAs == .calendar else { return nil }
             let items = evaluation.calendarItems
@@ -725,25 +683,6 @@ struct ViewDetailView: View {
                     Label("Layout: \(draftView.calendarLayout.label)", systemImage: "calendar")
                 }
 
-                if calendarMirror != nil {
-                    Button {
-                        if isMirrored {
-                            showingDisableAppleCalendarDialog = true
-                        } else {
-                            let savedItems = store.evaluateView(original).calendarItems
-                            enableAppleCalendarMirror(view: original, items: savedItems)
-                        }
-                    } label: {
-                        Label(
-                            isMirrored ? "Shown in Apple Calendar" : "Show in Apple Calendar",
-                            systemImage: isMirrored ? "checkmark.circle.fill" : "calendar.badge.plus"
-                        )
-                    }
-                    .accessibilityIdentifier("apple-calendar-mirror-toggle")
-                    if let mirrorStatus, !mirrorStatus.isEmpty {
-                        Text(mirrorStatus)
-                    }
-                }
                 if let exportItem {
                     ShareLink(
                         item: exportItem,
@@ -775,8 +714,6 @@ struct ViewDetailView: View {
         basePath: String?,
         evaluation: ViewEvaluationResult
     ) -> [PathSettingsSectionItem] {
-        let isMirrored = calendarMirror?.isEnabled(for: activeView.id) ?? false
-        let mirrorStatus = calendarMirror?.statusSubtitle(for: activeView.id)
         let exportItem: ICalendarExportItem? = {
             guard activeView.viewAs == .calendar else { return nil }
             let items = evaluation.calendarItems
@@ -805,8 +742,6 @@ struct ViewDetailView: View {
             ) {
                 ViewDisplaySettingsContentView(
                     draftView: $draftView,
-                    isAppleCalendarMirrored: isMirrored,
-                    appleCalendarStatus: mirrorStatus,
                     onRenameCalendar: activeView.viewAs == .calendar ? {
                         pendingPostSettingsAction = {
                             calendarRenameTitle = activeView.title
@@ -819,17 +754,6 @@ struct ViewDetailView: View {
                             showsIconEditor = true
                         }
                         showsPathSettings = false
-                    } : nil,
-                    onToggleAppleCalendarMirror: (activeView.viewAs == .calendar && calendarMirror != nil) ? {
-                        if isMirrored {
-                            pendingPostSettingsAction = {
-                                showingDisableAppleCalendarDialog = true
-                            }
-                            showsPathSettings = false
-                        } else {
-                            let savedItems = store.evaluateView(original).calendarItems
-                            enableAppleCalendarMirror(view: original, items: savedItems)
-                        }
                     } : nil,
                     icsExportItem: exportItem,
                     onCommitChange: {
@@ -1058,24 +982,6 @@ struct ViewDetailView: View {
         case .failed(let message):
             kanbanAlertTitle = "Couldn't Move Card"
             kanbanAlertMessage = message
-        }
-    }
-
-    private func enableAppleCalendarMirror(view: WorkspaceView, items: [WorkspaceCalendarItem]) {
-        guard let calendarMirror else { return }
-        Task {
-            do {
-                try await calendarMirror.enable(
-                    view: view,
-                    items: items
-                )
-            } catch let mirrorError as AppleCalendarMirrorError {
-                appleCalendarNeedsSettings = (mirrorError == .permissionDenied)
-                appleCalendarErrorMessage = mirrorError.errorDescription
-            } catch {
-                appleCalendarNeedsSettings = false
-                appleCalendarErrorMessage = error.localizedDescription
-            }
         }
     }
 }
@@ -1439,11 +1345,8 @@ private struct ViewKanbanPresentationModifier: ViewModifier {
 /// Embedded View display & sidebar settings pane contributed to the unified `PathSettingsSheet`.
 private struct ViewDisplaySettingsContentView: View {
     @Binding var draftView: WorkspaceView
-    let isAppleCalendarMirrored: Bool
-    let appleCalendarStatus: String?
     let onRenameCalendar: (() -> Void)?
     let onEditCalendarIcon: (() -> Void)?
-    let onToggleAppleCalendarMirror: (() -> Void)?
     let icsExportItem: ICalendarExportItem?
     let onCommitChange: () -> Void
 
@@ -1519,7 +1422,8 @@ private struct ViewDisplaySettingsContentView: View {
                     .accessibilityIdentifier("view-settings-unread-dot-toggle")
             }
 
-            if draftView.viewAs == .calendar {
+            if draftView.viewAs == .calendar,
+               onRenameCalendar != nil || onEditCalendarIcon != nil || icsExportItem != nil {
                 Section("Calendar") {
                     if let onRenameCalendar {
                         Button(action: onRenameCalendar) {
@@ -1529,19 +1433,6 @@ private struct ViewDisplaySettingsContentView: View {
                     if let onEditCalendarIcon {
                         Button(action: onEditCalendarIcon) {
                             Label("Change View Icon", systemImage: "face.smiling")
-                        }
-                    }
-                    if let onToggleAppleCalendarMirror {
-                        Button(action: onToggleAppleCalendarMirror) {
-                            Label(
-                                isAppleCalendarMirrored ? "Shown in Apple Calendar" : "Show in Apple Calendar",
-                                systemImage: isAppleCalendarMirrored ? "checkmark.circle.fill" : "calendar.badge.plus"
-                            )
-                        }
-                        if let appleCalendarStatus, !appleCalendarStatus.isEmpty {
-                            Text(appleCalendarStatus)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
                         }
                     }
                     if let icsExportItem {
@@ -1603,11 +1494,8 @@ extension PathSettingsSectionItem {
             ) {
                 ViewDisplaySettingsContentView(
                     draftView: viewBinding,
-                    isAppleCalendarMirrored: false,
-                    appleCalendarStatus: nil,
                     onRenameCalendar: nil,
                     onEditCalendarIcon: nil,
-                    onToggleAppleCalendarMirror: nil,
                     icsExportItem: nil,
                     onCommitChange: {}
                 )

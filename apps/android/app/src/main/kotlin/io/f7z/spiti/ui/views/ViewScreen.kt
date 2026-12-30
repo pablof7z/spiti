@@ -108,8 +108,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import io.f7z.spiti.SpitiApplication
-import io.f7z.spiti.calendar.CalendarMirrorKey
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
 import io.f7z.spiti.domain.views.CalendarViewLayout
@@ -374,9 +372,6 @@ internal fun ViewScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val calendarMirror = (context.applicationContext as? SpitiApplication)?.deviceCalendarMirror
-    val calendarMirrorKey = groupId?.let { CalendarMirrorKey(it, view.id) }
-    var showCalendarMirrorSettings by remember(calendarMirrorKey) { mutableStateOf(false) }
 
     var draftTitle by remember(groupId, view.id) { mutableStateOf(view.title) }
     var draftIcon by remember(groupId, view.id) { mutableStateOf(view.icon) }
@@ -743,11 +738,6 @@ internal fun ViewScreen(
                             showRenameDialog = true
                         },
                         onEditIcon = { showIconPicker = true },
-                        onManageCalendarMirror = if (effectiveView.viewAs == ViewPresentation.CALENDAR &&
-                            calendarMirror != null && calendarMirrorKey != null
-                        ) {
-                            { showCalendarMirrorSettings = true }
-                        } else null,
                         onExportIcs = if (effectiveView.viewAs == ViewPresentation.CALENDAR && resolved.calendarItems.isNotEmpty()) {
                             {
                                 scope.launch {
@@ -924,13 +914,6 @@ internal fun ViewScreen(
         }
     }
 
-    if (showCalendarMirrorSettings && calendarMirror != null && calendarMirrorKey != null) {
-        CalendarMirrorSettings(
-            mirror = calendarMirror,
-            key = calendarMirrorKey,
-            onDismiss = { showCalendarMirrorSettings = false },
-        )
-    }
     if (showKanbanColumns && canWrite) {
         KanbanColumnsDialog(
             initial = boardConfig,
@@ -1243,7 +1226,6 @@ fun ViewDisplayOptionsMenu(
     modifier: Modifier = Modifier,
     onEditKanbanColumns: (() -> Unit)? = null,
     kanbanAvailable: Boolean = false,
-    onManageCalendarMirror: (() -> Unit)? = null,
     sortFields: Map<SortKey, String> = buildSortFields(emptyList(), emptyList()),
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -1445,18 +1427,6 @@ fun ViewDisplayOptionsMenu(
                     onClick = {
                         expanded = false
                         onEditIcon()
-                    },
-                )
-            }
-
-            if (onManageCalendarMirror != null) {
-                DropdownMenuItem(
-                    text = { Text("Device calendar…") },
-                    leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null) },
-                    modifier = Modifier.testTag("device-calendar-mirror-option"),
-                    onClick = {
-                        expanded = false
-                        onManageCalendarMirror()
                     },
                 )
             }

@@ -491,8 +491,6 @@ configure_drive_composite-commands() {
       "-only-testing:SpitiTests/CommandPipelineNativeUITests"
       "-only-testing:SpitiTests/SettingsTests"
       "-only-testing:SpitiTests/PinnedCommandsTests"
-      "-only-testing:SpitiTests/MacHooksSettingsTests"
-      "-only-testing:SpitiTests/MacHookFailureBannerTests"
       "-only-testing:SpitiTests/KeymapStoreTests/testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically"
       "-only-testing:SpitiTests/LocalDirectoryWorkspaceTests/testWorkspacePoolHandleRunOpenURIRouting"
       "-only-testing:SpitiTests/WorkspaceNavigatorTests/testOpenURIRoutesRegisteredSchemesOnlyWithExplicitHandler"
@@ -557,7 +555,7 @@ configure_drive_hidden-paths() {
 
 configure_drive_deep-links() {
   only_testing=(
-    "-only-testing:SpitiTests/AppleCalendarMirrorTests"
+    "-only-testing:SpitiTests/SpitiDeepLinkAndICalendarTests"
   )
 }
 

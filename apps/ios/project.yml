@@ -43,10 +43,6 @@ targets:
         embed: true
         codeSign: true
         platformFilter: iOS
-      - target: SpitiQuickShareExtension
-        embed: true
-        codeSign: true
-        platformFilter: iOS
       - target: SpitiMacBridge
         embed: true
         codeSign: true
@@ -92,7 +88,6 @@ targets:
           - app.pfer.spiti.capture-drain
         NSCameraUsageDescription: Take photos to insert into notes or scan a Spiti+ invite QR code.
         NSMicrophoneUsageDescription: Record voice notes to attach to your notes.
-        NSCalendarsFullAccessUsageDescription: Show your chosen Spiti+ Calendar views in Apple Calendar and keep them updated automatically.
         NSLocalNetworkUsageDescription: Sync notes directly with your household devices on the local network.
         LSApplicationCategoryType: public.app-category.productivity
         UIApplicationSupportsIndirectInputEvents: true
@@ -161,46 +156,6 @@ targets:
         CURRENT_PROJECT_VERSION: "30"
         DEVELOPMENT_TEAM: 456SHKPP26
         CODE_SIGN_ENTITLEMENTS: SpitiShareExtension/SpitiShareExtension.entitlements
-        TARGETED_DEVICE_FAMILY: "1,2"
-        APPLICATION_EXTENSION_API_ONLY: YES
-        SKIP_INSTALL: YES
-  SpitiQuickShareExtension:
-    type: app-extension
-    platform: iOS
-    sources:
-      - path: SpitiQuickShareExtension
-        excludes: [Info.plist, SpitiQuickShareExtension.entitlements]
-      - path: SpitiCaptureExtensions/CaptureWebPage.js
-        buildPhase: resources
-    dependencies:
-      - package: SpitiCaptureKit
-        product: SpitiCaptureKit
-    info:
-      path: SpitiQuickShareExtension/Info.plist
-      properties:
-        CFBundleDisplayName: Quick Share to Spiti
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSExtension:
-          NSExtensionAttributes:
-            NSExtensionActivationRule:
-              NSExtensionActivationSupportsAttachmentsWithMaxCount: 20
-              NSExtensionActivationSupportsFileWithMaxCount: 20
-              NSExtensionActivationSupportsImageWithMaxCount: 20
-              NSExtensionActivationSupportsMovieWithMaxCount: 5
-              NSExtensionActivationSupportsText: true
-              NSExtensionActivationSupportsWebPageWithMaxCount: 1
-              NSExtensionActivationSupportsWebURLWithMaxCount: 1
-            NSExtensionJavaScriptPreprocessingFile: CaptureWebPage
-          NSExtensionPointIdentifier: com.apple.services
-          NSExtensionPrincipalClass: QuickShareRequestHandler
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.spiti.quick-share
-        MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "30"
-        DEVELOPMENT_TEAM: 456SHKPP26
-        CODE_SIGN_ENTITLEMENTS: SpitiQuickShareExtension/SpitiQuickShareExtension.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES

@@ -9,19 +9,16 @@ final class WorkspaceSession: Identifiable {
     let id = UUID()
     let location: WorkspaceLocation
     let coordinator: WorkspaceSyncCoordinator
-    let calendarMirror: AppleCalendarMirrorController
 
     var store: WorkspaceStore { coordinator.store }
     var isLinked: Bool { coordinator.isLinked }
 
     init(
         location: WorkspaceLocation,
-        coordinator: WorkspaceSyncCoordinator,
-        calendarMirror: AppleCalendarMirrorController
+        coordinator: WorkspaceSyncCoordinator
     ) {
         self.location = location
         self.coordinator = coordinator
-        self.calendarMirror = calendarMirror
     }
 }
 
@@ -729,14 +726,9 @@ final class WorkspacePool: ObservableObject {
         }
         let coordinator = makeCoordinator(store: store, location: location)
         coordinator.stampDeviceMetadata(pairingCoordinator.localIdentity)
-        let calendarMirror = AppleCalendarMirrorController(
-            store: store,
-            rootDirectory: location.directory(in: storageDirectory)
-        )
         let session = WorkspaceSession(
             location: location,
-            coordinator: coordinator,
-            calendarMirror: calendarMirror
+            coordinator: coordinator
         )
         onSessionCreated?(session)
         return session
@@ -1461,14 +1453,10 @@ final class WorkspacePool: ObservableObject {
     private func cleanupRemovedGroup(groupID: UUID?, location: WorkspaceLocation, store: WorkspaceStore) {
         if case .workspace = location {
             let dir = location.directory(in: storageDirectory)
-            let mirror = AppleCalendarMirrorCoordinator(rootDirectory: dir)
-            mirror.disableAll(removeCalendars: true)
             try? FileManager.default.removeItem(at: dir)
         } else if case .localFolder(let shortID) = location {
             // Remove only Spiti+ metadata under ~/.spiti/workspaces/<short-id>/ — never touch user files!
             let dir = location.directory(in: storageDirectory)
-            let mirror = AppleCalendarMirrorCoordinator(rootDirectory: dir)
-            mirror.disableAll(removeCalendars: true)
             try? FileManager.default.removeItem(at: dir)
             #if targetEnvironment(macCatalyst)
             try? MacControlHostBridge.removeLocalWorkspace(
@@ -1495,7 +1483,6 @@ final class WorkspacePool: ObservableObject {
                 }
             }
             #endif
-            loaded.calendarMirror.disableAll(removeCalendars: true)
             await loaded.coordinator.stopSharing()
         }
 

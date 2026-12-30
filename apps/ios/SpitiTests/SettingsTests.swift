@@ -333,7 +333,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(macShared[0].rows.map(\.accessibilityIdentifier), ["settings-profile-row"])
         XCTAssertEqual(
             macShared[1].rows.map(\.destination),
-            [.groups, .editor, .storage, .hooks, .browser, .nostr, .plugin("mosaico"), .advanced]
+            [.groups, .editor, .storage, .browser, .nostr, .plugin("mosaico"), .advanced]
         )
         XCTAssertEqual(
             macShared[1].rows.map(\.accessibilityIdentifier),
@@ -341,7 +341,6 @@ final class SettingsTests: XCTestCase {
                 "settings-groups-row",
                 "settings-editor-row",
                 "settings-storage-row",
-                "settings-hooks-row",
                 "settings-browser-row",
                 "settings-nostr-row",
                 "settings-plugin-mosaico-row",
