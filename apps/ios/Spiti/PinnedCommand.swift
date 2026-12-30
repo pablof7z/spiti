@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 import SpitiPluginKit
 
 /// A command pinned to a workspace path inside shared `.settings.json` under `"pinned_commands"`.
@@ -281,6 +282,14 @@ struct ResolvedPinnedCommand: Equatable, Hashable, Identifiable, Sendable {
     let pin: PathPinnedCommand
     let definedAtScopePath: CanonicalLogicalPath
 
+    let source: CommandPinCell?
+
+    init(pin: PathPinnedCommand, definedAtScopePath: CanonicalLogicalPath, source: CommandPinCell? = nil) {
+        self.pin = pin
+        self.definedAtScopePath = definedAtScopePath
+        self.source = source
+    }
+
     var id: String { "\(definedAtScopePath.rawValue)::\(pin.id.lowercased())" }
     var target: CommandTarget { pin.commandTarget }
 }
@@ -375,21 +384,6 @@ extension LayeredSettingsResolver {
     ) -> [PathPinnedCommand] {
         explicitSharedValue(keyPath: \.pinnedCommands, at: scope, in: shared) ?? []
     }
-
-    static func updatedSharedDirectoryNodesForPinnedCommands(
-        _ pins: [PathPinnedCommand],
-        target: SettingsPathTarget,
-        shared: [String: SettingsNode]
-    ) -> [(directoryPath: String, node: SettingsNode?)] {
-        let nextValue: [PathPinnedCommand]? = pins.isEmpty ? nil : pins
-        return updatedSharedDirectoryNodes(
-            target: target,
-            shared: shared,
-            mutate: { $0.pinnedCommands = nextValue },
-            clearChild: { $0.pinnedCommands = nil },
-            isSetInNode: { $0.pinnedCommands != nil }
-        )
-    }
 }
 
 // MARK: - Path Pinned Commands Resolver (Ancestor-Merge by ID)
@@ -428,5 +422,52 @@ enum PathPinnedCommandResolver {
         resolve(in: scope, shared: shared).filter {
             $0.definedAtScopePath != scope
         }
+    }
+}
+
+extension CommandPinCell {
+    var scope: CanonicalLogicalPath {
+        let directory = (settingsPath as NSString).deletingLastPathComponent
+        return CanonicalLogicalPath([directory, child ?? ""].joined(separator: "/"))
+    }
+
+    static func directory(at scope: String) -> Self {
+        let directory = scope.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return Self(
+            settingsPath: directory.isEmpty ? ".settings.json" : "\(directory)/.settings.json",
+            child: nil
+        )
+    }
+}
+
+struct CommandPinSnapshot {
+    let source: CommandPinCell
+    let value: CommandPinValue
+}
+
+extension WorkspaceStore {
+    func commandPinSnapshot(for target: SettingsPathTarget) throws -> CommandPinSnapshot {
+        let directory = CommandPinCell.directory(at: target.scopePath)
+        let directValue = try notes.readCommandPinCell(cell: directory)
+        guard directValue.ids == nil,
+              let (parent, child) = LayeredSettingsResolver.parentAndStem(of: target.scopePath) else {
+            return CommandPinSnapshot(source: directory, value: directValue)
+        }
+        var parentCell = CommandPinCell.directory(at: parent)
+        parentCell.child = child
+        let parentValue = try notes.readCommandPinCell(cell: parentCell)
+        if parentValue.ids != nil || !target.isDirectory {
+            return CommandPinSnapshot(source: parentCell, value: parentValue)
+        }
+        return CommandPinSnapshot(source: directory, value: directValue)
+    }
+
+    func writeCommandPins(_ ids: [String]?, against snapshot: CommandPinSnapshot) throws -> CommandPinSnapshot {
+        let value = try notes.writeCommandPinCell(
+            cell: snapshot.source, expectedRevision: snapshot.value.revision, ids: ids
+        )
+        pinnedCommandsRevisionTick += 1
+        sidebarRevisionTick += 1
+        return CommandPinSnapshot(source: snapshot.source, value: value)
     }
 }

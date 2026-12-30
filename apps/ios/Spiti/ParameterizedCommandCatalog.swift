@@ -55,7 +55,7 @@ final class ParameterizedCommandCatalog {
             guard def.executable != nil || !def.parameters.isEmpty else { return nil }
             return def.executableDescriptor()
         }
-        return (builtIns + plugins).filter { !$0.parameters.isEmpty }
+        return (builtIns + plugins).sorted { pickerTitle(for: $0).localizedStandardCompare(pickerTitle(for: $1)) == .orderedAscending }
     }
 
     func command(id: String) -> ExecutableCommandDescriptor? {

@@ -66,7 +66,8 @@ final class WorkspaceSettingsStore {
 
     func resolvedPinnedCommands(
         in scope: CanonicalLogicalPath,
-        topologyRevision: Int
+        topologyRevision: Int,
+        resolve: () -> [ResolvedPinnedCommand]
     ) -> [ResolvedPinnedCommand] {
         _ = settingsCacheRevision
         _ = pinnedCommandsRevisionTick
@@ -77,10 +78,7 @@ final class WorkspaceSettingsStore {
         if let cached = cachedResolvedPinnedCommands[scope] {
             return cached
         }
-        let resolved = PathPinnedCommandResolver.resolve(
-            in: scope,
-            shared: sharedPathSettings
-        )
+        let resolved = resolve()
         cachedResolvedPinnedCommands[scope] = resolved
         return resolved
     }

@@ -61,7 +61,7 @@ struct PathSettingsSheet: View {
     }
 
     private var pinnedCommandsCount: Int {
-        store.definedPinnedCommands(forScopePath: target.scopePath).count
+        store.pathPinnedCommandsCount(for: target)
     }
 
     private var showsGeneralSection: Bool {
@@ -120,7 +120,7 @@ struct PathSettingsSheet: View {
                 badgeText: pinnedCommandsCount > 0 ? "\(pinnedCommandsCount)" : nil,
                 accessibilityIdentifier: "path-settings-pinned-commands-row"
             ) {
-                PathPinnedCommandsSettingsView(store: store, sync: sync, target: target)
+                PathPinnedCommandsSettingsView(store: store, target: target)
             }
         )
         if showsAdvancedSection {

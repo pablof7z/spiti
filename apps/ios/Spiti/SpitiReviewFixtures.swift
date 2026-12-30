@@ -60,10 +60,13 @@ enum SpitiReviewFixtures {
 
     @MainActor
     private static func captureWindow() {
-        let sceneID = ActiveSceneTracker.shared.currentKeySceneID()
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let keyWindow = scenes.lazy.flatMap(\.windows).first { $0.isKeyWindow }
+        let fallback = DocumentPickerPresenter.topMostViewController(
+            preferredSceneID: ActiveSceneTracker.shared.currentKeySceneID()
+        )?.view.window
         guard let directory = reviewStorageDirectory(),
-              let window = DocumentPickerPresenter.topMostViewController(preferredSceneID: sceneID)?.view.window,
-              !window.bounds.isEmpty else { return }
+              let window = keyWindow ?? fallback, !window.bounds.isEmpty else { return }
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }

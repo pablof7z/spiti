@@ -982,21 +982,28 @@ final class WorkspaceStore {
     }
 
     func resolvedPinnedCommands(in scope: CanonicalLogicalPath) -> [ResolvedPinnedCommand] {
-        settings.resolvedPinnedCommands(in: scope, topologyRevision: directoryTopologyRevision)
+        settings.resolvedPinnedCommands(in: scope, topologyRevision: directoryTopologyRevision) {
+            guard groupID == nil else {
+                return PathPinnedCommandResolver.resolve(in: scope, shared: sharedPathSettings)
+            }
+            return ((try? notes.effectiveCommandPins(path: scope.authoredPath)) ?? []).map { pin in
+                ResolvedPinnedCommand(
+                    pin: PathPinnedCommand(id: pin.commandId, commandID: pin.commandId),
+                    definedAtScopePath: pin.source.scope,
+                    source: pin.source
+                )
+            }
+        }
     }
 
-    func definedPinnedCommands(forScopePath scopePath: String) -> [PathPinnedCommand] {
-        LayeredSettingsResolver.explicitSharedPinnedCommands(
-            at: scopePath,
-            in: sharedPathSettings
-        )
-    }
-
-    func inheritedPinnedCommands(forScopePath scopePath: String) -> [ResolvedPinnedCommand] {
-        PathPinnedCommandResolver.resolveInherited(
-            in: CanonicalLogicalPath(scopePath),
-            shared: sharedPathSettings
-        )
+    func pathPinnedCommandsCount(for target: SettingsPathTarget) -> Int {
+        _ = pinnedCommandsRevisionTick
+        if groupID != nil {
+            return LayeredSettingsResolver.explicitSharedPinnedCommands(
+                at: target.scopePath, in: sharedPathSettings
+            ).count
+        }
+        return (try? commandPinSnapshot(for: target).value.ids?.count) ?? 0
     }
 
     /// Template notes available for discovery in the active workspace.

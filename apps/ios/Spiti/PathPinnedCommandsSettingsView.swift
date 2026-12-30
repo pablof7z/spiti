@@ -1,436 +1,171 @@
+import NotesPeer
 import SpitiPluginKit
 import SwiftUI
 
-/// Native Path Settings screen for managing shared `pinned_commands` on a workspace path.
 struct PathPinnedCommandsSettingsView: View {
     let store: WorkspaceStore
-    let sync: WorkspaceSyncCoordinator?
     let target: SettingsPathTarget
 
-    @State private var editingPin: PathPinnedCommand?
-    @State private var isCreatingNew = false
+    @State private var snapshot: CommandPinSnapshot?
+    @State private var showsPicker = false
+    @State private var editingInherited: CommandPinSnapshot?
     @State private var errorMessage: String?
 
-    private var definedPins: [PathPinnedCommand] {
-        store.definedPinnedCommands(forScopePath: target.scopePath)
-    }
-
-    private var inheritedPins: [ResolvedPinnedCommand] {
-        store.inheritedPinnedCommands(forScopePath: target.scopePath)
-    }
-
-    private var canEditShared: Bool {
-        sync != nil && !(sync?.isLinked == true && sync?.canRenameGroup == false)
-    }
+    private var scope: CanonicalLogicalPath { CanonicalLogicalPath(target.scopePath) }
+    private var ids: [String] { snapshot?.value.ids ?? [] }
+    private var resolved: [ResolvedPinnedCommand] { store.resolvedPinnedCommands(in: scope) }
 
     var body: some View {
         List {
-            Section {
-                if definedPins.isEmpty {
-                    Text("No pinned commands on this path.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(definedPins) { pin in
-                        Button {
-                            editingPin = pin
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: resolvedIcon(for: pin))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 20)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(resolvedLabel(for: pin))
-                                        .foregroundStyle(.primary)
-                                    if let summary = pin.placementSummary {
-                                        Text(summary)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer()
-                            }
-                        }
-                        .disabled(!canEditShared)
+            if let snapshot {
+                Section("Pinned on \(target.displayTitle)") {
+                    ForEach(ids, id: \.self) { commandID in
+                        pinLabel(commandID)
                     }
-                    .onMove(perform: canEditShared ? movePins : nil)
-                    .onDelete(perform: canEditShared ? deletePins : nil)
-                }
+                    .onMove { from, to in
+                        var next = ids
+                        next.move(fromOffsets: from, toOffset: to)
+                        save(next, against: snapshot)
+                    }
+                    .onDelete { offsets in
+                        var next = ids
+                        next.remove(atOffsets: offsets)
+                        save(next, against: snapshot)
+                    }
+                    Button {
+                        showsPicker = true
+                    } label: {
+                        Label("Add Pinned Command", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("path-pinned-commands-add-button")
 
-                Button {
-                    isCreatingNew = true
-                } label: {
-                    Label("Add Pinned Command", systemImage: "plus")
+                    if snapshot.value.ids != nil {
+                        Button("Use Inherited Setting") { save(nil, against: snapshot) }
+                    }
                 }
-                .disabled(!canEditShared)
-                .accessibilityIdentifier("path-pinned-commands-add-button")
-            } header: {
-                Text("Pinned on \(target.displayTitle)")
-            } footer: {
-                Text("Pinned commands appear in the page toolbar, sidebar row menu, and Omnibar for this path and its descendants.")
+            } else if store.groupID != nil {
+                Section("Pinned on \(target.displayTitle)") {
+                    ForEach(resolved.filter { $0.definedAtScopePath == scope }) { pin in
+                        Label(store.commandCatalog.displayTitle(for: pin.pin), systemImage: store.commandCatalog.displayIcon(for: pin.pin))
+                    }
+                }
             }
-
-            if !inheritedPins.isEmpty {
+            let inherited = resolved.filter { $0.definedAtScopePath != scope }
+            if !inherited.isEmpty {
                 Section("Inherited from Ancestors") {
-                    ForEach(inheritedPins) { resolved in
-                        HStack(spacing: 10) {
-                            Image(systemName: resolvedIcon(for: resolved.pin))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 20)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(resolvedLabel(for: resolved.pin))
-                                Text("From \(resolved.definedAtScopePath.authoredPath)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                    ForEach(inherited) { pin in
+                        let label = Label(
+                            store.commandCatalog.displayTitle(for: pin.pin),
+                            systemImage: store.commandCatalog.displayIcon(for: pin.pin)
+                        )
+                        if let source = pin.source {
+                            Button {
+                                do {
+                                    let value = try store.notes.readCommandPinCell(cell: source)
+                                    editingInherited = CommandPinSnapshot(source: source, value: value)
+                                } catch {
+                                    errorMessage = error.localizedDescription
+                                }
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    label
+                                    Text("From \(pin.definedAtScopePath.authoredPath)").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
+                        } else {
+                            label
                         }
                     }
                 }
             }
         }
         .navigationTitle("Pinned Commands")
-        .sheet(isPresented: $isCreatingNew) {
+        .task(id: target.scopePath) { load() }
+        .sheet(isPresented: $showsPicker) {
             NavigationStack {
-                PathPinnedCommandEditorSheet(
-                    store: store,
-                    existingPin: nil,
-                    onSave: { newPin in
-                        savePins(definedPins + [newPin])
-                        isCreatingNew = false
-                    },
-                    onDelete: nil
-                )
-            }
-        }
-        .sheet(item: $editingPin) { pin in
-            NavigationStack {
-                PathPinnedCommandEditorSheet(
-                    store: store,
-                    existingPin: pin,
-                    onSave: { updated in
-                        let next = definedPins.map { $0.id == pin.id ? updated : $0 }
-                        savePins(next)
-                        editingPin = nil
-                    },
-                    onDelete: {
-                        let next = definedPins.filter { $0.id != pin.id }
-                        savePins(next)
-                        editingPin = nil
+                List(store.commandCatalog.allCommands().filter { !ids.contains($0.id) }, id: \.id) { command in
+                    Button {
+                        guard let snapshot, save(ids + [command.id], against: snapshot) else { return }
+                        showsPicker = false
+                    } label: {
+                        Label(store.commandCatalog.pickerTitle(for: command), systemImage: command.systemImage)
                     }
-                )
+                }
+                .navigationTitle("Choose Command")
+                .toolbar { Button("Cancel") { showsPicker = false } }
             }
         }
-        .alert("Could Not Save Pinned Commands", isPresented: Binding(
+        .sheet(isPresented: Binding(
+            get: { editingInherited != nil },
+            set: { if !$0 { editingInherited = nil } }
+        )) {
+            if let editingInherited {
+                NavigationStack {
+                    List {
+                        ForEach(editingInherited.value.ids ?? [], id: \.self) { commandID in
+                            pinLabel(commandID)
+                        }
+                        .onMove { from, to in
+                            var next = editingInherited.value.ids ?? []
+                            next.move(fromOffsets: from, toOffset: to)
+                            save(next, against: editingInherited)
+                        }
+                        .onDelete { offsets in
+                            var next = editingInherited.value.ids ?? []
+                            next.remove(atOffsets: offsets)
+                            save(next, against: editingInherited)
+                        }
+                    }
+                    .navigationTitle(editingInherited.source.scope.authoredPath)
+                    .toolbar { Button("Done") { self.editingInherited = nil } }
+                }
+            }
+        }
+        .alert("Could Not Update Pinned Commands", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
         )) {
-            Button("OK", role: .cancel) { errorMessage = nil }
+            Button("Reload", role: .cancel) {
+                errorMessage = nil
+                editingInherited = nil
+                showsPicker = false
+                load()
+            }
         } message: {
             Text(errorMessage ?? "")
         }
     }
 
-    private func resolvedLabel(for pin: PathPinnedCommand) -> String {
-        store.commandCatalog.displayTitle(for: pin)
+    private func pinLabel(_ commandID: String) -> some View {
+        let pin = PathPinnedCommand(id: commandID, commandID: commandID)
+        return Label(store.commandCatalog.displayTitle(for: pin), systemImage: store.commandCatalog.displayIcon(for: pin))
     }
 
-    private func resolvedIcon(for pin: PathPinnedCommand) -> String {
-        store.commandCatalog.displayIcon(for: pin)
-    }
-
-    private func movePins(from source: IndexSet, to destination: Int) {
-        var next = definedPins
-        next.move(fromOffsets: source, toOffset: destination)
-        savePins(next)
-    }
-
-    private func deletePins(at offsets: IndexSet) {
-        var next = definedPins
-        next.remove(atOffsets: offsets)
-        savePins(next)
-    }
-
-    private func savePins(_ pins: [PathPinnedCommand]) {
-        guard let sync else { return }
+    private func load() {
+        guard store.groupID == nil else { return }
         do {
-            try sync.setSharedPathPinnedCommands(pins, for: target)
+            snapshot = try store.commandPinSnapshot(for: target)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
-}
 
-/// Presentation-only sheet delegating parameter editing, dynamic schema refresh,
-/// and completion loading to shared `CommandParameterBindingEngine`.
-struct PathPinnedCommandEditorSheet: View {
-    let store: WorkspaceStore
-    let existingPin: PathPinnedCommand?
-    let onSave: (PathPinnedCommand) -> Void
-    let onDelete: (() -> Void)?
-
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var selectedCommandID: String
-    @State private var editor: CommandParameterBindingEngine
-    @State private var label: String
-    @State private var icon: String
-
-    init(
-        store: WorkspaceStore,
-        existingPin: PathPinnedCommand?,
-        onSave: @escaping (PathPinnedCommand) -> Void,
-        onDelete: (() -> Void)?
-    ) {
-        self.store = store
-        self.existingPin = existingPin
-        self.onSave = onSave
-        self.onDelete = onDelete
-
-        let initialCommandID = existingPin?.commandID ?? CommandID.newNote
-        let initialBindings = (existingPin?.arguments ?? [:]).mapValues { CommandStepArgument.literal(.string($0)) }
-        _selectedCommandID = State(initialValue: initialCommandID)
-        _editor = State(initialValue: Self.makeEditor(store: store, commandID: initialCommandID, initialBindings: initialBindings))
-        _label = State(initialValue: existingPin?.label ?? "")
-        _icon = State(initialValue: existingPin?.icon ?? "")
-    }
-
-    private static func makeEditor(
-        store: WorkspaceStore,
-        commandID: String,
-        initialBindings: [String: CommandStepArgument]
-    ) -> CommandParameterBindingEngine {
-        let desc = store.commandCatalog.command(id: commandID)
-        let baseParams = desc?.parameters ?? []
-        let step = CommandBindingStep(
-            commandID: commandID,
-            title: desc?.title ?? commandID,
-            systemImage: desc?.systemImage ?? "command",
-            baseParameters: baseParams,
-            outputFields: desc?.outputFields ?? [],
-            arguments: initialBindings
-        )
-        return CommandParameterBindingEngine(
-            step: step,
-            dynamicSchemaProvider: { [weak store] cmdID, selectorID, selectorValue, flag in
-                guard !flag.isCancelled, let host = store?.pluginHost else {
-                    return DynamicParameterGroup(parentParameterID: selectorID, parameters: [])
-                }
-                return await host.dynamicParameters(
-                    for: cmdID,
-                    selectorParameterID: selectorID,
-                    selectorValue: selectorValue
-                )
-            },
-            completionProvider: { [weak store] cmdID, param, query, dependencyValues, flag in
-                guard !flag.isCancelled, let store else { return [] }
-                return await ParameterizedCommandCatalog.completeCommandArgument(
-                    pluginHost: store.pluginHost,
-                    canonicalCommandID: cmdID,
-                    parameter: param,
-                    query: query,
-                    boundArguments: dependencyValues,
-                    store: store
-                )
+    @discardableResult
+    private func save(_ ids: [String]?, against snapshot: CommandPinSnapshot) -> Bool {
+        do {
+            let updated = try store.writeCommandPins(ids, against: snapshot)
+            if editingInherited?.source == snapshot.source {
+                editingInherited = updated
+            } else if ids == nil {
+                load()
+            } else {
+                self.snapshot = updated
             }
-        )
-    }
-
-    private var availableCommands: [ExecutableCommandDescriptor] {
-        store.commandCatalog.allCommands()
-    }
-
-    var body: some View {
-        Form {
-            Section("Command") {
-                Picker("Command", selection: $selectedCommandID) {
-                    ForEach(availableCommands) { spec in
-                        Text(store.commandCatalog.pickerTitle(for: spec))
-                            .tag(spec.id)
-                    }
-                }
-                .onChange(of: selectedCommandID) { _, nextCommandID in
-                    editor.retire()
-                    let nextEditor = Self.makeEditor(store: store, commandID: nextCommandID, initialBindings: [:])
-                    editor = nextEditor
-                    primeEditor(nextEditor)
-                }
-            }
-
-            if !editor.parameters.isEmpty {
-                Section("Arguments") {
-                    ForEach(editor.parameters) { param in
-                        if param.semanticType == .disposition {
-                            dispositionParameterControls(for: param)
-                        } else {
-                            let options = editor.completionsByParameterID[param.id] ?? []
-                            if !options.isEmpty {
-                                Picker(param.displayLabel, selection: argumentBinding(for: param)) {
-                                    Text(param.defaultValue != nil ? "Default" : "None").tag("")
-                                    ForEach(options) { option in
-                                        Text(option.title).tag(option.id)
-                                    }
-                                }
-                                .accessibilityIdentifier("pin-param-\(param.id)")
-                            } else {
-                                TextField(param.displayLabel, text: argumentBinding(for: param))
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .accessibilityIdentifier("pin-param-\(param.id)")
-                            }
-                        }
-                    }
-                }
-            }
-
-            Section("Appearance (Optional)") {
-                TextField("Custom Label", text: $label)
-                Picker("Icon", selection: $icon) {
-                    Text("Default").tag("")
-                    ForEach(PathPinnedCommand.curatedIcons, id: \.self) { symbol in
-                        Label(symbol, systemImage: symbol).tag(symbol)
-                    }
-                }
-            }
-
-            if let onDelete {
-                Section {
-                    Button("Remove Pinned Command", role: .destructive) {
-                        onDelete()
-                    }
-                }
-            }
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
         }
-        .navigationTitle(existingPin == nil ? "Add Pinned Command" : "Edit Pinned Command")
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Save") {
-                    let cleanedArgs = editor.literalArguments.compactMapValues { value -> String? in
-                        let raw = value.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return raw.isEmpty ? nil : raw
-                    }
-                    let pin = PathPinnedCommand(
-                        id: existingPin?.id ?? "",
-                        commandID: selectedCommandID,
-                        arguments: cleanedArgs,
-                        label: label,
-                        icon: icon,
-                        order: existingPin?.order ?? 0
-                    )
-                    onSave(pin)
-                }
-            }
-        }
-        .onAppear {
-            primeEditor(editor)
-        }
-        .onDisappear {
-            editor.retire()
-        }
-    }
-
-    @ViewBuilder
-    private func dispositionParameterControls(for param: CommandParameter) -> some View {
-        let options = editor.completionsByParameterID[param.id] ?? []
-        let currentDisposition = Disposition(wireValue: editor.literalArguments[param.id]?.stringValue)
-        Picker(param.displayLabel, selection: dispositionKindBinding(for: param)) {
-            Text(param.defaultValue != nil ? "Default" : "None").tag("")
-            ForEach(options) { option in
-                Text(option.title).tag(option.id)
-            }
-        }
-        .accessibilityIdentifier("pin-param-\(param.id)")
-
-        if case .split(let direction, let currentSize) = currentDisposition {
-            let presetWires = Set(SplitPaneSize.presets.map(\.size.wireValue))
-            Picker(direction.splitAxis.splitSizeTitle, selection: splitSizeBinding(for: param, direction: direction)) {
-                Text("Default").tag("")
-                if let currentSize, !presetWires.contains(currentSize.wireValue) {
-                    Text("Custom (\(currentSize.shortLabel))").tag(currentSize.wireValue)
-                }
-                ForEach(SplitPaneSize.presets, id: \.size.wireValue) { preset in
-                    Text(preset.label).tag(preset.size.wireValue)
-                }
-            }
-            .accessibilityIdentifier("pin-param-\(param.id)-split-size")
-
-            TextField(
-                "Custom \(direction.splitAxis == .vertical ? "width" : "height") (e.g. 33%, 360px)",
-                text: customSplitSizeBinding(for: param, direction: direction)
-            )
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .accessibilityIdentifier("pin-param-\(param.id)-split-size-custom")
-        }
-    }
-
-    private func dispositionKindBinding(for param: CommandParameter) -> Binding<String> {
-        Binding(
-            get: {
-                Disposition(wireValue: editor.literalArguments[param.id]?.stringValue)?.kind.wireValue ?? ""
-            },
-            set: { newKindWire in
-                let trimmed = newKindWire.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty, let kind = DispositionKind(wireValue: trimmed) else {
-                    editor.setLiteral(nil, for: param.id)
-                    return
-                }
-                let existingSize = Disposition(wireValue: editor.literalArguments[param.id]?.stringValue)?.splitSize
-                let nextDisposition: Disposition = kind.splitDirection.map { .split($0, existingSize) }
-                    ?? kind.defaultDisposition
-                editor.setLiteral(.string(nextDisposition.wireValue), for: param.id)
-            }
-        )
-    }
-
-    private func splitSizeBinding(for param: CommandParameter, direction: SplitDirection) -> Binding<String> {
-        Binding(
-            get: {
-                Disposition(wireValue: editor.literalArguments[param.id]?.stringValue)?.splitSize?.wireValue ?? ""
-            },
-            set: { newSizeWire in
-                let size = SplitPaneSize.parse(newSizeWire)
-                let nextDisposition = Disposition.split(direction, size)
-                editor.setLiteral(.string(nextDisposition.wireValue), for: param.id)
-            }
-        )
-    }
-
-    private func customSplitSizeBinding(for param: CommandParameter, direction: SplitDirection) -> Binding<String> {
-        Binding(
-            get: {
-                Disposition(wireValue: editor.literalArguments[param.id]?.stringValue)?.splitSize?.wireValue ?? ""
-            },
-            set: { raw in
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty {
-                    editor.setLiteral(.string(Disposition.split(direction, nil).wireValue), for: param.id)
-                } else if let parsed = SplitPaneSize.parse(trimmed) {
-                    editor.setLiteral(.string(Disposition.split(direction, parsed).wireValue), for: param.id)
-                }
-            }
-        )
-    }
-
-    private func primeEditor(_ targetEditor: CommandParameterBindingEngine) {
-        targetEditor.refreshAllPluginDynamicSchemas()
-        for param in targetEditor.parameters where param.kind != .text || param.semanticType == .disposition {
-            targetEditor.loadCompletions(for: param.id, query: "")
-        }
-    }
-
-    private func argumentBinding(for param: CommandParameter) -> Binding<String> {
-        Binding(
-            get: { editor.literalArguments[param.id]?.displayText ?? "" },
-            set: { newValue in
-                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                editor.setLiteral(trimmed.isEmpty ? nil : .string(trimmed), for: param.id)
-                for p in editor.parameters where p.completionDependencyIDs.contains(param.id) {
-                    editor.loadCompletions(for: p.id, query: "")
-                }
-            }
-        )
     }
 }
 
