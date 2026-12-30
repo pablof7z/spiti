@@ -1841,10 +1841,14 @@ private struct DocumentToolbarModifier: ViewModifier {
                         peopleMenu
                     }
                     if state.showsDoneButton {
-                        Button("Done") {
+                        Button {
                             actions.onDone()
+                        } label: {
+                            Text("Done")
+                                .foregroundStyle(.white)
                         }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
                         .tint(Color.spitiAccent)
                         .accessibilityIdentifier("note-edit-toggle")
                     }
