@@ -618,8 +618,16 @@ pub fn extract_note_changes_with_limit(
     let start_index = buckets.len().saturating_sub(window);
     let slice = &buckets[start_index..];
 
+    struct CheckoutRestoreGuard<'a>(&'a LoroDoc);
+    impl Drop for CheckoutRestoreGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.try_checkout_to_latest();
+        }
+    }
+
     let mut versions: Vec<MaterializedVersion> = Vec::with_capacity(slice.len());
     let mut prev_map_ts: Option<i64> = None;
+    let _restore_guard = CheckoutRestoreGuard(doc);
 
     for bucket in slice {
         let frontiers = doc.vv_to_frontiers(&bucket.vv);

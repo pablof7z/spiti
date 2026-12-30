@@ -617,11 +617,12 @@ fn rewrite_inline_line(
             continue;
         }
 
-        // Skip wikilink image/file embeds `![[target]]` completely.
+        // Preserve wikilink image/file embeds `![[target]]` verbatim without rewriting.
         if i + 2 < bytes.len() && bytes[i] == b'!' && bytes[i + 1] == b'[' && bytes[i + 2] == b'[' {
             if let Some(rel_close) = line[i + 3..].find("]]") {
                 let inner = &line[i + 3..i + 3 + rel_close];
                 if !inner.contains('\n') && !inner.contains('\r') && !inner.contains('[') {
+                    out.push_str(&line[i..i + 3 + rel_close + 2]);
                     i += 3 + rel_close + 2;
                     continue;
                 }
@@ -1589,5 +1590,31 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn rewrite_preserves_wikilink_embeds_verbatim() {
+        let old_src = wp("notes/a.md");
+        let new_src = wp("notes/a.md");
+        let old_target = wp("notes/b.md");
+        let new_target = wp("archive/b.md");
+        let moved = HashMap::from([(old_target.comparison_key(), new_target.clone())]);
+        let pre = PathResolver::new(&[old_src.clone(), old_target.clone()]);
+        let post = PathResolver::new(&[new_src.clone(), new_target.clone()]);
+        let moved_assets = HashMap::new();
+        let live_assets = HashMap::new();
+
+        let body = "Before ![[photo.png]] and [[b]] after";
+        let rewritten = rewrite_links_for_move(
+            body,
+            &old_src,
+            &new_src,
+            &moved,
+            &moved_assets,
+            &live_assets,
+            &pre,
+            &post,
+        );
+        assert_eq!(rewritten, "Before ![[photo.png]] and [[../archive/b]] after");
     }
 }
