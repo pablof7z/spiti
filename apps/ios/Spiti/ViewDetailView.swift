@@ -880,6 +880,7 @@ struct ViewDetailView: View {
         ViewResultsView(
             store: store,
             sync: sync,
+            hostPath: path,
             activeView: activeView,
             evaluation: evaluation,
             resolved: resolved,
@@ -1069,6 +1070,7 @@ struct ViewDetailView: View {
 struct ViewResultsView<FilterBar: View>: View {
     let store: WorkspaceStore
     var sync: WorkspaceSyncCoordinator?
+    var hostPath: String? = nil
     let activeView: WorkspaceView
     let evaluation: ViewEvaluationResult
     let resolved: ViewStickyRetention.Resolved
@@ -1237,7 +1239,8 @@ struct ViewResultsView<FilterBar: View>: View {
     }
 
     private var notesListBody: some View {
-        ScrollView {
+        let resolvedAppearance = store.resolvedAppearance(forNotePath: hostPath).effective
+        return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if let editableTitle {
                     editableTitle
@@ -1261,6 +1264,7 @@ struct ViewResultsView<FilterBar: View>: View {
                         store: store,
                         sync: sync,
                         view: activeView,
+                        hostPath: hostPath ?? "",
                         dimmedTargets: resolved.nonMatchingEntryPaths,
                         rowAccessibilityIDPrefix: noteRowAccessibilityIDPrefix,
                         surface: navigationSurface,
@@ -1269,6 +1273,8 @@ struct ViewResultsView<FilterBar: View>: View {
                     .padding(.bottom, 16)
                 }
             }
+            .frame(maxWidth: resolvedAppearance.contentWidth.frameMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 

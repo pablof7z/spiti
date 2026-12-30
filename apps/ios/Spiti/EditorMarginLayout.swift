@@ -40,17 +40,19 @@ enum EditorAnnotationPresentationMode: Equatable {
 
 /// Pure geometry layout engine shared by the margin rail and anchored popover host.
 enum EditorMarginLayout {
-    static let defaultContentMaxWidth: CGFloat = 760
+    static let defaultContentMaxWidth: CGFloat = ContentWidthSetting.default.maxWidth ?? 760
     static let defaultRailWidth: CGFloat = 260
     static let defaultRailSpacing: CGFloat = 20
 
     static func presentationMode(
         viewportWidth: CGFloat,
-        contentMaxWidth: CGFloat = 760,
+        contentMaxWidth: CGFloat? = EditorMarginLayout.defaultContentMaxWidth,
         railWidth: CGFloat = 260,
         railSpacing: CGFloat = 20
     ) -> EditorAnnotationPresentationMode {
-        guard viewportWidth.isFinite, viewportWidth >= contentMaxWidth + railSpacing + railWidth else {
+        guard let contentMaxWidth,
+              viewportWidth.isFinite,
+              viewportWidth >= contentMaxWidth + railSpacing + railWidth else {
             return .anchoredPopover
         }
         return .marginRail(railWidth: railWidth)

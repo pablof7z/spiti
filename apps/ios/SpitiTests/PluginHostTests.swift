@@ -840,6 +840,35 @@ final class PluginHostTests: XCTestCase {
             EditorMarginLayout.presentationMode(viewportWidth: 900, contentMaxWidth: 600, railWidth: 240, railSpacing: 20),
             .marginRail(railWidth: 240)
         )
+        // ContentWidthSetting presets: narrow (620+20+260=900), default (1040), wide (960+20+260=1240), full (nil -> popover)
+        XCTAssertEqual(
+            EditorMarginLayout.presentationMode(viewportWidth: 899, contentMaxWidth: ContentWidthSetting.narrow.maxWidth),
+            .anchoredPopover
+        )
+        XCTAssertEqual(
+            EditorMarginLayout.presentationMode(viewportWidth: 900, contentMaxWidth: ContentWidthSetting.narrow.maxWidth),
+            .marginRail(railWidth: 260)
+        )
+        XCTAssertEqual(
+            EditorMarginLayout.presentationMode(viewportWidth: 1039, contentMaxWidth: ContentWidthSetting.default.maxWidth),
+            .anchoredPopover
+        )
+        XCTAssertEqual(
+            EditorMarginLayout.presentationMode(viewportWidth: 1040, contentMaxWidth: ContentWidthSetting.default.maxWidth),
+            .marginRail(railWidth: 260)
+        )
+        XCTAssertEqual(
+            EditorMarginLayout.presentationMode(viewportWidth: 1239, contentMaxWidth: ContentWidthSetting.wide.maxWidth),
+            .anchoredPopover
+        )
+        XCTAssertEqual(
+            EditorMarginLayout.presentationMode(viewportWidth: 1240, contentMaxWidth: ContentWidthSetting.wide.maxWidth),
+            .marginRail(railWidth: 260)
+        )
+        XCTAssertEqual(
+            EditorMarginLayout.presentationMode(viewportWidth: 2400, contentMaxWidth: ContentWidthSetting.full.maxWidth),
+            .anchoredPopover
+        )
     }
 
     func testEditorMarginLayoutGreedyStackingAndFocusPinning() {
@@ -2833,6 +2862,97 @@ final class PluginHostTests: XCTestCase {
         let contactRow = LinkListDisplayRow.forEntry(entries[0], title: entries[0].title, iconImage: nil, isExternal: false, listHasAnyIcon: hasAnyIcon, accessibilityIdentifier: "c")
         XCTAssertEqual(hasAnyIcon, contactRow.icon != nil)
         XCTAssertTrue(hasAnyIcon)
+    }
+
+    func testNotesListViewConstrainsWidthToAppearanceContentWidthAndKeepsScrollViewFullBleed() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-list-width-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(path: "alpha.md", markdown: "# Alpha\nBody\n")
+        try store.notes.saveNote(path: "beta.md", markdown: "# Beta\nBody\n")
+        try store.reload()
+
+        let view = WorkspaceView(
+            id: "recent-changes",
+            title: "Recent changes",
+            filter: FilterGroup(id: "where"),
+            viewAs: .notes,
+            notesLayout: .list
+        )
+        let evaluation = store.evaluateView(view)
+        let retentionKey = ViewStickyRetention.ResetKey(
+            viewID: view.id,
+            filter: view.filter,
+            viewAs: view.viewAs,
+            searchQuery: "",
+            kanbanConfig: nil
+        )
+        let resolved = ViewStickyRetention().resolved(
+            against: evaluation,
+            key: retentionKey,
+            view: view,
+            index: store.index
+        )
+
+        func findDescendant<T: UIView>(in root: UIView, where predicate: (T) -> Bool = { _ in true }) -> T? {
+            if let match = root as? T, predicate(match) { return match }
+            for child in root.subviews {
+                if let found: T = findDescendant(in: child, where: predicate) { return found }
+            }
+            return nil
+        }
+
+        let viewportWidth: CGFloat = 1400
+        let expectedWidths: [(ContentWidthSetting, CGFloat)] = [
+            (.default, 760),
+            (.narrow, 620),
+            (.wide, 960),
+            (.full, viewportWidth),
+        ]
+
+        for (setting, expectedWidth) in expectedWidths {
+            try store.setAppContentWidth(setting)
+            let resultsView = ViewResultsView(
+                store: store,
+                hostPath: "views/recent-changes.md",
+                activeView: view,
+                evaluation: evaluation,
+                resolved: resolved,
+                hasActiveFilters: false,
+                calendarLayout: .constant(.month),
+                onOpenPage: { _ in },
+                filterBar: { EmptyView() }
+            )
+            let controller = UIHostingController(rootView: resultsView)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: viewportWidth, height: 800))
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+
+            for _ in 0..<8 {
+                controller.view.setNeedsLayout()
+                controller.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+
+            let scrollView: UIScrollView = try XCTUnwrap(
+                findDescendant(in: controller.view) { !($0 is UICollectionView) },
+                "Expected full-bleed outer ScrollView for \(setting)"
+            )
+            let listView: SelfSizingLinkListCollectionView = try XCTUnwrap(
+                findDescendant(in: controller.view),
+                "Expected SelfSizingLinkListCollectionView for \(setting)"
+            )
+            let scrollRect = scrollView.convert(scrollView.bounds, to: window)
+            let listRect = listView.convert(listView.bounds, to: window)
+
+            XCTAssertEqual(scrollRect.width, viewportWidth, accuracy: 1.0, "ScrollView must stay full-bleed for \(setting)")
+            XCTAssertEqual(listRect.width, expectedWidth, accuracy: 1.0, "List column width must match \(setting)")
+            XCTAssertEqual(listRect.midX, viewportWidth / 2, accuracy: 1.0, "List column must be centered for \(setting)")
+        }
     }
 
     func testSoftDeleteRemovesUnavailablePluginMountAndReconcilesSidebarAndLayout() throws {

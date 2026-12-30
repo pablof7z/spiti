@@ -924,7 +924,10 @@ struct SegmentedNoteEditor: View {
             return false
         } ? path : nil
         GeometryReader { geo in
-            let presentationMode = EditorMarginLayout.presentationMode(viewportWidth: geo.size.width)
+            let presentationMode = EditorMarginLayout.presentationMode(
+                viewportWidth: geo.size.width,
+                contentMaxWidth: appearance.contentWidth.maxWidth
+            )
             let hasAnnotations = noteDecorations.contains(where: \.showsPreview) || annotationFocus.anchorKey != nil
             let showsMarginRail: Bool = {
                 if case .marginRail = presentationMode, hasAnnotations {
@@ -938,10 +941,8 @@ struct SegmentedNoteEditor: View {
                 }
                 return 0
             }()
-            let availableContentWidth = min(
-                max(0, geo.size.width - (showsMarginRail ? railWidth + EditorMarginLayout.defaultRailSpacing : 0)),
-                EditorMarginLayout.defaultContentMaxWidth
-            )
+            let remainingWidth = max(0, geo.size.width - (showsMarginRail ? railWidth + EditorMarginLayout.defaultRailSpacing : 0))
+            let availableContentWidth = appearance.contentWidth.maxWidth.map { min(remainingWidth, $0) } ?? remainingWidth
             let galleryColumnCount = availableContentWidth < 560 ? 2 : 3
             let displayLayout = session.displayLayout
             let galleryEndIndices: Set<Int> = Set(displayLayout.items.compactMap { item in
@@ -1711,14 +1712,14 @@ struct SegmentedNoteEditor: View {
                                 )
                             )
                         }
-                        .frame(maxWidth: EditorMarginLayout.defaultContentMaxWidth, minHeight: geo.size.height, alignment: .topLeading)
+                        .frame(maxWidth: appearance.contentWidth.frameMaxWidth, minHeight: geo.size.height, alignment: .topLeading)
                         .coordinateSpace(name: "segmented-editor-content")
                         .overlay(alignment: .topLeading) {
                             if !showsMarginRail {
                                 EditorAnchoredPopoverHostView(
                                     logicalPath: logicalNotePath,
                                     origin: pluginSelectionBox.origin,
-                                    contentWidth: min(geo.size.width, EditorMarginLayout.defaultContentMaxWidth),
+                                    contentWidth: availableContentWidth,
                                     annotationFocus: annotationFocus,
                                     anchorRects: resolvedAnchorRects,
                                     decorationsRevision: observedPluginDecorationsRevision,
@@ -1735,6 +1736,7 @@ struct SegmentedNoteEditor: View {
                             EditorMarginRailView(
                                 logicalPath: logicalNotePath,
                                 railWidth: railWidth,
+                                contentWidth: availableContentWidth,
                                 decorations: noteDecorations,
                                 activeOverlay: activeOverlay,
                                 annotationFocus: annotationFocus,

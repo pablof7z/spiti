@@ -73,11 +73,12 @@ struct EditorAnnotationCardSlotView: View, Equatable {
     }
 }
 
-/// Wide-viewport trailing margin rail laid out beside the 760pt prose column inside the
+/// Wide-viewport trailing margin rail laid out beside the prose column inside the
 /// editor's `ScrollView` so cards track text scrolling with zero lag.
 struct EditorMarginRailView: View {
     let logicalPath: String
     let railWidth: CGFloat
+    var contentWidth: CGFloat = EditorMarginLayout.defaultContentMaxWidth
     let decorations: [PluginEditorDecoration]
     let activeOverlay: PluginEditorOverlay?
     let annotationFocus: EditorAnnotationFocus
@@ -111,7 +112,7 @@ struct EditorMarginRailView: View {
                 let rect = EditorMarginLayout.resolvedAnchorRect(
                     for: key,
                     measuredRects: anchorRects,
-                    contentWidth: EditorMarginLayout.defaultContentMaxWidth
+                    contentWidth: contentWidth
                 )
                 let height = cardHeights[key] ?? Self.estimatedCardHeight
                 items.append(MarginAnchorItem(key: key, anchorY: max(0, rect.minY), anchorX: max(0, rect.minX), cardHeight: height))
