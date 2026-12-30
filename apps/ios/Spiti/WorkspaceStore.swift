@@ -247,7 +247,9 @@ final class WorkspaceStore {
     private var visibleNoteStack: [(token: UUID, path: String)] = []
     private(set) var isAppActive: Bool = true
     let beforeSave: ((String) throws -> Void)?
+    #if targetEnvironment(macCatalyst)
     var folderWatcher: FolderWatcher?
+    #endif
     private var reconcileTask: Task<Void, Never>?
     internal var commitObserverTask: Task<Void, Never>?
     private var hasPendingReconcile = false
@@ -593,18 +595,22 @@ final class WorkspaceStore {
             self?.refreshPinnedViewSummaries(for: delta)
         }
         self.pluginHost.attach(store: self)
+        #if targetEnvironment(macCatalyst)
         let watcher = FolderWatcher(rootURL: markdownFolderURL) { [weak self] in
             self?.scheduleReconcileFolder()
         }
         self.folderWatcher = watcher
         watcher.start()
+        #endif
     }
 
     deinit {
         commitObserverTask?.cancel()
         reconcileTask?.cancel()
         pendingPinnedViewSummariesTask?.cancel()
+        #if targetEnvironment(macCatalyst)
         folderWatcher?.stop()
+        #endif
     }
 
     /// Opens SQLite and runs the initial folder reconciliation off the main actor, then
@@ -1533,7 +1539,6 @@ final class WorkspaceStore {
     func setAppActive(_ active: Bool) {
         guard isAppActive != active else { return }
         isAppActive = active
-        folderWatcher?.setPaused(!active)
         if active, let visiblePath = activeVisiblePath {
             markNoteSeen(path: visiblePath)
         }
@@ -2713,13 +2718,19 @@ final class WorkspaceStore {
         return failed.markdown
     }
 
+    func recordLocalFolderWrite(relativePath: String, expectedByteCount: Int? = nil) {
+        #if targetEnvironment(macCatalyst)
+        folderWatcher?.recordLocalWrite(relativePath: relativePath, expectedByteCount: expectedByteCount)
+        #endif
+    }
+
     func recordAndMergeBacklinks(
         primary: [String: String],
         backlinks: [PeerNoteWrite]
     ) -> [String: String] {
         var merged = primary
         for note in backlinks {
-            folderWatcher?.recordLocalWrite(relativePath: note.path, expectedByteCount: note.markdown.utf8.count)
+            recordLocalFolderWrite(relativePath: note.path, expectedByteCount: note.markdown.utf8.count)
             merged[note.path] = note.markdown
         }
         return merged
@@ -2731,7 +2742,7 @@ final class WorkspaceStore {
             try beforeSave?(newText)
             let result = try notes.applyNoteEdit(path: path, snapshot: snapshot, markdown: newText)
             let saved = result.snapshot
-            folderWatcher?.recordLocalWrite(relativePath: path, expectedByteCount: saved.markdown.utf8.count)
+            recordLocalFolderWrite(relativePath: path, expectedByteCount: saved.markdown.utf8.count)
             didWrite(recordAndMergeBacklinks(primary: [path: saved.markdown], backlinks: result.updatedBacklinks))
             editorSnapshots[path] = saved
         } catch {
@@ -2751,7 +2762,7 @@ final class WorkspaceStore {
             category: "save",
             detail: "Saved \(URL(fileURLWithPath: path).lastPathComponent)"
         )
-        folderWatcher?.recordLocalWrite(relativePath: path, expectedByteCount: newText.utf8.count)
+        recordLocalFolderWrite(relativePath: path, expectedByteCount: newText.utf8.count)
         let savedText = resolvedSavedText(for: path, fallback: newText)
         didWrite(recordAndMergeBacklinks(primary: [path: savedText], backlinks: backlinks))
         if nudgeSync {
@@ -2855,7 +2866,7 @@ final class WorkspaceStore {
         guard let saved else { return nil }
 
         localWriteGeneration &+= 1
-        folderWatcher?.recordLocalWrite(relativePath: source, expectedByteCount: saved.utf8.count)
+        recordLocalFolderWrite(relativePath: source, expectedByteCount: saved.utf8.count)
         didSave?()
         do {
             try await reloadAsync()

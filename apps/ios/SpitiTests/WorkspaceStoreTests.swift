@@ -211,6 +211,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(try WorkspaceStore(rootDirectory: appStorage).text(for: "private.md"), "App storage note")
     }
 
+    #if targetEnvironment(macCatalyst)
     func testLiveExternalEditsTriggerFolderWatcherAutomatically() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -228,7 +229,7 @@ final class WorkspaceStoreTests: XCTestCase {
             reconcileCount += 1
         }
 
-        // Allow initial FolderWatcher setup to register descriptors.
+        // Allow initial FolderWatcher setup to register FSEventStream.
         try await Task.sleep(for: .milliseconds(100))
 
         // 1. Atomic external edit (as performed by vim/VS Code/macOS editors)
@@ -253,6 +254,7 @@ final class WorkspaceStoreTests: XCTestCase {
         }
         XCTAssertEqual(store.text(for: "projects/kitchen.md"), "# Kitchen\n- [ ] Order tiles\n")
     }
+    #endif
 
     func testConcurrentExternalAndInAppEditsMergeViaCRDTAndSkipSymlinks() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -337,6 +339,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(reopened.text(for: "home.md"), "Offline draft")
     }
 
+    #if targetEnvironment(macCatalyst)
     private func writeInPlace(_ content: String, to url: URL) throws {
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
@@ -369,7 +372,7 @@ final class WorkspaceStoreTests: XCTestCase {
         }
 
         var changes = 0
-        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02, pollInterval: 0.04) {
+        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02) {
             changes += 1
         }
         watcher.start()
@@ -407,7 +410,7 @@ final class WorkspaceStoreTests: XCTestCase {
         }
 
         var changes = 0
-        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02, pollInterval: 0.04) {
+        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02) {
             changes += 1
         }
         watcher.start()
@@ -440,7 +443,7 @@ final class WorkspaceStoreTests: XCTestCase {
         }
 
         var changes = 0
-        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02, pollInterval: 0.04) {
+        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02) {
             changes += 1
         }
         watcher.start()
@@ -469,7 +472,7 @@ final class WorkspaceStoreTests: XCTestCase {
         try Data("# Hello\n".utf8).write(to: root.appendingPathComponent("home.md"))
 
         var changes = 0
-        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02, pollInterval: 0.05) {
+        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.02) {
             changes += 1
         }
         watcher.start()
@@ -485,6 +488,7 @@ final class WorkspaceStoreTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(changes, 0, "Transient dotfile staging must not trigger FolderWatcher")
     }
+    #endif
 
     func testConcurrentExternalEditDuringScheduledReconcileIsNotDropped() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1008,6 +1012,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertGreaterThan(store.todosRevisionTick, baseTodos)
     }
 
+    #if targetEnvironment(macCatalyst)
     func testFolderWatcherRecordLocalWriteSuppressesSelfTriggeredCallback() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1017,7 +1022,7 @@ final class WorkspaceStoreTests: XCTestCase {
         try Data("# Initial\n".utf8).write(to: fileURL)
 
         var changes = 0
-        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.04, pollInterval: 0.1) {
+        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.04) {
             changes += 1
         }
         watcher.start()
@@ -1037,6 +1042,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let detected = try await waitForIncrement(of: { changes }, above: 0, timeout: 1.5)
         XCTAssertTrue(detected, "Real external edit must still trigger FolderWatcher")
     }
+    #endif
 
     func testSidebarPinnedViewSummariesDefersBodyOnlyEditsUntilDebounceSettles() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -2281,7 +2281,7 @@ TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/MainThreadHitchWatchdog.swift": 1,
     "apps/ios/Spiti/MarkdownInlineTextView.swift": 1,
     "apps/ios/Spiti/NoteIconEditor.swift": 1,
-    "apps/ios/Spiti/NotesFolder.swift": 3,
+    "apps/ios/Spiti/NotesFolder.swift": 1,
     "apps/ios/Spiti/Plugins/SpitiPluginWindowToolbar.swift": 1,
     "apps/ios/Spiti/SegmentedChecklistSection.swift": 1,
     "apps/ios/Spiti/SegmentedEditorSession.swift": 2,

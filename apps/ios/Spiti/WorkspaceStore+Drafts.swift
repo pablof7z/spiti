@@ -65,7 +65,7 @@ extension WorkspaceStore {
             sidebarSignatureByPath.removeValue(forKey: resolved)
             paths = markdown.keys.sorted()
         }
-        folderWatcher?.recordLocalWrite(relativePath: finalPath, expectedByteCount: published.note.markdown.utf8.count)
+        recordLocalFolderWrite(relativePath: finalPath, expectedByteCount: published.note.markdown.utf8.count)
         archiveAncestors = published.visibility.archiveAncestors
         activeFilePaths = Set(published.visibility.activePaths)
         noteIDByPath[finalPath] = published.note.noteId

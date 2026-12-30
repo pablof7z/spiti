@@ -1,7 +1,7 @@
-import Darwin
 import Foundation
 #if targetEnvironment(macCatalyst)
 import CoreServices
+import Darwin
 #endif
 
 enum NotesFolderError: LocalizedError {
@@ -31,9 +31,9 @@ final class NotesFolder {
     }
 }
 
-/// Watches a Markdown workspace folder for external edits.
-/// - On Mac Catalyst: uses kernel-backed recursive `FSEventStream` (0 FDs, O(changed paths), zero periodic polling).
-/// - On iOS: uses a capped kqueue descriptor set backed by a post-completion adaptive-backoff metadata poll.
+#if targetEnvironment(macCatalyst)
+/// Watches a Markdown workspace folder for external edits on Mac Catalyst
+/// using a kernel-backed recursive `FSEventStream` (0 FDs, O(changed paths), zero periodic polling).
 final class FolderWatcher: @unchecked Sendable {
     private struct EntrySignature: Equatable {
         let isDirectory: Bool
@@ -47,31 +47,18 @@ final class FolderWatcher: @unchecked Sendable {
         let directories: Set<String>
     }
 
-    private struct ScanResult {
-        let snapshot: FolderSnapshot
-        let watchPaths: Set<String>
-    }
-
     private let rootURL: URL
     private let rootPathPrefix: String
     private let debounceInterval: TimeInterval
-    private let pollInterval: TimeInterval
     private let onChange: @MainActor @Sendable () -> Void
     private let queue = DispatchQueue(label: "spiti.folder-watcher", qos: .utility)
-    private let maxWatchedDescriptors = 32
 
-    private var sources: [String: DispatchSourceFileSystemObject] = [:]
-    private var pollWorkItem: DispatchWorkItem?
     private var lastSnapshot: FolderSnapshot?
     private var debounceWorkItem: DispatchWorkItem?
     private var isStopped = false
-    private var isPaused = false
-
-    #if targetEnvironment(macCatalyst)
     private var eventStream: FSEventStreamRef?
     private var pendingEventPaths = Set<String>()
     private var pendingFullRescan = false
-    #endif
 
     private static let statKeys: Set<URLResourceKey> = [
         .isDirectoryKey,
@@ -85,7 +72,6 @@ final class FolderWatcher: @unchecked Sendable {
     init(
         rootURL: URL,
         debounceInterval: TimeInterval = 0.15,
-        pollInterval: TimeInterval = 3.0,
         onChange: @escaping @MainActor @Sendable () -> Void
     ) {
         let resolvedPath: String = {
@@ -98,56 +84,24 @@ final class FolderWatcher: @unchecked Sendable {
         self.rootURL = URL(fileURLWithPath: resolvedPath, isDirectory: true)
         self.rootPathPrefix = resolvedPath.hasSuffix("/") ? resolvedPath : (resolvedPath + "/")
         self.debounceInterval = debounceInterval
-        self.pollInterval = pollInterval
         self.onChange = onChange
     }
 
     deinit {
         debounceWorkItem?.cancel()
-        pollWorkItem?.cancel()
-        #if targetEnvironment(macCatalyst)
         if let stream = eventStream {
             FSEventStreamStop(stream)
             FSEventStreamInvalidate(stream)
             FSEventStreamRelease(stream)
             eventStream = nil
         }
-        #endif
-        for source in sources.values {
-            source.cancel()
-        }
-        sources.removeAll()
     }
 
     func start() {
         queue.async { [weak self] in
             guard let self, !self.isStopped else { return }
-            let scan = self.scanFolder()
-            self.lastSnapshot = scan.snapshot
-            #if targetEnvironment(macCatalyst)
+            self.lastSnapshot = self.scanFolder()
             self.startFSEventStream()
-            #else
-            self.syncWatchers(desiredPaths: scan.watchPaths)
-            self.scheduleNextPoll(delay: self.pollInterval)
-            #endif
-        }
-    }
-
-    func setPaused(_ paused: Bool) {
-        queue.async { [weak self] in
-            guard let self, !self.isStopped else { return }
-            self.isPaused = paused
-            #if targetEnvironment(macCatalyst)
-            // Idle FSEventStream uses 0% CPU (kernel push); keep watching for external edits.
-            _ = paused
-            #else
-            if paused {
-                self.pollWorkItem?.cancel()
-                self.pollWorkItem = nil
-            } else if self.pollWorkItem == nil {
-                self.scheduleNextPoll(delay: self.pollInterval)
-            }
-            #endif
         }
     }
 
@@ -157,20 +111,12 @@ final class FolderWatcher: @unchecked Sendable {
             self.isStopped = true
             self.debounceWorkItem?.cancel()
             self.debounceWorkItem = nil
-            self.pollWorkItem?.cancel()
-            self.pollWorkItem = nil
-            #if targetEnvironment(macCatalyst)
             self.stopFSEventStream()
-            #endif
-            for source in self.sources.values {
-                source.cancel()
-            }
-            self.sources.removeAll()
         }
     }
 
     /// Updates `lastSnapshot` with the post-write signature of a path written by Spiti itself
-    /// so the subsequent FSEvent/vnode notification does not trigger a redundant `reconcileFolder()`.
+    /// so the subsequent FSEvent notification does not trigger a redundant `reconcileFolder()`.
     /// Stats the file synchronously on the caller's thread (verifying `expectedByteCount` when
     /// provided) so a concurrent external edit occurring before `queue.async` runs is never swallowed.
     func recordLocalWrite(relativePath: String, expectedByteCount: Int? = nil) {
@@ -223,7 +169,6 @@ final class FolderWatcher: @unchecked Sendable {
         return false
     }
 
-    #if targetEnvironment(macCatalyst)
     private func startFSEventStream() {
         guard eventStream == nil, !isStopped else { return }
         var context = FSEventStreamContext(
@@ -257,8 +202,6 @@ final class FolderWatcher: @unchecked Sendable {
             latency,
             flags
         ) else {
-            // Fallback to adaptive poll if stream creation ever fails.
-            scheduleNextPoll(delay: pollInterval)
             return
         }
         FSEventStreamSetDispatchQueue(stream, queue)
@@ -267,7 +210,6 @@ final class FolderWatcher: @unchecked Sendable {
         } else {
             FSEventStreamInvalidate(stream)
             FSEventStreamRelease(stream)
-            scheduleNextPoll(delay: pollInterval)
         }
     }
 
@@ -316,9 +258,9 @@ final class FolderWatcher: @unchecked Sendable {
             self.pendingEventPaths.removeAll(keepingCapacity: true)
 
             if fullRescan || self.lastSnapshot == nil {
-                let scan = self.scanFolder()
-                let changed = scan.snapshot != self.lastSnapshot
-                self.lastSnapshot = scan.snapshot
+                let snapshot = self.scanFolder()
+                let changed = snapshot != self.lastSnapshot
+                self.lastSnapshot = snapshot
                 if changed {
                     self.notifyChange()
                 }
@@ -398,65 +340,16 @@ final class FolderWatcher: @unchecked Sendable {
         }
         return changed
     }
-    #endif
 
-    /// One-shot post-completion adaptive timer so slow scans can never pile up at 100% CPU.
-    private func scheduleNextPoll(delay: TimeInterval) {
-        guard !isStopped, !isPaused, pollInterval > 0 else { return }
-        pollWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.isStopped, !self.isPaused else { return }
-            self.pollWorkItem = nil
-            let start = CFAbsoluteTimeGetCurrent()
-            self.pollForChanges()
-            let elapsed = CFAbsoluteTimeGetCurrent() - start
-            let nextDelay = max(self.pollInterval, elapsed * 4.0)
-            self.scheduleNextPoll(delay: nextDelay)
-        }
-        pollWorkItem = work
-        queue.asyncAfter(deadline: .now() + delay, execute: work)
-    }
-
-    private func pollForChanges() {
-        guard !isStopped, debounceWorkItem == nil else { return }
-        let scan = scanFolder()
-        guard scan.snapshot != lastSnapshot else { return }
-        let directoriesChanged = scan.snapshot.directories != lastSnapshot?.directories
-        lastSnapshot = scan.snapshot
-        if directoriesChanged {
-            syncWatchers(desiredPaths: scan.watchPaths)
-        }
-        notifyChange()
-    }
-
-    private func syncWatchers(desiredPaths: Set<String>) {
-        guard !isStopped else { return }
-
-        for (path, source) in sources where !desiredPaths.contains(path) {
-            source.cancel()
-            sources.removeValue(forKey: path)
-        }
-
-        for path in desiredPaths where sources[path] == nil {
-            if let source = makeSource(for: path) {
-                sources[path] = source
-            }
-        }
-    }
-
-    private func scanFolder() -> ScanResult {
+    private func scanFolder() -> FolderSnapshot {
         let manager = FileManager.default
-        var directories: [String] = []
         var directorySet = Set<String>()
-        var markdownFiles: [String] = []
-        var otherFiles: [String] = []
         var entries: [String: EntrySignature] = [:]
 
         let keys = Self.statKeys
 
         if manager.fileExists(atPath: rootURL.path) {
             let rootPath = rootURL.path
-            directories.append(rootPath)
             directorySet.insert(rootPath)
             let rootValues = try? rootURL.resourceValues(forKeys: keys)
             entries[rootPath] = EntrySignature(
@@ -491,7 +384,6 @@ final class FolderWatcher: @unchecked Sendable {
                         enumerator.skipDescendants()
                         continue
                     }
-                    directories.append(path)
                     directorySet.insert(path)
                     entries[path] = EntrySignature(
                         isDirectory: true,
@@ -500,11 +392,6 @@ final class FolderWatcher: @unchecked Sendable {
                         resourceIdentifier: values.fileResourceIdentifier as? NSObject
                     )
                 } else if values.isRegularFile == true {
-                    if path.lowercased().hasSuffix(".md") {
-                        markdownFiles.append(path)
-                    } else {
-                        otherFiles.append(path)
-                    }
                     entries[path] = EntrySignature(
                         isDirectory: false,
                         modificationTime: values.contentModificationDate?.timeIntervalSinceReferenceDate,
@@ -515,66 +402,7 @@ final class FolderWatcher: @unchecked Sendable {
             }
         }
 
-        var selected = Set<String>()
-        for dir in directories {
-            guard selected.count < maxWatchedDescriptors else { break }
-            selected.insert(dir)
-        }
-        for file in markdownFiles {
-            guard selected.count < maxWatchedDescriptors else { break }
-            selected.insert(file)
-        }
-        for file in otherFiles {
-            guard selected.count < maxWatchedDescriptors else { break }
-            selected.insert(file)
-        }
-        return ScanResult(
-            snapshot: FolderSnapshot(entries: entries, directories: directorySet),
-            watchPaths: selected
-        )
-    }
-
-    private func makeSource(for path: String) -> DispatchSourceFileSystemObject? {
-        let fd = open(path, O_EVTONLY)
-        guard fd >= 0 else { return nil }
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .rename, .delete, .extend, .attrib],
-            queue: queue
-        )
-        source.setEventHandler { [weak self, weak source] in
-            guard let self else { return }
-            if let source, !source.data.intersection([.delete, .rename]).isEmpty {
-                if self.sources[path] === source {
-                    self.sources.removeValue(forKey: path)
-                }
-                source.cancel()
-            }
-            self.scheduleChange()
-        }
-        source.setCancelHandler {
-            close(fd)
-        }
-        source.resume()
-        return source
-    }
-
-    private func scheduleChange() {
-        guard !isStopped else { return }
-        debounceWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.isStopped else { return }
-            self.debounceWorkItem = nil
-            let scan = self.scanFolder()
-            let changed = scan.snapshot != self.lastSnapshot
-            self.lastSnapshot = scan.snapshot
-            self.syncWatchers(desiredPaths: scan.watchPaths)
-            if changed {
-                self.notifyChange()
-            }
-        }
-        debounceWorkItem = work
-        queue.asyncAfter(deadline: .now() + debounceInterval, execute: work)
+        return FolderSnapshot(entries: entries, directories: directorySet)
     }
 
     private func notifyChange() {
@@ -584,3 +412,4 @@ final class FolderWatcher: @unchecked Sendable {
         }
     }
 }
+#endif

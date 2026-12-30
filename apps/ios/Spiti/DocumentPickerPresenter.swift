@@ -12,6 +12,7 @@ final class DocumentPickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdapt
 
     private var activeSession: (pickerID: ObjectIdentifier, action: SingleShotAction<[URL]>)?
 
+    #if targetEnvironment(macCatalyst)
     func pickFolder(preferredSceneID: String? = nil) async -> URL? {
         let urls = await pick(
             contentTypes: [.folder],
@@ -20,6 +21,7 @@ final class DocumentPickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdapt
         )
         return urls?.first
     }
+    #endif
 
     func pickFiles(
         contentTypes: [UTType] = [.item],
