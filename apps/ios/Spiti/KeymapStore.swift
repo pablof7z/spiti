@@ -873,19 +873,7 @@ final class KeymapStore: ObservableObject {
         if changed {
             overrides = nextOverrides
         }
-        let compositesChanged = compositeCommands.relocatePaths(
-            parameterIDs: { id in pathParameterIDs(id).union(uriParameterIDs(id)) },
-            rewrite: { arg in
-                let afterPath = relocation.rewriteCommandPathArgument(arg)
-                if afterPath != arg { return afterPath }
-                return WorkspaceURINavigation.relocateCommandURIArgument(
-                    arg,
-                    workspaceAddress: workspaceAddress,
-                    relocation: relocation
-                )
-            }
-        )
-        if changed && !compositesChanged { persistAndNotify() }
+        if changed { persistAndNotify() }
     }
 
     func syncDynamicLayoutCommands(_ layouts: [WorkspaceLayoutDefinition]) {

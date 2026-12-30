@@ -82,8 +82,6 @@ final class CommandPreferencesFile: ObservableObject {
         case .deleted(let id, let removedDefinition):
             let removedOverride = overrides.removeValue(forKey: .pipeline(id: id)) != nil
             guard removedDefinition || removedOverride else { return }
-        case .relocated:
-            break
         }
         persist()
         didPersistComposite?()

@@ -154,18 +154,6 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         return normalized
     }
 
-    mutating func rewritePathArguments(
-        parameterIDs: (String) -> Set<String>, rewrite: (CommandValue) -> CommandValue
-    ) {
-        for index in steps.indices {
-            for key in parameterIDs(steps[index].commandID) {
-                if case .literal(let value) = steps[index].arguments[key] {
-                    steps[index].arguments[key] = .literal(rewrite(value))
-                }
-            }
-        }
-    }
-
     func preparedForSaving(previous: Self?) -> Self {
         var saved = self
         saved.commandID = previous?.commandID ?? commandID

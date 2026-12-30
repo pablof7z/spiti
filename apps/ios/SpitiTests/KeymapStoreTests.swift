@@ -358,7 +358,7 @@ final class KeymapStoreTests: XCTestCase {
         XCTAssertEqual(store.binding(for: unrelatedTarget), b5)
     }
 
-    func testKeymapRekeyPathOverridesUpdatesTargetsNestedSubfoldersAndHandlesCollisionsDeterministically() async throws {
+    func testKeymapRekeyPathOverridesOnlyChangesPersonalTargetsAndHandlesCollisionsDeterministically() async throws {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -418,16 +418,9 @@ final class KeymapStoreTests: XCTestCase {
             }
         })
 
-        let reloadedComposites = KeymapStore(defaults: defaults).compositeCommands
-        let relocated = reloadedComposites.pipeline(id: pipeline.id)?.steps.first?.arguments
-        XCTAssertEqual(relocated?[NewNoteCommandArgs.directory], .literal(.string(newImplicitSubdir.rawValue)))
-        XCTAssertEqual(relocated?[NewNoteCommandArgs.title], .literal(.string(oldImplicitSubdir.rawValue)))
-        XCTAssertNil(relocated?[NewNoteCommandArgs.template])
-
-        // Saved launcher.open command automatically relocates its `scope` (.path parameter) while preserving tab.
-        let relocatedLauncher = reloadedComposites.pipeline(id: launcherCommand.id)?.steps.first?.arguments
-        XCTAssertEqual(relocatedLauncher?[LauncherCommandArgs.scope], .literal(.string(newImplicitSubdir.rawValue)))
-        XCTAssertEqual(relocatedLauncher?[LauncherCommandArgs.tab], .literal(.string(LauncherTab.commands.wireValue)))
+        let savedDefinitions = KeymapStore(defaults: defaults).compositeCommands
+        XCTAssertEqual(savedDefinitions.pipeline(id: pipeline.id)?.steps.first?.arguments, pipeline.steps.first?.arguments)
+        XCTAssertEqual(savedDefinitions.pipeline(id: launcherCommand.id)?.steps.first?.arguments, launcherCommand.steps.first?.arguments)
 
         XCTAssertNil(store.binding(for: .openPath(oldNote)))
         XCTAssertEqual(store.binding(for: .openPath(newNote)), bNote)

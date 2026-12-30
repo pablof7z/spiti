@@ -10,7 +10,6 @@ final class CompositeCommandRegistry: ObservableObject {
     enum Change {
         case saved(CommandPipeline)
         case deleted(UUID, removedDefinition: Bool)
-        case relocated
     }
 
     @Published private(set) var all: [CommandPipeline]
@@ -57,19 +56,5 @@ final class CompositeCommandRegistry: ObservableObject {
         let index = all.firstIndex { $0.id == id }
         if let index { all.remove(at: index) }
         didChange?(.deleted(id, removedDefinition: index != nil))
-    }
-
-    @discardableResult
-    func relocatePaths(
-        parameterIDs: (String) -> Set<String>, rewrite: (CommandValue) -> CommandValue
-    ) -> Bool {
-        var next = all
-        for pipelineIndex in next.indices {
-            next[pipelineIndex].rewritePathArguments(parameterIDs: parameterIDs, rewrite: rewrite)
-        }
-        guard next != all else { return false }
-        all = next
-        didChange?(.relocated)
-        return true
     }
 }
