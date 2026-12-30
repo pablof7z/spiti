@@ -1104,6 +1104,37 @@ final class CommandPipelineTests: XCTestCase {
         guard case .failed = result else { return XCTFail("Expected failure") }
     }
 
+    func testPipelineCancellationReportsALateCompletionAndStopsLaterSteps() async {
+        var rollbackCount = 0
+        let started = expectation(description: "First handler started")
+        var finish: CheckedContinuation<CommandDispatchResult, Never>?
+        let execution = Task { @MainActor in
+            await CommandPipelineRunner.run(
+                steps: [CommandPipelineStep(commandID: "step.first"), CommandPipelineStep(commandID: "step.second")],
+                snapshot: .init(),
+                readOutput: { _, _, _ in nil },
+                executeStep: { index, _, _, _ in
+                    guard index == 0 else {
+                        XCTFail("The second handler must not start after cancellation")
+                        return .executed(nil)
+                    }
+                    return await withCheckedContinuation { continuation in
+                        finish = continuation
+                        started.fulfill()
+                    }
+                },
+                rollback: { rollbackCount += 1 }
+            )
+        }
+        await fulfillment(of: [started], timeout: 2)
+        execution.cancel()
+        guard let finish else { return XCTFail("The first handler did not start") }
+        finish.resume(returning: .executed(.string("sent")))
+        let result = await execution.value
+        XCTAssertEqual(result, .failed(reason: "Pipeline cancelled after completing Step 1. Some changes may remain."))
+        XCTAssertEqual(rollbackCount, 1)
+    }
+
     func testTypedOutputFieldsCoverObjectCommandsAndKeepTogglesVoid() {
         let objectCommands: [(String, [String])] = [
             (CommandID.openURI, ["path", "uri", "pane"]),

@@ -127,7 +127,9 @@ enum CommandPipelineRunner {
         for (stepIndex, step) in steps.enumerated() {
             if Task.isCancelled {
                 rollback()
-                return .failed(reason: "Pipeline cancelled.")
+                return .failed(reason: outputs.isEmpty
+                    ? "Pipeline cancelled."
+                    : "Pipeline cancelled after completing Step \(stepIndex). Some changes may remain.")
             }
 
             var resolvedArgs: [String: CommandValue] = [:]
@@ -155,7 +157,12 @@ enum CommandPipelineRunner {
             let stepResult = await executeStep(stepIndex, step.commandID, resolvedArgs, snapshot)
             if Task.isCancelled {
                 rollback()
-                return .failed(reason: "Pipeline cancelled.")
+                switch stepResult {
+                case .executed:
+                    return .failed(reason: "Pipeline cancelled after completing Step \(stepIndex + 1). Some changes may remain.")
+                case .failed, .unavailable, .staleTarget:
+                    return stepResult
+                }
             }
             lastResult = stepResult
 
