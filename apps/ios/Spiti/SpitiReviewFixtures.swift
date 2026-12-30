@@ -52,6 +52,11 @@ enum SpitiReviewFixtures {
     @MainActor
     private static func registerWindowCapture() {
         guard let directory = reviewStorageDirectory(), UIReviewScenario.current == .sidebarShowcase else { return }
+        while FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("review-window-\(nextCapture).png").path
+        ) {
+            nextCapture += 1
+        }
         let notification = "app.pfer.spiti.ui-review.capture.\(directory.lastPathComponent)"
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
             Task { @MainActor in SpitiReviewFixtures.captureWindow() }
@@ -67,9 +72,11 @@ enum SpitiReviewFixtures {
         )?.view.window
         guard let directory = reviewStorageDirectory(),
               let window = keyWindow ?? fallback, !window.bounds.isEmpty else { return }
+        var drewWindow = false
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            drewWindow = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
+        guard drewWindow else { return }
         let file = directory.appendingPathComponent("review-window-\(nextCapture).png")
         guard let data = image.pngData(), (try? data.write(to: file, options: .atomic)) != nil else { return }
         nextCapture += 1

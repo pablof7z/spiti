@@ -541,8 +541,8 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         #if !(os(macOS) || targetEnvironment(macCatalyst))
         throw XCTSkip("Exercises Mac Catalyst partial command save and runtime prompting.")
         #else
-        // Given a clean workspace
-        let app = launchSidebarShowcase()
+        // Given an unlinked workspace where commands are saved as workspace files
+        let app = launchSidebarShowcase(unlinkedCommands: true)
 
         // When configuring Open with Target = Split Right and required Path or URI left unset
         _ = openOmnibar(in: app)
@@ -587,7 +587,14 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
             .containing(NSPredicate(format: "label CONTAINS[c] 'Open Split Quick'"))
             .firstMatch
         XCTAssertTrue(savedRow.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Omnibar Saved Partial Command Before Reopening", in: app)
         dismissOmnibar(in: app)
+        app.terminate()
+        app.launch()
+        #if os(macOS)
+        app.activate()
+        #endif
+        XCTAssertTrue(app.descendants(matching: .any)["sidebar-note-projects.md"].firstMatch.waitForExistence(timeout: 15))
 
         // When reopening Cmd+P and running the saved partial command
         _ = openOmnibar(in: app)
