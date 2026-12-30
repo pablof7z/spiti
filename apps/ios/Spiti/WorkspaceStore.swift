@@ -3883,8 +3883,13 @@ final class WorkspaceStore {
         roster?.currentMember?.id.uuidString ?? "local"
     }
 
+    var isLinkMetadataCacheWarm: Bool { cachedLinkMetadataKey == currentLinkMetadataCacheKey }
+
     func isViewNote(_ path: String) -> Bool {
-        linkMetadataEntry(forPath: path)?.isView ?? false
+        guard let storage = resolveViewPath(path) else { return false }
+        return isLinkMetadataCacheWarm
+            ? (cachedLinkMetadata.entry(forPath: storage)?.isView ?? false)
+            : NoteDocument(failedDrafts[storage]?.markdown ?? markdown[storage] ?? "").isView
     }
 
     var allViews: [WorkspaceView] {

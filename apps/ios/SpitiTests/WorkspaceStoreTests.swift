@@ -2082,4 +2082,26 @@ final class ObservableReactivityRegressionTests: XCTestCase {
         try store.softDelete("alpha.md")
         XCTAssertNil(store.noteID(for: "alpha.md"))
     }
+
+    func testIsViewNoteResolvesSingleNoteWithoutWarmingFullLinkMetadataIndex() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        store.edit("regular.md", text: "# Regular\nBody\n")
+        store.edit(
+            "views/board.md",
+            text: "---\ntype: view\n---\n# Board\n```spiti-view\n{\"display\":\"list\"}\n```\n"
+        )
+        try store.reload()
+
+        XCTAssertFalse(store.isLinkMetadataCacheWarm)
+        XCTAssertTrue(store.isViewNote("views/board.md"))
+        XCTAssertTrue(store.isViewNote("views/board"))
+        XCTAssertFalse(store.isViewNote("regular.md"))
+        XCTAssertFalse(store.isViewNote("missing.md"))
+        XCTAssertFalse(
+            store.isLinkMetadataCacheWarm,
+            "isViewNote must not force a full-workspace linkMetadata build on a cold cache"
+        )
+    }
 }
