@@ -38,7 +38,12 @@ enum DaemonHookErrorReader {
            !override.isEmpty {
             return URL(fileURLWithPath: override)
         }
-        guard let home = realUserHomeDirectoryURL() else {
+        #if DEBUG && targetEnvironment(macCatalyst)
+        if SpitiReviewFixtures.reviewStorageDirectory() != nil {
+            return nil
+        }
+        #endif
+        guard !ProcessInfo.isBenchmarkIsolated, let home = realUserHomeDirectoryURL() else {
             return nil
         }
         return home

@@ -796,7 +796,7 @@ final class WorkspacePool: ObservableObject {
 
     #if targetEnvironment(macCatalyst)
     func registerAllSessionsWithControlHost() async {
-        guard !ProcessInfo.isBenchmarkIsolated,
+        guard sharingEnabled, !ProcessInfo.isBenchmarkIsolated,
               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
         else {
             return
@@ -821,7 +821,7 @@ final class WorkspacePool: ObservableObject {
     }
 
     private func registerSessionWithControlHost(_ session: WorkspaceSession) {
-        guard !ProcessInfo.isBenchmarkIsolated,
+        guard sharingEnabled, !ProcessInfo.isBenchmarkIsolated,
               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
               let groupID = session.store.groupID
         else {
