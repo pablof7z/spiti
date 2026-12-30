@@ -3446,7 +3446,7 @@ impl LocalNotes {
         } else {
             None
         };
-        let _ = crate::folder::resolve_catalog_conflicts_in_doc(
+        let _ = crate::workspace_ops::resolve_catalog_conflicts_in_doc(
             &mut store,
             &catalog_doc,
             &mut catalog,

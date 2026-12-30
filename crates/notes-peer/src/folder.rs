@@ -457,7 +457,7 @@ impl<'a> FolderProjection<'a> {
             Some(_) => {}
         }
 
-        changed |= self.resolve_catalog_conflicts()?;
+        changed |= crate::workspace_ops::resolve_catalog_conflicts(self.store)?;
         changed |= self.cleanup_tombstoned_notes()?;
         changed |= self.reconcile_remote_moves()?;
 
@@ -585,7 +585,7 @@ impl<'a> FolderProjection<'a> {
         let mut changed = false;
         let current_vv = self.store.load(CATALOG_ROOM)?.document.oplog_vv().encode();
         if current_vv != *catalog_vv {
-            changed |= self.resolve_catalog_conflicts()?;
+            changed |= crate::workspace_ops::resolve_catalog_conflicts(self.store)?;
             changed |= self.cleanup_tombstoned_notes()?;
             changed |= self.reconcile_remote_moves()?;
         }
@@ -638,7 +638,7 @@ impl<'a> FolderProjection<'a> {
         let mut changed = false;
         let current_vv = self.store.load(CATALOG_ROOM)?.document.oplog_vv().encode();
         if current_vv != *catalog_vv {
-            changed |= self.resolve_catalog_conflicts()?;
+            changed |= crate::workspace_ops::resolve_catalog_conflicts(self.store)?;
             changed |= self.cleanup_tombstoned_notes()?;
             changed |= self.reconcile_remote_moves()?;
         }
@@ -681,14 +681,6 @@ impl<'a> FolderProjection<'a> {
             &planned,
         )?;
         Ok(!applied.is_empty())
-    }
-
-    /// Deterministically resolves concurrent catalog conflicts (multiple active
-    /// UUIDs claiming the same case-folded path) by keeping the lowest UUID at
-    /// the original path and moving each losing note to a deterministic
-    /// non-colliding conflict path once its document is available locally.
-    pub fn resolve_catalog_conflicts(&mut self) -> Result<bool> {
-        resolve_catalog_conflicts(self.store)
     }
 
     /// Reconciles all non-Markdown workspace files between disk and `ASSETS_ROOM`.
@@ -2149,72 +2141,11 @@ impl RoomStore for FolderProjection<'_> {
     }
 }
 
-pub(crate) fn resolve_catalog_conflicts(store: &mut CheckpointStore) -> Result<bool> {
-    let catalog_doc = store.load(CATALOG_ROOM)?;
-    let mut catalog = Catalog::load(&catalog_doc.document)?;
-    resolve_catalog_conflicts_in_doc(store, &catalog_doc, &mut catalog)
-}
-
-pub(crate) fn resolve_catalog_conflicts_in_doc(
-    store: &mut CheckpointStore,
-    catalog_doc: &RoomCheckpoint,
-    catalog: &mut Catalog,
-) -> Result<bool> {
-    let claims = catalog.claims();
-    let mut used_keys: BTreeSet<String> = claims.keys().cloned().collect();
-    let mut changed = false;
-
-    for group in claims.values() {
-        if group.len() <= 1 {
-            continue;
-        }
-        for loser in &group[1..] {
-            let loser_room = format!("note/{}", loser.document);
-            if !store.has_document(&loser_room)? {
-                continue;
-            }
-            let disambiguated = disambiguated_note_path(&loser.path, loser.document, &used_keys)?;
-            used_keys.insert(disambiguated.comparison_key());
-
-            catalog.move_path(&catalog_doc.document, loser.document, &disambiguated, None)?;
-            catalog.record_move(loser.document, disambiguated);
-
-            store.save(CATALOG_ROOM, catalog_doc)?;
-            changed = true;
-        }
-    }
-    Ok(changed)
-}
-
 fn unix_timestamp_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
-}
-
-fn disambiguated_note_path(
-    original: &WorkspacePath,
-    id: Uuid,
-    used_keys: &BTreeSet<String>,
-) -> Result<WorkspacePath> {
-    let (stem, ext) = original
-        .as_str()
-        .rsplit_once('.')
-        .unwrap_or((original.as_str(), "md"));
-    let short = id.simple().to_string();
-    let short = &short[..8];
-    let first = WorkspacePath::parse(&format!("{stem}-conflict-{short}.{ext}"))?;
-    if !used_keys.contains(&first.comparison_key()) {
-        return Ok(first);
-    }
-    for n in 2..=1000 {
-        let candidate = WorkspacePath::parse(&format!("{stem}-conflict-{short}-{n}.{ext}"))?;
-        if !used_keys.contains(&candidate.comparison_key()) {
-            return Ok(candidate);
-        }
-    }
-    bail!("could not find a unique conflict path")
 }
 
 #[cfg(test)]

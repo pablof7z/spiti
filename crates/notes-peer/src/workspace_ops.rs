@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
@@ -1640,6 +1640,75 @@ pub fn apply_checked_sync_updates(
     Ok(applied)
 }
 
+/// Deterministically resolves concurrent catalog conflicts (multiple active
+/// UUIDs claiming the same case-folded path) by keeping the lowest UUID at
+/// the original path and moving each losing note to a deterministic
+/// non-colliding conflict path once its document is available locally.
+pub fn resolve_catalog_conflicts(store: &mut CheckpointStore) -> Result<bool> {
+    let catalog_doc = store.load(CATALOG_ROOM)?;
+    let mut catalog = Catalog::load(&catalog_doc.document)?;
+    resolve_catalog_conflicts_in_doc(store, &catalog_doc, &mut catalog)
+}
+
+pub fn resolve_catalog_conflicts_in_doc(
+    store: &mut CheckpointStore,
+    catalog_doc: &RoomCheckpoint,
+    catalog: &mut Catalog,
+) -> Result<bool> {
+    let claims = catalog.claims();
+    let mut used_keys: BTreeSet<String> = claims.keys().cloned().collect();
+    let mut planned_moves: Vec<(Uuid, WorkspacePath)> = Vec::new();
+
+    for group in claims.values() {
+        if group.len() <= 1 {
+            continue;
+        }
+        for loser in &group[1..] {
+            let loser_room = format!("note/{}", loser.document);
+            if !store.has_document(&loser_room)? {
+                continue;
+            }
+            let disambiguated = disambiguated_note_path(&loser.path, loser.document, &used_keys)?;
+            used_keys.insert(disambiguated.comparison_key());
+            planned_moves.push((loser.document, disambiguated));
+        }
+    }
+    if planned_moves.is_empty() {
+        return Ok(false);
+    }
+
+    for (document, disambiguated) in planned_moves {
+        catalog.move_path(&catalog_doc.document, document, &disambiguated, None)?;
+        catalog.record_move(document, disambiguated);
+    }
+    store.save_all(&[(CATALOG_ROOM, catalog_doc)])?;
+    Ok(true)
+}
+
+fn disambiguated_note_path(
+    original: &WorkspacePath,
+    id: Uuid,
+    used_keys: &BTreeSet<String>,
+) -> Result<WorkspacePath> {
+    let (stem, ext) = original
+        .as_str()
+        .rsplit_once('.')
+        .unwrap_or((original.as_str(), "md"));
+    let short = id.simple().to_string();
+    let short = &short[..8];
+    let first = WorkspacePath::parse(&format!("{stem}-conflict-{short}.{ext}"))?;
+    if !used_keys.contains(&first.comparison_key()) {
+        return Ok(first);
+    }
+    for n in 2..=1000 {
+        let candidate = WorkspacePath::parse(&format!("{stem}-conflict-{short}-{n}.{ext}"))?;
+        if !used_keys.contains(&candidate.comparison_key()) {
+            return Ok(candidate);
+        }
+    }
+    bail!("could not find a unique conflict path")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1849,6 +1918,103 @@ mod tests {
             .as_deref()
             .expect("expected materialized local_path");
         assert_eq!(std::fs::read(local_path)?, b"m4a-audio-bytes");
+
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_catalog_conflicts_commits_multiple_conflicts_atomically() -> Result<()> {
+        let tmp = tempdir()?;
+        let mut store = CheckpointStore::open(&tmp.path().join("state.sqlite"))?;
+
+        let id_a1 = Uuid::from_u128(1);
+        let id_a2 = Uuid::from_u128(2);
+        let id_b1 = Uuid::from_u128(3);
+        let id_b2 = Uuid::from_u128(4);
+        let id_b3 = Uuid::from_u128(5);
+        let id_c = Uuid::from_u128(6);
+        let id_missing = Uuid::from_u128(7);
+
+        let alpha = WorkspacePath::parse("alpha.md")?;
+        let alpha_upper = WorkspacePath::parse("Alpha.md")?;
+        let beta = WorkspacePath::parse("nested/beta.md")?;
+        let gamma = WorkspacePath::parse("gamma.md")?;
+
+        let cat_doc = store.load(CATALOG_ROOM)?;
+        let cat = Catalog::load(&cat_doc.document)?;
+        cat.insert(&cat_doc.document, id_a1, &alpha)?;
+        cat.insert(&cat_doc.document, id_a2, &alpha_upper)?;
+        cat.insert(&cat_doc.document, id_b1, &beta)?;
+        cat.insert(&cat_doc.document, id_b2, &beta)?;
+        cat.insert(&cat_doc.document, id_b3, &beta)?;
+        cat.insert(&cat_doc.document, id_c, &gamma)?;
+        cat.insert(&cat_doc.document, id_missing, &beta)?;
+
+        let notes = [
+            (id_a1, "# Alpha 1\n"),
+            (id_a2, "# Alpha 2\n"),
+            (id_b1, "# Beta 1\n"),
+            (id_b2, "# Beta 2\n"),
+            (id_b3, "# Beta 3\n"),
+            (id_c, "# Gamma\n"),
+        ];
+        let mut staged: Vec<(String, RoomCheckpoint)> = Vec::with_capacity(notes.len());
+        for (id, body) in notes {
+            let room = format!("note/{id}");
+            let cp = store.load(&room)?;
+            crate::workspace::write_note_content(&cp.document, body)?;
+            staged.push((room, cp));
+        }
+        let mut writes: Vec<(&str, &RoomCheckpoint)> = staged
+            .iter()
+            .map(|(room, cp)| (room.as_str(), cp))
+            .collect();
+        writes.push((CATALOG_ROOM, &cat_doc));
+        store.save_all(&writes)?;
+
+        let commit_seq_before = store.commit_seq();
+        assert!(resolve_catalog_conflicts(&mut store)?);
+        assert_eq!(store.commit_seq(), commit_seq_before + 1);
+
+        let after_catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let by_id: HashMap<Uuid, WorkspacePath> = after_catalog
+            .entries()
+            .map(|e| (e.document, e.path.clone()))
+            .collect();
+
+        // Winners and non-conflicting notes stay at their original paths.
+        assert_eq!(by_id.get(&id_a1), Some(&alpha));
+        assert_eq!(by_id.get(&id_b1), Some(&beta));
+        assert_eq!(by_id.get(&id_c), Some(&gamma));
+        // Missing local document is deferred rather than moved.
+        assert_eq!(by_id.get(&id_missing), Some(&beta));
+
+        // All three local losers moved to distinct non-colliding conflict paths.
+        let moved_a2 = by_id.get(&id_a2).expect("id_a2 present");
+        let moved_b2 = by_id.get(&id_b2).expect("id_b2 present");
+        let moved_b3 = by_id.get(&id_b3).expect("id_b3 present");
+        assert!(moved_a2.as_str().starts_with("Alpha-conflict-"));
+        assert!(moved_b2.as_str().starts_with("nested/beta-conflict-"));
+        assert!(moved_b3.as_str().starts_with("nested/beta-conflict-"));
+
+        let resolved_keys: HashSet<String> = [id_a1, id_a2, id_b1, id_b2, id_b3, id_c]
+            .into_iter()
+            .map(|id| by_id[&id].comparison_key())
+            .collect();
+        assert_eq!(resolved_keys.len(), 6);
+
+        // Every note's content is preserved untouched.
+        for (id, expected_body) in notes {
+            let cp = store.load(&format!("note/{id}"))?;
+            assert_eq!(
+                crate::workspace::read_note_content(&cp.document),
+                expected_body
+            );
+        }
+
+        // Idempotent second run does not touch SQLite or bump commit_seq.
+        assert!(!resolve_catalog_conflicts(&mut store)?);
+        assert_eq!(store.commit_seq(), commit_seq_before + 1);
 
         Ok(())
     }
