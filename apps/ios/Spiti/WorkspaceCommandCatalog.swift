@@ -49,9 +49,9 @@ struct WorkspaceCommandCatalog {
     }
 
     func makePinnedCommand(_ resolved: ResolvedPinnedCommand, contextNotePath: String?) -> LauncherCommand {
-        let title = store.commandCatalog.displayTitle(for: resolved.pin)
-        let icon = store.commandCatalog.displayIcon(for: resolved.pin)
-        let subtitle = resolved.pin.label != nil ? resolved.pin.placementSummary : nil
+        let title = store.commandCatalog.displayTitle(for: resolved)
+        let icon = store.commandCatalog.displayIcon(for: resolved)
+        let subtitle = resolved.label != nil ? resolved.placementSummary : nil
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
                 target: resolved.target,

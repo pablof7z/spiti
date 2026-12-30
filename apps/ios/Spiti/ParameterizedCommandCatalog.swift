@@ -627,21 +627,16 @@ final class ParameterizedCommandCatalog {
         ).plainText
     }
 
-    func displayTitle(for pin: PathPinnedCommand) -> String {
-        if let label = pin.label, !label.isEmpty { return label }
-        let args = pin.arguments.mapValues(CommandValue.string)
-        if !args.isEmpty {
-            return formattedTitle(canonicalCommandID: pin.commandID, boundArguments: args)
+    func displayTitle(for pin: ResolvedPinnedCommand) -> String {
+        if let label = pin.label { return label }
+        if case .parameterizedCommand(_, let arguments) = pin.target {
+            return formattedTitle(canonicalCommandID: pin.commandID, boundArguments: arguments)
         }
-        if let spec = command(id: pin.commandID) {
-            return spec.title
-        }
-        return KeymapStore.shared.title(for: pin.commandTarget)
+        return command(id: pin.commandID)?.title ?? KeymapStore.shared.title(for: pin.target)
     }
 
-    func displayIcon(for pin: PathPinnedCommand) -> String {
-        if let icon = pin.icon, !icon.isEmpty { return icon }
-        return command(id: pin.commandID)?.systemImage ?? "pin.fill"
+    func displayIcon(for pin: ResolvedPinnedCommand) -> String {
+        pin.icon ?? command(id: pin.commandID)?.systemImage ?? "pin.fill"
     }
 
     enum NewNoteResolution: Equatable {

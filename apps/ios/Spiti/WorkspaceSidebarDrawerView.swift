@@ -147,8 +147,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         store.resolvedPinnedCommands(forNotePath: path).map { resolved in
                             SidebarPinnedCommandItem(
                                 resolved: resolved,
-                                title: store.commandCatalog.displayTitle(for: resolved.pin),
-                                systemImage: store.commandCatalog.displayIcon(for: resolved.pin)
+                                title: store.commandCatalog.displayTitle(for: resolved),
+                                systemImage: store.commandCatalog.displayIcon(for: resolved)
                             )
                         }
                     },

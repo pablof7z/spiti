@@ -46,7 +46,7 @@ struct PathPinnedCommandsSettingsView: View {
             } else if store.groupID != nil {
                 Section("Pinned on \(target.displayTitle)") {
                     ForEach(resolved.filter { $0.definedAtScopePath == scope }) { pin in
-                        Label(store.commandCatalog.displayTitle(for: pin.pin), systemImage: store.commandCatalog.displayIcon(for: pin.pin))
+                        Label(store.commandCatalog.displayTitle(for: pin), systemImage: store.commandCatalog.displayIcon(for: pin))
                     }
                 }
             }
@@ -55,8 +55,8 @@ struct PathPinnedCommandsSettingsView: View {
                 Section("Inherited from Ancestors") {
                     ForEach(inherited) { pin in
                         let label = Label(
-                            store.commandCatalog.displayTitle(for: pin.pin),
-                            systemImage: store.commandCatalog.displayIcon(for: pin.pin)
+                            store.commandCatalog.displayTitle(for: pin),
+                            systemImage: store.commandCatalog.displayIcon(for: pin)
                         )
                         if let source = pin.source {
                             Button {
@@ -137,8 +137,11 @@ struct PathPinnedCommandsSettingsView: View {
     }
 
     private func pinLabel(_ commandID: String) -> some View {
-        let pin = PathPinnedCommand(id: commandID, commandID: commandID)
-        return Label(store.commandCatalog.displayTitle(for: pin), systemImage: store.commandCatalog.displayIcon(for: pin))
+        let command = store.commandCatalog.command(id: commandID)
+        return Label(
+            command?.title ?? KeymapStore.shared.title(for: .command(id: commandID)),
+            systemImage: command?.systemImage ?? "pin.fill"
+        )
     }
 
     private func load() {
@@ -189,7 +192,7 @@ struct PinnedCommandsToolbarControl: View {
                         } label: {
                             Label(labelForPin(resolved), systemImage: iconForPin(resolved))
                         }
-                        .accessibilityIdentifier("page-pinned-command-\(resolved.pin.id)")
+                        .accessibilityIdentifier("page-pinned-command-\(resolved.pinID)")
                     }
                 } label: {
                     face(for: primary)
@@ -212,7 +215,7 @@ struct PinnedCommandsToolbarControl: View {
         }
         .buttonStyle(.glassProminent)
         .tint(Color.spitiAccent)
-        .accessibilityIdentifier("page-pinned-command-\(resolved.pin.id)")
+        .accessibilityIdentifier("page-pinned-command-\(resolved.pinID)")
     }
 
     @ViewBuilder

@@ -984,14 +984,10 @@ final class WorkspaceStore {
     func resolvedPinnedCommands(in scope: CanonicalLogicalPath) -> [ResolvedPinnedCommand] {
         settings.resolvedPinnedCommands(in: scope, topologyRevision: directoryTopologyRevision) {
             guard groupID == nil else {
-                return PathPinnedCommandResolver.resolve(in: scope, shared: sharedPathSettings)
+                return PreactivationPinResolver.resolve(in: scope, shared: sharedPathSettings)
             }
             return ((try? notes.effectiveCommandPins(path: scope.authoredPath)) ?? []).map { pin in
-                ResolvedPinnedCommand(
-                    pin: PathPinnedCommand(id: pin.commandId, commandID: pin.commandId),
-                    definedAtScopePath: pin.source.scope,
-                    source: pin.source
-                )
+                ResolvedPinnedCommand(commandID: pin.commandId, source: pin.source)
             }
         }
     }
@@ -999,9 +995,7 @@ final class WorkspaceStore {
     func pathPinnedCommandsCount(for target: SettingsPathTarget) -> Int {
         _ = pinnedCommandsRevisionTick
         if groupID != nil {
-            return LayeredSettingsResolver.explicitSharedPinnedCommands(
-                at: target.scopePath, in: sharedPathSettings
-            ).count
+            return PreactivationPinResolver.defined(at: CanonicalLogicalPath(target.scopePath), in: sharedPathSettings).count
         }
         return (try? commandPinSnapshot(for: target).value.ids?.count) ?? 0
     }

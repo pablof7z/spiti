@@ -2,296 +2,39 @@ import Foundation
 import NotesPeer
 import SpitiPluginKit
 
-/// A command pinned to a workspace path inside shared `.settings.json` under `"pinned_commands"`.
-/// Uses uniform `command_id` + `arguments` (including optional single-token `"disposition"`).
-struct PathPinnedCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
-    static let curatedIcons: [String] = [
-        "pin.fill",
-        "plus.circle",
-        "ant",
-        "doc.badge.plus",
-        "checklist",
-        "lightbulb",
-        "wrench.and.screwdriver",
-        "bolt",
-        "flag",
-        "calendar.badge.plus",
-        "bookmark",
-        "tag",
-        "sparkles",
-        "tray.and.arrow.down",
-        "hammer",
-        "note.text.badge.plus",
-        "person.badge.plus",
-    ]
-
-    var id: String
-    var commandID: String
-    var arguments: [String: String]
-    var label: String?
-    var icon: String?
-    var order: Int
-
-    var commandTarget: CommandTarget {
-        CommandTarget.command(
-            id: commandID,
-            boundArguments: arguments.mapValues(CommandValue.string)
-        )
-    }
-
-    var placementSummary: String? {
-        guard let rawDisp = arguments[CommandParameterID.disposition],
-              let disp = Disposition(wireValue: rawDisp) else {
-            return nil
-        }
-        return disp.shortLabel()
-    }
-
-    init(
-        id: String,
-        commandID: String,
-        arguments: [String: String] = [:],
-        label: String? = nil,
-        icon: String? = nil,
-        order: Int = 0
-    ) {
-        self.id = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.commandID = CommandID.normalize(commandID)
-        self.arguments = arguments.reduce(into: [String: String]()) { acc, pair in
-            let k = pair.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            let v = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !k.isEmpty, !v.isEmpty {
-                acc[k] = v
-            }
-        }
-        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.label = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
-        let trimmedIcon = icon?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.icon = (trimmedIcon?.isEmpty == false) ? trimmedIcon : nil
-        self.order = order
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id
-        case commandID = "command_id"
-        case arguments
-        case label
-        case icon
-        case order
-    }
-
-    init(settingsObject map: [String: SettingsJSONValue], codingPath: [CodingKey] = []) throws {
-        let id: String
-        if let rawID = map[CodingKeys.id.rawValue] {
-            switch rawID {
-            case .string(let value):
-                id = value
-            case .null:
-                id = ""
-            default:
-                throw DecodingError.dataCorrupted(
-                    DecodingError.Context(
-                        codingPath: codingPath,
-                        debugDescription: "PathPinnedCommand 'id' must be a string"
-                    )
-                )
-            }
-        } else {
-            id = ""
-        }
-
-        guard case .string(let commandIDValue) = map[CodingKeys.commandID.rawValue] else {
-            throw DecodingError.dataCorrupted(
-                DecodingError.Context(
-                    codingPath: codingPath,
-                    debugDescription: "PathPinnedCommand requires a string 'command_id'"
-                )
-            )
-        }
-        let rawCommandID = commandIDValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawCommandID.isEmpty else {
-            throw DecodingError.dataCorrupted(
-                DecodingError.Context(
-                    codingPath: codingPath,
-                    debugDescription: "PathPinnedCommand requires a non-empty 'command_id'"
-                )
-            )
-        }
-
-        var rawArgs: [String: String] = [:]
-        if let argsValue = map[CodingKeys.arguments.rawValue] {
-            switch argsValue {
-            case .object(let argMap):
-                for (key, value) in argMap {
-                    guard case .string(let str) = value else {
-                        throw DecodingError.dataCorrupted(
-                            DecodingError.Context(
-                                codingPath: codingPath,
-                                debugDescription: "PathPinnedCommand argument '\(key)' must be a string"
-                            )
-                        )
-                    }
-                    rawArgs[key] = str
-                }
-            case .null:
-                break
-            default:
-                throw DecodingError.dataCorrupted(
-                    DecodingError.Context(
-                        codingPath: codingPath,
-                        debugDescription: "PathPinnedCommand 'arguments' must be an object"
-                    )
-                )
-            }
-        }
-
-        if let rawDisp = rawArgs[CommandParameterID.disposition],
-           Disposition(wireValue: rawDisp) == nil {
-            throw DecodingError.dataCorrupted(
-                DecodingError.Context(
-                    codingPath: codingPath,
-                    debugDescription: "Invalid canonical Disposition '\(rawDisp)' in pinned command arguments"
-                )
-            )
-        }
-
-        let label: String?
-        if let labelValue = map[CodingKeys.label.rawValue] {
-            switch labelValue {
-            case .string(let value): label = value
-            case .null: label = nil
-            default:
-                throw DecodingError.dataCorrupted(
-                    DecodingError.Context(
-                        codingPath: codingPath,
-                        debugDescription: "PathPinnedCommand 'label' must be a string"
-                    )
-                )
-            }
-        } else {
-            label = nil
-        }
-
-        let icon: String?
-        if let iconValue = map[CodingKeys.icon.rawValue] {
-            switch iconValue {
-            case .string(let value): icon = value
-            case .null: icon = nil
-            default:
-                throw DecodingError.dataCorrupted(
-                    DecodingError.Context(
-                        codingPath: codingPath,
-                        debugDescription: "PathPinnedCommand 'icon' must be a string"
-                    )
-                )
-            }
-        } else {
-            icon = nil
-        }
-
-        let order: Int
-        if let orderValue = map[CodingKeys.order.rawValue] {
-            switch orderValue {
-            case .number(let num):
-                guard let exact = Int(exactly: num) else {
-                    throw DecodingError.dataCorrupted(
-                        DecodingError.Context(
-                            codingPath: codingPath,
-                            debugDescription: "PathPinnedCommand 'order' must be an integer"
-                        )
-                    )
-                }
-                order = exact
-            case .null:
-                order = 0
-            default:
-                throw DecodingError.dataCorrupted(
-                    DecodingError.Context(
-                        codingPath: codingPath,
-                        debugDescription: "PathPinnedCommand 'order' must be an integer"
-                    )
-                )
-            }
-        } else {
-            order = 0
-        }
-
-        self.init(
-            id: id,
-            commandID: rawCommandID,
-            arguments: rawArgs,
-            label: label,
-            icon: icon,
-            order: order
-        )
-    }
-
-    func toSettingsObject() -> [String: SettingsJSONValue] {
-        var map: [String: SettingsJSONValue] = [
-            CodingKeys.commandID.rawValue: .string(commandID),
-        ]
-        if !arguments.isEmpty {
-            map[CodingKeys.arguments.rawValue] = .object(arguments.mapValues(SettingsJSONValue.string))
-        }
-        if let label {
-            map[CodingKeys.label.rawValue] = .string(label)
-        }
-        if let icon {
-            map[CodingKeys.icon.rawValue] = .string(icon)
-        }
-        if order != 0 {
-            map[CodingKeys.order.rawValue] = .number(Double(order))
-        }
-        return map
-    }
-
-    init(from decoder: Decoder) throws {
-        let value = try SettingsJSONValue(from: decoder)
-        guard case .object(let map) = value else {
-            throw DecodingError.dataCorrupted(
-                DecodingError.Context(
-                    codingPath: decoder.codingPath,
-                    debugDescription: "Expected JSON object for PathPinnedCommand"
-                )
-            )
-        }
-        try self.init(settingsObject: map, codingPath: decoder.codingPath)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        try SettingsJSONValue.object(toSettingsObject()).encode(to: encoder)
-    }
-
-    static func makeID(from seed: String, existingIDs: Set<String>) -> String {
-        let base = WorkspacePath.slugify(seed)
-        let root = base.isEmpty ? "pin" : base
-        let lowerExisting = Set(existingIDs.map { $0.lowercased() })
-        if !lowerExisting.contains(root.lowercased()) {
-            return root
-        }
-        var suffix = 2
-        while lowerExisting.contains("\(root)-\(suffix)".lowercased()) {
-            suffix += 1
-        }
-        return "\(root)-\(suffix)"
-    }
-}
-
-/// A path-pinned command resolved for a specific workspace path via ancestor-merge.
 struct ResolvedPinnedCommand: Equatable, Hashable, Identifiable, Sendable {
-    let pin: PathPinnedCommand
+    let pinID: String
+    let commandID: String
+    let target: CommandTarget
     let definedAtScopePath: CanonicalLogicalPath
+    var source: CommandPinCell? = nil
+    var label: String? = nil
+    var icon: String? = nil
 
-    let source: CommandPinCell?
+    var id: String { "\(definedAtScopePath.rawValue)::\(pinID.lowercased())" }
 
-    init(pin: PathPinnedCommand, definedAtScopePath: CanonicalLogicalPath, source: CommandPinCell? = nil) {
-        self.pin = pin
-        self.definedAtScopePath = definedAtScopePath
+    init(commandID: String, source: CommandPinCell) {
+        pinID = commandID
+        self.commandID = commandID
+        target = .command(id: commandID)
+        definedAtScopePath = source.scope
         self.source = source
     }
 
-    var id: String { "\(definedAtScopePath.rawValue)::\(pin.id.lowercased())" }
-    var target: CommandTarget { pin.commandTarget }
+    fileprivate init(preactivation pin: PreactivationPin, scope: CanonicalLogicalPath) {
+        pinID = pin.id
+        commandID = pin.commandID
+        target = .command(id: pin.commandID, boundArguments: pin.arguments.mapValues(CommandValue.string))
+        definedAtScopePath = scope
+        label = pin.label
+        icon = pin.icon
+    }
+
+    var placementSummary: String? {
+        guard case .parameterizedCommand(_, let arguments) = target,
+              let value = arguments[CommandParameterID.disposition]?.nonEmptyTrimmedString else { return nil }
+        return Disposition(wireValue: value)?.shortLabel()
+    }
 }
 
 /// A personal global pin stored in `LauncherPinStore`.
@@ -303,125 +46,79 @@ struct PinnedLauncherEntry: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-// MARK: - SettingsNode Persistence (CRDT-Safe Object Map)
+// Display the existing linked-workspace pin map while typed replication is pending.
+fileprivate struct PreactivationPin {
+    let id: String
+    let commandID: String
+    let arguments: [String: String]
+    let label: String?
+    let icon: String?
+    let order: Int
+
+    init?(key: String, value: SettingsJSONValue) {
+        guard case .object(let map) = value, case .string(let commandID) = map["command_id"],
+              !CommandID.normalize(commandID).isEmpty else { return nil }
+        func text(_ field: String) -> String? {
+            guard case .string(let value) = map[field] else { return nil }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        var arguments: [String: String] = [:]
+        switch map["arguments"] {
+        case nil, .null:
+            break
+        case .object(let bindings):
+            for (name, value) in bindings {
+                guard case .string(let string) = value else { return nil }
+                arguments[name] = string
+            }
+        default:
+            return nil
+        }
+        if let disposition = arguments[CommandParameterID.disposition], Disposition(wireValue: disposition) == nil {
+            return nil
+        }
+
+        id = text("id") ?? key
+        self.commandID = CommandID.normalize(commandID)
+        self.arguments = arguments
+        label = text("label")
+        icon = text("icon")
+        switch map["order"] {
+        case nil, .null:
+            order = 0
+        case .number(let value):
+            guard let exact = Int(exactly: value) else { return nil }
+            order = exact
+        default:
+            return nil
+        }
+        guard !id.isEmpty else { return nil }
+    }
+}
 
 extension SettingsNode {
-    static let pinnedCommandsKey = "pinned_commands"
-
-    var pinnedCommands: [PathPinnedCommand]? {
-        get {
-            guard case .object(let map) = raw[Self.pinnedCommandsKey] else { return nil }
-            var parsed: [PathPinnedCommand] = []
-            parsed.reserveCapacity(map.count)
-            for (key, value) in map {
-                guard case .object(let objectMap) = value,
-                      var pin = try? PathPinnedCommand(settingsObject: objectMap)
-                else {
-                    continue
-                }
-                if pin.id.isEmpty {
-                    pin.id = key
-                }
-                guard !pin.id.isEmpty else { continue }
-                parsed.append(pin)
-            }
-            return Self.sortedPinnedCommands(parsed)
-        }
-        set {
-            guard let pins = newValue, !pins.isEmpty else {
-                raw.removeValue(forKey: Self.pinnedCommandsKey)
-                return
-            }
-            var map: [String: SettingsJSONValue] = [:]
-            var usedIDs: Set<String> = []
-            for (index, item) in pins.enumerated() {
-                var normalized = item
-                if normalized.id.isEmpty || usedIDs.contains(normalized.id.lowercased()) {
-                    let seed = normalized.label ?? normalized.commandTarget.storageID
-                    normalized.id = PathPinnedCommand.makeID(from: seed, existingIDs: usedIDs)
-                }
-                usedIDs.insert(normalized.id.lowercased())
-                normalized.order = index
-                map[normalized.id] = .object(normalized.toSettingsObject())
-            }
-            if map.isEmpty {
-                raw.removeValue(forKey: Self.pinnedCommandsKey)
-            } else {
-                raw[Self.pinnedCommandsKey] = .object(map)
-            }
-        }
-    }
-
-    fileprivate static func sortedPinnedCommands(_ pins: [PathPinnedCommand]) -> [PathPinnedCommand] {
-        pins.sorted { lhs, rhs in
-            if lhs.order != rhs.order {
-                return lhs.order < rhs.order
-            }
-            let lhsLabel = lhs.label ?? lhs.id
-            let rhsLabel = rhs.label ?? rhs.id
-            let cmp = lhsLabel.localizedCaseInsensitiveCompare(rhsLabel)
-            if cmp != .orderedSame {
-                return cmp == .orderedAscending
-            }
+    fileprivate var preactivationPins: [PreactivationPin]? {
+        guard case .object(let map) = raw["pinned_commands"] else { return nil }
+        return map.compactMap { PreactivationPin(key: $0.key, value: $0.value) }.sorted { lhs, rhs in
+            if lhs.order != rhs.order { return lhs.order < rhs.order }
+            let order = (lhs.label ?? lhs.id).localizedCaseInsensitiveCompare(rhs.label ?? rhs.id)
+            if order != .orderedSame { return order == .orderedAscending }
             return lhs.id.localizedCaseInsensitiveCompare(rhs.id) == .orderedAscending
         }
     }
 }
 
-// MARK: - LayeredSettingsResolver Extensions for Pinned Commands
-
-extension LayeredSettingsResolver {
-    static func explicitSharedPinnedCommands(
-        at normalizedPath: String,
-        in shared: [String: SettingsNode]
-    ) -> [PathPinnedCommand] {
-        explicitSharedValue(keyPath: \.pinnedCommands, at: normalizedPath, in: shared) ?? []
+enum PreactivationPinResolver {
+    static func defined(at scope: CanonicalLogicalPath, in shared: [String: SettingsNode]) -> [ResolvedPinnedCommand] {
+        let pins = LayeredSettingsResolver.explicitSharedValue(keyPath: \.preactivationPins, at: scope, in: shared) ?? []
+        return pins.map { ResolvedPinnedCommand(preactivation: $0, scope: scope) }
     }
 
-    static func explicitSharedPinnedCommands(
-        at scope: CanonicalLogicalPath,
-        in shared: [String: SettingsNode]
-    ) -> [PathPinnedCommand] {
-        explicitSharedValue(keyPath: \.pinnedCommands, at: scope, in: shared) ?? []
-    }
-}
-
-// MARK: - Path Pinned Commands Resolver (Ancestor-Merge by ID)
-
-enum PathPinnedCommandResolver {
-    static func resolve(
-        in scope: CanonicalLogicalPath,
-        shared: [String: SettingsNode]
-    ) -> [ResolvedPinnedCommand] {
-        let chain = scope.ancestors
-        guard !chain.isEmpty else { return [] }
-        var results: [ResolvedPinnedCommand] = []
+    static func resolve(in scope: CanonicalLogicalPath, shared: [String: SettingsNode]) -> [ResolvedPinnedCommand] {
         var seenIDs: Set<String> = []
-
-        for ancestor in chain.reversed() {
-            let defined = LayeredSettingsResolver.explicitSharedPinnedCommands(
-                at: ancestor,
-                in: shared
-            )
-            for pin in defined {
-                let idKey = pin.id.lowercased()
-                guard seenIDs.insert(idKey).inserted else { continue }
-                results.append(ResolvedPinnedCommand(
-                    pin: pin,
-                    definedAtScopePath: ancestor
-                ))
-            }
-        }
-        return results
-    }
-
-    static func resolveInherited(
-        in scope: CanonicalLogicalPath,
-        shared: [String: SettingsNode]
-    ) -> [ResolvedPinnedCommand] {
-        resolve(in: scope, shared: shared).filter {
-            $0.definedAtScopePath != scope
-        }
+        return scope.ancestors.reversed().flatMap { defined(at: $0, in: shared) }
+            .filter { seenIDs.insert($0.pinID.lowercased()).inserted }
     }
 }
 
