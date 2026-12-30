@@ -134,6 +134,10 @@ final class SpitiTerminalView: TerminalView {
         set {}
     }
 
+    override func paste(_ sender: Any?) {
+        handlePaste(from: .general)
+    }
+
     override func mouseModeChanged(source: Terminal) {
         // SwiftTerm's tap sends a middle click in mouse-reporting mode.
         // Leave its native selection gestures enabled when the terminal owns selection.
@@ -591,6 +595,9 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
     func closeAndKillSession() {
         detachClient()
         SpitiTmuxServer.killSession(sessionName: sessionName, tmuxBinary: tmuxBinary)
+        DispatchQueue.global(qos: .utility).async {
+            TerminalTempImageStore.shared.pruneExpired()
+        }
     }
 
     func handleProcessEOF() {
@@ -691,7 +698,7 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
 }
 
 final class TerminalContainerUIView: UIView {
-    private var terminalView: TerminalView
+    private(set) var terminalView: TerminalView
     private let contentInsets = UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
     var onLayoutReady: (() -> Void)?
     var isActivePane = false
@@ -841,6 +848,7 @@ final class TerminalContainerUIView: UIView {
         super.init(frame: .zero)
         backgroundColor = .systemBackground
         clipsToBounds = true
+        addInteraction(UIDropInteraction(delegate: self))
         attachTerminalViewIfNeeded(terminalView)
     }
 

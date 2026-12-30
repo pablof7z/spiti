@@ -3,6 +3,7 @@ import Foundation
 import SpitiPluginKit
 import SwiftTerm
 import UIKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import SpitiTerminalPlugin
 
@@ -382,6 +383,241 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertNil(session?.exitMessage)
     }
 
+    func testTransferFormatterShellEscapesPaths() {
+        XCTAssertEqual(
+            TerminalTransferFormatter.shellEscapePath("/tmp/screenshot_01-a.png"),
+            "/tmp/screenshot_01-a.png"
+        )
+        XCTAssertEqual(
+            TerminalTransferFormatter.shellEscapePath("/Users/test/My Screenshots/shot 1.png"),
+            "'/Users/test/My Screenshots/shot 1.png'"
+        )
+        XCTAssertEqual(
+            TerminalTransferFormatter.shellEscapePath("/tmp/it's here.txt"),
+            "'/tmp/it'\\''s here.txt'"
+        )
+        XCTAssertEqual(
+            TerminalTransferFormatter.shellEscapePath("/tmp/$(whoami);$HOME"),
+            "'/tmp/$(whoami);$HOME'"
+        )
+        XCTAssertEqual(
+            TerminalTransferFormatter.shellEscapePath(""),
+            "''"
+        )
+    }
+
+    func testTransferFormatterBracketedPasteAndSanitization() {
+        XCTAssertEqual(
+            TerminalTransferFormatter.wrapBracketedPaste("hello world", enabled: false),
+            Array("hello world".utf8)
+        )
+        XCTAssertEqual(
+            TerminalTransferFormatter.wrapBracketedPaste("hello world", enabled: true),
+            Array("\u{1b}[200~hello world\u{1b}[201~".utf8)
+        )
+        XCTAssertEqual(
+            TerminalTransferFormatter.wrapBracketedPaste(
+                "safe\u{1b}[201~injected\u{1b}[200~tail",
+                enabled: true
+            ),
+            Array("\u{1b}[200~safeinjectedtail\u{1b}[201~".utf8)
+        )
+        XCTAssertEqual(TerminalTransferFormatter.wrapBracketedPaste("", enabled: true), [])
+        XCTAssertEqual(TerminalTransferFormatter.wrapBracketedPaste("", enabled: false), [])
+
+        XCTAssertEqual(
+            TerminalTransferFormatter.formatPaths(
+                ["/tmp/a.png", "", "/tmp/my file.png"],
+                bracketedPaste: true
+            ),
+            Array("\u{1b}[200~/tmp/a.png '/tmp/my file.png'\u{1b}[201~".utf8)
+        )
+    }
+
+    func testTempImageStoreMaterializesAndPrunesExpiredFiles() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-terminal-store-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fixedNow = Date(timeIntervalSince1970: 1_750_000_000)
+        let store = TerminalTempImageStore(
+            baseDirectory: tempDir,
+            now: { fixedNow },
+            maxAge: 3600
+        )
+
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let expiredURL = tempDir.appendingPathComponent("paste-old.png")
+        let freshURL = tempDir.appendingPathComponent("paste-fresh.png")
+        try Data([0x01]).write(to: expiredURL)
+        try Data([0x02]).write(to: freshURL)
+        try FileManager.default.setAttributes(
+            [.modificationDate: fixedNow.addingTimeInterval(-7200)],
+            ofItemAtPath: expiredURL.path
+        )
+        try FileManager.default.setAttributes(
+            [.modificationDate: fixedNow.addingTimeInterval(-600)],
+            ofItemAtPath: freshURL.path
+        )
+
+        let pngBytes = try XCTUnwrap(makeTestPNGData())
+        let writtenURL = try store.materialize(imageData: pngBytes, preferredExtension: "png", prefix: "paste")
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: writtenURL.path))
+        XCTAssertEqual(try Data(contentsOf: writtenURL), pngBytes)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: expiredURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshURL.path))
+    }
+
+    func testHandlePasteTextFileURLsAndPNGImageWithBracketedPasteMode() throws {
+        let pasteboard = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-terminal-paste-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = TerminalTempImageStore(baseDirectory: tempDir)
+
+        let view = SpitiTerminalView(frame: CGRect(x: 0, y: 0, width: 800, height: 480))
+        let delegate = CapturingTerminalDelegate()
+        view.terminalDelegate = delegate
+
+        // 1. Plain text without DECSET 2004.
+        pasteboard.items = []
+        pasteboard.string = "echo hi"
+        view.handlePaste(from: pasteboard, imageStore: store)
+        XCTAssertEqual(delegate.lastSentString, "echo hi")
+
+        // Enable DECSET 2004 bracketed paste mode on Terminal.
+        view.feed(text: "\u{1b}[?2004h")
+        XCTAssertTrue(view.getTerminal().bracketedPasteMode)
+
+        // 2. Plain text with DECSET 2004.
+        delegate.sent.removeAll()
+        pasteboard.items = []
+        pasteboard.string = "line1\nline2"
+        view.handlePaste(from: pasteboard, imageStore: store)
+        XCTAssertEqual(delegate.lastSentString, "\u{1b}[200~line1\nline2\u{1b}[201~")
+
+        // 3. Local file URLs take precedence over bare filename string and are shell-escaped.
+        delegate.sent.removeAll()
+        let file1 = URL(fileURLWithPath: "/tmp/my folder/shot 1.png")
+        let file2 = URL(fileURLWithPath: "/tmp/plain.txt")
+        pasteboard.urls = [file1, file2]
+        view.handlePaste(from: pasteboard, imageStore: store)
+        XCTAssertEqual(
+            delegate.lastSentString,
+            "\u{1b}[200~'/tmp/my folder/shot 1.png' /tmp/plain.txt\u{1b}[201~"
+        )
+
+        // 4. PNG image materializes to temp PNG file and sends its bracketed path.
+        delegate.sent.removeAll()
+        let pngData = try XCTUnwrap(makeTestPNGData())
+        pasteboard.items = [[UTType.png.identifier: pngData]]
+        view.handlePaste(from: pasteboard, imageStore: store)
+
+        let pasted = try XCTUnwrap(delegate.lastSentString)
+        XCTAssertTrue(pasted.hasPrefix("\u{1b}[200~"), "Expected bracketed paste prefix, got \(pasted.debugDescription)")
+        XCTAssertTrue(pasted.hasSuffix("\u{1b}[201~"), "Expected bracketed paste suffix, got \(pasted.debugDescription)")
+        let innerPath = String(pasted.dropFirst("\u{1b}[200~".count).dropLast("\u{1b}[201~".count))
+        let unquotedPath = innerPath.hasPrefix("'") && innerPath.hasSuffix("'")
+            ? String(innerPath.dropFirst().dropLast())
+            : innerPath
+        XCTAssertTrue(unquotedPath.hasSuffix(".png"), "Expected .png path, got \(unquotedPath)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unquotedPath))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: unquotedPath)), pngData)
+    }
+
+    func testContainerHandlesDroppedFileURLsAndTransientPNGImage() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-terminal-drop-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = TerminalTempImageStore(baseDirectory: tempDir)
+
+        let view = SpitiTerminalView(frame: CGRect(x: 0, y: 0, width: 800, height: 480))
+        let delegate = CapturingTerminalDelegate()
+        view.terminalDelegate = delegate
+        let container = TerminalContainerUIView(terminalView: view)
+
+        XCTAssertTrue(
+            container.interactions.contains(where: { $0 is UIDropInteraction }),
+            "TerminalContainerUIView must install UIDropInteraction"
+        )
+        container.setDropHighlight(active: true)
+        XCTAssertEqual(container.layer.borderWidth, 2)
+        container.setDropHighlight(active: false)
+        XCTAssertEqual(container.layer.borderWidth, 0)
+
+        // 1. Dropped local file URLs (including spaces).
+        let spacedURL = URL(fileURLWithPath: "/tmp/drop folder/report 2026.pdf")
+        let simpleURL = URL(fileURLWithPath: "/tmp/notes.md")
+        let fileProvider1 = NSItemProvider()
+        fileProvider1.registerDataRepresentation(
+            forTypeIdentifier: UTType.fileURL.identifier,
+            visibility: .all
+        ) { handler in
+            handler(spacedURL.dataRepresentation, nil)
+            return nil
+        }
+        let fileProvider2 = NSItemProvider()
+        fileProvider2.registerDataRepresentation(
+            forTypeIdentifier: UTType.fileURL.identifier,
+            visibility: .all
+        ) { handler in
+            handler(simpleURL.dataRepresentation, nil)
+            return nil
+        }
+
+        let filesDone = expectation(description: "Dropped file URLs sent")
+        container.handleDroppedItemProviders([fileProvider1, fileProvider2], imageStore: store) {
+            filesDone.fulfill()
+        }
+        wait(for: [filesDone], timeout: 3.0)
+        XCTAssertEqual(
+            delegate.lastSentString,
+            "'/tmp/drop folder/report 2026.pdf' /tmp/notes.md"
+        )
+
+        // 2. Dropped transient PNG image with bracketed paste enabled.
+        delegate.sent.removeAll()
+        view.feed(text: "\u{1b}[?2004h")
+        let pngData = try XCTUnwrap(makeTestPNGData())
+        let imageProvider = NSItemProvider()
+        imageProvider.registerDataRepresentation(
+            forTypeIdentifier: UTType.png.identifier,
+            visibility: .all
+        ) { handler in
+            handler(pngData, nil)
+            return nil
+        }
+
+        let imageDone = expectation(description: "Dropped PNG image materialized and sent")
+        container.handleDroppedItemProviders([imageProvider], imageStore: store) {
+            imageDone.fulfill()
+        }
+        wait(for: [imageDone], timeout: 3.0)
+
+        let dropped = try XCTUnwrap(delegate.lastSentString)
+        XCTAssertTrue(dropped.hasPrefix("\u{1b}[200~"))
+        XCTAssertTrue(dropped.hasSuffix("\u{1b}[201~"))
+        let innerPath = String(dropped.dropFirst("\u{1b}[200~".count).dropLast("\u{1b}[201~".count))
+        let unquotedPath = innerPath.hasPrefix("'") && innerPath.hasSuffix("'")
+            ? String(innerPath.dropFirst().dropLast())
+            : innerPath
+        XCTAssertTrue(unquotedPath.hasSuffix(".png"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unquotedPath))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: unquotedPath)), pngData)
+    }
+
+    private func makeTestPNGData() -> Data? {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
+        let image = renderer.image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        return image.pngData()
+    }
+
     private func tmuxGlobalOption(tmuxBinary: String, name: String) -> String? {
         let pipe = Pipe()
         var fileActions: posix_spawn_file_actions_t?
@@ -450,5 +686,22 @@ private final class FakeTerminalHostContext: PluginHostContext {
     func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
         PluginVirtualPage(nodes: [])
     }
+}
+
+private final class CapturingTerminalDelegate: NSObject, TerminalViewDelegate {
+    var sent: [[UInt8]] = []
+    var lastSentString: String? {
+        sent.last.flatMap { String(bytes: $0, encoding: .utf8) }
+    }
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+    func setTerminalTitle(source: TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func send(source: TerminalView, data: ArraySlice<UInt8>) { sent.append(Array(data)) }
+    func scrolled(source: TerminalView, position: Double) {}
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
+    func bell(source: TerminalView) {}
+    func clipboardCopy(source: TerminalView, content: Data) {}
+    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
 #endif
