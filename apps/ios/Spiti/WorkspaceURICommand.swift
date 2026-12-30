@@ -149,7 +149,7 @@ extension WorkspaceRootView {
                     resolvedSelection = selection
                     let noteTarget = CommandOutputSchemas.selectionTarget(for: selection, store: store)
                     resolvedPath = noteTarget.path
-                    resolvedURI = noteTarget.uri ?? rawURI
+                    resolvedURI = noteLink.itemID == nil ? (noteTarget.uri ?? rawURI) : noteLink.uri.absoluteString
                 } else if let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: noteLink.path),
                           let draft = store.prepareNewNoteDraft(atPath: createPath) {
                     if arguments.liveHandle == nil {

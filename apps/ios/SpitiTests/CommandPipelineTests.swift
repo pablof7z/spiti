@@ -818,6 +818,7 @@ final class CommandPipelineTests: XCTestCase {
         store.edit("projects/trip.md", text: "# Original Trip")
         let pipeline = CommandPipeline(title: "Open Trip", steps: [
             CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .literal(.string("/projects/trip#summary"))]),
+            CommandPipelineStep(commandID: CommandID.newNote, arguments: ["title": .literal(.string("/projects/trip"))]),
         ])
         let id = try WorkspaceCommandFileBridge.create(
             pipeline, descriptor: BuiltInExecutableCommands.descriptor(for:), in: store.notes
@@ -832,6 +833,7 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(after.revision.revision, before.revision.revision)
         XCTAssertFalse(before.revision.matches(store.notes))
         XCTAssertEqual(after.steps.first?.arguments["uri"], .literal(.string("spiti://local/moved/trip?item=summary")))
+        XCTAssertEqual(after.steps.last?.arguments["title"], .literal(.string("/projects/trip")))
     }
 
     func testLocalCommandFilePinPromptsAndRejectsAnEditedDefinition() async throws {
