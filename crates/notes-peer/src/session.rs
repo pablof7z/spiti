@@ -51,7 +51,7 @@ pub(crate) async fn exchange(
 ) -> Result<()> {
     let (send, recv) = connection.open_bi().await?;
     let mut stream = PeerStream::new(send, recv);
-    let mut checkpoint = store.load_room(room)?;
+    let checkpoint = store.load_room(room)?;
     let local = checkpoint.document.oplog_vv();
     stream
         .send(&ProtocolMessage::JoinRequest {
@@ -115,7 +115,6 @@ pub(crate) async fn exchange(
         }
     }
 
-    let mut coverage = remote.clone();
     if !remote.includes_vv(&local) && permission == Permission::Write {
         let updates = checkpoint.document.export(ExportMode::updates(&remote))?;
         let batch_id = send_batch(&mut stream, room, updates).await?;
@@ -136,10 +135,8 @@ pub(crate) async fn exchange(
             status == UpdateStatusCode::Ok,
             "peer could not persist the batch"
         );
-        coverage = checkpoint.document.oplog_vv();
     }
-    if confirm && checkpoint.confirmed_coverage.as_ref() != Some(&coverage) {
-        checkpoint.confirmed_coverage = Some(coverage);
+    if confirm && local.is_empty() && remote.is_empty() && !store.room_exists(room)? {
         store.persist_room(room, &checkpoint)?;
     }
     stream
@@ -354,7 +351,7 @@ pub(crate) async fn receive_document<S: RoomStore>(
         }
     };
 
-    let mut checkpoint = match store.load_room(&room_id) {
+    let checkpoint = match store.load_room(&room_id) {
         Ok(checkpoint) => checkpoint,
         Err(_) => {
             stream
@@ -404,9 +401,6 @@ pub(crate) async fn receive_document<S: RoomStore>(
         let status = match import_batch(&room_id, &checkpoint.document, &updates) {
             Err(_) => UpdateStatusCode::InvalidUpdate,
             Ok(imported) => {
-                if room_id != crate::group::PEOPLE_ROOM {
-                    checkpoint.confirmed_coverage = Some(remote.clone());
-                }
                 let durable = store.persist_room(&room_id, &checkpoint);
                 if durable.is_err()
                     || !checkpoint.document.oplog_vv().includes_vv(&remote)

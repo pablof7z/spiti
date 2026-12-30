@@ -391,4 +391,11 @@ impl RoomStore for FolderWorkspace {
     fn persist_room(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()> {
         self.with_projection(|projection| projection.persist_room(room, checkpoint))
     }
+
+    fn room_exists(&self, room: &str) -> Result<bool> {
+        self.store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?
+            .contains(room)
+    }
 }

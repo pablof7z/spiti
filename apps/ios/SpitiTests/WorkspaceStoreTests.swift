@@ -335,7 +335,6 @@ final class WorkspaceStoreTests: XCTestCase {
         store.retrySave("home.md")
         let reopened = try WorkspaceStore(rootDirectory: directory)
         XCTAssertEqual(reopened.text(for: "home.md"), "Offline draft")
-        XCTAssertTrue(reopened.isPending("home.md"))
     }
 
     private func writeInPlace(_ content: String, to url: URL) throws {

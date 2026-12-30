@@ -514,10 +514,7 @@ async fn watcher_coalesces_burst_skips_startup_and_fires_once() -> Result<()> {
         seed_doc.commit();
         store.save(
             &format!("note/{seed_uuid}"),
-            &RoomCheckpoint {
-                document: seed_doc,
-                confirmed_coverage: None,
-            },
+            &RoomCheckpoint { document: seed_doc },
         )?;
 
         let note_doc = LoroDoc::new();
@@ -528,10 +525,7 @@ async fn watcher_coalesces_burst_skips_startup_and_fires_once() -> Result<()> {
         note_doc.commit();
         store.save(
             &format!("note/{note_uuid}"),
-            &RoomCheckpoint {
-                document: note_doc,
-                confirmed_coverage: None,
-            },
+            &RoomCheckpoint { document: note_doc },
         )?;
         Ok(())
     })?;
@@ -705,10 +699,7 @@ async fn watcher_suppresses_local_forked_peer_edit_when_ignore_local() -> Result
         note_doc.commit();
         store.save(
             &format!("note/{note_uuid}"),
-            &RoomCheckpoint {
-                document: note_doc,
-                confirmed_coverage: None,
-            },
+            &RoomCheckpoint { document: note_doc },
         )?;
         Ok(())
     })?;
@@ -802,10 +793,7 @@ async fn watcher_honors_per_hook_debounce_secs() -> Result<()> {
         note_doc.commit();
         store.save(
             &format!("note/{note_uuid}"),
-            &RoomCheckpoint {
-                document: note_doc,
-                confirmed_coverage: None,
-            },
+            &RoomCheckpoint { document: note_doc },
         )?;
         Ok(())
     })?;
@@ -1061,13 +1049,7 @@ fn load_view_notes_normalizes_missing_md_and_loads_extends_base() -> Result<()> 
         &WorkspacePath::parse("views/child.md")?,
     )?;
     cat_doc.commit();
-    store.save(
-        CATALOG_ROOM,
-        &RoomCheckpoint {
-            document: cat_doc,
-            confirmed_coverage: None,
-        },
-    )?;
+    store.save(CATALOG_ROOM, &RoomCheckpoint { document: cat_doc })?;
 
     let base_doc = LoroDoc::new();
     base_doc
@@ -1076,10 +1058,7 @@ fn load_view_notes_normalizes_missing_md_and_loads_extends_base() -> Result<()> 
     base_doc.commit();
     store.save(
         &format!("note/{base_uuid}"),
-        &RoomCheckpoint {
-            document: base_doc,
-            confirmed_coverage: None,
-        },
+        &RoomCheckpoint { document: base_doc },
     )?;
 
     let child_doc = LoroDoc::new();
@@ -1092,7 +1071,6 @@ fn load_view_notes_normalizes_missing_md_and_loads_extends_base() -> Result<()> 
         &format!("note/{child_uuid}"),
         &RoomCheckpoint {
             document: child_doc,
-            confirmed_coverage: None,
         },
     )?;
 
@@ -1142,13 +1120,7 @@ fn load_view_notes_normalizes_missing_md_and_loads_extends_base() -> Result<()> 
     let replacement_body = "---\ntype: view\n---\n# Replacement\n\n```spiti-view\n{}\n```\n";
     document.get_text("content").insert(0, replacement_body)?;
     document.commit();
-    store.save(
-        &format!("note/{replacement}"),
-        &RoomCheckpoint {
-            document,
-            confirmed_coverage: None,
-        },
-    )?;
+    store.save(&format!("note/{replacement}"), &RoomCheckpoint { document })?;
     let refreshed = HookSearchCatalog::cached(&mut cache, &mut store)?.scope(
         &mut store,
         Some("/views/child"),
@@ -1192,10 +1164,7 @@ async fn watcher_where_query_fires_skips_and_logs_search_error_without_body() ->
         note_doc.commit();
         store.save(
             &format!("note/{note_uuid}"),
-            &RoomCheckpoint {
-                document: note_doc,
-                confirmed_coverage: None,
-            },
+            &RoomCheckpoint { document: note_doc },
         )?;
         Ok(())
     })?;
@@ -1402,10 +1371,7 @@ async fn watcher_include_diff_delivers_changed_lines_and_keeps_log_private() -> 
         note_doc.commit();
         store.save(
             &format!("note/{note_uuid}"),
-            &RoomCheckpoint {
-                document: note_doc,
-                confirmed_coverage: None,
-            },
+            &RoomCheckpoint { document: note_doc },
         )?;
         Ok(())
     })?;
@@ -1505,10 +1471,7 @@ async fn watcher_note_saved_fires_immediately_with_cumulative_diff_and_skips_sta
         note_doc.commit();
         store.save(
             &format!("note/{note_uuid}"),
-            &RoomCheckpoint {
-                document: note_doc,
-                confirmed_coverage: None,
-            },
+            &RoomCheckpoint { document: note_doc },
         )?;
         Ok(())
     })?;
@@ -1657,13 +1620,7 @@ fn ready_hook_uses_the_winning_claim_and_preserves_a_real_deletion() -> Result<(
         let document = LoroDoc::new();
         document.get_text("content").insert(0, body)?;
         document.commit();
-        store.save(
-            &format!("note/{claim}"),
-            &RoomCheckpoint {
-                document,
-                confirmed_coverage: None,
-            },
-        )?;
+        store.save(&format!("note/{claim}"), &RoomCheckpoint { document })?;
     }
     let peer = LocalNotes::open(
         dir.path()
@@ -1828,10 +1785,7 @@ fn process_ready_note_does_not_swallow_human_edit_followed_by_agent_edit_in_same
         doc.commit();
         store.save_from_peer(
             &format!("note/{note_uuid}"),
-            &RoomCheckpoint {
-                document: doc,
-                confirmed_coverage: None,
-            },
+            &RoomCheckpoint { document: doc },
             remote_peer,
             false,
         )?;

@@ -446,7 +446,7 @@ struct WorkspaceIndex {
             let document = NoteDocument(source)
             self.userPropertyKeys = document.userProperties.map { (id: $0.id, key: $0.key) }
             let body = document.body
-            let noteSummary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
+            let noteSummary = NoteSummary(text: body)
             let fallbackTitle = WorkspacePath.displayName(for: path)
             let title = noteSummary.isUntitled ? fallbackTitle : noteSummary.title
             let preview = WorkspaceIndex.twoLinePreview(from: body, omittingTitle: noteSummary.isUntitled ? nil : noteSummary.title)

@@ -218,7 +218,6 @@ data class WorkspaceUiState(
     val createdAtByPath: Map<String, Long> = emptyMap(),
     val updatedAtByPath: Map<String, Long> = emptyMap(),
     val pathMetadata: PathMetadataStore = PathMetadataStore(),
-    val pendingPaths: Set<String> = emptySet(),
     val unseenPaths: Set<String> = emptySet(),
     val hasUnseenContacts: Boolean = false,
     val autoHidePropertyKeys: List<String> = WorkspaceStore.DEFAULT_AUTO_HIDE_KEYS,
@@ -341,7 +340,6 @@ data class WorkspaceUiState(
             createdAtByPath == other.createdAtByPath &&
             updatedAtByPath == other.updatedAtByPath &&
             pathMetadata == other.pathMetadata &&
-            pendingPaths == other.pendingPaths &&
             unseenPaths == other.unseenPaths &&
             hasUnseenContacts == other.hasUnseenContacts &&
             autoHidePropertyKeys == other.autoHidePropertyKeys &&
@@ -875,18 +873,6 @@ class WorkspaceStore(
                     }
                 }
             },
-            onCoverageRevisionChanged = {
-                scope.launch {
-                    storeMutex.withLock {
-                        if (activeNotes !== notes) return@withLock
-                        val pending = withContext(Dispatchers.IO) {
-                            runCatching { notes.pendingNotePaths().toSet() }.getOrNull()
-                        } ?: return@withLock
-                        val snapshot = _uiState.value.syncSnapshot ?: return@withLock
-                        applySyncSnapshot(snapshot, pending)
-                    }
-                }
-            },
             onPluginDataChanged = { delta ->
                 scope.launch {
                     applyPluginSyncDelta(notes, delta)
@@ -1103,10 +1089,9 @@ class WorkspaceStore(
         }
     }
 
-    private fun applySyncSnapshot(snap: PeerSyncSnapshot, pendingPaths: Set<String>? = null) {
+    private fun applySyncSnapshot(snap: PeerSyncSnapshot) {
         _uiState.update { current ->
-            val pending = pendingPaths ?: current.pendingPaths
-            val nextStatus = syncStatus(snap.phase, pending)
+            val nextStatus = syncStatus(snap)
             val nextBanner = if (nextStatus == SyncStatus.APPROVAL_REQUIRED) {
                 "Sharing paused. This device was removed from the group."
             } else if (current.syncStatus == SyncStatus.APPROVAL_REQUIRED && nextStatus != SyncStatus.APPROVAL_REQUIRED) {
@@ -1117,15 +1102,14 @@ class WorkspaceStore(
             current.copy(
                 syncStatus = nextStatus,
                 syncSnapshot = snap,
-                pendingPaths = pending,
                 statusBanner = nextBanner,
             )
         }
     }
 
-    private fun syncStatus(phase: PeerSyncPhase, pendingPaths: Set<String>): SyncStatus = when (phase) {
+    private fun syncStatus(snap: PeerSyncSnapshot): SyncStatus = when (snap.phase) {
         PeerSyncPhase.APPROVAL_REQUIRED -> SyncStatus.APPROVAL_REQUIRED
-        PeerSyncPhase.SYNCED -> if (pendingPaths.isEmpty()) SyncStatus.SYNCED else SyncStatus.WAITING
+        PeerSyncPhase.SYNCED -> if (snap.hasPendingChanges) SyncStatus.WAITING else SyncStatus.SYNCED
         PeerSyncPhase.SYNCING -> SyncStatus.SYNCING
         PeerSyncPhase.WAITING -> SyncStatus.WAITING
     }
@@ -1202,7 +1186,6 @@ class WorkspaceStore(
         val createdAtMap = LinkedHashMap<String, Long>(snapshotData.savedNotes.size)
         val updatedAtMap = LinkedHashMap<String, Long>(snapshotData.savedNotes.size)
         val loroMetadataByPath = LinkedHashMap<String, List<PathMetadataField>>(snapshotData.savedNotes.size)
-        val pending = HashSet<String>()
         val fingerprints = ArrayList<SeenNoteFingerprint>(snapshotData.savedNotes.size)
         for (n in snapshotData.savedNotes) {
             notesMap[n.path] = n.markdown
@@ -1216,7 +1199,6 @@ class WorkspaceStore(
                 updatedById = n.updatedById,
                 updatedByName = n.updatedByName,
             )
-            if (n.pending) pending.add(n.path)
             if (!n.isDraft) {
                 fingerprints.add(
                     SeenNoteFingerprint(
@@ -1393,7 +1375,7 @@ class WorkspaceStore(
                 )
                 pinnedViews.map { ViewEvaluator.sidebarSummary(it, context) }
             }
-            val nextStatus = snapshotData.syncSnapshot?.let { syncStatus(it.phase, pending) } ?: current.syncStatus
+            val nextStatus = snapshotData.syncSnapshot?.let { syncStatus(it) } ?: current.syncStatus
             val missingNote = current.destination is WorkspaceDestination.Note &&
                 current.destination.path !in notesMap &&
                 editorDraft?.note != EditorNote(snapshotData.groupId, current.destination.path)
@@ -1424,7 +1406,6 @@ class WorkspaceStore(
                 updatedAtByPath = updatedAtMap,
                 pathMetadata = (if (current.activeGroupId != snapshotData.groupId) PathMetadataStore() else current.pathMetadata)
                     .replaceSource(PathMetadataSource.Loro, loroMetadataByPath),
-                pendingPaths = pending,
                 unseenPaths = nextUnseen,
                 hasUnseenContacts = hasUnseenContacts,
                 autoHidePropertyKeys = snapshotData.autoHide,
@@ -2025,7 +2006,6 @@ class WorkspaceStore(
                                     createdAtByPath = emptyMap(),
                                     updatedAtByPath = emptyMap(),
                                     pathMetadata = PathMetadataStore(),
-                                    pendingPaths = emptySet(),
                                     unseenPaths = emptySet(),
                                     hasUnseenContacts = false,
                                     index = WorkspaceIndex(emptyList(), emptyList(), emptyList()),

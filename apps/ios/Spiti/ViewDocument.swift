@@ -257,7 +257,7 @@ enum ViewDocument {
     static func parse(path: String, markdown: String) -> WorkspaceView? {
         let doc = NoteDocument(markdown)
         guard doc.isView else { return nil }
-        let noteSummary = NoteSummary(text: doc.body, pending: false, blocked: false, showsApproval: false)
+        let noteSummary = NoteSummary(text: doc.body)
         let fallbackTitle = WorkspacePath.displayName(for: path)
         let title = noteSummary.isUntitled ? fallbackTitle : noteSummary.title
         let icon = doc.rawIconProperty
@@ -322,7 +322,7 @@ enum ViewDocument {
             throw ViewQueryError.invalid("View '\(path)' does not contain a spiti-view definition.")
         }
         let payload = try decodeExecutionPayload(Data(json.utf8))
-        let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
+        let summary = NoteSummary(text: document.body)
         let title = summary.isUntitled ? WorkspacePath.displayName(for: path) : summary.title
         return (payload, title, document.rawIconProperty)
     }

@@ -828,16 +828,5 @@ mod tests {
         assert_eq!(edited.updates.len(), 1);
         assert_eq!(edited.updates[0].path, "/new");
         assert_ne!(edited.updates[0].revision, initial.updates[0].revision);
-        {
-            let mut store = notes.store_lock().unwrap();
-            let mut checkpoint = store.load(&room).unwrap();
-            checkpoint.confirmed_coverage = Some(checkpoint.document.oplog_vv());
-            store.save(&room, &checkpoint).unwrap();
-        }
-        let coverage = notes
-            .read_note_observations(Some(edited.watermark.clone()), targets())
-            .unwrap();
-        assert_eq!(coverage.watermark, edited.watermark);
-        assert!(coverage.updates.is_empty());
     }
 }

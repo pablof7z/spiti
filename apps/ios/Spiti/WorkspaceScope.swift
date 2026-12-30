@@ -34,7 +34,7 @@ struct WorkspaceScope: Equatable, Hashable {
             return ("Notes", false)
         }
         let body = NoteDocument(textForPath(rootPath)).body
-        let summary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
+        let summary = NoteSummary(text: body)
         if !summary.isUntitled {
             return (summary.title, false)
         }

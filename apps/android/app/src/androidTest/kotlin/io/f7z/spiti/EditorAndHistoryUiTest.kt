@@ -179,7 +179,6 @@ class EditorAndHistoryUiTest {
                     notePath = "family-plan.md",
                     markdown = markdown,
                     isEditing = isEditing,
-                    isPendingSync = false,
                     roster = testRoster(),
                     collaborators = listOf(
                         PresenceInput(endpoint = aliceId, name = "Alice", editing = true),
@@ -283,7 +282,6 @@ class EditorAndHistoryUiTest {
                     notePath = "plan.md",
                     markdown = markdown,
                     isEditing = true,
-                    isPendingSync = false,
                     roster = null,
                     collaborators = emptyList(),
                     autoHidePropertyKeys = emptyList(),
@@ -345,7 +343,6 @@ class EditorAndHistoryUiTest {
                     notePath = "plan.md",
                     markdown = markdown,
                     isEditing = true,
-                    isPendingSync = false,
                     roster = null,
                     collaborators = emptyList(),
                     autoHidePropertyKeys = emptyList(),
@@ -387,7 +384,7 @@ class EditorAndHistoryUiTest {
             val notes = candidates + ("plan.md" to markdown)
             SpitiTheme {
                 SegmentedNoteEditorScreen(
-                    notePath = "plan.md", markdown = markdown, isEditing = false, isPendingSync = false,
+                    notePath = "plan.md", markdown = markdown, isEditing = false,
                     roster = null, collaborators = emptyList(), autoHidePropertyKeys = emptyList(),
                     workspaceIndex = WorkspaceIndex.build(notes.keys.toList(), textForPath = { notes.getValue(it) }),
                     notesMap = notes,
@@ -513,7 +510,6 @@ class EditorAndHistoryUiTest {
                             moveNote = { _, _, _ -> error("This note has no embedded Kanban") },
                         ),
                         isEditing = false,
-                        isPendingSync = false,
                         roster = testRoster(),
                         collaborators = emptyList(),
                         autoHidePropertyKeys = emptyList(),
@@ -616,7 +612,6 @@ class EditorAndHistoryUiTest {
                     notePath = "contact.md",
                     markdown = contactMarkdown,
                     isEditing = false,
-                    isPendingSync = false,
                     roster = testRoster(),
                     collaborators = emptyList(),
                     autoHidePropertyKeys = emptyList(),

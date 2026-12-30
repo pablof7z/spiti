@@ -212,7 +212,7 @@ fn load_room_with_version_from_conn(
 ) -> Result<(RoomCheckpoint, Option<Vec<u8>>)> {
     let record = db
         .prepare_cached(
-            "SELECT snapshot, pending, applied_version, confirmed_coverage
+            "SELECT snapshot, pending, applied_version
              FROM room_checkpoint WHERE room = ?",
         )?
         .query_row([room], |row| {
@@ -220,7 +220,6 @@ fn load_room_with_version_from_conn(
                 row.get::<_, Vec<u8>>(0)?,
                 row.get::<_, Option<Vec<u8>>>(1)?,
                 row.get::<_, Vec<u8>>(2)?,
-                row.get::<_, Option<Vec<u8>>>(3)?,
             ))
         })
         .optional()?;
@@ -228,30 +227,20 @@ fn load_room_with_version_from_conn(
     document.set_peer_id(author)?;
     document.set_record_timestamp(true);
     document.set_change_merge_interval(30);
-    let (confirmed_coverage, applied_bytes) =
-        if let Some((snapshot, pending, applied_version, coverage)) = record {
-            document.import(&snapshot)?;
-            ensure!(
-                document.oplog_vv() == VersionVector::decode(&applied_version)?,
-                "checkpoint version does not match snapshot"
-            );
-            if let Some(pending) = pending {
-                document.import(&pending)?;
-            }
-            let cov = coverage
-                .map(|bytes| VersionVector::decode(&bytes))
-                .transpose()?;
-            (cov, Some(applied_version))
-        } else {
-            (None, None)
-        };
-    Ok((
-        RoomCheckpoint {
-            document,
-            confirmed_coverage,
-        },
-        applied_bytes,
-    ))
+    let applied_bytes = if let Some((snapshot, pending, applied_version)) = record {
+        document.import(&snapshot)?;
+        ensure!(
+            document.oplog_vv() == VersionVector::decode(&applied_version)?,
+            "checkpoint version does not match snapshot"
+        );
+        if let Some(pending) = pending {
+            document.import(&pending)?;
+        }
+        Some(applied_version)
+    } else {
+        None
+    };
+    Ok((RoomCheckpoint { document }, applied_bytes))
 }
 
 fn load_room_from_conn(db: &Connection, author: u64, room: &str) -> Result<RoomCheckpoint> {
@@ -688,7 +677,6 @@ pub(crate) struct NoteActionReceiptWrite<'a> {
 
 pub struct RoomCheckpoint {
     pub document: LoroDoc,
-    pub confirmed_coverage: Option<VersionVector>,
 }
 
 fn read_peer_setting(db: &Connection, name: &str) -> Result<Option<Vec<u8>>> {
@@ -821,6 +809,7 @@ impl CheckpointRead for std::sync::MutexGuard<'_, CheckpointStore> {
 pub trait RoomStore {
     fn load_room(&mut self, room: &str) -> Result<RoomCheckpoint>;
     fn persist_room(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()>;
+    fn room_exists(&self, room: &str) -> Result<bool>;
 }
 
 impl RoomStore for CheckpointStore {
@@ -830,6 +819,10 @@ impl RoomStore for CheckpointStore {
 
     fn persist_room(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()> {
         self.save(room, checkpoint)
+    }
+
+    fn room_exists(&self, room: &str) -> Result<bool> {
+        self.contains(room)
     }
 }
 
@@ -1038,19 +1031,16 @@ impl CheckpointStore {
         crate::workspace::perf_counters::inc_has_document_queries();
         Ok(self
             .db
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ? AND (applied_version != ? OR confirmed_coverage IS NOT NULL))",
-            )?
-            .query_row(params![room, VersionVector::default().encode()], |row| row.get(0))?)
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ?)")?
+            .query_row([room], |row| row.get(0))?)
     }
 
-    /// Returns all `note/*` rooms that have a non-empty applied version or confirmed sync coverage in a single SQL query.
+    /// Returns all `note/*` rooms that have a persisted checkpoint in a single SQL query.
     pub(crate) fn present_note_rooms(&self) -> Result<std::collections::HashSet<String>> {
-        let empty = VersionVector::default().encode();
-        let mut stmt = self.db.prepare_cached(
-            "SELECT room FROM room_checkpoint WHERE room LIKE 'note/%' AND (applied_version != ? OR confirmed_coverage IS NOT NULL)",
-        )?;
-        let rows = stmt.query_map(params![empty], |row| row.get::<_, String>(0))?;
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT room FROM room_checkpoint WHERE room LIKE 'note/%'")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut out = std::collections::HashSet::new();
         for row in rows {
             out.insert(row?);
@@ -1064,17 +1054,16 @@ impl CheckpointStore {
         if !search_index::has_current_version(&self.db)? {
             return Ok(None);
         }
-        let empty = VersionVector::default().encode();
         let (total, received): (i64, i64) = self
             .db
             .prepare_cached(
                 "SELECT COUNT(sc.room),
-                        COALESCE(SUM(CASE WHEN rc.applied_version IS NOT NULL AND (rc.applied_version != ?1 OR rc.confirmed_coverage IS NOT NULL) THEN 1 ELSE 0 END), 0)
+                        COALESCE(SUM(CASE WHEN rc.room IS NOT NULL THEN 1 ELSE 0 END), 0)
                  FROM search_catalog sc
                  LEFT JOIN room_checkpoint rc ON rc.room = sc.room
                  WHERE sc.is_draft = 0",
             )?
-            .query_row(params![empty], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(Some((received.max(0) as u64, total.max(0) as u64)))
     }
 
@@ -1133,48 +1122,6 @@ impl CheckpointStore {
             )
             .optional()
             .map_err(Into::into)
-    }
-
-    /// Returns whether `room` has local edits not yet confirmed by a peer,
-    /// avoiding full Loro snapshot deserialization when `pending` is empty.
-    pub fn room_is_pending(&self, room: &str) -> Result<Option<bool>> {
-        let record = self
-            .db
-            .query_row(
-                "SELECT applied_version, confirmed_coverage, pending IS NOT NULL
-                 FROM room_checkpoint WHERE room = ?",
-                [room],
-                |row| {
-                    Ok((
-                        row.get::<_, Vec<u8>>(0)?,
-                        row.get::<_, Option<Vec<u8>>>(1)?,
-                        row.get::<_, bool>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((applied_bytes, coverage_bytes, has_pending_blob)) = record else {
-            return Ok(None);
-        };
-        if has_pending_blob {
-            let checkpoint = self.load(room)?;
-            let vv = checkpoint.document.oplog_vv();
-            return Ok(Some(
-                checkpoint
-                    .confirmed_coverage
-                    .as_ref()
-                    .is_none_or(|version| !version.includes_vv(&vv)),
-            ));
-        }
-        if applied_bytes == VersionVector::default().encode() {
-            return Ok(None);
-        }
-        let Some(coverage_bytes) = coverage_bytes else {
-            return Ok(Some(true));
-        };
-        let applied = VersionVector::decode(&applied_bytes)?;
-        let coverage = VersionVector::decode(&coverage_bytes)?;
-        Ok(Some(!coverage.includes_vv(&applied)))
     }
 
     pub(crate) fn open_reader(&self) -> Result<CheckpointReader> {
@@ -1396,12 +1343,6 @@ impl CheckpointStore {
             let pending = document.export_pending_updates()?;
             let applied = document.oplog_vv();
             let applied_bytes = applied.encode();
-            if let Some(coverage) = &checkpoint.confirmed_coverage {
-                ensure!(
-                    applied.includes_vv(coverage),
-                    "confirmed coverage exceeds the local checkpoint"
-                );
-            }
             if *room == PEOPLE_ROOM {
                 transaction.execute(
                     "INSERT OR IGNORE INTO peer_setting (name, value) VALUES ('has-group-roster', X'01')",
@@ -1432,20 +1373,13 @@ impl CheckpointStore {
                 }
             }
             transaction.execute(
-                "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version, confirmed_coverage)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version)
+                 VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(room) DO UPDATE SET
                      snapshot = excluded.snapshot,
                      pending = excluded.pending,
-                     applied_version = excluded.applied_version,
-                     confirmed_coverage = excluded.confirmed_coverage",
-                params![
-                    room,
-                    snapshot,
-                    pending,
-                    applied_bytes,
-                    checkpoint.confirmed_coverage.as_ref().map(VersionVector::encode)
-                ],
+                     applied_version = excluded.applied_version",
+                params![room, snapshot, pending, applied_bytes],
             )?;
         }
         for room in deleted_rooms {
@@ -1892,23 +1826,13 @@ fn prune_tombstoned_plugin_data_in_tx(
                 let applied = plugin_catalog.document.oplog_vv();
                 let applied_bytes = applied.encode();
                 tx.execute(
-                    "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version, confirmed_coverage)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version)
+                     VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(room) DO UPDATE SET
                          snapshot = excluded.snapshot,
                          pending = excluded.pending,
-                         applied_version = excluded.applied_version,
-                         confirmed_coverage = excluded.confirmed_coverage",
-                    params![
-                        PLUGIN_DATA_ROOM,
-                        snapshot,
-                        pending,
-                        applied_bytes,
-                        plugin_catalog
-                            .confirmed_coverage
-                            .as_ref()
-                            .map(VersionVector::encode)
-                    ],
+                         applied_version = excluded.applied_version",
+                    params![PLUGIN_DATA_ROOM, snapshot, pending, applied_bytes],
                 )?;
             }
         }
@@ -1979,11 +1903,18 @@ mod tests {
         assert_draft_winner(&store, second);
         // An empty checkpoint is eligible, just like a checkpoint that contains text.
         let empty_snapshot = LoroDoc::new().export(loro::ExportMode::Snapshot).unwrap();
-        store.db.execute(
-            "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version, confirmed_coverage)
-             VALUES (?1, ?2, NULL, ?3, NULL)",
-            params![first_room, empty_snapshot, VersionVector::default().encode()],
-        ).unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version)
+             VALUES (?1, ?2, NULL, ?3)",
+                params![
+                    first_room,
+                    empty_snapshot,
+                    VersionVector::default().encode()
+                ],
+            )
+            .unwrap();
         assert_draft_winner(&store, first);
         store
             .db

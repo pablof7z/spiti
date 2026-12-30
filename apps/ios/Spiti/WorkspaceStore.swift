@@ -217,7 +217,6 @@ final class WorkspaceStore {
         get { catalog.recentSearches }
         set { catalog.recentSearches = newValue }
     }
-    var pendingPaths: Set<String> = []
     var unseenPaths: Set<String> {
         get { catalog.unseenPaths }
         set { catalog.unseenPaths = newValue }
@@ -482,9 +481,6 @@ final class WorkspaceStore {
     private struct NoteSummaryCacheKey: Hashable {
         let path: String
         let revisionTick: Int
-        let pending: Bool
-        let blocked: Bool
-        let showsApproval: Bool
     }
     private var noteSummaryCacheRevisionTick = -1
     private var noteSummaryCache: [NoteSummaryCacheKey: NoteSummary] = [:]
@@ -1301,23 +1297,6 @@ final class WorkspaceStore {
         }
     }
 
-    /// Lightweight coverage-only refresh used when a peer acknowledges our edits without
-    /// delivering new content. Avoids `reconcileFolder()`, `notes()`, and `assets()`.
-    func refreshPendingPathsAsync() async {
-        let localNotes = notes
-        let startGen = localWriteGeneration
-        guard let pendingList = try? await Task.detached(priority: .utility, operation: {
-            try localNotes.pendingNotePaths()
-        }).value else {
-            return
-        }
-        guard !Task.isCancelled, localWriteGeneration == startGen else { return }
-        let pending = Set(pendingList)
-        if pendingPaths != pending {
-            pendingPaths = pending
-        }
-    }
-
     private func applyReloadSnapshot(_ snapshot: ReloadSnapshot) {
         let saved = snapshot.saved
         let propertyRows = Dictionary(saved.map { ($0.path, $0.resolvedProperties) }, uniquingKeysWith: { first, _ in first })
@@ -1397,7 +1376,6 @@ final class WorkspaceStore {
         if !loroDiff.isEmpty {
             livePropertySignalBus.emit(diff: loroDiff)
         }
-        let pending = Set(saved.filter(\.pending).map(\.path))
         let remoteRoster = snapshot.remoteRoster
         if groupID != snapshot.remoteGroupID { groupID = snapshot.remoteGroupID }
         if groupName != snapshot.groupName { groupName = snapshot.groupName }
@@ -1515,7 +1493,6 @@ final class WorkspaceStore {
                 assetRevisionTick += 1
             }
         }
-        if pendingPaths != pending { pendingPaths = pending }
         let fingerprints = saved.map {
             SeenNoteFingerprint(
                 noteID: $0.noteId,
@@ -2545,14 +2522,9 @@ final class WorkspaceStore {
         return failedDrafts[path]?.markdown ?? markdown[path] ?? ""
     }
 
-    func noteSummary(
-        for rawPath: String,
-        pending: Bool = false,
-        blocked: Bool = false,
-        showsApproval: Bool = false
-    ) -> NoteSummary {
+    func noteSummary(for rawPath: String) -> NoteSummary {
         guard let path = notePath(rawPath) else {
-            return NoteSummary(text: "", pending: pending, blocked: blocked, showsApproval: showsApproval)
+            return NoteSummary(text: "")
         }
         if noteSummaryCacheRevisionTick != revisionTick {
             noteSummaryCache.removeAll(keepingCapacity: true)
@@ -2560,32 +2532,20 @@ final class WorkspaceStore {
         }
         let key = NoteSummaryCacheKey(
             path: path,
-            revisionTick: revisionTick,
-            pending: pending,
-            blocked: blocked,
-            showsApproval: showsApproval
+            revisionTick: revisionTick
         )
         if let cached = noteSummaryCache[key] {
             return cached
         }
         let body = NoteDocument(text(for: path)).body
-        let summary = NoteSummary(text: body, pending: pending, blocked: blocked, showsApproval: showsApproval)
+        let summary = NoteSummary(text: body)
         noteSummaryCache[key] = summary
         return summary
-    }
-
-    func isPending(_ rawPath: String) -> Bool {
-        guard let path = notePath(rawPath) else { return false }
-        return pendingPaths.contains(path)
     }
 
     func didFailSave(_ rawPath: String) -> Bool {
         guard let path = notePath(rawPath) else { return false }
         return failedDrafts[path] != nil
-    }
-
-    var hasPendingChanges: Bool {
-        !pendingPaths.isEmpty
     }
 
     var hasUnsavedDrafts: Bool { !failedDrafts.isEmpty }
@@ -2993,7 +2953,6 @@ final class WorkspaceStore {
                 livePropertySignalBus.emit(path: item.path, changedKeys: removedMetadataKeys)
             }
             sidebarSignatureByPath.removeValue(forKey: item.path)
-            pendingPaths.remove(item.path)
             draftPaths.remove(item.path)
             noteIDByPath.removeValue(forKey: item.path)
             latestNoteFingerprints.removeValue(forKey: item.path.lowercased())
@@ -3191,11 +3150,6 @@ final class WorkspaceStore {
             editorSnapshots[path] = PeerNoteEditSnapshot(base: note.editBase, markdown: note.markdown)
             noteIDByPath[path] = note.noteId
             failedLinkSaves.removeValue(forKey: path)
-            if note.pending {
-                if !pendingPaths.contains(path) { pendingPaths.insert(path) }
-            } else if pendingPaths.contains(path) {
-                pendingPaths.remove(path)
-            }
             if !sidebarChanged {
                 let writtenScope = LayeredSettingsResolver.scopePath(forNotePath: path, in: pathCatalog)
                 let ancestors = LayeredSettingsResolver.ancestors(of: writtenScope).dropLast()

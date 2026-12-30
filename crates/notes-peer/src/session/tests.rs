@@ -116,11 +116,6 @@ async fn exchange(relay: bool, large: bool) -> Result<()> {
     drop((client, server));
     tokio::join!(kind2.close(), phone.close());
 
-    let confirmed = phone_store.load(ROOM)?;
-    assert_eq!(
-        confirmed.confirmed_coverage,
-        Some(confirmed.document.oplog_vv())
-    );
     let phone_text = phone_store
         .load(ROOM)?
         .document

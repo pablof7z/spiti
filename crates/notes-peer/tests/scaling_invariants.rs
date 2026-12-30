@@ -451,10 +451,9 @@ fn reconcile_folder_yields_store_mutex_across_all_phases() -> Result<()> {
 }
 
 /// Ensures `mark_note_saved` updates `file_projection.expected_version` so a subsequent
-/// `reconcile_folder()` does not falsely report a change, and verifies `pending_note_paths()`
-/// matches `notes()` pending flags without full Loro deserialization.
+/// `reconcile_folder()` does not falsely report a change.
 #[test]
-fn mark_note_saved_is_reconcile_clean_and_pending_paths_match_notes() -> Result<()> {
+fn mark_note_saved_is_reconcile_clean() -> Result<()> {
     let dir = tempdir()?;
     let db = dir.path().join("workspace.sqlite");
     let folder = dir.path().join("notes");
@@ -476,17 +475,6 @@ fn mark_note_saved_is_reconcile_clean_and_pending_paths_match_notes() -> Result<
         !local.reconcile_folder()?,
         "mark_note_saved() should not dirty reconcile_folder()"
     );
-
-    let mut from_notes: Vec<String> = local
-        .notes()?
-        .into_iter()
-        .filter(|n| n.pending)
-        .map(|n| n.path)
-        .collect();
-    from_notes.sort();
-    let mut from_fast = local.pending_note_paths()?;
-    from_fast.sort();
-    assert_eq!(from_fast, from_notes);
     Ok(())
 }
 

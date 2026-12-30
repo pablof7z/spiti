@@ -83,7 +83,6 @@ final class NotesPeerTests: XCTestCase {
         let note = try XCTUnwrap(reopened.notes().first)
         XCTAssertEqual(note.path, "Kitchen/Groceries.md")
         XCTAssertEqual(note.markdown, "- [x] Oats")
-        XCTAssertTrue(note.pending)
         XCTAssertEqual(reopened.endpointId(), endpoint)
     }
 

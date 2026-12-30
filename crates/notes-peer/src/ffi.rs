@@ -100,7 +100,6 @@ pub struct PeerPublishedDraft {
 pub struct PeerNote {
     pub path: String,
     pub markdown: String,
-    pub pending: bool,
     pub is_draft: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
@@ -1760,11 +1759,6 @@ impl LocalNotes {
         .map_err(|_| WorkspaceError::Read)
     }
 
-    pub fn pending_note_paths(&self) -> Result<Vec<String>, WorkspaceError> {
-        self.read_pending_note_paths()
-            .map_err(|_| WorkspaceError::Read)
-    }
-
     pub fn save_note(
         &self,
         path: String,
@@ -2717,10 +2711,6 @@ impl LocalNotes {
                 available.push(PeerNote {
                     path: path.as_str().to_owned(),
                     markdown,
-                    pending: checkpoint
-                        .confirmed_coverage
-                        .as_ref()
-                        .is_none_or(|version| !version.includes_vv(&vv)),
                     is_draft,
                     created_at_ms: meta.created_at_ms,
                     updated_at_ms: meta.updated_at_ms,
@@ -3011,26 +3001,6 @@ impl LocalNotes {
             &context.property_types,
         );
         Ok((properties, history))
-    }
-
-    fn read_pending_note_paths(&self) -> Result<Vec<String>> {
-        let store = self
-            .store
-            .lock()
-            .map_err(|_| anyhow::anyhow!("could not read pending note paths"))?;
-        if !store.contains(CATALOG_ROOM)? {
-            return Ok(Vec::new());
-        }
-        let checkpoint = store.load(CATALOG_ROOM)?;
-        let catalog = Catalog::load(&checkpoint.document)?;
-        let mut pending = Vec::new();
-        for entry in catalog.entries() {
-            let room = format!("note/{}", entry.document);
-            if store.room_is_pending(&room)?.unwrap_or(false) {
-                pending.push(entry.path.as_str().to_owned());
-            }
-        }
-        Ok(pending)
     }
 
     fn read_asset_metas(&self) -> Result<Vec<PeerAssetMeta>> {

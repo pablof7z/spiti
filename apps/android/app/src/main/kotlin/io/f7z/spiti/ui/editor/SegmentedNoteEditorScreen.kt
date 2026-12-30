@@ -206,7 +206,6 @@ fun SegmentedNoteEditorScreen(
             directorySortContext = directorySortContext,
             isEditing = state.isEditingNote,
             isReadOnly = !state.canMutateGroupSettings,
-            isPendingSync = notePath in state.pendingPaths,
             roster = state.roster,
             collaborators = state.collaborators,
             autoHidePropertyKeys = state.autoHidePropertyKeys,
@@ -239,7 +238,6 @@ fun SegmentedNoteEditorScreen(
     markdown: String,
     isEditing: Boolean,
     isReadOnly: Boolean = false,
-    isPendingSync: Boolean,
     roster: HouseholdRoster?,
     collaborators: List<PresenceInput>,
     autoHidePropertyKeys: List<String>,
@@ -338,7 +336,6 @@ fun SegmentedNoteEditorScreen(
                 },
                 requestInitialFocus = isEditing,
                 isReadOnly = isReadOnly,
-                isPendingSync = isPendingSync,
                 roster = roster,
                 collaborators = effectiveCollaborators,
                 autoHidePropertyKeys = autoHidePropertyKeys,
@@ -504,7 +501,6 @@ private fun LiveDocumentContent(
     directorySortContext: ItemSortContext,
     requestInitialFocus: Boolean,
     isReadOnly: Boolean,
-    isPendingSync: Boolean,
     roster: HouseholdRoster?,
     collaborators: List<PresenceInput>,
     autoHidePropertyKeys: List<String>,
@@ -837,24 +833,6 @@ private fun LiveDocumentContent(
                                         titleFocused = it.isFocused
                                     },
                             )
-                        }
-                    }
-
-                    if (isPendingSync) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(999.dp),
-                            ) {
-                                Text(
-                                    text = "Pending sync",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
                         }
                     }
                 }

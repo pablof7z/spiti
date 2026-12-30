@@ -628,7 +628,6 @@ final class WorkspaceSyncCoordinator {
             let reviewPoll = self?.localFixture == true ? Task { await IdleRenderReview.pollSync(with: notes) } : nil
             defer { reviewPoll?.cancel() }
             #endif
-            var lastCoverageRevision: UInt64 = 0
             let stream = notesPeerRevisionStream { observer in
                 await notes.subscribeSyncChanges(observer: observer)
             }
@@ -639,16 +638,12 @@ final class WorkspaceSyncCoordinator {
                     guard !Task.isCancelled else { break }
                     if snapshot.dataRevision != lastDataRevision {
                         lastDataRevision = snapshot.dataRevision
-                        lastCoverageRevision = snapshot.coverageRevision
                         MainThreadHitchWatchdog.shared.recordBreadcrumb(
                             category: "sync",
                             detail: "Applied sync rev \(snapshot.dataRevision)"
                         )
                         await self.store.reconcileFolderAsync(forceReload: true, notifyExternalEdit: false)
                         self.refreshActivity()
-                    } else if snapshot.coverageRevision != lastCoverageRevision {
-                        lastCoverageRevision = snapshot.coverageRevision
-                        await self.store.refreshPendingPathsAsync()
                     }
                     if self.applySyncSnapshot(snapshot) {
                         break
@@ -675,7 +670,7 @@ final class WorkspaceSyncCoordinator {
             return true
         case .synced:
             updateDownload(from: snapshot)
-            updateStatus(store.hasPendingChanges ? .waiting : .synced)
+            updateStatus(snapshot.hasPendingChanges ? .waiting : .synced)
             return false
         case .syncing, .waiting:
             updateDownload(from: snapshot)

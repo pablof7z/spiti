@@ -66,13 +66,13 @@ pub enum PeerSyncPhase {
 pub struct PeerSyncSnapshot {
     pub revision: u64,
     pub data_revision: u64,
-    pub coverage_revision: u64,
     pub plugin_data_revision: u64,
     pub phase: PeerSyncPhase,
     pub connected_peers: u32,
     pub download: Option<PeerNoteDownload>,
     pub is_downloading_missing: bool,
     pub is_initial_sync_complete: bool,
+    pub has_pending_changes: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +100,7 @@ struct BlobLog {
 
 pub(crate) struct SyncHub {
     peers: Mutex<BTreeMap<EndpointId, PeerLinkState>>,
+    pushing_peers: Mutex<BTreeSet<EndpointId>>,
     nudge: watch::Sender<u64>,
     peer_online: watch::Sender<(u64, Option<EndpointId>)>,
     state: watch::Sender<PeerSyncSnapshot>,
@@ -111,18 +112,19 @@ impl Default for SyncHub {
     fn default() -> Self {
         Self {
             peers: Mutex::default(),
+            pushing_peers: Mutex::default(),
             nudge: watch::Sender::new(0),
             peer_online: watch::Sender::new((0, None)),
             state: watch::Sender::new(PeerSyncSnapshot {
                 revision: 0,
                 data_revision: 0,
-                coverage_revision: 0,
                 plugin_data_revision: 0,
                 phase: PeerSyncPhase::Waiting,
                 connected_peers: 0,
                 download: None,
                 is_downloading_missing: false,
                 is_initial_sync_complete: false,
+                has_pending_changes: false,
             }),
             blob_log: Mutex::default(),
             blob_seq: watch::Sender::new(0),
@@ -235,7 +237,10 @@ impl SyncHub {
                 peers.entry(*id).or_insert(PeerLinkState::Connecting);
             }
         }
-        self.recompute(store, false, false, false, false);
+        if let Ok(mut pushing) = self.pushing_peers.lock() {
+            pushing.retain(|id| ids.contains(id));
+        }
+        self.recompute(store, false, false, false);
     }
 
     fn set_peer_state(&self, id: EndpointId, next: PeerLinkState, store: &Mutex<CheckpointStore>) {
@@ -246,10 +251,30 @@ impl SyncHub {
         } else {
             false
         };
+        if next != PeerLinkState::Idle
+            && let Ok(mut pushing) = self.pushing_peers.lock()
+        {
+            pushing.remove(&id);
+        }
         if became_online {
             self.notify_peer_online(id);
         }
-        self.recompute(store, false, false, false, false);
+        self.recompute(store, false, false, false);
+    }
+
+    fn set_peer_pushing(&self, id: EndpointId, pushing: bool, store: &Mutex<CheckpointStore>) {
+        let changed = if let Ok(mut set) = self.pushing_peers.lock() {
+            if pushing {
+                set.insert(id)
+            } else {
+                set.remove(&id)
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.recompute(store, false, false, false);
+        }
     }
 
     pub(crate) fn note_remote_data(
@@ -257,49 +282,34 @@ impl SyncHub {
         store: &Mutex<CheckpointStore>,
         affects_download_progress: bool,
     ) {
-        self.recompute(store, true, true, false, affects_download_progress);
+        self.recompute(store, true, false, affects_download_progress);
     }
 
     pub(crate) fn note_remote_plugin_data(&self, store: &Mutex<CheckpointStore>) {
-        self.recompute(store, false, false, true, false);
+        self.recompute(store, false, true, false);
     }
 
     fn publish_remote_wave(
         &self,
         store: &Mutex<CheckpointStore>,
         data_changed: bool,
-        coverage_changed: bool,
         plugin_data_changed: bool,
     ) {
-        if data_changed || coverage_changed || plugin_data_changed {
-            self.recompute(
-                store,
-                data_changed,
-                coverage_changed,
-                plugin_data_changed,
-                data_changed || coverage_changed,
-            );
+        if data_changed || plugin_data_changed {
+            self.recompute(store, data_changed, plugin_data_changed, data_changed);
         }
     }
 
     fn refresh_download_progress(&self, store: &Mutex<CheckpointStore>) {
-        self.recompute(store, false, false, false, true);
-    }
-
-    fn note_coverage_changed(
-        &self,
-        store: &Mutex<CheckpointStore>,
-        affects_download_progress: bool,
-    ) {
-        self.recompute(store, false, true, false, affects_download_progress);
+        self.recompute(store, false, false, true);
     }
 
     pub(crate) fn note_local_data(&self, store: &Mutex<CheckpointStore>, refresh_progress: bool) {
-        self.recompute(store, true, false, false, refresh_progress);
+        self.recompute(store, true, false, refresh_progress);
     }
 
     pub(crate) fn note_local_plugin_data(&self, store: &Mutex<CheckpointStore>) {
-        self.recompute(store, false, false, true, false);
+        self.recompute(store, false, true, false);
     }
 
     fn peer_inbound_connected(&self, id: EndpointId) {
@@ -319,12 +329,16 @@ impl SyncHub {
         if let Ok(mut peers) = self.peers.lock() {
             peers.clear();
         }
+        if let Ok(mut pushing) = self.pushing_peers.lock() {
+            pushing.clear();
+        }
         self.state.send_modify(|snapshot| {
             snapshot.revision = snapshot.revision.wrapping_add(1);
             snapshot.phase = PeerSyncPhase::Waiting;
             snapshot.connected_peers = 0;
             snapshot.is_downloading_missing = false;
             snapshot.is_initial_sync_complete = false;
+            snapshot.has_pending_changes = false;
         });
     }
 
@@ -332,7 +346,6 @@ impl SyncHub {
         &self,
         store: &Mutex<CheckpointStore>,
         bump_data_revision: bool,
-        bump_coverage_revision: bool,
         bump_plugin_data_revision: bool,
         refresh_progress: bool,
     ) {
@@ -378,24 +391,26 @@ impl SyncHub {
             PeerSyncPhase::Waiting
         };
 
+        let has_pending_changes = self
+            .pushing_peers
+            .lock()
+            .map(|pushing| !pushing.is_empty())
+            .unwrap_or(false);
         self.state.send_if_modified(|snapshot| {
             let changed = bump_data_revision
-                || bump_coverage_revision
                 || bump_plugin_data_revision
                 || snapshot.phase != phase
                 || snapshot.connected_peers != connected_peers
                 || snapshot.download != download
                 || snapshot.is_downloading_missing != is_downloading_missing
-                || snapshot.is_initial_sync_complete != is_initial_sync_complete;
+                || snapshot.is_initial_sync_complete != is_initial_sync_complete
+                || snapshot.has_pending_changes != has_pending_changes;
             if !changed {
                 return false;
             }
             snapshot.revision = snapshot.revision.wrapping_add(1);
             if bump_data_revision {
                 snapshot.data_revision = snapshot.data_revision.wrapping_add(1);
-            }
-            if bump_coverage_revision {
-                snapshot.coverage_revision = snapshot.coverage_revision.wrapping_add(1);
             }
             if bump_plugin_data_revision {
                 snapshot.plugin_data_revision = snapshot.plugin_data_revision.wrapping_add(1);
@@ -405,6 +420,7 @@ impl SyncHub {
             snapshot.download = download;
             snapshot.is_downloading_missing = is_downloading_missing;
             snapshot.is_initial_sync_complete = is_initial_sync_complete;
+            snapshot.has_pending_changes = has_pending_changes;
             true
         });
     }
@@ -1632,9 +1648,11 @@ async fn sync_with_peer(
                 RoomDelta::Rooms { next_seq, rooms } if !rooms.is_empty() => {
                     last_seq = next_seq;
                     let local_assets_changed = rooms.iter().any(|r| r == ASSETS_ROOM);
+                    sync.set_peer_pushing(remote, true, &store);
                     if let Err(err) =
                         push_rooms(&conn, own, &store, group_id, Some(sync.clone()), &rooms).await
                     {
+                        sync.set_peer_pushing(remote, false, &store);
                         approval_required = is_approval_required(&err);
                         break;
                     }
@@ -1684,6 +1702,7 @@ async fn sync_with_peer(
                 }
                 RoomDelta::Rooms { next_seq, .. } => {
                     last_seq = next_seq;
+                    sync.set_peer_pushing(remote, false, &store);
                     if remote_assets_changed {
                         spawn_blob_sync(
                             &endpoint,
@@ -2522,7 +2541,6 @@ fn lock(store: &Mutex<CheckpointStore>) -> Result<std::sync::MutexGuard<'_, Chec
 #[derive(Default)]
 struct RemoteWaveChanges {
     data_changed: bool,
-    coverage_changed: bool,
     plugin_data_changed: bool,
 }
 
@@ -2549,7 +2567,6 @@ impl SharedRooms<'_> {
             sync.publish_remote_wave(
                 self.store,
                 changes.data_changed,
-                changes.coverage_changed,
                 changes.plugin_data_changed,
             );
         }
@@ -2567,11 +2584,14 @@ impl RoomStore for SharedRooms<'_> {
         lock(self.store)?.load(room)
     }
 
+    fn room_exists(&self, room: &str) -> Result<bool> {
+        lock(self.store)?.contains(room)
+    }
+
     fn persist_room(&mut self, room: &str, candidate: &RoomCheckpoint) -> Result<()> {
         let mut store = lock(self.store)?;
-        let mut current = store.load(room)?;
+        let current = store.load(room)?;
         let version = current.document.oplog_vv();
-        let coverage = current.confirmed_coverage.clone();
         let before_people = (room == PEOPLE_ROOM && !current.document.oplog_vv().is_empty())
             .then(|| People::load(&current.document))
             .transpose()?;
@@ -2629,15 +2649,9 @@ impl RoomStore for SharedRooms<'_> {
                 return store.save_with_settings(&[(room, &current)], &settings);
             }
         }
-        if let Some(confirmed) = &candidate.confirmed_coverage {
-            current
-                .confirmed_coverage
-                .get_or_insert_with(Default::default)
-                .merge(confirmed);
-        }
         let content_changed = version != current.document.oplog_vv() || pending.is_some();
-        let coverage_changed = coverage != current.confirmed_coverage;
-        if content_changed || coverage_changed || !store.contains(room)? {
+        let inserted = !store.contains(room)?;
+        if content_changed || inserted {
             if let Some(remote) = self.remote_peer {
                 store.save_from_peer(room, &current, remote, content_changed)?;
             } else {
@@ -2645,7 +2659,7 @@ impl RoomStore for SharedRooms<'_> {
             }
             drop(store);
             if room == PLUGIN_DATA_ROOM {
-                // PLUGIN_DATA_ROOM never sets data_changed, coverage_changed, or plugin_data_changed.
+                // PLUGIN_DATA_ROOM never sets data_changed or plugin_data_changed.
             } else if parse_plugin_data_room(room).is_some() {
                 if content_changed {
                     if let Some(wave) = &mut self.wave {
@@ -2655,28 +2669,19 @@ impl RoomStore for SharedRooms<'_> {
                     }
                 }
             } else {
+                let data_changed = content_changed || (inserted && room.starts_with("note/"));
                 let data_affects_download_progress = room == CATALOG_ROOM
                     || room == PEOPLE_ROOM
-                    || (room.starts_with("note/") && version.is_empty());
-                let coverage_affects_download_progress =
-                    room.starts_with("note/") && coverage.is_none();
-                if let Some(wave) = &mut self.wave {
-                    if content_changed {
+                    || (room.starts_with("note/") && (version.is_empty() || inserted));
+                if data_changed {
+                    if let Some(wave) = &mut self.wave {
                         wave.data_changed = true;
                         if data_affects_download_progress && let Some(sync) = &self.sync {
                             sync.refresh_download_progress(self.store);
                         }
+                    } else if let Some(sync) = &self.sync {
+                        sync.note_remote_data(self.store, data_affects_download_progress);
                     }
-                    if coverage_changed {
-                        wave.coverage_changed = true;
-                        if coverage_affects_download_progress && let Some(sync) = &self.sync {
-                            sync.refresh_download_progress(self.store);
-                        }
-                    }
-                } else if content_changed && let Some(sync) = &self.sync {
-                    sync.note_remote_data(self.store, data_affects_download_progress);
-                } else if coverage_changed && let Some(sync) = &self.sync {
-                    sync.note_coverage_changed(self.store, coverage_affects_download_progress);
                 }
             }
         }
@@ -2938,8 +2943,6 @@ mod tests {
                 .collect::<BTreeMap<_, _>>();
             let saved = rooms["Saved.md"].clone();
             target.save_all(&[(CATALOG_ROOM, &catalog), (&saved, &source.load(&saved)?)])?;
-            let empty = target.load(&rooms["Missing.md"])?;
-            target.save(&rooms["Missing.md"], &empty)?;
             (rooms["home.md"].clone(), rooms["Missing.md"].clone(), saved)
         };
         founder.save_note("Saved.md".into(), "Edited while Casey was offline".into())?;
@@ -4066,10 +4069,6 @@ mod tests {
             "remote plugin/<uuid> sync must not bump data_revision"
         );
         assert_eq!(
-            founder_stable.coverage_revision, founder_before.coverage_revision,
-            "remote plugin/<uuid> sync must not bump coverage_revision"
-        );
-        assert_eq!(
             founder_after.plugin_data_revision,
             founder_stable.plugin_data_revision
         );
@@ -4107,8 +4106,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_rooms_persist_room_isolates_plugin_data_and_ignores_catalog_and_coverage_acks()
-    -> Result<()> {
+    fn shared_rooms_persist_room_isolates_plugin_data_and_ignores_plugin_catalog() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Mutex::new(CheckpointStore::open(&dir.path().join("state.sqlite"))?);
         let sync = Arc::new(SyncHub::default());
@@ -4120,16 +4118,12 @@ mod tests {
         // Seed SyncHub with initial snapshot so we track exact revision deltas.
         let plugin_changes = store.lock().unwrap().plugin_change_log();
 
-        // Helper to build a candidate checkpoint with content or coverage-only updates.
         let make_plugin_cp = |peer_id: u64, key: &str, val: &str| -> Result<RoomCheckpoint> {
             let doc = loro::LoroDoc::new();
             doc.set_peer_id(peer_id)?;
             doc.get_map("plugin:pad").insert(key, val)?;
             doc.commit();
-            Ok(RoomCheckpoint {
-                document: doc,
-                confirmed_coverage: None,
-            })
+            Ok(RoomCheckpoint { document: doc })
         };
 
         // 1. Non-wave persist_room on PLUGIN_DATA_ROOM: bumps NOTHING, enqueues NOTHING.
@@ -4139,10 +4133,7 @@ mod tests {
             let doc = loro::LoroDoc::new();
             doc.set_peer_id(101)?;
             PluginDataCatalog::mark_active(&doc, note_id)?;
-            let candidate = RoomCheckpoint {
-                document: doc,
-                confirmed_coverage: None,
-            };
+            let candidate = RoomCheckpoint { document: doc };
             let mut rooms = SharedRooms {
                 store: &store,
                 group_id,
@@ -4155,7 +4146,6 @@ mod tests {
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision);
             assert_eq!(after.data_revision, before.data_revision);
-            assert_eq!(after.coverage_revision, before.coverage_revision);
             assert_eq!(plugin_changes.current_seq(), seq_before);
         }
 
@@ -4166,10 +4156,7 @@ mod tests {
             let doc = loro::LoroDoc::new();
             doc.set_peer_id(102)?;
             PluginDataCatalog::mark_active(&doc, Uuid::new_v4())?;
-            let candidate = RoomCheckpoint {
-                document: doc,
-                confirmed_coverage: None,
-            };
+            let candidate = RoomCheckpoint { document: doc };
             let mut rooms = SharedRooms {
                 store: &store,
                 group_id,
@@ -4184,7 +4171,6 @@ mod tests {
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision);
             assert_eq!(after.data_revision, before.data_revision);
-            assert_eq!(after.coverage_revision, before.coverage_revision);
             assert_eq!(plugin_changes.current_seq(), seq_before);
         }
 
@@ -4205,56 +4191,10 @@ mod tests {
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision + 1);
             assert_eq!(after.data_revision, before.data_revision);
-            assert_eq!(after.coverage_revision, before.coverage_revision);
             assert_eq!(plugin_changes.current_seq(), seq_before + 1);
         }
 
-        // 4. Coverage-only ACK on plugin/<uuid> (non-wave AND wave): bumps NOTHING, enqueues NOTHING.
-        {
-            let before = sync.snapshot();
-            let seq_before = plugin_changes.current_seq();
-            let current = store.lock().unwrap().load(&plugin_room)?;
-            let cov = current.document.oplog_vv();
-            let candidate = RoomCheckpoint {
-                document: current.document,
-                confirmed_coverage: Some(cov),
-            };
-            let mut rooms = SharedRooms {
-                store: &store,
-                group_id,
-                joining: None,
-                remote_peer: Some(remote_peer),
-                sync: Some(sync.clone()),
-                wave: None,
-            };
-            rooms.persist_room(&plugin_room, &candidate)?;
-            let after_non_wave = sync.snapshot();
-            assert_eq!(
-                after_non_wave.plugin_data_revision,
-                before.plugin_data_revision
-            );
-            assert_eq!(after_non_wave.data_revision, before.data_revision);
-            assert_eq!(after_non_wave.coverage_revision, before.coverage_revision);
-            assert_eq!(plugin_changes.current_seq(), seq_before);
-
-            // Also test coverage-only ACK inside a wave with a new coverage peer.
-            let mut cov2 = candidate.confirmed_coverage.clone().unwrap();
-            cov2.insert(999, 0);
-            let candidate_wave = RoomCheckpoint {
-                document: store.lock().unwrap().load(&plugin_room)?.document,
-                confirmed_coverage: Some(cov2),
-            };
-            rooms.begin_remote_wave();
-            rooms.persist_room(&plugin_room, &candidate_wave)?;
-            rooms.finish_remote_wave();
-            let after_wave = sync.snapshot();
-            assert_eq!(after_wave.plugin_data_revision, before.plugin_data_revision);
-            assert_eq!(after_wave.data_revision, before.data_revision);
-            assert_eq!(after_wave.coverage_revision, before.coverage_revision);
-            assert_eq!(plugin_changes.current_seq(), seq_before);
-        }
-
-        // 5. Wave persist_room on plugin/<uuid> with content change: bumps ONLY plugin_data_revision.
+        // 4. Wave persist_room on plugin/<uuid> with content change: bumps ONLY plugin_data_revision.
         {
             let before = sync.snapshot();
             let seq_before = plugin_changes.current_seq();
@@ -4273,7 +4213,6 @@ mod tests {
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision + 1);
             assert_eq!(after.data_revision, before.data_revision);
-            assert_eq!(after.coverage_revision, before.coverage_revision);
             assert_eq!(plugin_changes.current_seq(), seq_before + 1);
         }
 

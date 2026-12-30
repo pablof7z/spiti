@@ -258,7 +258,7 @@ struct ContactDetailView: View {
     }
 
     private var displayName: String {
-        let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
+        let summary = NoteSummary(text: document.body)
         let title = summary.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !title.isEmpty { return title }
         return WorkspacePath.displayName(for: path)

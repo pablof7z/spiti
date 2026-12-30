@@ -2156,6 +2156,10 @@ impl RoomStore for FolderProjection<'_> {
         };
         self.persist_note_room(room, &path, checkpoint)
     }
+
+    fn room_exists(&self, room: &str) -> Result<bool> {
+        self.store.contains(room)
+    }
 }
 
 pub(crate) fn resolve_catalog_conflicts(store: &mut CheckpointStore) -> Result<bool> {

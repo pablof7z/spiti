@@ -35,33 +35,10 @@ enum HighContrastTint {
 }
 #endif
 
-enum NoteSyncIndicator: Equatable {
-    case none
-    case waiting
-    case needsAttention
-
-    var label: String? {
-        switch self {
-        case .none: return nil
-        case .waiting: return "Waiting to sync"
-        case .needsAttention: return "Needs attention"
-        }
-    }
-
-    var systemImage: String? {
-        switch self {
-        case .none: return nil
-        case .waiting: return "arrow.up.circle"
-        case .needsAttention: return "exclamationmark.triangle.fill"
-        }
-    }
-}
-
 struct NoteSummary: Equatable {
     let title: String
     let preview: String?
     let isUntitled: Bool
-    let syncIndicator: NoteSyncIndicator
 
     private static let backtickFencePattern = try! NSRegularExpression(
         pattern: #"^[ \t]{0,3}(`{3,})([^`\r\n]*)$"#
@@ -360,7 +337,7 @@ struct NoteSummary: Equatable {
         return cleaned.isEmpty ? nil : cleaned
     }
 
-    init(text: String, pending: Bool, blocked: Bool, showsApproval: Bool) {
+    init(text: String) {
         if let explicit = Self.explicitTitle(from: text) {
             let nonEmptyLines = Self.plainLines(from: text, limit: 2)
             self.isUntitled = false
@@ -371,14 +348,6 @@ struct NoteSummary: Equatable {
             self.isUntitled = true
             self.title = "Untitled"
             self.preview = nonEmptyLines.first
-        }
-
-        if !showsApproval || !pending {
-            self.syncIndicator = .none
-        } else if blocked {
-            self.syncIndicator = .needsAttention
-        } else {
-            self.syncIndicator = .waiting
         }
     }
 }

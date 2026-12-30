@@ -62,7 +62,6 @@ extension WorkspaceStore {
             modifiedAtByPath.removeValue(forKey: resolved)
             failedDrafts.removeValue(forKey: resolved)
             failedLinkSaves.removeValue(forKey: resolved)
-            pendingPaths.remove(resolved)
             sidebarSignatureByPath.removeValue(forKey: resolved)
             paths = markdown.keys.sorted()
         }
@@ -108,7 +107,6 @@ extension WorkspaceStore {
                 modifiedAtByPath.removeValue(forKey: resolved)
                 failedDrafts.removeValue(forKey: resolved)
                 failedLinkSaves.removeValue(forKey: resolved)
-                pendingPaths.remove(resolved)
                 sidebarSignatureByPath.removeValue(forKey: resolved)
                 paths = markdown.keys.sorted()
                 bumpRevisionTick(notifyUI: true)

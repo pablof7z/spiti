@@ -753,13 +753,7 @@ mod tests {
                 winning_metadata =
                     Some(extract_note_metadata(&document, store.author(), None, None));
             }
-            store.save(
-                &format!("note/{claim}"),
-                &RoomCheckpoint {
-                    document,
-                    confirmed_coverage: None,
-                },
-            )?;
+            store.save(&format!("note/{claim}"), &RoomCheckpoint { document })?;
         }
         let notes = LocalNotes::from_store(Arc::new(Mutex::new(store)))?;
         let metadata = winning_metadata.unwrap();
@@ -1347,10 +1341,7 @@ type: template
             prop_doc.commit();
             guard.save(
                 &plugin_data_room(id_prop),
-                &RoomCheckpoint {
-                    document: prop_doc,
-                    confirmed_coverage: None,
-                },
+                &RoomCheckpoint { document: prop_doc },
             )?;
 
             let pad_doc = LoroDoc::new();
@@ -1360,10 +1351,7 @@ type: template
             pad_doc.commit();
             guard.save(
                 &plugin_data_room(id_pad),
-                &RoomCheckpoint {
-                    document: pad_doc,
-                    confirmed_coverage: None,
-                },
+                &RoomCheckpoint { document: pad_doc },
             )?;
         }
 
@@ -1480,13 +1468,7 @@ type: template
             doc.get_map("plugin:mosaico")
                 .insert("agent", serde_json::json!(agent).to_string())?;
             doc.commit();
-            store.save(
-                &plugin_data_room(id),
-                &RoomCheckpoint {
-                    document: doc,
-                    confirmed_coverage: None,
-                },
-            )?;
+            store.save(&plugin_data_room(id), &RoomCheckpoint { document: doc })?;
         }
 
         let winner_room = note_room(winner);
@@ -1501,7 +1483,6 @@ type: template
             &draft_room,
             &RoomCheckpoint {
                 document: draft_note_doc,
-                confirmed_coverage: None,
             },
         )?;
 
@@ -1620,19 +1601,10 @@ type: template
 
             guard.save_all(&[
                 (CATALOG_ROOM, &cat_cp),
-                (
-                    room_b.as_str(),
-                    &RoomCheckpoint {
-                        document: note_b,
-                        confirmed_coverage: None,
-                    },
-                ),
+                (room_b.as_str(), &RoomCheckpoint { document: note_b }),
                 (
                     &plugin_data_room(draft_b),
-                    &RoomCheckpoint {
-                        document: plugin_b,
-                        confirmed_coverage: None,
-                    },
+                    &RoomCheckpoint { document: plugin_b },
                 ),
             ])?;
         }
@@ -1762,13 +1734,7 @@ type: template
             doc.get_map("plugin:mosaico")
                 .insert("agent", serde_json::json!(agent).to_string())?;
             doc.commit();
-            store.save(
-                &plugin_data_room(id),
-                &RoomCheckpoint {
-                    document: doc,
-                    confirmed_coverage: None,
-                },
-            )?;
+            store.save(&plugin_data_room(id), &RoomCheckpoint { document: doc })?;
         }
 
         let small = store.read_indexed_plugin_properties_for_rooms(

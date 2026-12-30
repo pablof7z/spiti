@@ -4,33 +4,23 @@ import XCTest
 final class NoteSummaryTests: XCTestCase {
     func testDerivesTrimmedTitleAndPreviewFromExplicitH1() {
         let summary = NoteSummary(
-            text: "   \n#   Weekend groceries  \n\n  Oats and oranges  \nThird line",
-            pending: false,
-            blocked: false,
-            showsApproval: true
+            text: "   \n#   Weekend groceries  \n\n  Oats and oranges  \nThird line"
         )
         XCTAssertFalse(summary.isUntitled)
         XCTAssertEqual(summary.title, "Weekend groceries")
         XCTAssertEqual(summary.preview, "Oats and oranges")
-        XCTAssertEqual(summary.syncIndicator, .none)
     }
 
     func testPlainFirstLineWithoutH1IsUntitledAndBecomesPreview() {
         let plain = NoteSummary(
-            text: "Last night I had my call with Stephen.\n\nNot sure how productive it was.",
-            pending: false,
-            blocked: false,
-            showsApproval: false
+            text: "Last night I had my call with Stephen.\n\nNot sure how productive it was."
         )
         XCTAssertTrue(plain.isUntitled)
         XCTAssertEqual(plain.title, "Untitled")
         XCTAssertEqual(plain.preview, "Last night I had my call with Stephen.")
 
         let h2Only = NoteSummary(
-            text: "## Notes\nBody line",
-            pending: false,
-            blocked: false,
-            showsApproval: false
+            text: "## Notes\nBody line"
         )
         XCTAssertTrue(h2Only.isUntitled)
         XCTAssertEqual(h2Only.title, "Untitled")
@@ -38,38 +28,24 @@ final class NoteSummaryTests: XCTestCase {
     }
 
     func testBlankOrWhitespaceFallsBackToUntitledWithoutPreview() {
-        let empty = NoteSummary(text: "", pending: false, blocked: false, showsApproval: false)
+        let empty = NoteSummary(text: "")
         XCTAssertEqual(empty.title, "Untitled")
         XCTAssertNil(empty.preview)
 
-        let whitespace = NoteSummary(text: "   \n\t  ", pending: true, blocked: false, showsApproval: false)
+        let whitespace = NoteSummary(text: "   \n\t  ")
         XCTAssertEqual(whitespace.title, "Untitled")
         XCTAssertNil(whitespace.preview)
-        XCTAssertEqual(whitespace.syncIndicator, .none)
-    }
-
-    func testDistinguishesWaitingFromBlockedSyncStatus() {
-        let waiting = NoteSummary(text: "List", pending: true, blocked: false, showsApproval: true)
-        XCTAssertEqual(waiting.syncIndicator, .waiting)
-        XCTAssertEqual(waiting.syncIndicator.label, "Waiting to sync")
-
-        let blocked = NoteSummary(text: "List", pending: true, blocked: true, showsApproval: true)
-        XCTAssertEqual(blocked.syncIndicator, .needsAttention)
-        XCTAssertEqual(blocked.syncIndicator.label, "Needs attention")
     }
 
     func testStripsMarkdownAndResolvesMentionsForTitleAndPreview() {
         let summary = NoteSummary(
-            text: "# **Weekend** plan\n- [ ] Ask [@Alex](household-member:24de3d5d-8019-4cca-9e7a-863f99e6d758) for *oats*",
-            pending: false,
-            blocked: false,
-            showsApproval: false
+            text: "# **Weekend** plan\n- [ ] Ask [@Alex](household-member:24de3d5d-8019-4cca-9e7a-863f99e6d758) for *oats*"
         )
         XCTAssertFalse(summary.isUntitled)
         XCTAssertEqual(summary.title, "Weekend plan")
         XCTAssertEqual(summary.preview, "Ask @Alex for oats")
 
-        let empty = NoteSummary(text: "   ", pending: false, blocked: false, showsApproval: false)
+        let empty = NoteSummary(text: "   ")
         XCTAssertTrue(empty.isUntitled)
     }
 

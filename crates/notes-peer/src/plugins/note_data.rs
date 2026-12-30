@@ -1284,10 +1284,7 @@ mod tests {
             guard
                 .save(
                     &plugin_room,
-                    &crate::checkpoint::RoomCheckpoint {
-                        document: pdoc,
-                        confirmed_coverage: None,
-                    },
+                    &crate::checkpoint::RoomCheckpoint { document: pdoc },
                 )
                 .unwrap();
             assert!(!PluginDataCatalog::contains(

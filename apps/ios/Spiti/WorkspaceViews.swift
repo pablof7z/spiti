@@ -869,7 +869,7 @@ struct WorkspaceDocumentScreen: View {
             return store.resolvedPinnedCommands(forNotePath: activePath)
         }()
         let documentIsContact = activePath != nil && document.isContact
-        let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
+        let summary = NoteSummary(text: document.body)
         let titleText = navTitle(for: summary, isContact: documentIsContact)
         let saveFailed = activePath.map { store.didFailSave($0) } ?? false
         let hasSavedDocument = activePath.map { store.exists($0) } ?? false
