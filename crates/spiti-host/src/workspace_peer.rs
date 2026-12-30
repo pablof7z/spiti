@@ -250,6 +250,11 @@ impl FolderWorkspace {
             }) else {
                 return Ok(None);
             };
+            if let Some(indexed) = tx.read_indexed_note_content(&room)?
+                && indexed.has_document
+            {
+                return Ok(Some((indexed.updated_at_ms, indexed.markdown)));
+            }
             if !tx.contains(&room)? {
                 return Ok(None);
             }
@@ -294,34 +299,52 @@ impl FolderWorkspace {
             };
             let parsed = &entry.path;
             let room = &entry.room;
-            let checkpoint = tx.load(room)?;
-            let text = checkpoint.document.get_text("content").to_string();
-            let created_at_ms = notes_peer::note_created_at_ms(&checkpoint.document);
-            let updated_at_ms = notes_peer::note_updated_at_ms(&checkpoint.document);
             let display_path = resolver.logical_for_storage(parsed).as_str().to_owned();
             let note_id = room.strip_prefix("note/").unwrap_or(room).to_string();
-            let structured_map = if structured {
-                let context = peer.property_read_context(tx)?;
-                let (properties, _) =
-                    peer.project_note_properties(tx, &context, room, &text, &checkpoint.document)?;
-                let mut props_json = serde_json::Map::new();
-                for (k, obs) in &properties.values {
-                    props_json.insert(k.clone(), obs.json_scalar());
-                }
-                let mut map = serde_json::Map::new();
-                map.insert(
-                    "path".into(),
-                    serde_json::Value::String(display_path.clone()),
-                );
-                map.insert("properties".into(), serde_json::Value::Object(props_json));
-                map.insert("markdown".into(), serde_json::Value::String(text.clone()));
-                map.insert(
-                    "sha256".into(),
-                    serde_json::Value::String(sha256_hex(&text)),
-                );
-                Some(map)
+            let (text, created_at_ms, updated_at_ms, structured_map) = if !structured
+                && let Some(indexed) = tx.read_indexed_note_content(room)?
+                && indexed.has_document
+            {
+                (
+                    indexed.markdown,
+                    indexed.created_at_ms,
+                    indexed.updated_at_ms,
+                    None,
+                )
             } else {
-                None
+                let checkpoint = tx.load(room)?;
+                let text = checkpoint.document.get_text("content").to_string();
+                let created_at_ms = notes_peer::note_created_at_ms(&checkpoint.document);
+                let updated_at_ms = notes_peer::note_updated_at_ms(&checkpoint.document);
+                let structured_map = if structured {
+                    let context = peer.property_read_context(tx)?;
+                    let (properties, _) = peer.project_note_properties(
+                        tx,
+                        &context,
+                        room,
+                        &text,
+                        &checkpoint.document,
+                    )?;
+                    let mut props_json = serde_json::Map::new();
+                    for (k, obs) in &properties.values {
+                        props_json.insert(k.clone(), obs.json_scalar());
+                    }
+                    let mut map = serde_json::Map::new();
+                    map.insert(
+                        "path".into(),
+                        serde_json::Value::String(display_path.clone()),
+                    );
+                    map.insert("properties".into(), serde_json::Value::Object(props_json));
+                    map.insert("markdown".into(), serde_json::Value::String(text.clone()));
+                    map.insert(
+                        "sha256".into(),
+                        serde_json::Value::String(sha256_hex(&text)),
+                    );
+                    Some(map)
+                } else {
+                    None
+                };
+                (text, created_at_ms, updated_at_ms, structured_map)
             };
 
             Ok(ReadNoteOutcome::Found {

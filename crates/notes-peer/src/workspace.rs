@@ -94,6 +94,7 @@ pub mod perf_counters {
     static ASSETS_CATALOG_LOADS: AtomicUsize = AtomicUsize::new(0);
     static SETTINGS_CATALOG_LOADS: AtomicUsize = AtomicUsize::new(0);
     static HAS_DOCUMENT_QUERIES: AtomicUsize = AtomicUsize::new(0);
+    static NOTE_ROOM_LOADS: AtomicUsize = AtomicUsize::new(0);
 
     pub(super) fn inc_catalog_loads() {
         CATALOG_LOADS.fetch_add(1, Ordering::Relaxed);
@@ -117,6 +118,18 @@ pub mod perf_counters {
 
     pub fn reset_has_document_queries() {
         HAS_DOCUMENT_QUERIES.store(0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn inc_note_room_loads() {
+        NOTE_ROOM_LOADS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn note_room_loads() -> usize {
+        NOTE_ROOM_LOADS.load(Ordering::Relaxed)
+    }
+
+    pub fn reset_note_room_loads() {
+        NOTE_ROOM_LOADS.store(0, Ordering::Relaxed);
     }
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

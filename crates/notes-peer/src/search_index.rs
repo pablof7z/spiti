@@ -14,9 +14,21 @@ use crate::{
     workspace_path::WorkspacePath,
 };
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"12";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"13";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 const UNCLASSIFIED_DOCUMENT_KIND: &str = "uncertain";
+
+/// Persisted note content and metadata projected from SQLite `search_note`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexedNoteContent {
+    pub room: String,
+    pub path: String,
+    pub has_document: bool,
+    pub markdown: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub created_by: String,
+}
 
 /// Persisted plugin-owned property projected from SQLite `search_property` + `search_catalog`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,7 +87,8 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              has_done_todo INTEGER NOT NULL CHECK (has_done_todo IN (0, 1)),
              created_at_ms INTEGER NOT NULL DEFAULT 0,
              updated_at_ms INTEGER NOT NULL,
-             created_by TEXT NOT NULL DEFAULT ''
+             created_by TEXT NOT NULL DEFAULT '',
+             markdown TEXT NOT NULL DEFAULT ''
          ) STRICT;
          CREATE INDEX IF NOT EXISTS idx_search_note_document
              ON search_note (has_document);
@@ -360,8 +373,8 @@ pub(crate) fn index_note_in_tx(
         "INSERT INTO search_note (
              room, path, path_lower, has_document, is_directly_archived,
              document_kind, has_todo, has_open_todo, has_done_todo,
-             created_at_ms, updated_at_ms, created_by
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             created_at_ms, updated_at_ms, created_by, markdown
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(room) DO UPDATE SET
              path = excluded.path,
              path_lower = excluded.path_lower,
@@ -373,7 +386,8 @@ pub(crate) fn index_note_in_tx(
              has_done_todo = excluded.has_done_todo,
              created_at_ms = excluded.created_at_ms,
              updated_at_ms = excluded.updated_at_ms,
-             created_by = excluded.created_by",
+             created_by = excluded.created_by,
+             markdown = excluded.markdown",
     )?
     .execute(params![
         room,
@@ -390,6 +404,7 @@ pub(crate) fn index_note_in_tx(
         created_at_ms,
         updated_at_ms,
         created_by,
+        markdown,
     ])?;
 
     tx.prepare_cached("DELETE FROM search_tag WHERE room = ?1")?
@@ -647,6 +662,85 @@ pub(crate) fn checklist_link_candidates(db: &Connection) -> Result<Vec<(String, 
     })?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
         .map_err(Into::into)
+}
+
+fn map_indexed_note_content_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedNoteContent> {
+    Ok(IndexedNoteContent {
+        room: row.get(0)?,
+        path: row.get(1)?,
+        has_document: row.get(2)?,
+        markdown: row.get(3)?,
+        created_at_ms: row.get(4)?,
+        updated_at_ms: row.get(5)?,
+        created_by: row.get(6)?,
+    })
+}
+
+pub(crate) fn read_indexed_note_content(
+    db: &Connection,
+    room: &str,
+) -> Result<Option<IndexedNoteContent>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT room, path, has_document, markdown, created_at_ms, updated_at_ms, created_by
+         FROM search_note
+         WHERE room = ?1",
+    )?;
+    stmt.query_row([room], map_indexed_note_content_row)
+        .optional()
+        .map_err(Into::into)
+}
+
+pub(crate) fn read_note_markdown(db: &Connection, room: &str) -> Result<Option<String>> {
+    let mut stmt =
+        db.prepare_cached("SELECT markdown FROM search_note WHERE room = ?1 AND has_document = 1")?;
+    stmt.query_row([room], |row| row.get::<_, String>(0))
+        .optional()
+        .map_err(Into::into)
+}
+
+pub(crate) fn read_notes_markdown_for_rooms(
+    db: &Connection,
+    rooms: &[&str],
+) -> Result<HashMap<String, IndexedNoteContent>> {
+    if rooms.is_empty() {
+        return Ok(HashMap::new());
+    }
+    if rooms.len() == 1 {
+        let mut out = HashMap::new();
+        if let Some(content) = read_indexed_note_content(db, rooms[0])?
+            && content.has_document
+        {
+            out.insert(content.room.clone(), content);
+        }
+        return Ok(out);
+    }
+
+    let mut unique_rooms: Vec<&str> = rooms.to_vec();
+    unique_rooms.sort_unstable();
+    unique_rooms.dedup();
+
+    let mut out = HashMap::with_capacity(unique_rooms.len());
+    for chunk in unique_rooms.chunks(500) {
+        let placeholders = (1..=chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT room, path, has_document, markdown, created_at_ms, updated_at_ms, created_by
+             FROM search_note
+             WHERE room IN ({placeholders}) AND has_document = 1"
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(chunk.iter().copied()),
+            map_indexed_note_content_row,
+        )?;
+        for row in rows {
+            let content = row?;
+            out.insert(content.room.clone(), content);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -205,8 +205,7 @@ pub(super) async fn handle_notes(
                         let Some(entry) = catalog.exact(&storage) else {
                             anyhow::bail!("{}", missing_note_error(&logical, hint.as_ref()));
                         };
-                        let cp = store.load(&entry.room)?;
-                        let markdown = cp.document.get_text("content").to_string();
+                        let markdown = store.read_note_markdown(&entry.room)?.unwrap_or_default();
                         let display_path =
                             resolver.logical_for_storage(&storage).as_str().to_owned();
                         (storage, display_path, markdown)

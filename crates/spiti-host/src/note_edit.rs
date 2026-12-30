@@ -513,8 +513,11 @@ pub(crate) fn read_existing_note(
     let Some(entry) = claims.get(&path.comparison_key()).and_then(|g| g.first()) else {
         return Ok(None);
     };
-    let cp = store.load(&note_room(entry.document))?;
-    Ok(Some(read_note_content(&cp.document)))
+    Ok(Some(
+        store
+            .read_note_markdown(&note_room(entry.document))?
+            .unwrap_or_default(),
+    ))
 }
 
 fn expand_checked_sync(

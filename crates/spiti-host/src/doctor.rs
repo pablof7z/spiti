@@ -176,13 +176,18 @@ fn load_live_notes(store: &mut CheckpointStore) -> Result<Vec<LiveNoteSnapshot>>
     let file_catalog = store.file_catalog()?;
     let resolver = file_catalog.resolver();
     let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+    let entries: Vec<_> = catalog.entries().collect();
+    let rooms: Vec<String> = entries
+        .iter()
+        .map(|entry| format!("note/{}", entry.document))
+        .collect();
+    let room_refs: Vec<&str> = rooms.iter().map(String::as_str).collect();
+    let mut indexed = store.read_notes_markdown_for_rooms(&room_refs)?;
     let mut notes = Vec::new();
-    for entry in catalog.entries() {
-        let room = format!("note/{}", entry.document);
-        let markdown = if store.contains(&room)? {
-            notes_peer::workspace::read_note_content(&store.load(&room)?.document)
-        } else {
-            String::new()
+    for (entry, room) in entries.into_iter().zip(rooms) {
+        let markdown = match indexed.remove(&room) {
+            Some(content) => content.markdown,
+            None => store.read_note_markdown(&room)?.unwrap_or_default(),
         };
         let logical = resolver
             .logical_for_storage(&entry.path)

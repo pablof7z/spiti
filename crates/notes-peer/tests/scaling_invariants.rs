@@ -585,3 +585,108 @@ fn plugin_resolution_and_actions_avoid_catalog_room_loro_decodes() -> Result<()>
     );
     Ok(())
 }
+
+/// Ensures read-only note markdown paths read from `search_note.markdown` with zero LoroDoc decodes,
+/// including after rebuilding a stale search index on open.
+#[test]
+fn read_note_markdown_paths_avoid_loro_decodes() -> Result<()> {
+    let _guard = lock_counters();
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let local = LocalNotes::open(db.to_string_lossy().into_owned())?;
+    local.save_note(
+        "Projects/Alpha.md".into(),
+        "# Alpha\n\nSee [Beta](Beta.md).\n".into(),
+    )?;
+    local.save_note("Projects/Beta.md".into(), "# Beta\n\nBody text.\n".into())?;
+    local.save_note(
+        "views/board.md".into(),
+        "---\nviews:\n  - name: Board\n---\n# Board\n".into(),
+    )?;
+
+    // 1. Read paths on a warm index must perform zero note LoroDoc decodes.
+    {
+        let mut store = CheckpointStore::open(&db)?;
+        let catalog = store.file_catalog()?;
+        let rooms: Vec<String> = catalog.active().map(|n| n.room.clone()).collect();
+        let room_refs: Vec<&str> = rooms.iter().map(String::as_str).collect();
+        assert_eq!(rooms.len(), 3);
+
+        perf_counters::reset_note_room_loads();
+
+        // Single-room markdown read.
+        for note in catalog.active() {
+            let md = store
+                .read_note_markdown(&note.room)?
+                .expect("indexed note markdown");
+            assert!(!md.is_empty());
+        }
+
+        // Batch markdown read.
+        let batch = store.read_notes_markdown_for_rooms(&room_refs)?;
+        assert_eq!(batch.len(), 3);
+        let alpha = batch
+            .values()
+            .find(|c| c.path == "Projects/Alpha.md")
+            .expect("alpha in batch");
+        assert_eq!(alpha.markdown, "# Alpha\n\nSee [Beta](Beta.md).\n");
+
+        // View definition read.
+        let view = store
+            .read_view_definition(&catalog, "/views/board")?
+            .expect("view definition");
+        assert!(view.text.contains("name: Board"));
+
+        // Reader transaction read.
+        let mut reader = notes_peer::checkpoint::CheckpointReader::open(&db)?;
+        reader.with_read_transaction(|tx| {
+            let indexed = tx
+                .read_indexed_note_content(&alpha.room)?
+                .expect("alpha indexed in tx");
+            assert_eq!(indexed.markdown, "# Alpha\n\nSee [Beta](Beta.md).\n");
+            Ok(())
+        })?;
+
+        assert_eq!(
+            perf_counters::note_room_loads(),
+            0,
+            "CheckpointStore/CheckpointReadTx markdown reads must not decode LoroDoc"
+        );
+    }
+
+    // 2. LocalNotes::solely_linked_notes reads markdown via search_note with zero LoroDoc decodes.
+    perf_counters::reset_note_room_loads();
+    let solely = local.solely_linked_notes("Projects/Alpha.md".into())?;
+    assert_eq!(solely, vec!["Projects/Beta.md".to_owned()]);
+    assert_eq!(
+        perf_counters::note_room_loads(),
+        0,
+        "LocalNotes::solely_linked_notes must not decode note LoroDocs"
+    );
+
+    // 3. Simulate a pre-v13 DB by downgrading search-index-version, then reopen and verify rebuild + zero-decode reads.
+    drop(local);
+    {
+        let conn = rusqlite::Connection::open(&db)?;
+        conn.execute(
+            "UPDATE peer_setting SET value = ?1 WHERE name = ?2",
+            rusqlite::params![b"12".as_slice(), "search-index-version"],
+        )?;
+    }
+    let mut reopened = CheckpointStore::open(&db)?;
+    reopened.ensure_search_index_populated()?;
+    let catalog = reopened.file_catalog()?;
+    perf_counters::reset_note_room_loads();
+    for note in catalog.active() {
+        let md = reopened
+            .read_note_markdown(&note.room)?
+            .expect("rebuilt note markdown");
+        assert!(!md.is_empty());
+    }
+    assert_eq!(
+        perf_counters::note_room_loads(),
+        0,
+        "reads after search_note v13 rebuild must not decode LoroDoc"
+    );
+    Ok(())
+}

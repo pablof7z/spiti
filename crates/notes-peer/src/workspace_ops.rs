@@ -210,10 +210,19 @@ pub fn resolve_note_attachments(
 
 fn load_all_live_notes(store: &CheckpointStore) -> Result<BTreeMap<String, String>> {
     let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+    let entries: Vec<_> = catalog.entries().collect();
+    let rooms: Vec<String> = entries
+        .iter()
+        .map(|entry| format!("note/{}", entry.document))
+        .collect();
+    let room_refs: Vec<&str> = rooms.iter().map(String::as_str).collect();
+    let mut indexed = store.read_notes_markdown_for_rooms(&room_refs)?;
     let mut out = BTreeMap::new();
-    for entry in catalog.entries() {
-        let room = format!("note/{}", entry.document);
-        let text = crate::workspace::read_note_content(&store.load(&room)?.document);
+    for (entry, room) in entries.into_iter().zip(rooms) {
+        let text = match indexed.remove(&room) {
+            Some(content) => content.markdown,
+            None => store.read_note_markdown(&room)?.unwrap_or_default(),
+        };
         out.insert(entry.path.as_str().to_owned(), text);
     }
     Ok(out)
@@ -238,7 +247,7 @@ pub(crate) fn solely_linked_notes(
         return Ok(HashSet::new());
     };
     let source_room = format!("note/{}", source_entry.document);
-    let Some(source_note) = read_room(&source_room)? else {
+    let Some(body) = store.read_note_markdown(&source_room)? else {
         return Ok(HashSet::new());
     };
     let paths: Vec<_> = entries.iter().map(|entry| entry.path.clone()).collect();
@@ -258,7 +267,6 @@ pub(crate) fn solely_linked_notes(
             })
             .collect::<Vec<_>>()
     };
-    let body = crate::workspace::read_note_content(&source_note.document);
     let mut counts = HashMap::new();
     for target in note_targets(&body, source) {
         *counts.entry(target).or_insert(0_u32) += 1;
@@ -279,18 +287,30 @@ pub(crate) fn solely_linked_notes(
             candidates.remove(&target);
         }
     }
-    for entry in entries {
-        if candidates.is_empty() || entry.path == *source {
-            continue;
-        }
-        let room = format!("note/{}", entry.document);
-        let Some(note) = read_room(&room)? else {
-            return Ok(HashSet::new());
-        };
-        let body = crate::workspace::read_note_content(&note.document);
-        for target in note_targets(&body, &entry.path) {
-            if target != entry.path {
-                candidates.remove(&target);
+    if !candidates.is_empty() {
+        let other_rooms: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry.path != *source)
+            .map(|entry| format!("note/{}", entry.document))
+            .collect();
+        let other_refs: Vec<&str> = other_rooms.iter().map(String::as_str).collect();
+        let mut indexed = store.read_notes_markdown_for_rooms(&other_refs)?;
+        for entry in entries {
+            if candidates.is_empty() || entry.path == *source {
+                continue;
+            }
+            let room = format!("note/{}", entry.document);
+            let body = match indexed.remove(&room) {
+                Some(content) => content.markdown,
+                None => match store.read_note_markdown(&room)? {
+                    Some(md) => md,
+                    None => return Ok(HashSet::new()),
+                },
+            };
+            for target in note_targets(&body, &entry.path) {
+                if target != entry.path {
+                    candidates.remove(&target);
+                }
             }
         }
     }
@@ -1476,11 +1496,7 @@ pub fn plan_checked_sync_updates(
             return Ok(Some(after_md.clone()));
         }
         if let Some((_, room)) = path_to_room.get(&key) {
-            if !store.has_document(room)? {
-                return Ok(None);
-            }
-            let text = crate::workspace::read_note_content(&store.load(room)?.document);
-            return Ok(Some(text));
+            return store.read_note_markdown(room);
         }
         Ok(None)
     };

@@ -43,6 +43,9 @@ fn load_room_with_version_from_conn(
     author: u64,
     room: &str,
 ) -> Result<(RoomCheckpoint, Option<Vec<u8>>)> {
+    if room.starts_with("note/") {
+        crate::workspace::perf_counters::inc_note_room_loads();
+    }
     let record = db
         .prepare_cached(
             "SELECT snapshot, pending, applied_version
@@ -364,6 +367,31 @@ impl<'a> CheckpointReadTx<'a> {
         load_room_with_version_from_conn(self.tx, self.author, room)
     }
 
+    pub fn read_indexed_note_content(
+        &self,
+        room: &str,
+    ) -> Result<Option<search_index::IndexedNoteContent>> {
+        search_index::read_indexed_note_content(self.tx, room)
+    }
+
+    pub fn read_note_markdown(&self, room: &str) -> Result<Option<String>> {
+        if let Some(markdown) = search_index::read_note_markdown(self.tx, room)? {
+            return Ok(Some(markdown));
+        }
+        if !self.contains(room)? {
+            return Ok(None);
+        }
+        let cp = self.load(room)?;
+        Ok(Some(crate::workspace::read_note_content(&cp.document)))
+    }
+
+    pub fn read_notes_markdown_for_rooms(
+        &self,
+        rooms: &[&str],
+    ) -> Result<HashMap<String, search_index::IndexedNoteContent>> {
+        search_index::read_notes_markdown_for_rooms(self.tx, rooms)
+    }
+
     pub fn applied_version(&self, room: &str) -> Result<Option<Vec<u8>>> {
         self.tx
             .query_row(
@@ -534,6 +562,15 @@ pub trait CheckpointRead {
         &self,
         include_drafts: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>>;
+    fn read_indexed_note_content(
+        &self,
+        room: &str,
+    ) -> Result<Option<search_index::IndexedNoteContent>>;
+    fn read_note_markdown(&self, room: &str) -> Result<Option<String>>;
+    fn read_notes_markdown_for_rooms(
+        &self,
+        rooms: &[&str],
+    ) -> Result<HashMap<String, search_index::IndexedNoteContent>>;
 }
 
 impl CheckpointRead for CheckpointReadTx<'_> {
@@ -566,6 +603,24 @@ impl CheckpointRead for CheckpointReadTx<'_> {
         include_drafts: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
         search_index::read_all_indexed_plugin_properties(&self.tx, include_drafts)
+    }
+
+    fn read_indexed_note_content(
+        &self,
+        room: &str,
+    ) -> Result<Option<search_index::IndexedNoteContent>> {
+        Self::read_indexed_note_content(self, room)
+    }
+
+    fn read_note_markdown(&self, room: &str) -> Result<Option<String>> {
+        Self::read_note_markdown(self, room)
+    }
+
+    fn read_notes_markdown_for_rooms(
+        &self,
+        rooms: &[&str],
+    ) -> Result<HashMap<String, search_index::IndexedNoteContent>> {
+        Self::read_notes_markdown_for_rooms(self, rooms)
     }
 }
 
@@ -600,6 +655,24 @@ impl CheckpointRead for CheckpointStore {
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
         search_index::read_all_indexed_plugin_properties(&self.db, include_drafts)
     }
+
+    fn read_indexed_note_content(
+        &self,
+        room: &str,
+    ) -> Result<Option<search_index::IndexedNoteContent>> {
+        Self::read_indexed_note_content(self, room)
+    }
+
+    fn read_note_markdown(&self, room: &str) -> Result<Option<String>> {
+        Self::read_note_markdown(self, room)
+    }
+
+    fn read_notes_markdown_for_rooms(
+        &self,
+        rooms: &[&str],
+    ) -> Result<HashMap<String, search_index::IndexedNoteContent>> {
+        Self::read_notes_markdown_for_rooms(self, rooms)
+    }
 }
 
 impl CheckpointRead for std::sync::MutexGuard<'_, CheckpointStore> {
@@ -632,6 +705,24 @@ impl CheckpointRead for std::sync::MutexGuard<'_, CheckpointStore> {
         include_drafts: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
         search_index::read_all_indexed_plugin_properties(&self.db, include_drafts)
+    }
+
+    fn read_indexed_note_content(
+        &self,
+        room: &str,
+    ) -> Result<Option<search_index::IndexedNoteContent>> {
+        CheckpointStore::read_indexed_note_content(self, room)
+    }
+
+    fn read_note_markdown(&self, room: &str) -> Result<Option<String>> {
+        CheckpointStore::read_note_markdown(self, room)
+    }
+
+    fn read_notes_markdown_for_rooms(
+        &self,
+        rooms: &[&str],
+    ) -> Result<HashMap<String, search_index::IndexedNoteContent>> {
+        CheckpointStore::read_notes_markdown_for_rooms(self, rooms)
     }
 }
 
@@ -1687,6 +1778,31 @@ impl CheckpointStore {
         FileCatalog::capture(&self.db, self.author)
     }
 
+    pub fn read_indexed_note_content(
+        &self,
+        room: &str,
+    ) -> Result<Option<search_index::IndexedNoteContent>> {
+        search_index::read_indexed_note_content(&self.db, room)
+    }
+
+    pub fn read_note_markdown(&self, room: &str) -> Result<Option<String>> {
+        if let Some(markdown) = search_index::read_note_markdown(&self.db, room)? {
+            return Ok(Some(markdown));
+        }
+        if !self.contains(room)? {
+            return Ok(None);
+        }
+        let cp = self.load(room)?;
+        Ok(Some(crate::workspace::read_note_content(&cp.document)))
+    }
+
+    pub fn read_notes_markdown_for_rooms(
+        &self,
+        rooms: &[&str],
+    ) -> Result<HashMap<String, search_index::IndexedNoteContent>> {
+        search_index::read_notes_markdown_for_rooms(&self.db, rooms)
+    }
+
     pub fn read_view_definition(
         &self,
         catalog: &FileCatalog,
@@ -1701,7 +1817,7 @@ impl CheckpointStore {
         else {
             return Ok(None);
         };
-        let document = self.load(&entry.room)?.document;
+        let text = self.read_note_markdown(&entry.room)?.unwrap_or_default();
         let directory = catalog
             .resolver()
             .logical_for_storage(&entry.path)
@@ -1711,7 +1827,7 @@ impl CheckpointStore {
             path: entry.path.as_str().to_owned(),
             requested_path: raw.trim().to_owned(),
             directory: directory.as_str().to_owned(),
-            text: document.get_text("content").to_string(),
+            text,
         }))
     }
 
