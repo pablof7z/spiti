@@ -26,7 +26,7 @@ The unified Launcher (`⌘P` on Mac Catalyst and iPadOS, plus the sidebar launch
 Preconditions: `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` exits `0`.
 
 - Run Launcher & Keymap verification on Mac Catalyst: `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive command-palette --platform mac --config Debug` → `summary.json` reports `guardrails_exit_code: 0`, `xcodebuild_exit_code: 0`, and passing `LauncherTests`, `CommandPipelineTests`, and `KeymapStoreTests`. The drive also covers absolute URL routing without a source note, plugin and system dispatch, and bare-host browser address handling.
-- Run `tools/verify omnibar-e2e --mac` for the live Mac flow. The unlinked fixture saves Focus Layout with its Layout input open, pins it in Projects, then invokes the inherited pin on a descendant after relaunch. The drive exports rendered app-window PNGs using capture receipts from the XCTest result bundle and indexes them in `screenshots.json`.
+- Run `tools/verify omnibar-e2e --mac` for the live Mac flow. The unlinked fixture saves Focus Layout with its Layout input open, pins it in Projects, then invokes the inherited pin on a descendant after relaunch. Selecting Focus scopes the current sidebar to Projects. The drive exports rendered app-window PNGs using capture receipts from the XCTest result bundle and indexes them in `screenshots.json`.
 - On a disposable iPhone simulator, run `BlockWorkspaceWorkflowTests/testCompactOmnibarShowsURLActionsAndOpensBuiltInBrowser` through the `SpitiUIReview` scheme. The test captures malformed and declined URLs, the available web actions, and the built-in browser.
 - **Layer 1 — Omnibar primitive baselines (`Debug-O`, `-O`):**
   ```sh

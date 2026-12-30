@@ -865,17 +865,6 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         _ = openOmnibar(in: app)
         app.typeText(">Layout: Switch to")
         pressKey(.rightArrow, in: app)
-        let targetRow = optionRow("option.param.disposition", in: app)
-        XCTAssertTrue(targetRow.waitForExistence(timeout: 5), app.debugDescription)
-        for _ in 0..<4 where !isRowSelected(targetRow) {
-            pressKey(.downArrow, in: app)
-        }
-        XCTAssertTrue(isRowSelected(targetRow), app.debugDescription)
-        pressKey(.rightArrow, in: app)
-        app.typeText("New Window")
-        let newWindow = optionRow("param.choice.disposition.new-window", in: app)
-        XCTAssertTrue(newWindow.waitForExistence(timeout: 5), app.debugDescription)
-        pressKey(.return, in: app)
 
         let saveRow = optionRow("option.save-as-command", in: app)
         XCTAssertTrue(saveRow.waitForExistence(timeout: 5), app.debugDescription)
@@ -920,6 +909,8 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         #endif
         let reopenedScene = app.windows.matching(identifier: "SceneWindow").firstMatch
         XCTAssertTrue(reopenedScene.waitForExistence(timeout: 15), app.debugDescription)
+        activateElement(elements["sidebar-group-switcher"].firstMatch)
+        XCTAssertTrue(projects.waitForExistence(timeout: 5), app.debugDescription)
         _ = openOmnibar(in: app)
         app.typeText("Tile samples")
         let descendant = elements.matching(identifier: "launcher-row-note")
@@ -944,9 +935,12 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         capture("Inherited Focus Layout Picker", in: app)
         app.typeText("Focus")
         pressKey(.return, in: app)
-        waitUntil(timeout: 8, message: "Expected exactly one new Focus window.\n\(app.debugDescription)") {
-            windows.count == windowCount + 1
+        let launcher = elements["launcher-modal"].firstMatch
+        let projectOne = elements["sidebar-note-projects/project-1.md"].firstMatch
+        waitUntil(timeout: 8, message: "Expected Focus to scope the current window to Projects.\n\(app.debugDescription)") {
+            !launcher.exists && !projects.exists && projectOne.exists
         }
+        XCTAssertEqual(windows.count, windowCount)
         capture("Focus Layout After Inherited Pin", in: app)
         #endif
     }
