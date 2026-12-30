@@ -1,8 +1,9 @@
 //! Incremental in-memory `SessionRoster` for Mosaico live session properties.
 //!
-//! Driven directly by Fava2's `.on_change(|change: ObservationChange| ...)`
+//! Driven directly by Fava2's `.on_change_admitted(|change: ObservationChange| ...)`
 //! callbacks on `groups`, `profiles`, `statuses`, and watched `channels` so
-//! steady-state updates perform zero `EventStore::query` rescans after EOSE.
+//! steady-state updates recompute only affected handles and perform zero
+//! `EventStore::query` rescans after EOSE.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -18,40 +19,13 @@ use crate::provider::{
     event_tag_rows, normalize_session_handle, now_unix_secs, resolve_handle_for_pubkey,
 };
 
-/// Client-owned monotonic revision clock + watch channel that survives
-/// `update_local_config` session resets so async waiters never deadlock.
-pub struct RosterRevisionClock {
-    tx: watch::Sender<u64>,
-}
-
-impl Default for RosterRevisionClock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl RosterRevisionClock {
-    pub fn new() -> Self {
-        let (tx, _rx) = watch::channel(1u64);
-        Self { tx }
-    }
-
-    pub fn current(&self) -> u64 {
-        *self.tx.borrow()
-    }
-
-    pub fn bump(&self) -> u64 {
-        let mut next = 0u64;
-        self.tx.send_modify(|v| {
-            *v += 1;
-            next = *v;
-        });
-        next
-    }
-
-    pub fn subscribe(&self) -> watch::Receiver<u64> {
-        self.tx.subscribe()
-    }
+fn bump_rev(tx: &watch::Sender<u64>) -> u64 {
+    let mut next = 0u64;
+    tx.send_modify(|v| {
+        *v += 1;
+        next = *v;
+    });
+    next
 }
 
 /// Wire DTO returned by `query_plugin("session_properties_delta", ...)`.
@@ -128,6 +102,10 @@ struct RosterInner {
     status_events: HashMap<EventId, Arc<Event>>,
     statuses_by_pk: HashMap<PublicKey, DecodedStatus>,
     channels: HashMap<String, ChannelRosterState>,
+    pk_to_handle: HashMap<PublicKey, String>,
+    handle_to_pks: HashMap<String, HashSet<PublicKey>>,
+    channel_to_handles: HashMap<String, HashSet<String>>,
+    handle_expirations: HashMap<String, u64>,
     handle_states: HashMap<String, HandleTrackedState>,
     handle_removed_rev: HashMap<String, u64>,
     incremental_event_count: u64,
@@ -145,22 +123,77 @@ impl RosterInner {
     fn all_base_synced(&self) -> bool {
         self.groups_synced && self.profiles_synced && self.statuses_synced
     }
+
+    fn resolve_handle(&self, pk: &PublicKey, st: &DecodedStatus) -> String {
+        let profile = self.profiles_by_pk.get(pk);
+        let raw_handle = profile
+            .map(|p| p.handle.as_str())
+            .filter(|h| !h.is_empty() && !h.starts_with("npub1"))
+            .or_else(|| (!st.slug_hint.is_empty()).then_some(st.slug_hint.as_str()))
+            .map(ToString::to_string)
+            .unwrap_or_else(|| resolve_handle_for_pubkey(pk, &self.profiles_by_pk));
+        normalize_session_handle(&raw_handle)
+    }
+
+    fn update_pk_handle_index(&mut self, pk: PublicKey) -> HashSet<String> {
+        let mut affected = HashSet::new();
+        if let Some(old_handle) = self.pk_to_handle.remove(&pk) {
+            if let Some(set) = self.handle_to_pks.get_mut(&old_handle) {
+                set.remove(&pk);
+                if set.is_empty() {
+                    self.handle_to_pks.remove(&old_handle);
+                }
+            }
+            affected.insert(old_handle);
+        }
+        if !self.backend_pks.contains(&pk) {
+            if let Some(st) = self.statuses_by_pk.get(&pk) {
+                let handle = self.resolve_handle(&pk, st);
+                if !handle.is_empty() {
+                    self.pk_to_handle.insert(pk, handle.clone());
+                    self.handle_to_pks
+                        .entry(handle.clone())
+                        .or_default()
+                        .insert(pk);
+                    affected.insert(handle);
+                }
+            }
+        }
+        affected
+    }
+
+    fn set_channel_membership(&mut self, handle: &str, old_gids: &[String], new_gids: &[String]) {
+        for gid in old_gids {
+            if let Some(set) = self.channel_to_handles.get_mut(gid) {
+                set.remove(handle);
+                if set.is_empty() {
+                    self.channel_to_handles.remove(gid);
+                }
+            }
+        }
+        for gid in new_gids {
+            self.channel_to_handles
+                .entry(gid.clone())
+                .or_default()
+                .insert(handle.to_string());
+        }
+    }
 }
 
 /// Single incremental session roster owned by a `RelaySession` and sharing
-/// `MosaicoNip29Client`'s monotonic `RosterRevisionClock`.
+/// `MosaicoNip29Client`'s monotonic revision watch sender.
 pub struct SessionRoster {
     base_rev: u64,
-    clock: Arc<RosterRevisionClock>,
+    rev_tx: Arc<watch::Sender<u64>>,
     inner: Mutex<RosterInner>,
 }
 
 impl SessionRoster {
-    pub fn new(clock: Arc<RosterRevisionClock>) -> Self {
-        let base_rev = clock.current();
+    pub fn new(rev_tx: Arc<watch::Sender<u64>>) -> Self {
+        let base_rev = *rev_tx.borrow();
         Self {
             base_rev,
-            clock,
+            rev_tx,
             inner: Mutex::new(RosterInner::default()),
         }
     }
@@ -198,7 +231,9 @@ impl SessionRoster {
         if affected_pks.is_empty() {
             return;
         }
+        let mut backend_changed = false;
         for pk in &affected_pks {
+            let was_backend = inner.backend_pks.contains(pk);
             let latest = inner
                 .profile_events
                 .values()
@@ -212,15 +247,34 @@ impl SessionRoster {
                     } else {
                         inner.backend_pks.remove(pk);
                     }
+                    if was_backend != profile.is_backend {
+                        backend_changed = true;
+                    }
                     inner.profiles_by_pk.insert(*pk, profile);
                 }
                 None => {
                     inner.profiles_by_pk.remove(pk);
-                    inner.backend_pks.remove(pk);
+                    if inner.backend_pks.remove(pk) {
+                        backend_changed = true;
+                    }
                 }
             }
         }
-        recompute_handles(&mut inner, &self.clock);
+        if backend_changed {
+            // Backend pubkey classification can affect question/answer filtering across channels.
+            let mut affected_handles: HashSet<String> =
+                inner.handle_states.keys().cloned().collect();
+            for pk in &affected_pks {
+                affected_handles.extend(inner.update_pk_handle_index(*pk));
+            }
+            recompute_specific_handles(&mut inner, &self.rev_tx, &affected_handles);
+        } else {
+            let mut affected_handles = HashSet::new();
+            for pk in &affected_pks {
+                affected_handles.extend(inner.update_pk_handle_index(*pk));
+            }
+            recompute_specific_handles(&mut inner, &self.rev_tx, &affected_handles);
+        }
     }
 
     pub fn apply_statuses_change(&self, change: ObservationChange) {
@@ -242,6 +296,7 @@ impl SessionRoster {
         if affected_pks.is_empty() {
             return;
         }
+        let mut affected_handles = HashSet::new();
         for pk in &affected_pks {
             let latest = inner
                 .status_events
@@ -257,8 +312,9 @@ impl SessionRoster {
                     inner.statuses_by_pk.remove(pk);
                 }
             }
+            affected_handles.extend(inner.update_pk_handle_index(*pk));
         }
-        recompute_handles(&mut inner, &self.clock);
+        recompute_specific_handles(&mut inner, &self.rev_tx, &affected_handles);
     }
 
     pub fn apply_channel_change(&self, group_id: &str, change: ObservationChange) {
@@ -336,7 +392,7 @@ impl SessionRoster {
         }
 
         if qa_changed {
-            recompute_handles(&mut inner, &self.clock);
+            recompute_handles_for_channel(&mut inner, &self.rev_tx, group_id);
         }
     }
 
@@ -347,7 +403,13 @@ impl SessionRoster {
         let flag = inner.base_synced_flag_mut(kind);
         if !*flag {
             *flag = true;
-            recompute_handles(&mut inner, &self.clock);
+            let all_handles: HashSet<String> = inner
+                .handle_to_pks
+                .keys()
+                .chain(inner.handle_states.keys())
+                .cloned()
+                .collect();
+            recompute_specific_handles(&mut inner, &self.rev_tx, &all_handles);
         }
     }
 
@@ -358,7 +420,13 @@ impl SessionRoster {
         let flag = inner.base_synced_flag_mut(kind);
         if *flag {
             *flag = false;
-            recompute_handles(&mut inner, &self.clock);
+            let all_handles: HashSet<String> = inner
+                .handle_to_pks
+                .keys()
+                .chain(inner.handle_states.keys())
+                .cloned()
+                .collect();
+            recompute_specific_handles(&mut inner, &self.rev_tx, &all_handles);
         }
     }
 
@@ -367,9 +435,9 @@ impl SessionRoster {
             return false;
         };
         inner
-            .handle_states
-            .values()
-            .any(|tracked| tracked.group_ids.iter().any(|gid| gid == group_id))
+            .channel_to_handles
+            .get(group_id)
+            .is_some_and(|handles| !handles.is_empty())
     }
 
     pub fn mark_channel_synced(&self, group_id: &str) {
@@ -379,7 +447,7 @@ impl SessionRoster {
         let ch = inner.channels.entry(group_id.to_string()).or_default();
         if !ch.synced {
             ch.synced = true;
-            recompute_handles(&mut inner, &self.clock);
+            recompute_handles_for_channel(&mut inner, &self.rev_tx, group_id);
         }
     }
 
@@ -395,7 +463,7 @@ impl SessionRoster {
             _ => false,
         };
         if changed {
-            recompute_handles(&mut inner, &self.clock);
+            recompute_handles_for_channel(&mut inner, &self.rev_tx, group_id);
         }
     }
 
@@ -424,13 +492,13 @@ impl SessionRoster {
     ) -> MosaicoSessionPropertiesDeltaDto {
         let Ok(mut inner) = self.inner.lock() else {
             return MosaicoSessionPropertiesDeltaDto::incomplete(
-                self.clock.current(),
+                *self.rev_tx.borrow(),
                 normalized_handles,
             );
         };
-        // Re-check NIP-40 expirations in memory (O(statuses), zero Fava queries).
-        recompute_handles(&mut inner, &self.clock);
-        let current_rev = self.clock.current();
+        // Reap only handles whose NIP-40 expiration timestamp has elapsed (O(expiring)).
+        reap_expired_handles(&mut inner, &self.rev_tx);
+        let current_rev = *self.rev_tx.borrow();
         let full_snapshot = since_revision == 0 || since_revision < self.base_rev;
         let mut changed = BTreeMap::new();
 
@@ -472,163 +540,206 @@ impl SessionRoster {
     }
 }
 
-fn recompute_handles(inner: &mut RosterInner, clock: &RosterRevisionClock) {
-    let now = now_unix_secs();
-    let base_synced = inner.all_base_synced();
-    let mut next_entries: HashMap<
-        String,
-        (
-            (u64, PublicKey),
-            Vec<String>,
-            MosaicoSessionPropertyStateDto,
-        ),
-    > = HashMap::new();
+fn recompute_handles_for_channel(
+    inner: &mut RosterInner,
+    rev_tx: &watch::Sender<u64>,
+    group_id: &str,
+) {
+    let Some(handles) = inner.channel_to_handles.get(group_id).cloned() else {
+        return;
+    };
+    recompute_specific_handles(inner, rev_tx, &handles);
+}
 
-    for (pk, st) in &inner.statuses_by_pk {
-        if st.expiration != 0 && st.expiration <= now {
-            continue;
-        }
+fn reap_expired_handles(inner: &mut RosterInner, rev_tx: &watch::Sender<u64>) {
+    let now = now_unix_secs();
+    let expired: HashSet<String> = inner
+        .handle_expirations
+        .iter()
+        .filter(|(_, exp)| **exp <= now)
+        .map(|(h, _)| h.clone())
+        .collect();
+    if !expired.is_empty() {
+        recompute_specific_handles(inner, rev_tx, &expired);
+    }
+}
+
+fn compute_handle_state(
+    inner: &RosterInner,
+    handle: &str,
+    now: u64,
+) -> Option<(Vec<String>, u64, MosaicoSessionPropertyStateDto)> {
+    let pks = inner.handle_to_pks.get(handle)?;
+    let mut best: Option<((u64, PublicKey), &DecodedStatus)> = None;
+    for pk in pks {
         if inner.backend_pks.contains(pk) {
             continue;
         }
-        let profile = inner.profiles_by_pk.get(pk);
-        let raw_handle = profile
-            .map(|p| p.handle.as_str())
-            .filter(|h| !h.is_empty() && !h.starts_with("npub1"))
-            .or_else(|| (!st.slug_hint.is_empty()).then_some(st.slug_hint.as_str()))
-            .map(ToString::to_string)
-            .unwrap_or_else(|| resolve_handle_for_pubkey(pk, &inner.profiles_by_pk));
-        let handle = normalize_session_handle(&raw_handle);
-        if handle.is_empty() {
+        let Some(st) = inner.statuses_by_pk.get(pk) else {
+            continue;
+        };
+        if st.expiration != 0 && st.expiration <= now {
             continue;
         }
+        let rank = (st.created_at, *pk);
+        if best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank) {
+            best = Some((rank, st));
+        }
+    }
+    let ((_, pk), st) = best?;
+    let base_synced = inner.all_base_synced();
 
-        let candidate_rank = (st.created_at, *pk);
-        if let Some((existing_rank, _, _)) = next_entries.get(&handle) {
-            if *existing_rank >= candidate_rank {
+    let state = if !base_synced || st.channels_h.is_empty() {
+        MosaicoSessionPropertyStateDto {
+            unanswered_questions: None,
+            unanswered_count: 0,
+            complete: false,
+        }
+    } else {
+        let mut complete = true;
+        let mut seen_q_ids: HashSet<String> = HashSet::new();
+        let mut unanswered_count: usize = 0;
+
+        for gid in &st.channels_h {
+            let Some(ch) = inner.channels.get(gid) else {
+                complete = false;
                 continue;
+            };
+            if !ch.synced {
+                complete = false;
+                continue;
+            }
+            for q in ch.questions.values() {
+                if q.author_pubkey != pk {
+                    continue;
+                }
+                if inner.backend_pks.contains(&q.author_pubkey)
+                    || q.p_tag_pubkeys
+                        .iter()
+                        .any(|p| inner.backend_pks.contains(p))
+                {
+                    continue;
+                }
+                let answered = ch
+                    .answers_by_root
+                    .get(&q.event_id)
+                    .map(|answers| {
+                        let candidates: Vec<nip29_questions::AnswerBundle> = answers
+                            .values()
+                            .filter(|a| {
+                                !inner.backend_pks.contains(&a.author_pubkey)
+                                    && !a
+                                        .p_tag_pubkeys
+                                        .iter()
+                                        .any(|p| inner.backend_pks.contains(p))
+                            })
+                            .map(|a| nip29_questions::AnswerBundle {
+                                event_id: a.event_id.clone(),
+                                author: resolve_handle_for_pubkey(
+                                    &a.author_pubkey,
+                                    &inner.profiles_by_pk,
+                                ),
+                                created_at: a.created_at,
+                                answers: a.answers.clone(),
+                            })
+                            .collect();
+                        nip29_questions::select_answer(&q.questions, candidates).is_some()
+                    })
+                    .unwrap_or(false);
+
+                if !answered && seen_q_ids.insert(q.event_id.clone()) {
+                    unanswered_count += 1;
+                }
             }
         }
 
-        let state = if !base_synced || st.channels_h.is_empty() {
+        if complete {
+            MosaicoSessionPropertyStateDto {
+                unanswered_questions: Some(unanswered_count > 0),
+                unanswered_count,
+                complete: true,
+            }
+        } else {
             MosaicoSessionPropertyStateDto {
                 unanswered_questions: None,
                 unanswered_count: 0,
                 complete: false,
             }
-        } else {
-            let mut complete = true;
-            let mut seen_q_ids: HashSet<String> = HashSet::new();
-            let mut unanswered_count: usize = 0;
+        }
+    };
 
-            for gid in &st.channels_h {
-                let Some(ch) = inner.channels.get(gid) else {
-                    complete = false;
-                    continue;
-                };
-                if !ch.synced {
-                    complete = false;
-                    continue;
-                }
-                for q in ch.questions.values() {
-                    if q.author_pubkey != *pk {
-                        continue;
-                    }
-                    if inner.backend_pks.contains(&q.author_pubkey)
-                        || q.p_tag_pubkeys
-                            .iter()
-                            .any(|p| inner.backend_pks.contains(p))
-                    {
-                        continue;
-                    }
-                    let answered = ch
-                        .answers_by_root
-                        .get(&q.event_id)
-                        .map(|answers| {
-                            let candidates: Vec<nip29_questions::AnswerBundle> = answers
-                                .values()
-                                .filter(|a| {
-                                    !inner.backend_pks.contains(&a.author_pubkey)
-                                        && !a
-                                            .p_tag_pubkeys
-                                            .iter()
-                                            .any(|p| inner.backend_pks.contains(p))
-                                })
-                                .map(|a| nip29_questions::AnswerBundle {
-                                    event_id: a.event_id.clone(),
-                                    author: resolve_handle_for_pubkey(
-                                        &a.author_pubkey,
-                                        &inner.profiles_by_pk,
-                                    ),
-                                    created_at: a.created_at,
-                                    answers: a.answers.clone(),
-                                })
-                                .collect();
-                            nip29_questions::select_answer(&q.questions, candidates).is_some()
-                        })
-                        .unwrap_or(false);
+    Some((st.channels_h.clone(), st.expiration, state))
+}
 
-                    if !answered && seen_q_ids.insert(q.event_id.clone()) {
-                        unanswered_count += 1;
-                    }
-                }
-            }
-
-            if complete {
-                MosaicoSessionPropertyStateDto {
-                    unanswered_questions: Some(unanswered_count > 0),
-                    unanswered_count,
-                    complete: true,
-                }
-            } else {
-                MosaicoSessionPropertyStateDto {
-                    unanswered_questions: None,
-                    unanswered_count: 0,
-                    complete: false,
-                }
-            }
-        };
-
-        next_entries.insert(handle, (candidate_rank, st.channels_h.clone(), state));
+fn recompute_specific_handles(
+    inner: &mut RosterInner,
+    rev_tx: &watch::Sender<u64>,
+    handles: &HashSet<String>,
+) {
+    if handles.is_empty() {
+        return;
     }
+    let now = now_unix_secs();
+    let mut updates: Vec<(String, Vec<String>, u64, MosaicoSessionPropertyStateDto)> = Vec::new();
+    let mut removals: Vec<String> = Vec::new();
 
-    let mut changed_handles: Vec<String> = Vec::new();
-    for (handle, (_, group_ids, state)) in &next_entries {
-        let needs_update = match inner.handle_states.get(handle) {
-            Some(prev) => prev.state != *state || prev.group_ids != *group_ids,
-            None => true,
-        };
-        if needs_update {
-            changed_handles.push(handle.clone());
+    for handle in handles {
+        match compute_handle_state(inner, handle, now) {
+            Some((group_ids, expiration, state)) => {
+                let needs_update = match inner.handle_states.get(handle) {
+                    Some(prev) => prev.state != state || prev.group_ids != group_ids,
+                    None => true,
+                };
+                if needs_update {
+                    updates.push((handle.clone(), group_ids, expiration, state));
+                } else if expiration != 0 {
+                    inner.handle_expirations.insert(handle.clone(), expiration);
+                } else {
+                    inner.handle_expirations.remove(handle);
+                }
+            }
+            None => {
+                if inner.handle_states.contains_key(handle) {
+                    removals.push(handle.clone());
+                } else {
+                    inner.handle_expirations.remove(handle);
+                }
+            }
         }
     }
-    let removed_handles: Vec<String> = inner
-        .handle_states
-        .keys()
-        .filter(|h| !next_entries.contains_key(*h))
-        .cloned()
-        .collect();
 
-    if changed_handles.is_empty() && removed_handles.is_empty() {
+    if updates.is_empty() && removals.is_empty() {
         return;
     }
 
-    let new_rev = clock.bump();
-    for handle in removed_handles {
-        inner.handle_states.remove(&handle);
+    let new_rev = bump_rev(rev_tx);
+    for handle in removals {
+        if let Some(prev) = inner.handle_states.remove(&handle) {
+            inner.set_channel_membership(&handle, &prev.group_ids, &[]);
+        }
+        inner.handle_expirations.remove(&handle);
         inner.handle_removed_rev.insert(handle, new_rev);
     }
-    for handle in changed_handles {
-        if let Some((_, group_ids, state)) = next_entries.remove(&handle) {
-            inner.handle_removed_rev.remove(&handle);
-            inner.handle_states.insert(
-                handle,
-                HandleTrackedState {
-                    group_ids,
-                    state,
-                    last_changed_rev: new_rev,
-                },
-            );
+    for (handle, group_ids, expiration, state) in updates {
+        let old_gids = inner
+            .handle_states
+            .get(&handle)
+            .map(|prev| prev.group_ids.clone())
+            .unwrap_or_default();
+        inner.set_channel_membership(&handle, &old_gids, &group_ids);
+        if expiration != 0 {
+            inner.handle_expirations.insert(handle.clone(), expiration);
+        } else {
+            inner.handle_expirations.remove(&handle);
         }
+        inner.handle_removed_rev.remove(&handle);
+        inner.handle_states.insert(
+            handle,
+            HandleTrackedState {
+                group_ids,
+                state,
+                last_changed_rev: new_rev,
+            },
+        );
     }
 }

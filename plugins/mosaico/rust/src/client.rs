@@ -37,7 +37,7 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::provider::normalize_session_handles;
-use crate::roster::{MosaicoSessionPropertiesDeltaDto, RosterRevisionClock, SessionRoster};
+use crate::roster::{MosaicoSessionPropertiesDeltaDto, SessionRoster};
 use crate::signer::{
     MosaicoLocalConfig, parse_local_signer, resolve_operator_nsec, resolve_relay_url,
 };
@@ -569,7 +569,7 @@ struct ClientInner {
     initial_sync_timeout: Duration,
     runtime: Mutex<Option<Arc<Runtime>>>,
     sessions: Mutex<HashMap<(String, Option<PublicKey>), Arc<RelaySession>>>,
-    roster_clock: Arc<RosterRevisionClock>,
+    roster_rev_tx: Arc<watch::Sender<u64>>,
     config_gen: watch::Sender<u64>,
     signer_resolution_count: AtomicU64,
 }
@@ -577,6 +577,7 @@ struct ClientInner {
 impl ClientInner {
     fn new(config: MosaicoLocalConfig, transport_override: Option<Arc<dyn Transport>>) -> Self {
         let (config_gen, _rx) = watch::channel(1u64);
+        let (roster_rev_tx, _roster_rx) = watch::channel(1u64);
         Self {
             config: RwLock::new(config),
             resolved_defaults: Mutex::new(DefaultsCacheState::default()),
@@ -584,7 +585,7 @@ impl ClientInner {
             initial_sync_timeout: INITIAL_SYNC_TIMEOUT,
             runtime: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
-            roster_clock: Arc::new(RosterRevisionClock::new()),
+            roster_rev_tx: Arc::new(roster_rev_tx),
             config_gen,
             signer_resolution_count: AtomicU64::new(0),
         }
@@ -770,7 +771,7 @@ impl ClientInner {
                 signer,
                 signer_pubkey,
                 self.transport_override.clone(),
-                Arc::clone(&self.roster_clock),
+                Arc::clone(&self.roster_rev_tx),
                 rt_handle.clone(),
             )?;
 
@@ -924,7 +925,7 @@ impl MosaicoNip29Client {
     }
 
     pub fn subscribe_roster(&self) -> watch::Receiver<u64> {
-        self.inner.roster_clock.subscribe()
+        self.inner.roster_rev_tx.subscribe()
     }
 
     pub fn update_local_config(&self, config: MosaicoLocalConfig) {
@@ -941,16 +942,16 @@ impl MosaicoNip29Client {
         }
 
         // Hold `sessions` lock across draining, bumping `config_gen`, and bumping
-        // `roster_clock`, then shut down drained sessions off-lock.
+        // `roster_rev_tx`, then shut down drained sessions off-lock.
         let drained = {
             if let Ok(mut guard) = self.inner.sessions.lock() {
                 let drained: Vec<Arc<RelaySession>> = guard.drain().map(|(_, s)| s).collect();
                 bump_watch(&self.inner.config_gen);
-                self.inner.roster_clock.bump();
+                bump_watch(&self.inner.roster_rev_tx);
                 drained
             } else {
                 bump_watch(&self.inner.config_gen);
-                self.inner.roster_clock.bump();
+                bump_watch(&self.inner.roster_rev_tx);
                 Vec::new()
             }
         };
@@ -972,7 +973,7 @@ impl MosaicoNip29Client {
         let normalized_handles = normalize_session_handles(handles);
         if normalized_handles.is_empty() {
             return MosaicoSessionPropertiesDeltaDto {
-                revision: self.inner.roster_clock.current(),
+                revision: *self.inner.roster_rev_tx.borrow(),
                 full_snapshot: since_revision == 0,
                 changed: std::collections::BTreeMap::new(),
             };
@@ -985,7 +986,7 @@ impl MosaicoNip29Client {
             Ok(rt) => rt.handle().clone(),
             Err(_) => {
                 return MosaicoSessionPropertiesDeltaDto::incomplete(
-                    self.inner.roster_clock.current(),
+                    *self.inner.roster_rev_tx.borrow(),
                     &normalized_handles,
                 );
             }
@@ -1012,7 +1013,7 @@ impl MosaicoNip29Client {
         match result {
             Ok(Ok(delta)) => delta,
             _ => MosaicoSessionPropertiesDeltaDto::incomplete(
-                self.inner.roster_clock.current(),
+                *self.inner.roster_rev_tx.borrow(),
                 &normalized_handles,
             ),
         }
@@ -1526,7 +1527,7 @@ fn build_relay_session(
     signer: Option<Arc<LocalSigner>>,
     operator_pubkey: Option<PublicKey>,
     transport_override: Option<Arc<dyn Transport>>,
-    roster_clock: Arc<RosterRevisionClock>,
+    roster_rev_tx: Arc<watch::Sender<u64>>,
     rt_handle: Handle,
 ) -> Result<Arc<RelaySession>, PluginError> {
     let store = MemoryPublicationStore::new();
@@ -1558,7 +1559,7 @@ fn build_relay_session(
         rt_handle,
         fava,
         base_subs: BaseSubSlots::default(),
-        roster: Arc::new(SessionRoster::new(roster_clock)),
+        roster: Arc::new(SessionRoster::new(roster_rev_tx)),
         channels: Mutex::new(HashMap::new()),
         active_channel_streams: Mutex::new(HashMap::new()),
         backoff: Mutex::new(HashMap::new()),
@@ -1751,7 +1752,7 @@ fn start_managed_sub(
             eose_n_for_closed.notify_waiters();
         }
     };
-    let on_change = move |change: ObservationChange| {
+    let on_change = move |change: ObservationChange| -> fava::ObservationAdmission {
         match &key_for_change {
             BackoffKey::Base(BaseSubKind::Groups) => roster_for_change.apply_groups_change(change),
             BackoffKey::Base(BaseSubKind::Profiles) => {
@@ -1763,6 +1764,7 @@ fn start_managed_sub(
             BackoffKey::Channel(gid) => roster_for_change.apply_channel_change(gid, change),
         }
         bump_watch(&change_rev_for_change);
+        fava::ObservationAdmission::Accepted
     };
 
     // Use `groupable(false)` so `kind:39000` rooms and chat backfills are never
@@ -1781,7 +1783,7 @@ fn start_managed_sub(
                 .groupable(false)
                 .on_eose(on_eose)
                 .on_closed(on_closed)
-                .on_change(on_change)
+                .on_change_admitted(on_change)
                 .start()
         }
         BackoffKey::Channel(gid) => {
@@ -1795,7 +1797,7 @@ fn start_managed_sub(
                 .groupable(false)
                 .on_eose(on_eose)
                 .on_closed(on_closed)
-                .on_change(on_change)
+                .on_change_admitted(on_change)
                 .start()
         }
     };
@@ -1837,8 +1839,9 @@ fn start_oneshot_sub(fava: &Fava, relay: &RelayUrl, filter: Filter) -> Arc<Synce
             bump_watch(&change_rev_for_closed);
             closed_n.notify_waiters();
         })
-        .on_change(move |_| {
+        .on_change_admitted(move |_| {
             bump_watch(&change_rev_for_change);
+            fava::ObservationAdmission::Accepted
         })
         .start();
 

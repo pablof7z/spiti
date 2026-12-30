@@ -23,6 +23,27 @@ use crate::client::{
     RelaySession, SyncedSubscription, ensure_hash_prefix,
 };
 
+struct RosterVirtualStream {
+    rx: watch::Receiver<u64>,
+}
+
+impl PluginRevisionStream for RosterVirtualStream {
+    fn initial_revision(&mut self) -> Result<Option<u64>, PluginError> {
+        Ok(Some(*self.rx.borrow_and_update()))
+    }
+
+    fn next_revision<'a>(
+        &'a mut self,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u64>, PluginError>> + Send + 'a>> {
+        Box::pin(async move {
+            match self.rx.changed().await {
+                Ok(()) => Ok(Some(*self.rx.borrow_and_update())),
+                Err(_) => Ok(None),
+            }
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum MosaicoResourcePath<'a> {
     Root,
@@ -854,6 +875,10 @@ impl MosaicoPathProvider {
         opts: &MosaicoMountOptions,
         destination: MosaicoResourcePath<'_>,
     ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
+        if matches!(destination, MosaicoResourcePath::Root) {
+            let rx = self.client.subscribe_roster();
+            return Ok(Box::new(RosterVirtualStream { rx }));
+        }
         let (target, effective_opts) = match destination {
             MosaicoResourcePath::Channel(channel) => {
                 (TargetKind::Channel(channel.to_string()), opts.clone())

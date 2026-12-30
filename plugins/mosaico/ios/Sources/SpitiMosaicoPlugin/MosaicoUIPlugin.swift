@@ -32,10 +32,9 @@ public final class MosaicoUIPlugin:
     private let sessionPropertiesFeed: MosaicoSessionPropertiesFeed
     private var cachedMountKey: String = ""
     private var cachedEntities: [MentionEntity] = []
-    private var lastFetchAt: Date?
-    private var isFetching = false
-    private var rosterFetchGeneration: UInt64 = 0
-    private var rosterFetchTask: Task<Void, Never>?
+    private var rosterStreamGeneration: UInt64 = 0
+    private var rosterInitialLoadTask: Task<Void, Never>?
+    private var rosterStreamTask: Task<Void, Never>?
 
     public convenience init() {
         self.init(sessionPropertiesFeed: MosaicoSessionPropertiesFeed())
@@ -46,7 +45,8 @@ public final class MosaicoUIPlugin:
     }
 
     deinit {
-        rosterFetchTask?.cancel()
+        rosterInitialLoadTask?.cancel()
+        rosterStreamTask?.cancel()
         let feed = sessionPropertiesFeed
         Task { @MainActor [feed] in
             feed.cancel()
@@ -257,27 +257,14 @@ public final class MosaicoUIPlugin:
         let mounts = context.mountPoints(for: pluginID).filter(\.available)
         let mountKey = mounts.map(\.logicalPath).sorted().joined(separator: "|")
         if mountKey != cachedMountKey {
-            rosterFetchTask?.cancel()
-            rosterFetchTask = nil
-            rosterFetchGeneration &+= 1
-            isFetching = false
+            rosterStreamTask?.cancel()
+            rosterStreamTask = nil
+            rosterStreamGeneration &+= 1
             cachedMountKey = mountKey
             cachedEntities = []
-            lastFetchAt = nil
         }
-        let stale = lastFetchAt.map { Date().timeIntervalSince($0) > 15 } ?? true
-        if stale && !isFetching && !mounts.isEmpty {
-            isFetching = true
-            rosterFetchGeneration &+= 1
-            let generation = rosterFetchGeneration
-            rosterFetchTask = Task { @MainActor [weak self] in
-                await self?.refreshRosterCache(
-                    mounts: mounts,
-                    mountKey: mountKey,
-                    generation: generation,
-                    context: context
-                )
-            }
+        if rosterStreamTask == nil && !mounts.isEmpty {
+            startRosterStream(mounts: mounts, mountKey: mountKey, context: context)
         }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return cachedEntities }
@@ -384,18 +371,8 @@ public final class MosaicoUIPlugin:
                     guard let self else { return nil }
                     let currentMounts = context.mountPoints(for: self.pluginID).filter(\.available)
                     let key = currentMounts.map(\.logicalPath).sorted().joined(separator: "|")
-                    self.rosterFetchTask?.cancel()
-                    self.rosterFetchGeneration &+= 1
-                    let generation = self.rosterFetchGeneration
-                    self.isFetching = true
-                    self.rosterFetchTask = Task { @MainActor in
-                        await self.refreshRosterCache(
-                            mounts: currentMounts,
-                            mountKey: key,
-                            generation: generation,
-                            context: context
-                        )
-                    }
+                    self.cachedMountKey = key
+                    self.startRosterStream(mounts: currentMounts, mountKey: key, context: context)
                     return nil
                 }
             )
@@ -435,8 +412,8 @@ public final class MosaicoUIPlugin:
 
         case "agent":
             var entities = mentionEntities(query: query, context: context)
-            if entities.isEmpty, let fetchTask = rosterFetchTask {
-                await fetchTask.value
+            if entities.isEmpty, let initialTask = rosterInitialLoadTask {
+                await initialTask.value
                 entities = mentionEntities(query: query, context: context)
             }
             let permanent = entities
@@ -543,25 +520,57 @@ public final class MosaicoUIPlugin:
     }
 
     @MainActor
-    private func refreshRosterCache(
+    private func startRosterStream(
         mounts: [PluginMountPoint],
         mountKey: String,
-        generation: UInt64,
         context: any PluginHostContext
-    ) async {
-        defer {
-            if generation == rosterFetchGeneration {
-                isFetching = false
-            }
-        }
-        let rosters = await MosaicoResourceClient.readRosters(mounts: mounts, context: context)
-        guard !Task.isCancelled,
-              mountKey == cachedMountKey,
-              generation == rosterFetchGeneration else {
+    ) {
+        rosterInitialLoadTask?.cancel()
+        rosterStreamTask?.cancel()
+        rosterStreamGeneration &+= 1
+        let generation = rosterStreamGeneration
+        guard !mounts.isEmpty else {
+            rosterInitialLoadTask = nil
+            rosterStreamTask = nil
             return
         }
-        cachedEntities = Self.buildMentionEntities(from: rosters, pluginID: pluginID)
-        lastFetchAt = Date()
+        let initialTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let initial = await MosaicoResourceClient.readRosters(mounts: mounts, context: context)
+            guard !Task.isCancelled, mountKey == self.cachedMountKey, generation == self.rosterStreamGeneration else {
+                return
+            }
+            self.cachedEntities = Self.buildMentionEntities(from: initial, pluginID: self.pluginID)
+        }
+        rosterInitialLoadTask = initialTask
+        rosterStreamTask = Task { @MainActor [weak self] in
+            await initialTask.value
+            guard let self, !Task.isCancelled, mountKey == self.cachedMountKey, generation == self.rosterStreamGeneration else {
+                return
+            }
+            let stream = context.subscribePluginStream(pluginID: self.pluginID, streamID: "session_roster")
+            do {
+                for try await _ in stream {
+                    guard !Task.isCancelled,
+                          mountKey == self.cachedMountKey,
+                          generation == self.rosterStreamGeneration else {
+                        return
+                    }
+                    let updated = await MosaicoResourceClient.readRosters(mounts: mounts, context: context)
+                    guard !Task.isCancelled,
+                          mountKey == self.cachedMountKey,
+                          generation == self.rosterStreamGeneration else {
+                        return
+                    }
+                    self.cachedEntities = Self.buildMentionEntities(from: updated, pluginID: self.pluginID)
+                }
+            } catch {
+                // Stream ended or failed; cleared below so next mention query can restart.
+            }
+            if generation == self.rosterStreamGeneration {
+                self.rosterStreamTask = nil
+            }
+        }
     }
 
     private nonisolated static func buildMentionEntities(

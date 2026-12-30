@@ -724,7 +724,7 @@ impl MosaicoPathProvider {
                 cursor: None,
                 capabilities: NodeCapabilities {
                     readable: true,
-                    streamable: false,
+                    streamable: true,
                     writable: true,
                 },
             });
@@ -3419,7 +3419,7 @@ mod tests {
 
     #[test]
     fn interrogate_r4_duplicate_handles_deterministically_prefer_newest_status() {
-        use crate::roster::{RosterRevisionClock, SessionRoster};
+        use crate::roster::SessionRoster;
         use fava::ObservationChange;
 
         let older_signer = LocalSigner::generate();
@@ -3466,7 +3466,8 @@ mod tests {
         ));
 
         for iteration in 0..32 {
-            let clock = Arc::new(RosterRevisionClock::new());
+            let (rev_tx, _rev_rx) = tokio::sync::watch::channel(1u64);
+            let clock = Arc::new(rev_tx);
             let roster = SessionRoster::new(clock);
             let profiles = if iteration % 2 == 0 {
                 vec![Arc::clone(&older_profile), Arc::clone(&newer_profile)]
