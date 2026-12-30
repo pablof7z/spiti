@@ -974,6 +974,11 @@ impl CheckpointStore {
                  revision TEXT NOT NULL,
                  body TEXT
              ) STRICT;
+             CREATE TABLE IF NOT EXISTS command_copy_receipt (
+                 operation TEXT PRIMARY KEY NOT NULL,
+                 source TEXT NOT NULL,
+                 path TEXT NOT NULL REFERENCES command_file(path)
+             ) STRICT;
              CREATE TABLE IF NOT EXISTS command_pin_cell (
                  settings_key TEXT NOT NULL,
                  child_key TEXT NOT NULL,

@@ -48,7 +48,7 @@ enum MacAppCommandError: LocalizedError, Equatable, Sendable {
 
 struct MacCommandFileRequest: Decodable, Equatable, Sendable {
     enum Operation: String, Decodable, Equatable, Sendable {
-        case list, read, create, replace, delete
+        case list, read, create, replace, copy, delete
     }
 
     let workspace: String
@@ -57,9 +57,10 @@ struct MacCommandFileRequest: Decodable, Equatable, Sendable {
     let revision: String?
     let document: String?
     let operationID: UUID?
+    let destination: String?
 
     private enum CodingKeys: String, CodingKey {
-        case workspace, operation, path, revision, document
+        case workspace, operation, path, revision, document, destination
         case operationID = "operation_id"
     }
 }

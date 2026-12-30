@@ -1,6 +1,9 @@
 //! Typed command files in the local checkpoint. These rows have no ordinary room projection.
 
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -182,15 +185,19 @@ pub(super) fn check_local_command_mount(db: &rusqlite::Connection) -> Result<(),
     }
 }
 
+fn read_command_namespace(db: &rusqlite::Connection) -> Result<Option<Uuid>, CommandFileError> {
+    read_peer_setting(db, NAMESPACE_KEY)
+        .map_err(|_| CommandFileError::Storage)?
+        .map(|namespace| Uuid::from_slice(&namespace).map_err(|_| CommandFileError::Storage))
+        .transpose()
+}
+
 pub(super) fn local_command_namespace(db: &rusqlite::Connection) -> Result<Uuid, CommandFileError> {
     db.execute(
         "INSERT OR IGNORE INTO peer_setting VALUES (?1, ?2)",
         params![NAMESPACE_KEY, Uuid::new_v4().as_bytes().as_slice()],
     )?;
-    let namespace = read_peer_setting(db, NAMESPACE_KEY)
-        .map_err(|_| CommandFileError::Storage)?
-        .ok_or(CommandFileError::Storage)?;
-    Uuid::from_slice(&namespace).map_err(|_| CommandFileError::Storage)
+    read_command_namespace(db)?.ok_or(CommandFileError::Storage)
 }
 
 fn read_local_command(
@@ -206,6 +213,57 @@ fn read_local_command(
         .optional()?
         .ok_or(CommandFileError::Missing)?;
     Ok((decode_document(&claim)?, revision, decode_document(&body)?))
+}
+
+fn insert_local_command(
+    tx: &rusqlite::Transaction<'_>,
+    operation: Uuid,
+    body: CommandBody,
+    initial: String,
+) -> Result<CommandFile, CommandFileError> {
+    let claim = CommandClaim {
+        workspace: local_command_namespace(tx)?,
+        nonce: Uuid::new_v4(),
+        slug: slugify_label(&body.title),
+    };
+    let file = file_result(claim.clone(), Uuid::new_v4().to_string(), body)?;
+    tx.execute(
+        "INSERT INTO command_file VALUES (?1, ?2, ?3, ?4, ?5, ?3)",
+        params![
+            file.path,
+            operation.to_string(),
+            initial,
+            encode_document(&claim)?,
+            file.revision
+        ],
+    )?;
+    Ok(file)
+}
+
+#[derive(Serialize)]
+struct CopySource<'a> {
+    workspace: Uuid,
+    path: &'a str,
+    revision: &'a str,
+}
+
+fn copy_receipt(
+    db: &rusqlite::Connection,
+    operation: &str,
+    source: &str,
+) -> Result<Option<String>, CommandFileError> {
+    let prior = db
+        .query_row(
+            "SELECT source, path FROM command_copy_receipt WHERE operation = ?",
+            [operation],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    match prior {
+        Some((original, path)) if original == source => Ok(Some(path)),
+        Some(_) => Err(CommandFileError::Conflict),
+        None => Ok(None),
+    }
 }
 
 impl CheckpointStore {
@@ -246,23 +304,7 @@ impl CheckpointStore {
             );
         }
 
-        let claim = CommandClaim {
-            workspace: local_command_namespace(&tx)?,
-            nonce: Uuid::new_v4(),
-            slug: slugify_label(&body.title),
-        };
-        let revision = Uuid::new_v4().to_string();
-        let file = file_result(claim.clone(), revision, body)?;
-        tx.execute(
-            "INSERT INTO command_file VALUES (?1, ?2, ?3, ?4, ?5, ?3)",
-            params![
-                file.path,
-                operation.to_string(),
-                initial,
-                encode_document(&claim)?,
-                file.revision
-            ],
-        )?;
+        let file = insert_local_command(&tx, operation, body, initial)?;
         tx.commit()?;
         Ok(file)
     }
@@ -352,6 +394,79 @@ impl LocalNotes {
         store.create_local_command(operation, decode_document(&body)?)
     }
 
+    /// Copy an approved revision between local command mounts. The destination owner
+    /// supplies the leaf IDs it supports. Bindings that need destination review are
+    /// rejected until the owner can prove their destination semantics.
+    pub fn copy_local_command_file(
+        &self,
+        path: String,
+        source_revision: String,
+        destination: Arc<LocalNotes>,
+        operation: String,
+        supported_leaves: Vec<String>,
+    ) -> Result<String, CommandFileError> {
+        if std::ptr::eq(self.store_mutex(), destination.store_mutex()) {
+            return Err(CommandFileError::Invalid {
+                detail: "Choose a different destination workspace".into(),
+            });
+        }
+        let operation = Uuid::parse_str(&operation)
+            .map_err(|_| CommandFileError::Invalid {
+                detail: "Copy requires a UUID operation ID".into(),
+            })?
+            .to_string();
+        {
+            let store = destination
+                .store_lock()
+                .map_err(|_| CommandFileError::Storage)?;
+            check_local_command_mount(&store.db)?;
+        }
+        let source = {
+            let store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
+            let tx = store.db.unchecked_transaction()?;
+            check_local_command_mount(&tx)?;
+            encode_document(&CopySource {
+                workspace: read_command_namespace(&tx)?.ok_or(CommandFileError::Missing)?,
+                path: &path,
+                revision: &source_revision,
+            })?
+        };
+        {
+            let store = destination
+                .store_lock()
+                .map_err(|_| CommandFileError::Storage)?;
+            let tx = store.db.unchecked_transaction()?;
+            check_local_command_mount(&tx)?;
+            if let Some(path) = copy_receipt(&tx, &operation, &source)? {
+                return Ok(path);
+            }
+        }
+
+        // Release each writer before acquiring the other. The source read is a
+        // snapshot of the exact approved revision. The destination transaction
+        // repeats the receipt lookup to serialize concurrent retries.
+        let approved = self.local_command_copy_body(&path, &source_revision, &supported_leaves);
+        let mut store = destination
+            .store_lock()
+            .map_err(|_| CommandFileError::Storage)?;
+        let tx = store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_local_command_mount(&tx)?;
+        if let Some(path) = copy_receipt(&tx, &operation, &source)? {
+            return Ok(path);
+        }
+        let body = approved?;
+        let initial = encode_document(&body)?;
+        let file = insert_local_command(&tx, Uuid::new_v4(), body, initial)?;
+        tx.execute(
+            "INSERT INTO command_copy_receipt(operation, source, path) VALUES (?1, ?2, ?3)",
+            params![operation, source, file.path],
+        )?;
+        tx.commit()?;
+        Ok(file.path)
+    }
+
     pub fn replace_command_file(
         &self,
         path: String,
@@ -373,5 +488,44 @@ impl LocalNotes {
             .map_err(|_| CommandFileError::Storage)?
             .update_local_command(&path, &revision, None)?;
         Ok(())
+    }
+}
+
+impl LocalNotes {
+    fn local_command_copy_body(
+        &self,
+        path: &str,
+        expected: &str,
+        supported_leaves: &[String],
+    ) -> Result<CommandBody, CommandFileError> {
+        let store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
+        let tx = store.db.unchecked_transaction()?;
+        check_local_command_mount(&tx)?;
+        let (_, revision, body) = read_local_command(&tx, path)?;
+        if revision != expected {
+            return Err(CommandFileError::Conflict);
+        }
+        drop(tx);
+        drop(store);
+        for step in &body.steps {
+            if !supported_leaves.contains(&step.command) {
+                return Err(CommandFileError::Invalid {
+                    detail: format!("The destination does not support {}", step.command),
+                });
+            }
+            if let Some((key, _)) = step
+                .bindings
+                .iter()
+                .find(|(_, value)| !matches!(value, CommandBinding::Output { .. }))
+            {
+                return Err(CommandFileError::Invalid {
+                    detail: format!(
+                        "{}.{} requires destination binding review",
+                        step.number, key
+                    ),
+                });
+            }
+        }
+        Ok(body)
     }
 }

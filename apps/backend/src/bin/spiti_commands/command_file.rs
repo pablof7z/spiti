@@ -33,6 +33,16 @@ enum Action {
         revision: String,
         document: PathBuf,
     },
+    /// Copy an approved revision to another registered local workspace
+    Copy {
+        path: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        operation_id: Uuid,
+        #[arg(long)]
+        to: PathBuf,
+    },
     /// Delete a command using its read revision
     Delete {
         path: String,
@@ -83,6 +93,26 @@ pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
             "revision": revision,
             "document": read_text(&document, MAX_STDIN_BYTES)?,
         }),
+        Action::Copy {
+            path,
+            revision,
+            operation_id,
+            to,
+        } => {
+            let denied = || anyhow::anyhow!("The requested destination workspace is unavailable.");
+            let to = to.canonicalize().map_err(|_| denied())?;
+            ensure!(to.is_dir(), denied());
+            let (destination, _) =
+                local_workspaces::find_enclosing_workspace(&records, &to).ok_or_else(denied)?;
+            ensure!(destination.group_id.is_none(), denied());
+            json!({
+                "operation": "copy",
+                "path": path,
+                "revision": revision,
+                "operation_id": operation_id,
+                "destination": destination.id,
+            })
+        }
         Action::Delete { path, revision } => json!({
             "operation": "delete",
             "path": path,

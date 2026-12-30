@@ -979,6 +979,109 @@ fn command_file_revision_survives_reopen_without_entering_the_note_catalog() -> 
 }
 
 #[test]
+fn command_copy_receipt_is_destination_scoped_and_survives_source_revision_changes() -> Result<()> {
+    use std::sync::Arc;
+
+    use notes_peer::{CommandFileError, CommandPinCell};
+    use serde_json::json;
+
+    let temp = tempfile::tempdir()?;
+    let database = |name| temp.path().join(name).to_string_lossy().into_owned();
+    let home = LocalNotes::open(database("home.sqlite"))?;
+    let studio = Arc::new(LocalNotes::open(database("studio.sqlite"))?);
+    let archive = Arc::new(LocalNotes::open(database("archive.sqlite"))?);
+    let body = json!({
+        "title": "Capture and Open",
+        "steps": [
+            {"number": 0, "command": "notes.create"},
+            {"number": 2, "command": "workspace.open-uri", "bindings": {
+                "uri": {"kind": "output", "step": 0, "field": "uri"}
+            }},
+        ],
+        "next_input_number": 3,
+    });
+    let original = home.create_command_file(Uuid::new_v4().to_string(), body.to_string())?;
+    let same_title = studio.create_command_file(Uuid::new_v4().to_string(), body.to_string())?;
+    let pin = CommandPinCell {
+        settings_path: ".settings.json".into(),
+        child: None,
+    };
+    home.write_command_pin_cell(pin.clone(), None, Some(vec![original.path.clone()]))?;
+    let operation = Uuid::new_v4().to_string();
+    let leaves = || vec!["notes.create".into(), "workspace.open-uri".into()];
+    assert!(matches!(
+        home.copy_local_command_file(
+            original.path.clone(),
+            original.revision.clone(),
+            archive.clone(),
+            operation.clone(),
+            vec!["notes.create".into()],
+        ),
+        Err(CommandFileError::Invalid { .. })
+    ));
+    assert!(archive.list_command_files()?.is_empty());
+    let committed = home.copy_local_command_file(
+        original.path.clone(),
+        original.revision.clone(),
+        studio,
+        operation.clone(),
+        leaves(),
+    )?;
+    assert_ne!(committed, original.path);
+    assert_ne!(committed, same_title.path);
+    let mut definition: serde_json::Value = serde_json::from_str(&original.document)?;
+    definition["body"]["title"] = "Create and Read".into();
+    let updated = home.replace_command_file(
+        original.path.clone(),
+        original.revision.clone(),
+        definition.to_string(),
+    )?;
+
+    let studio = Arc::new(LocalNotes::open(database("studio.sqlite"))?);
+    let receipt = home.copy_local_command_file(
+        original.path.clone(),
+        original.revision.clone(),
+        studio.clone(),
+        operation.clone(),
+        Vec::new(),
+    )?;
+    assert_eq!(receipt, committed);
+    let copied: serde_json::Value =
+        serde_json::from_str(&studio.read_command_file(committed.clone())?.document)?;
+    let original_document: serde_json::Value = serde_json::from_str(&original.document)?;
+    assert_eq!(copied["body"], original_document["body"]);
+    assert_ne!(copied["claim"], definition["claim"]);
+    assert_eq!(studio.list_command_files()?.len(), 2);
+    assert!(studio.read_command_pin_cell(pin)?.ids.is_none());
+    assert!(matches!(
+        home.copy_local_command_file(
+            original.path.clone(),
+            original.revision.clone(),
+            archive.clone(),
+            operation,
+            leaves(),
+        ),
+        Err(CommandFileError::Conflict)
+    ));
+    assert!(archive.list_command_files()?.is_empty());
+
+    definition["body"]["steps"][1]["bindings"]["uri"] =
+        json!({"kind": "workspace_uri", "note": Uuid::new_v4()});
+    let bound =
+        home.replace_command_file(updated.path, updated.revision, definition.to_string())?;
+    let error = home.copy_local_command_file(
+        bound.path,
+        bound.revision,
+        archive.clone(),
+        Uuid::new_v4().to_string(),
+        leaves(),
+    );
+    assert!(matches!(error, Err(CommandFileError::Invalid { detail }) if detail.contains("2.uri")));
+    assert!(archive.list_command_files()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn command_file_reorder_preserves_occurrences_and_rejects_reuse_or_forward_output() -> Result<()> {
     use notes_peer::CommandFileError;
     use serde_json::json;

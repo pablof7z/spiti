@@ -272,3 +272,84 @@ fn command_file_cli_routes_descendants_to_the_registered_workspace_and_passes_re
     assert!(!moved.status.success());
     assert!(String::from_utf8_lossy(&moved.stderr).contains("paths are immutable"));
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn command_file_copy_routes_only_to_a_registered_local_destination() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("Home");
+    let studio = tmp.path().join("Studio");
+    let archive = tmp.path().join("Archive");
+    for folder in [&home, &studio, &archive] {
+        fs::create_dir(folder).unwrap();
+    }
+    let base = tmp.path().join("spiti");
+    let source = spiti_host::local_workspaces::register_or_resolve_in(&base, &home)
+        .unwrap()
+        .record;
+    let destination = spiti_host::local_workspaces::register_or_resolve_in(&base, &studio)
+        .unwrap()
+        .record;
+    let socket = tmp.path().join("mac-app.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let peer = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["command"], "command-file");
+        assert_eq!(request["params"]["operation"], "copy");
+        assert_eq!(request["params"]["workspace"], source.id);
+        assert_eq!(request["params"]["destination"], destination.id);
+        assert_eq!(request["params"]["path"], "/.commands/focus-layout");
+        assert_eq!(request["params"]["revision"], "approved");
+        assert_eq!(
+            request["params"]["operation_id"],
+            "59d7404b-fbbb-4aa3-8a4c-42d107cb227a"
+        );
+        writeln!(
+            stream,
+            "{}",
+            serde_json::json!({"ok": true, "result": {"path": "/.commands/studio-copy"}})
+        )
+        .unwrap();
+    });
+
+    let copy = |to: &PathBuf| {
+        Command::new(spiti_bin())
+            .env("SPITI_APP_SOCKET", &socket)
+            .env("SPITI_WORKSPACES_BASE_DIR", &base)
+            .env("SPITI_NO_AUTOSTART", "1")
+            .args(["command-file", "--folder"])
+            .arg(&home)
+            .args([
+                "copy",
+                "/.commands/focus-layout",
+                "--revision",
+                "approved",
+                "--operation-id",
+                "59d7404b-fbbb-4aa3-8a4c-42d107cb227a",
+                "--to",
+            ])
+            .arg(to)
+            .output()
+            .unwrap()
+    };
+    let copied = copy(&studio);
+    assert!(
+        copied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&copied.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&copied.stdout).unwrap()["path"],
+        "/.commands/studio-copy"
+    );
+    peer.join().unwrap();
+
+    let denied = copy(&archive);
+    assert!(!denied.status.success());
+    let error = String::from_utf8_lossy(&denied.stderr);
+    assert!(error.contains("destination workspace is unavailable"));
+    assert!(!error.contains("focus-layout"));
+}

@@ -189,6 +189,20 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         let read = try await request(["operation": "read", "path": path])
         let revision = try XCTUnwrap(read.result?.field("revision")?.stringValue)
         let document = try XCTUnwrap(read.result?.field("document")?.stringValue)
+        let studioFolder = temp.appendingPathComponent("Studio", isDirectory: true)
+        try FileManager.default.createDirectory(at: studioFolder, withIntermediateDirectories: true)
+        let studio = try await pool.openLocalFolder(at: studioFolder)
+        let studioID = try XCTUnwrap(studio.location.localFolderShortID)
+        let copy = [
+            "operation": "copy", "path": path, "revision": revision,
+            "destination": studioID, "operation_id": UUID().uuidString,
+        ]
+        let copied = try await request(copy)
+        XCTAssertTrue(copied.ok, copied.error ?? "")
+        let copiedPath = try XCTUnwrap(copied.result?.field("path")?.stringValue)
+        XCTAssertNotEqual(copiedPath, path)
+        XCTAssertEqual(try studio.session.store.notes.listCommandFiles(), [copiedPath])
+
         let edit = [
             "operation": "replace", "path": path, "revision": revision,
             "document": document.replacingOccurrences(of: "Focus Layout", with: "Deep Focus"),
@@ -199,6 +213,12 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         let stale = try await request(edit)
         XCTAssertFalse(stale.ok)
         XCTAssertTrue(stale.error?.localizedCaseInsensitiveContains("conflict") == true)
+        let retried = try await request(copy)
+        XCTAssertTrue(retried.ok, retried.error ?? "")
+        XCTAssertEqual(retried.result?.field("path")?.stringValue, copiedPath)
+        let copiedFile = try studio.session.store.notes.readCommandFile(path: copiedPath)
+        XCTAssertTrue(copiedFile.document.contains("Focus Layout"))
+        XCTAssertEqual(try studio.session.store.notes.listCommandFiles(), [copiedPath])
         XCTAssertTrue(try opened.session.store.notes.notes().isEmpty)
     }
 
