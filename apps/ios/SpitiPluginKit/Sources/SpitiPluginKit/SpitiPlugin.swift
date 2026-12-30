@@ -571,7 +571,8 @@ public protocol PluginEditorHost: AnyObject {
         logicalPath: String,
         session: PluginMarkdownComposerSession,
         autoFocus: Bool,
-        showsFormattingToolbar: Bool
+        showsFormattingToolbar: Bool,
+        onFocusChanged: @escaping (Bool) -> Void
     ) -> AnyView
     var currentUserName: String { get }
     func editorToolbarMode(for logicalPath: String) -> PluginScopedID?
@@ -597,7 +598,8 @@ public extension PluginEditorHost {
         logicalPath: String,
         session: PluginMarkdownComposerSession,
         autoFocus: Bool,
-        showsFormattingToolbar: Bool
+        showsFormattingToolbar: Bool,
+        onFocusChanged: @escaping (Bool) -> Void
     ) -> AnyView {
         AnyView(EmptyView())
     }

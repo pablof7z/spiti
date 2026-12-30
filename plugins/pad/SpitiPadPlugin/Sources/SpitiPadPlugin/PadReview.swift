@@ -464,6 +464,7 @@ struct PadReviewField: View {
     var autoFocus = false
     var showsFormattingToolbar = true
     var isInputDisabled = false
+    var onFocusChanged: (Bool) -> Void = { _ in }
 
     var body: some View {
         if let recovery = session.recovery {
@@ -486,7 +487,8 @@ struct PadReviewField: View {
                 logicalPath: logicalPath,
                 session: session,
                 autoFocus: autoFocus || session.restoredSelection != nil,
-                showsFormattingToolbar: showsFormattingToolbar
+                showsFormattingToolbar: showsFormattingToolbar,
+                onFocusChanged: onFocusChanged
             )
             .disabled(isInputDisabled)
         }

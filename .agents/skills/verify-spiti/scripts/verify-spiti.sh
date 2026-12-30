@@ -438,6 +438,8 @@ configure_drive_pad-review-ui() {
       "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadMixedReviewShowsInlineQuestionAndSavedDecision"
       "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadEditsSuggestionInPlaceAndSavesItsWording"
       "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadInlineOptionEditingKeepsOtherNoteAndRetryIndependent"
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadOptionFocusHandoffRestoresReplyControls"
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadTallQuestionRevealsActiveOptionAboveKeyboard"
       "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadCompactDiscussionShowsItsPassage"
     )
   fi

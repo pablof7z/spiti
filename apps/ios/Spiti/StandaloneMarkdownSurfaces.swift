@@ -11,6 +11,7 @@ struct PluginMarkdownComposerView: View {
     let session: PluginMarkdownComposerSession
     let autoFocus: Bool
     let showsFormattingToolbar: Bool
+    let onFocusChanged: (Bool) -> Void
 
     @Environment(\.openURL) private var openURL
     @Environment(\.pluginNavigation) private var pluginNavigation
@@ -26,7 +27,7 @@ struct PluginMarkdownComposerView: View {
             workspaceRevisionTick: store.linkMetadataTick,
             linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
             resolveLinkPresentation: { store.linkPresentation(for: $0, from: storagePath) },
-            onFocusChanged: { _ in },
+            onFocusChanged: onFocusChanged,
             onActiveStateChanged: { _ in },
             onOpenLink: openLink,
             onOpenTag: { _ in },

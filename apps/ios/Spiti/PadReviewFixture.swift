@@ -68,7 +68,8 @@ enum PadReviewFixture {
         }
         store.pluginHost.notifyScopedNoteDataMutation(logicalPath: "/tests/pad-tests/test-1", pluginID: padID)
 
-        let reviewPath = "/tests/pad-tests/review"
+        let reviewStoragePath = "tests/pad-tests/review.md"
+        let reviewPath = store.pathCatalog.logicalPath(forStorage: reviewStoragePath)
         let reviewIntro = keyboardReview ? """
 
         The team has agreed on the delivery checklist. Please review the remaining decision before sharing the plan.
@@ -80,11 +81,15 @@ enum PadReviewFixture {
         """ : ""
         let reviewMarkdown = "# Review the plan\n" + reviewIntro
             + "\nThe delivery window is Tuesday morning.\n\nThe notice goes to everyone on the team."
-        await seedQuestion(in: store, path: reviewPath, markdown: reviewMarkdown, passage: "Tuesday morning",
-                           prompt: "When should we deliver?", options: ["Keep Tuesday", "Move to Wednesday"])
+        let tallQuestion = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_PAD_TALL_QUESTION"] == "1"
+        let prompt = "When should we deliver?" + (tallQuestion ? String(repeating:
+            "\nPlease confirm the handoff schedule with the teams that will need to be on call.", count: 10
+        ) : "")
+        await seedQuestion(in: store, storagePath: reviewStoragePath, markdown: reviewMarkdown, passage: "Tuesday morning",
+                           prompt: prompt, options: ["Keep Tuesday", "Move to Wednesday"])
         if keyboardReview {
             await seedQuestion(
-                in: store, path: "/tests/pad-tests/handoff",
+                in: store, storagePath: "tests/pad-tests/handoff.md",
                 markdown: "# Review the handoff\n\nThe handoff is currently in the team room.",
                 passage: "team room", prompt: "Where should we meet?", options: ["Keep the team room", "Move outside"]
             )
@@ -110,9 +115,9 @@ enum PadReviewFixture {
     }
 
     private static func seedQuestion(
-        in store: WorkspaceStore, path: String, markdown: String, passage: String, prompt: String, options: [String]
+        in store: WorkspaceStore, storagePath: String, markdown: String, passage: String, prompt: String, options: [String]
     ) async {
-        try? store.notes.saveNote(path: String(path.dropFirst()) + ".md", markdown: markdown)
+        try? store.notes.saveNote(path: storagePath, markdown: markdown)
         try? store.reload()
         let range = (markdown as NSString).range(of: passage)
         let optionValues: [CommandValue] = options.map { .object(["wording": .string($0)]) }
@@ -123,7 +128,8 @@ enum PadReviewFixture {
             "utf16_end": .int(Int64(NSMaxRange(range))),
         ])
         try? await store.pluginHost.noteData.invokeNoteAction(
-            for: path, pluginID: PadUIPlugin.id, actionID: "create",
+            for: store.pathCatalog.logicalPath(forStorage: storagePath),
+            pluginID: PadUIPlugin.id, actionID: "create",
             payload: question, author: "Reviewer", role: "agent"
         )
     }

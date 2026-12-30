@@ -14,10 +14,12 @@ struct PadQuestionView: View {
 
     private struct EditingViewport: Equatable, Sendable {
         let height: CGFloat
-        let fitsCard: Bool
+        let cardHeight: CGFloat
     }
 
     @State private var presentation = UUID()
+    @State private var editingViewport: EditingViewport?
+    @State private var activeOptionBounds: CGRect?
     @State private var showWrittenAnswer = false
     @AccessibilityFocusState private var promptFocused: Bool
     @Environment(\.displayScale) private var displayScale
@@ -118,17 +120,17 @@ struct PadQuestionView: View {
                 .strokeBorder(Color(uiColor: .separator), lineWidth: 1 / displayScale)
                 .allowsHitTesting(false)
         }
+        .coordinateSpace(.named(presentation))
         .onGeometryChange(for: EditingViewport?.self) { geometry in
-            guard editingInline, let viewport = geometry.bounds(of: .scrollView(axis: .vertical)) else { return nil }
-            return EditingViewport(height: viewport.height, fitsCard: geometry.size.height <= viewport.height)
+            guard editingInline, let viewport = geometry.bounds(of: .scrollView(axis: .vertical)),
+                  viewport.height > 0 else { return nil }
+            return EditingViewport(height: viewport.height, cardHeight: geometry.size.height)
         } action: { viewport in
-            guard let viewport else { return }
-            focusActions?.reveal(viewport.fitsCard ? .center : .top)
+            editingViewport = viewport
+            revealInlineOption()
         }
         .onChange(of: isBlockFocused) { _, focused in
-            guard !focused, isEditingInlineOption, let draft else { return }
-            draft.wordingSession.retire()
-            draft.optionEditor = nil
+            if !focused { finishInlineOptionEdit() }
         }
         .onChange(of: focusRequest) { _, value in
             if value != nil { promptFocused = true }
@@ -164,8 +166,24 @@ struct PadQuestionView: View {
                 context: context,
                 autoFocus: true,
                 showsFormattingToolbar: draft.optionEditor != .inlinePhone,
-                isInputDisabled: !mayEdit
+                isInputDisabled: !mayEdit,
+                onFocusChanged: { focused in
+                    if !focused { finishInlineOptionEdit() }
+                }
             )
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                // UIKit can scroll the first responder into view during keyboard presentation.
+                revealInlineOption()
+            }
+            .onGeometryChange(for: CGRect.self) { geometry in
+                geometry.frame(in: .named(presentation))
+            } action: { bounds in
+                guard isEditingInlineOption else { return }
+                activeOptionBounds = bounds
+                if let viewport = editingViewport, viewport.cardHeight > viewport.height {
+                    revealInlineOption()
+                }
+            }
         } else {
             Button {
                 choose(option, editing: false)
@@ -186,6 +204,27 @@ struct PadQuestionView: View {
             #endif
             .disabled(!mayEdit)
         }
+    }
+
+    private func revealInlineOption() {
+        guard isEditingInlineOption, let viewport = editingViewport else { return }
+        let scrollableHeight = viewport.cardHeight - viewport.height
+        guard scrollableHeight > 0 else {
+            focusActions?.reveal(.center)
+            return
+        }
+        guard let activeOptionBounds else { return }
+        // Align matching points in the card and viewport to center the active row.
+        let centeredOffset = activeOptionBounds.midY - viewport.height / 2
+        let anchor = min(1, max(0, centeredOffset / scrollableHeight))
+        focusActions?.reveal(UnitPoint(x: 0.5, y: anchor))
+    }
+
+    private func finishInlineOptionEdit() {
+        guard isEditingInlineOption, let draft else { return }
+        draft.wordingSession.retire()
+        draft.optionEditor = nil
+        activeOptionBounds = nil
     }
 
     private func choose(_ option: PadQuestionDTO.Option, editing: Bool) {

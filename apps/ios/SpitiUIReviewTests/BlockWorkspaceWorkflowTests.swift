@@ -188,6 +188,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(prompt.frame.minY, app.navigationBars.firstMatch.frame.maxY)
         XCTAssertLessThanOrEqual(prompt.frame.maxY, keyboard.frame.minY)
         XCTAssertLessThanOrEqual(wording.frame.maxY, keyboard.frame.minY)
+        let context = app.textViews["Add context…"].firstMatch
+        XCTAssertTrue(context.isHittable)
+        XCTAssertLessThanOrEqual(context.frame.maxY, keyboard.frame.minY)
         XCTAssertTrue(done.isHittable)
         capture("Pad editing a suggestion in its row", in: app)
 
@@ -249,7 +252,52 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func launchPadPhoneReview(failFirstSend: Bool = false) throws -> XCUIApplication {
+    func testPadOptionFocusHandoffRestoresReplyControls() throws {
+        let app = try launchPadPhoneReview()
+        openPadReviewNote("Review the plan", in: app)
+        let choice = app.buttons["Keep Tuesday"].firstMatch
+        XCTAssertTrue(scrollToFind(choice, in: app), app.debugDescription)
+        let wording = openPadOptionEditor(choice, in: app)
+        wording.typeText(" morning")
+
+        let context = app.textViews["Add context…"].firstMatch
+        XCTAssertTrue(context.isHittable)
+        context.tap()
+        XCTAssertTrue(wording.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["Bold"].firstMatch.waitForExistence(timeout: 5))
+        context.typeText("Please confirm.")
+        XCTAssertEqual(context.value as? String, "Please confirm.")
+        XCTAssertTrue(app.buttons["Keep Tuesday morning"].firstMatch.isSelected)
+        XCTAssertTrue(app.buttons["Annotations"].firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["Send replies"].firstMatch.isHittable)
+        capture("Pad editing context after leaving option wording", in: app)
+    }
+
+    @MainActor
+    func testPadTallQuestionRevealsActiveOptionAboveKeyboard() throws {
+        let app = try launchPadPhoneReview(tallQuestion: true)
+        openPadReviewNote("Review the plan", in: app)
+        let choice = app.buttons["Move to Wednesday"].firstMatch
+        XCTAssertTrue(scrollToFind(choice, in: app), app.debugDescription)
+        let wording = openPadOptionEditor(choice, in: app)
+        let keyboard = app.keyboards.firstMatch
+        let prompt = app.staticTexts["When should we deliver?"].firstMatch
+        let viewportTop = app.navigationBars.firstMatch.frame.maxY
+        XCTAssertTrue(keyboard.isHittable)
+        XCTAssertTrue(prompt.exists)
+        XCTAssertGreaterThan(wording.frame.maxY - prompt.frame.minY, keyboard.frame.minY - viewportTop)
+        XCTAssertTrue(wording.isHittable)
+        XCTAssertGreaterThanOrEqual(wording.frame.minY, viewportTop)
+        XCTAssertLessThanOrEqual(wording.frame.maxY, keyboard.frame.minY)
+        wording.typeText(" afternoon")
+        XCTAssertEqual(wording.value as? String, "Move to Wednesday afternoon")
+        XCTAssertTrue(app.buttons["note-edit-toggle"].firstMatch.isHittable)
+        capture("Pad editing a low option in a tall question", in: app)
+    }
+
+    @MainActor
+    private func launchPadPhoneReview(failFirstSend: Bool = false, tallQuestion: Bool = false) throws -> XCUIApplication {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires an iPhone software keyboard")
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -257,6 +305,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pad-showcase"
         app.launchEnvironment["SPITI_UI_REVIEW_PAD_KEYBOARD"] = "1"
+        if tallQuestion {
+            app.launchEnvironment["SPITI_UI_REVIEW_PAD_TALL_QUESTION"] = "1"
+        }
         if failFirstSend {
             app.launchEnvironment["SPITI_UI_REVIEW_FAIL_FIRST_SEND"] = "1"
         }
