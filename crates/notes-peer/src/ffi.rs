@@ -1592,13 +1592,16 @@ impl LocalNotes {
 
     pub fn set_open_note(
         &self,
-        path: Option<String>,
+        note_id: Option<String>,
         name: String,
         editing: bool,
         selection_start: Option<u32>,
         selection_end: Option<u32>,
     ) {
-        let room = path.and_then(|path| self.note_room(&path).ok().flatten());
+        let room = note_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .map(crate::workspace::note_room);
         self.peer
             .presence
             .edit(room, &name, editing, selection_start, selection_end);
@@ -1674,8 +1677,9 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
-    pub fn acknowledge_edit_preview(&self, path: String, markdown: String) {
-        if let Ok(Some(room)) = self.note_room(&path) {
+    pub fn acknowledge_edit_preview(&self, note_id: String, markdown: String) {
+        if let Ok(id) = Uuid::parse_str(&note_id) {
+            let room = crate::workspace::note_room(id);
             self.peer.presence.acknowledge_previews(&room, &markdown);
         }
     }
@@ -4333,4 +4337,93 @@ fn unix_timestamp_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod presence_lock_free_tests {
+    use super::*;
+
+    #[test]
+    fn presence_open_note_and_preview_ack_never_lock_checkpoint_store() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let notes = Arc::new(LocalNotes::open(
+            temp.path()
+                .join("notes.sqlite")
+                .to_string_lossy()
+                .into_owned(),
+        )?);
+        notes.save_note("home.md".into(), "# Home\nHello world\n".into())?;
+        let note = notes
+            .notes()?
+            .into_iter()
+            .find(|n| n.path == "home.md")
+            .context("missing home.md")?;
+        let note_id = note.note_id;
+        let room = crate::workspace::note_room(Uuid::parse_str(&note_id)?);
+
+        // Hold the CheckpointStore mutex across all presence calls so any attempt
+        // to acquire `self.store` from `set_open_note` or `acknowledge_edit_preview`
+        // would block and fail the bounded timeout below.
+        let _store_guard = notes.store.lock().unwrap();
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let notes_for_thread = Arc::clone(&notes);
+        let note_id_for_thread = note_id.clone();
+        let room_for_thread = room.clone();
+        let handle = std::thread::spawn(move || {
+            notes_for_thread.set_open_note(
+                Some(note_id_for_thread.clone()),
+                "Alex".into(),
+                true,
+                Some(1),
+                Some(4),
+            );
+            let preview = notes_for_thread
+                .peer
+                .presence
+                .publish_external_selection(
+                    room_for_thread.clone(),
+                    "mosaico".into(),
+                    "agent-1".into(),
+                    "Agent".into(),
+                    PresenceActivity::Editing,
+                    Duration::from_secs(30),
+                    vec![crate::presence::EditTarget {
+                        start: 0,
+                        end: 5,
+                        inserted: 2,
+                    }],
+                )
+                .expect("publish external selection");
+            assert!(preview.observed);
+
+            notes_for_thread.acknowledge_edit_preview(
+                note_id_for_thread.clone(),
+                "# Home\nHello world\n".into(),
+            );
+            assert!(
+                notes_for_thread
+                    .peer
+                    .presence
+                    .preview_ready(&preview, "# Home\nHello world\n")
+            );
+
+            // Invalid note_ids are safe no-ops / clears without locking store.
+            notes_for_thread.acknowledge_edit_preview("not-a-uuid".into(), "ignored".into());
+            notes_for_thread.set_open_note(
+                Some("not-a-uuid".into()),
+                "Alex".into(),
+                false,
+                None,
+                None,
+            );
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("presence calls must not wait on CheckpointStore mutex");
+        handle.join().expect("presence test thread panicked");
+        Ok(())
+    }
 }

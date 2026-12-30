@@ -93,13 +93,13 @@ class WorkspaceSyncCoordinator(
     }
 
     suspend fun setOpenNote(
-        path: String?,
+        noteId: String?,
         displayName: String,
         editing: Boolean,
         selectionStart: UInt? = null,
         selectionEnd: UInt? = null,
     ) = withContext(Dispatchers.IO) {
-        notes.setOpenNote(path, displayName, editing, selectionStart, selectionEnd)
+        notes.setOpenNote(noteId, displayName, editing, selectionStart, selectionEnd)
     }
 
     suspend fun updatePresenceSelection(start: UInt?, end: UInt?) = withContext(Dispatchers.IO) {

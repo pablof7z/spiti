@@ -72,6 +72,7 @@ final class WorkspaceSyncCoordinator {
     private var presenceUpdates: Task<Void, Never>?
     private var groupPresenceUpdates: Task<Void, Never>?
     var openPath: String? { presence.openPath }
+    private var lastSentOpenNoteID: String?
     private var editing = false
     private var selectionRange: Range<Int>?
     private var highlightsState = LiveEditHighlights()
@@ -411,8 +412,10 @@ final class WorkspaceSyncCoordinator {
     private func refreshActivity() {
         let start = selectionRange.map { UInt32(clamping: $0.lowerBound) }
         let end = selectionRange.map { UInt32(clamping: $0.upperBound) }
+        let openNoteID = active ? openPath.flatMap { store.noteID(for: $0) } : nil
+        lastSentOpenNoteID = openNoteID
         store.notes.setOpenNote(
-            path: active ? openPath : nil,
+            noteId: openNoteID,
             name: store.displayName,
             editing: editing,
             selectionStart: start,
@@ -421,6 +424,9 @@ final class WorkspaceSyncCoordinator {
     }
 
     private func handleRemoteReload(previous: [String: String], updated: [String: String], changes: [PeerNoteChange]) {
+        if active, let openPath, store.noteID(for: openPath) != lastSentOpenNoteID {
+            refreshActivity()
+        }
         guard let openPath, reviewOverridePath != openPath else { return }
         let oldBody = NoteDocument(previous[openPath] ?? "").body
         let newBody = NoteDocument(updated[openPath] ?? "").body

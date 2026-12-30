@@ -3102,21 +3102,21 @@ mod tests {
             .expect("synced blob materialized locally");
         assert_eq!(std::fs::read(&folder_asset_path)?, sample_jpeg);
 
+        let home_id = phone
+            .notes()?
+            .into_iter()
+            .find(|n| n.path == "home.md")
+            .map(|n| n.note_id)
+            .context("missing home.md")?;
         phone.start_presence().await?;
         phone.set_open_note(
-            Some("home.md".into()),
+            Some(home_id.clone()),
             "Casey".into(),
             true,
             Some(5),
             Some(12),
         );
-        folder.set_open_note(
-            Some("home.md".into()),
-            "Folder".into(),
-            false,
-            Some(0),
-            Some(0),
-        );
+        folder.set_open_note(Some(home_id), "Folder".into(), false, Some(0), Some(0));
         wait_for_peer(&folder, |peers| !peers.is_empty()).await?;
         let visible = folder.collaborators();
         assert_eq!(visible.len(), 1);
@@ -3249,15 +3249,21 @@ mod tests {
         assert_eq!(guest.group_id()?.as_deref(), Some(original_id.as_str()));
         assert_eq!(guest.group_name()?.as_deref(), Some("Household"));
 
+        let home_id = founder
+            .notes()?
+            .into_iter()
+            .find(|n| n.path == "home.md")
+            .map(|n| n.note_id)
+            .context("missing home.md")?;
         founder.set_open_note(
-            Some("home.md".into()),
+            Some(home_id.clone()),
             "Alex".into(),
             false,
             Some(0),
             Some(0),
         );
         guest.set_open_note(
-            Some("home.md".into()),
+            Some(home_id.clone()),
             "Casey".into(),
             false,
             Some(0),
@@ -3281,13 +3287,7 @@ mod tests {
         guest.synchronize().await?;
         assert_eq!(founder.notes()?[0].markdown, "Edited after rename");
 
-        guest.set_open_note(
-            Some("home.md".into()),
-            "Casey".into(),
-            true,
-            Some(4),
-            Some(9),
-        );
+        guest.set_open_note(Some(home_id), "Casey".into(), true, Some(4), Some(9));
         wait_for_peer(&founder, |peers| {
             peers
                 .first()
@@ -3311,7 +3311,18 @@ mod tests {
         b.synchronize().await?;
         b.start_presence().await?;
 
-        let note = || Some("home.md".to_owned());
+        let notes_list = a.notes()?;
+        let home_id = notes_list
+            .iter()
+            .find(|n| n.path == "home.md")
+            .map(|n| n.note_id.clone())
+            .context("missing home.md")?;
+        let other_id = notes_list
+            .iter()
+            .find(|n| n.path == "Other.md")
+            .map(|n| n.note_id.clone())
+            .context("missing Other.md")?;
+        let note = || Some(home_id.clone());
         a.set_open_note(note(), "Alex".into(), false, Some(0), Some(0));
         b.set_open_note(note(), "Casey".into(), false, Some(0), Some(0));
         wait_for_peer(&a, |peers| peers.len() == 1 && peers[0].name == "Casey").await?;
@@ -3332,7 +3343,7 @@ mod tests {
             started.elapsed().as_secs_f64() * 1000.0
         );
 
-        a.set_open_note(Some("Other.md".into()), "Alex".into(), false, None, None);
+        a.set_open_note(Some(other_id), "Alex".into(), false, None, None);
         assert!(a.collaborators().is_empty());
         wait_for_peer(&b, |peers| peers.is_empty()).await?;
         a.set_open_note(note(), "Alex".into(), false, Some(5), Some(5));
@@ -3459,7 +3470,13 @@ mod tests {
         .await?;
 
         // Opening Alpha.md on Peer A surfaces @gale-agy in collaborators().
-        a.set_open_note(Some("Alpha.md".into()), "Alex".into(), false, None, None);
+        let alpha_id = a
+            .notes()?
+            .into_iter()
+            .find(|n| n.path == "Alpha.md")
+            .map(|n| n.note_id)
+            .context("missing Alpha.md")?;
+        a.set_open_note(Some(alpha_id), "Alex".into(), false, None, None);
         wait_for_peer(&a, |peers| {
             peers.iter().any(|p| {
                 p.presentity

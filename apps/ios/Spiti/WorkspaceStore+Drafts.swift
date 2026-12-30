@@ -33,6 +33,7 @@ extension WorkspaceStore {
         createdAtByPath[path] = createdAt
         modifiedAtByPath[path] = updatedAt
         editorSnapshots[path] = PeerNoteEditSnapshot(base: created.editBase, markdown: created.markdown)
+        noteIDByPath[path] = created.noteId
         if !paths.contains(path) {
             paths = markdown.keys.sorted()
         }
@@ -55,6 +56,7 @@ extension WorkspaceStore {
         if finalPath != resolved {
             markdown.removeValue(forKey: resolved)
             editorSnapshots.removeValue(forKey: resolved)
+            noteIDByPath.removeValue(forKey: resolved)
             resolvedPropertyRows.removeValue(forKey: resolved)
             createdAtByPath.removeValue(forKey: resolved)
             modifiedAtByPath.removeValue(forKey: resolved)
@@ -67,6 +69,7 @@ extension WorkspaceStore {
         folderWatcher?.recordLocalWrite(relativePath: finalPath, expectedByteCount: published.note.markdown.utf8.count)
         archiveAncestors = published.visibility.archiveAncestors
         activeFilePaths = Set(published.visibility.activePaths)
+        noteIDByPath[finalPath] = published.note.noteId
         didWrite(recordAndMergeBacklinks(primary: [finalPath: published.note.markdown], backlinks: published.updatedBacklinks))
         if finalPath != resolved {
             pluginHost.recordNoteContentChanges(logicalPaths: [oldLogicalPath], invalidateEditorPresentations: true)
@@ -99,6 +102,7 @@ extension WorkspaceStore {
                 draftPaths.remove(resolved)
                 markdown.removeValue(forKey: resolved)
                 editorSnapshots.removeValue(forKey: resolved)
+                noteIDByPath.removeValue(forKey: resolved)
                 resolvedPropertyRows.removeValue(forKey: resolved)
                 createdAtByPath.removeValue(forKey: resolved)
                 modifiedAtByPath.removeValue(forKey: resolved)

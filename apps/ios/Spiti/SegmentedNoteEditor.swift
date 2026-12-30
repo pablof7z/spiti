@@ -831,9 +831,10 @@ struct SegmentedNoteEditor: View {
 
     private func acknowledgeAgentSelection() {
         guard let path,
+              let noteID = store.noteID(for: path),
               liveMarkers.contains(where: { $0.actorID != nil }),
               session.path == path, session.flushPendingPersist() else { return }
-        store.notes.acknowledgeEditPreview(path: path, markdown: store.text(for: path))
+        store.notes.acknowledgeEditPreview(noteId: noteID, markdown: store.text(for: path))
     }
 
     private func isInPlacePathTransition(from previousPath: String?, to newPath: String?) -> Bool {

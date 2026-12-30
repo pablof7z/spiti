@@ -17,9 +17,15 @@ async fn main() -> Result<()> {
         "home.md".into(),
         "Presence review\nPick up oranges and a loaf of bread.\n".into(),
     )?;
+    let home_id = notes
+        .notes()?
+        .into_iter()
+        .find(|n| n.path == "home.md")
+        .map(|n| n.note_id)
+        .context("missing home.md")?;
     notes.start_presence().await?;
     notes.set_open_note(
-        Some("home.md".into()),
+        Some(home_id),
         "Alex".into(),
         true,
         Some(11),

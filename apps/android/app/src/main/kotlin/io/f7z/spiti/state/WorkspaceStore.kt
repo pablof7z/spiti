@@ -432,6 +432,7 @@ class WorkspaceStore(
     private var quickOpenHistoryStore: QuickOpenHistoryStore? = null
     private var localSettingsStore: LocalSettingsStore = LocalSettingsStore(storageLayout.rootDir)
     private var latestFingerprints: Map<String, SeenNoteFingerprint> = emptyMap()
+    private var noteIdsByLowerPath: Map<String, String> = emptyMap()
     private val assetMetasByLowerPath = ConcurrentHashMap<String, PeerAssetMeta>()
     private val localAssetPathsByLower = ConcurrentHashMap<String, String>()
     private val folderIconsByDir = ConcurrentHashMap<String, String>()
@@ -667,6 +668,7 @@ class WorkspaceStore(
             localAssetPathsByLower.clear()
             folderIconsByDir.clear()
             latestFingerprints = emptyMap()
+            noteIdsByLowerPath = emptyMap()
             _uiState.value = WorkspaceUiState(isInitialized = false)
         }
     }
@@ -786,6 +788,7 @@ class WorkspaceStore(
         localAssetPathsByLower.clear()
         folderIconsByDir.clear()
         latestFingerprints = emptyMap()
+        noteIdsByLowerPath = emptyMap()
         indexCache = warm?.indexCache ?: WorkspaceIndex.PageCache()
         openPathForPresence = null
         editingForPresence = false
@@ -1229,6 +1232,7 @@ class WorkspaceStore(
         }
         val draftPaths = snapshotData.savedNotes.asSequence().filter { it.isDraft }.map { it.path }.toSet()
         latestFingerprints = fingerprints.associateBy { it.path.lowercase(Locale.ROOT) }
+        noteIdsByLowerPath = snapshotData.savedNotes.associate { it.path.lowercase(Locale.ROOT) to it.noteId }
 
         val assetChanged = withContext(Dispatchers.Default) {
             var changed = false
@@ -1573,6 +1577,7 @@ class WorkspaceStore(
                     localAssetPathsByLower.clear()
                     folderIconsByDir.clear()
                     latestFingerprints = emptyMap()
+                    noteIdsByLowerPath = emptyMap()
 
                     _uiState.update {
                         it.copy(
@@ -1796,6 +1801,7 @@ class WorkspaceStore(
                     localAssetPathsByLower.clear()
                     folderIconsByDir.clear()
                     latestFingerprints = emptyMap()
+                    noteIdsByLowerPath = emptyMap()
 
                     reconcileProfileWithGroupRosterLocked(enrolledNotes)
                     _uiState.update {
@@ -2017,6 +2023,7 @@ class WorkspaceStore(
                             localAssetPathsByLower.clear()
                             folderIconsByDir.clear()
                             latestFingerprints = emptyMap()
+                            noteIdsByLowerPath = emptyMap()
                             _uiState.update {
                                 it.copy(
                                     activeGroupId = null,
@@ -2687,9 +2694,10 @@ class WorkspaceStore(
     private suspend fun updatePresenceLocked() {
         val coord = activeCoordinator ?: return
         val name = _uiState.value.resolvedDisplayName
+        val openNoteId = openPathForPresence?.lowercase(Locale.ROOT)?.let { noteIdsByLowerPath[it] }
         runCatching {
             coord.setOpenNote(
-                path = openPathForPresence,
+                noteId = openNoteId,
                 displayName = name,
                 editing = editingForPresence,
             )

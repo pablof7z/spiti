@@ -76,7 +76,8 @@ class NotesPeerAndroidInstrumentedTest {
             assertEquals(assetBytes.toList(), bobLocalPath?.let { File(it).readBytes().toList() })
 
             // Presence check
-            alice.setOpenNote("home.md", "Alice", true, 0u, 5u)
+            val homeId = alice.notes().first { it.path == "home.md" }.noteId
+            alice.setOpenNote(homeId, "Alice", true, 0u, 5u)
             delay(300)
             val presence = bob.collaborators()
             assertTrue("Expected non-empty collaborators or clean poll", presence.all { it.endpoint.isNotEmpty() })

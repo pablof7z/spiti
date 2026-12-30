@@ -2022,4 +2022,39 @@ final class ObservableReactivityRegressionTests: XCTestCase {
         XCTAssertTrue(store.allLogicalPaths.contains("/projects/added"))
         XCTAssertTrue(allPathsInvalidated)
     }
+
+    func testNoteIDLifecycleAcrossEditDraftPublishReloadAndDelete() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        store.edit("alpha.md", text: "# Alpha\nBody\n")
+        let alphaID = try XCTUnwrap(store.noteID(for: "alpha.md"))
+        XCTAssertNotNil(UUID(uuidString: alphaID))
+        XCTAssertEqual(store.noteID(for: "ALPHA.MD"), alphaID)
+
+        try store.reload()
+        XCTAssertEqual(store.noteID(for: "alpha.md"), alphaID)
+
+        let draft = NewNoteDraft(
+            directory: "",
+            explicitPath: "draft-note.md",
+            fallbackSlug: "draft-note",
+            initialMarkdown: "# Draft\n"
+        )
+        let draftPath = try store.createDraft(draft, initialMarkdown: "# Draft\n")
+        let draftID = try XCTUnwrap(store.noteID(for: draftPath))
+        XCTAssertNotNil(UUID(uuidString: draftID))
+
+        let publishedPath = try store.publishDraft(at: draftPath)
+        XCTAssertEqual(store.noteID(for: publishedPath), draftID)
+
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        sync.setActive(true)
+        sync.showNote("alpha.md", editing: true, selection: 0..<5)
+        store.notes.acknowledgeEditPreview(noteId: alphaID, markdown: store.text(for: "alpha.md"))
+        sync.hideNote("alpha.md")
+
+        try store.softDelete("alpha.md")
+        XCTAssertNil(store.noteID(for: "alpha.md"))
+    }
 }

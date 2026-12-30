@@ -77,7 +77,13 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
         })
     };
     let original_ids = boat_ids()?;
-    app.set_open_note(Some(path.into()), "Reader".into(), false, None, None);
+    let note_id = app
+        .notes()?
+        .into_iter()
+        .find(|n| n.path == path)
+        .map(|n| n.note_id)
+        .expect("missing test note");
+    app.set_open_note(Some(note_id.clone()), "Reader".into(), false, None, None);
     for (title, old, new, human_old, human_new, conflict) in [
         ("Test", "red", "green", "🍋", "red 🍋", false),
         ("Demo", "green", "white", "green", "blue", true),
@@ -132,7 +138,7 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
             })
             .await
             .expect("editor received the preview");
-            app.acknowledge_edit_preview(path.into(), original.clone());
+            app.acknowledge_edit_preview(note_id.clone(), original.clone());
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             assert_eq!(snapshots(), original);
             let human = apply_tree_edit(
@@ -148,12 +154,15 @@ async fn observed_agent_replacement_selects_then_rechecks_the_passage() -> Resul
             .await
             .unwrap();
             assert!(!human.has_blocked(), "{human:?}");
-            app.acknowledge_edit_preview(path.into(), snapshots());
+            app.acknowledge_edit_preview(note_id.clone(), snapshots());
         };
         let started = tokio::time::Instant::now();
         let (response, ()) = tokio::join!(write, viewer);
         let elapsed = started.elapsed();
-        assert!(elapsed >= std::time::Duration::from_secs(1), "elapsed={elapsed:?}");
+        assert!(
+            elapsed >= std::time::Duration::from_secs(1),
+            "elapsed={elapsed:?}"
+        );
         assert!(
             elapsed < std::time::Duration::from_millis(1800),
             "preview ack should wake wait_for_observed_previews immediately without hitting 1s timeout; elapsed={elapsed:?}"

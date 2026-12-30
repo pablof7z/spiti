@@ -241,6 +241,12 @@ final class WorkspaceStore {
     private let seenStore: SeenChangeStore
     private let recentSearchesStore: RecentSearchesStore
     private var latestNoteFingerprints: [String: SeenNoteFingerprint] = [:]
+    internal var noteIDByPath: [String: String] = [:]
+
+    func noteID(for rawPath: String) -> String? {
+        let resolved = notePath(rawPath) ?? rawPath
+        return noteIDByPath[resolved]
+    }
     private var visibleNoteStack: [(token: UUID, path: String)] = []
     private(set) var isAppActive: Bool = true
     let beforeSave: ((String) throws -> Void)?
@@ -1437,6 +1443,7 @@ final class WorkspaceStore {
         editorSnapshots = Dictionary(saved.map { note in
             (note.path, PeerNoteEditSnapshot(base: note.editBase, markdown: note.markdown))
         }, uniquingKeysWith: { first, _ in first })
+        noteIDByPath = Dictionary(saved.map { ($0.path, $0.noteId) }, uniquingKeysWith: { first, _ in first })
         var dates: [String: Date] = [:]
         var createdDates: [String: Date] = [:]
         var loroFieldsByPath: [String: [PathMetadataField]] = [:]
@@ -3092,6 +3099,7 @@ final class WorkspaceStore {
             sidebarSignatureByPath.removeValue(forKey: item.path)
             pendingPaths.remove(item.path)
             draftPaths.remove(item.path)
+            noteIDByPath.removeValue(forKey: item.path)
             latestNoteFingerprints.removeValue(forKey: item.path.lowercased())
         }
         let syncSnapshot = notes.syncSnapshot()
@@ -3285,6 +3293,7 @@ final class WorkspaceStore {
                 draftPaths.remove(path)
             }
             editorSnapshots[path] = PeerNoteEditSnapshot(base: note.editBase, markdown: note.markdown)
+            noteIDByPath[path] = note.noteId
             failedLinkSaves.removeValue(forKey: path)
             if note.pending {
                 if !pendingPaths.contains(path) { pendingPaths.insert(path) }
@@ -3673,6 +3682,7 @@ final class WorkspaceStore {
                 }
             }
             latestNoteFingerprints = byLowerAfter
+            noteIDByPath = Dictionary(savedAfter.map { ($0.path, $0.noteId) }, uniquingKeysWith: { first, _ in first })
             let nextUnseen = seenStore.unseenPaths(for: fingerprintsAfter)
             if unseenPaths != nextUnseen {
                 unseenPaths = nextUnseen
