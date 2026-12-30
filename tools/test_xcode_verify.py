@@ -822,6 +822,70 @@ class XcodeVerifyTests(unittest.TestCase):
         self.assertTrue(caches["clang_pcm"].exists())
         self.assertTrue(caches["session_val"].exists())
 
+    def test_mac_ui_tests_require_desktop_hud_and_respect_snooze(self) -> None:
+        mod = load_wrapper(PRODUCTION_XCODE_VERIFY, "xcode_verify_hud_test")
+        mac_ui = [
+            "test",
+            "-project", "apps/ios/Spiti.xcodeproj",
+            "-scheme", "SpitiUIReview",
+            "-destination", "platform=macOS,variant=Mac Catalyst,arch=arm64",
+            "-only-testing:SpitiUIReviewTests/OmnibarBDDTests",
+        ]
+        ios_ui = [
+            "test",
+            "-project", "apps/ios/Spiti.xcodeproj",
+            "-scheme", "SpitiUIReview",
+            "-destination", "platform=iOS Simulator,id=TEST",
+        ]
+        mac_build = [
+            "build-for-testing",
+            "-project", "apps/ios/Spiti.xcodeproj",
+            "-scheme", "SpitiUIReview",
+            "-destination", "platform=macOS,variant=Mac Catalyst,arch=arm64",
+        ]
+        mac_unit = [
+            "test",
+            "-project", "apps/ios/Spiti.xcodeproj",
+            "-scheme", "Spiti",
+            "-destination", "platform=macOS,variant=Mac Catalyst,arch=arm64",
+            "-only-testing:SpitiTests/PinnedCommandsTests",
+        ]
+        self.assertTrue(mod.requires_mac_desktop_hud(mac_ui))
+        self.assertFalse(mod.requires_mac_desktop_hud(ios_ui))
+        self.assertFalse(mod.requires_mac_desktop_hud(mac_build))
+        self.assertFalse(mod.requires_mac_desktop_hud(mac_unit))
+
+        # Snooze (exit 75) aborts before launching xcodebuild.
+        record = self.tmp_path / "snooze-record.json"
+        env = self.base_env(FAKE_RECORD=str(record))
+        with mock.patch.dict(os.environ, env, clear=True):
+            rc = mod.main(
+                mac_ui,
+                host_is_m3=False,
+                mac_desktop_hud_gate=lambda title, args: (None, 75),
+            )
+        self.assertEqual(rc, 75)
+        self.assertFalse(record.exists())
+
+        # Approved HUD closes cleanly after xcodebuild finishes.
+        closed = []
+
+        class _FakeHUD:
+            def close(self) -> None:
+                closed.append(True)
+
+        env_ok = self.base_env(FAKE_RECORD=str(record))
+        mac_ui_no_sel = [a for a in mac_ui if not a.startswith("-only-testing:")]
+        with mock.patch.dict(os.environ, env_ok, clear=True):
+            rc = mod.main(
+                mac_ui_no_sel,
+                host_is_m3=False,
+                mac_desktop_hud_gate=lambda title, args: (_FakeHUD(), None),
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(record.exists())
+        self.assertEqual(closed, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

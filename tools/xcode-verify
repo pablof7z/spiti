@@ -545,7 +545,76 @@ def check_selected_tests(result_bundle: pathlib.Path, selectors: list[str]) -> b
     return not missing
 
 
-def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
+def requires_mac_desktop_hud(xcode_args: list[str]) -> bool:
+    """Return True when xcodebuild will drive the live Mac desktop via UI tests."""
+    if not {"test", "test-without-building"}.intersection(xcode_args):
+        return False
+    destination = (get_flag_value(xcode_args, "-destination") or "").lower()
+    if "platform=macos" not in destination:
+        return False
+    scheme = (get_flag_value(xcode_args, "-scheme") or "").strip()
+    if scheme == "SpitiUIReview":
+        return True
+    return any(
+        arg.startswith("-only-testing:SpitiUIReviewTests")
+        for arg in xcode_args
+    )
+
+
+def load_mac_harness_core():
+    harness_dir = pathlib.Path(__file__).resolve().parent / "verify-harness"
+    if str(harness_dir) not in sys.path:
+        sys.path.insert(0, str(harness_dir))
+    import mac_harness_core  # type: ignore[import-not-found]
+    return mac_harness_core
+
+
+def enter_mac_desktop_hud(
+    xcode_args: list[str],
+    *,
+    hud_gate=None,
+) -> tuple[object | None, int | None]:
+    """Wait for human idle + floating countdown/Snooze HUD before Mac UI tests steal focus."""
+    if not requires_mac_desktop_hud(xcode_args):
+        return None, None
+    if os.environ.get("SPITI_NO_HUD", "").strip() in ("1", "true", "yes"):
+        return None, None
+    selectors = [
+        arg.removeprefix("-only-testing:")
+        for arg in xcode_args
+        if arg.startswith("-only-testing:")
+    ]
+    label = selectors[0].split("/")[-1] if selectors else (get_flag_value(xcode_args, "-scheme") or "Mac UI Tests")
+    title = f"Spiti UI Test · {label}"
+    if hud_gate is not None:
+        return hud_gate(title, xcode_args)
+    try:
+        core = load_mac_harness_core()
+        driver_bin = core.compile_driver()
+        hud_bin = core.compile_hud()
+        hud = core.FloatingHUD(hud_bin)
+        core.wait_for_hud_countdown(
+            driver_bin,
+            hud,
+            title=title,
+            countdown_s=5,
+            est_run_secs=90,
+        )
+        return hud, None
+    except Exception as exc:
+        exit_code = getattr(exc, "exit_code", None)
+        if isinstance(exit_code, int):
+            print(f"tools/xcode-verify: {exc}", file=sys.stderr, flush=True)
+            return None, exit_code
+        print(
+            f"tools/xcode-verify: refusing to run Mac UI tests without idle/Snooze HUD ({exc})",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None, 2
+
+
+def main(argv: list[str], *, host_is_m3: bool | None = None, mac_desktop_hud_gate=None) -> int:
     if not argv or (len(argv) == 1 and argv[0] in ("-h", "--help")):
         print(usage(), end="")
         return 0 if argv else 2
@@ -751,6 +820,10 @@ def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
             result_bundle.parent.mkdir(parents=True, exist_ok=True)
             cmd.extend(["-resultBundlePath", str(result_bundle)])
 
+        desktop_hud, hud_rc = enter_mac_desktop_hud(xcode_args, hud_gate=mac_desktop_hud_gate)
+        if hud_rc is not None:
+            return hud_rc
+
         own_group = not bool(os.environ.get("SIRA_JOB"))
         proc = subprocess.Popen(cmd, start_new_session=own_group)
         launched_xcodebuild = True
@@ -761,6 +834,9 @@ def main(argv: list[str], *, host_is_m3: bool | None = None) -> int:
             received_signal = sig
             terminate_process_group(proc, sig, own_group=own_group)
             rc = 128 + sig
+        finally:
+            if desktop_hud is not None:
+                desktop_hud.close()
 
         if received_signal is not None:
             return 128 + received_signal
