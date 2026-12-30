@@ -146,9 +146,10 @@ pub(crate) async fn open(
         return Ok(());
     }
 
+    let app_socket = args.socket.resolve_app_socket_path(socket)?;
     let request = build_open_run_request(&canonical_uri, disposition, !args.background);
     let _ = send_app_command(
-        socket,
+        &app_socket,
         &request,
         args.background,
         "open",

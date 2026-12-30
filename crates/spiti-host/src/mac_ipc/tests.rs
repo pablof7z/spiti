@@ -66,6 +66,61 @@ async fn mac_control_host_serves_ui_commands_over_single_socket_and_cleans_up_on
 }
 
 #[tokio::test]
+async fn mac_control_host_stop_cancels_in_flight_ui_command_promptly() {
+    use std::time::{Duration, Instant};
+
+    struct BlockingBridge {
+        entered: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl MacUiCommandBridge for BlockingBridge {
+        async fn handle_command_json(&self, _request_json: String) -> String {
+            self.entered.notify_one();
+            std::future::pending::<()>().await;
+            unreachable!()
+        }
+    }
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let sock = dir.path().join("spiti.sock");
+    let host = Arc::new(MacControlHostServer::new());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    host.set_ui_command_bridge(Some(Arc::new(BlockingBridge {
+        entered: Arc::clone(&entered),
+    })));
+    assert!(host.start(sock.to_string_lossy().into_owned(), None));
+
+    let mut client = UnixStream::connect(&sock).await.unwrap();
+    client
+        .write_all(b"{\"op\":\"ui_command\",\"command\":\"run\"}\n")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .expect("UI command should enter bridge handler");
+
+    let host_for_stop = Arc::clone(&host);
+    let elapsed = tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
+        host_for_stop.stop();
+        started.elapsed()
+    })
+    .await
+    .unwrap();
+
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "stop() with an in-flight UiCommand should cancel immediately instead of waiting for the 3s drain timeout (took {elapsed:?})"
+    );
+    assert!(!sock.exists());
+
+    let mut line = String::new();
+    let n = BufReader::new(client).read_line(&mut line).await.unwrap();
+    assert_eq!(n, 0, "cancelled client should observe EOF, got: {line:?}");
+}
+
+#[tokio::test]
 async fn mac_control_host_serves_shared_live_local_notes_and_cleans_up_on_stop() {
     let dir = tempfile::TempDir::new().unwrap();
     let state_path = dir.path().join("workspace.sqlite");

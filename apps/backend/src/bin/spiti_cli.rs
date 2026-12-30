@@ -1,4 +1,9 @@
-use std::{env, ffi::OsString, fmt::Write as _, path::PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Result;
 use clap::{
@@ -108,14 +113,35 @@ pub(crate) struct SocketArgs {
 }
 
 impl SocketArgs {
+    pub(crate) fn explicit_socket(&self) -> Result<Option<PathBuf>> {
+        match self.socket.as_deref().filter(|p| !p.as_os_str().is_empty()) {
+            Some(p) => Ok(Some(spiti_host::config::expand_tilde(
+                &p.to_string_lossy(),
+            )?)),
+            None => Ok(None),
+        }
+    }
+
     pub(crate) fn resolve_socket_path(&self) -> Result<PathBuf> {
-        if let Some(p) = self.socket.as_deref().filter(|p| !p.as_os_str().is_empty()) {
-            spiti_host::config::expand_tilde(&p.to_string_lossy())
+        if let Some(p) = self.explicit_socket()? {
+            Ok(p)
         } else if let Some(env_sock) = env::var_os("SPITI_PEER_SOCKET").filter(|v| !v.is_empty()) {
             spiti_host::config::expand_tilde(&env_sock.to_string_lossy())
+        } else if let Some(app_sock) = env::var_os("SPITI_APP_SOCKET").filter(|v| !v.is_empty()) {
+            spiti_host::config::expand_tilde(&app_sock.to_string_lossy())
         } else {
             Ok(ResolvedConfig::load(None, None, None)?.socket_path)
         }
+    }
+
+    pub(crate) fn resolve_app_socket_path(&self, control_socket: &Path) -> Result<PathBuf> {
+        if let Some(p) = self.explicit_socket()? {
+            return Ok(p);
+        }
+        if let Some(app_sock) = env::var_os("SPITI_APP_SOCKET").filter(|v| !v.is_empty()) {
+            return spiti_host::config::expand_tilde(&app_sock.to_string_lossy());
+        }
+        Ok(control_socket.to_path_buf())
     }
 }
 
@@ -1666,5 +1692,56 @@ mod tests {
             matches!(parsed, ParseOutcome::UsageError(_)),
             "expected --prune-orphans without --fix to fail argument parsing"
         );
+    }
+
+    #[test]
+    fn socket_args_precedence_and_tilde_expansion() {
+        let prev_peer = env::var_os("SPITI_PEER_SOCKET");
+        let prev_app = env::var_os("SPITI_APP_SOCKET");
+        let home = spiti_host::config::home_dir().unwrap();
+
+        // 1. Explicit `--socket` always overrides `SPITI_APP_SOCKET` and `SPITI_PEER_SOCKET`.
+        // SAFETY: Scoped test restoration of process env vars.
+        unsafe {
+            env::set_var("SPITI_PEER_SOCKET", "/tmp/peer.sock");
+            env::set_var("SPITI_APP_SOCKET", "~/custom-app.sock");
+        }
+        let explicit = SocketArgs {
+            socket: Some(PathBuf::from("~/explicit.sock")),
+        };
+        let explicit_ctrl = explicit.resolve_socket_path().unwrap();
+        let explicit_app = explicit.resolve_app_socket_path(&explicit_ctrl).unwrap();
+
+        // 2. Without `--socket`, split `SPITI_PEER_SOCKET` + `SPITI_APP_SOCKET` expands `~` on both.
+        let implicit = SocketArgs { socket: None };
+        let split_ctrl = implicit.resolve_socket_path().unwrap();
+        let split_app = implicit.resolve_app_socket_path(&split_ctrl).unwrap();
+
+        // 3. With ONLY `SPITI_APP_SOCKET` set, both control and app sockets resolve to it (expanded).
+        // SAFETY: Scoped test restoration of process env vars.
+        unsafe {
+            env::remove_var("SPITI_PEER_SOCKET");
+        }
+        let app_only_ctrl = implicit.resolve_socket_path().unwrap();
+        let app_only_app = implicit.resolve_app_socket_path(&app_only_ctrl).unwrap();
+
+        // SAFETY: Restore prior env vars before assertions so panics never leak state.
+        unsafe {
+            match prev_peer {
+                Some(v) => env::set_var("SPITI_PEER_SOCKET", v),
+                None => env::remove_var("SPITI_PEER_SOCKET"),
+            }
+            match prev_app {
+                Some(v) => env::set_var("SPITI_APP_SOCKET", v),
+                None => env::remove_var("SPITI_APP_SOCKET"),
+            }
+        }
+
+        assert_eq!(explicit_ctrl, home.join("explicit.sock"));
+        assert_eq!(explicit_app, home.join("explicit.sock"));
+        assert_eq!(split_ctrl, PathBuf::from("/tmp/peer.sock"));
+        assert_eq!(split_app, home.join("custom-app.sock"));
+        assert_eq!(app_only_ctrl, home.join("custom-app.sock"));
+        assert_eq!(app_only_app, home.join("custom-app.sock"));
     }
 }

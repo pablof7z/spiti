@@ -9,7 +9,7 @@ use anyhow::Context;
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 use spiti_host::control_socket::ControlRequest;
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
-use std::{env, path::PathBuf, time::Duration};
+use std::time::Duration;
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -39,14 +39,6 @@ struct WireControlUiResponse {
     commands: Option<Vec<notes_peer::plugins::spiti_plugin_api::CommandDescriptor>>,
     #[serde(default)]
     unavailable: bool,
-}
-
-#[cfg(any(target_os = "macos", target_abi = "macabi"))]
-pub(super) fn resolve_app_socket_path(control_socket: &Path) -> PathBuf {
-    if let Some(raw) = env::var_os("SPITI_APP_SOCKET").filter(|v| !v.is_empty()) {
-        return PathBuf::from(raw);
-    }
-    control_socket.to_path_buf()
 }
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
@@ -115,15 +107,15 @@ async fn exchange_app_command<P: Serialize>(
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 pub(super) async fn send_app_command<P: Serialize>(
-    control_socket: &Path,
+    app_socket: &Path,
     request: &MacUiCommandRequest<P>,
     background: bool,
     verb: &str,
     wait: ResponseWait,
 ) -> Result<MacUiCommandResponse> {
-    let sock_path = resolve_app_socket_path(control_socket);
+    let sock_path = app_socket;
     let connect = || async {
-        timeout(IPC_IO_TIMEOUT, UnixStream::connect(&sock_path))
+        timeout(IPC_IO_TIMEOUT, UnixStream::connect(sock_path))
             .await
             .map_err(std::io::Error::from)?
     };
@@ -136,7 +128,7 @@ pub(super) async fn send_app_command<P: Serialize>(
             ) =>
         {
             spiti_host::node_launch::ensure_socket_ready_or_autostart(
-                &sock_path,
+                sock_path,
                 spiti_host::node_launch::AutoStartTarget::MacApp { background },
             )
             .await?;

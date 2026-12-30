@@ -255,6 +255,14 @@ async fn handle_connection(
             }
             resp
         }
+        Ok(req @ ControlRequest::UiCommand { .. }) => {
+            let mut ui_shutdown_rx = server_cancel_rx.clone();
+            tokio::select! {
+                biased;
+                _ = ui_shutdown_rx.wait_for(|v| *v) => return Ok(()),
+                resp = dispatch(req, &manager) => resp,
+            }
+        }
         Ok(req) => dispatch(req, &manager).await,
         Err(err) => ControlResponse::Error {
             ok: false,

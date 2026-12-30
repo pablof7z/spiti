@@ -322,12 +322,20 @@ pub struct DaemonConfig {
     pub hooks: Vec<HookConfig>,
 }
 
+fn is_dev_isolation() -> bool {
+    env::var("SPITI_DEV_ISOLATION").is_ok_and(|v| v == "1")
+}
+
 fn default_state_dir_str() -> String {
     "~/spiti".to_owned()
 }
 
 fn default_socket_path_str() -> String {
-    "~/.spiti/daemon/spiti.sock".to_owned()
+    if is_dev_isolation() {
+        "~/.spiti/dev/spiti.sock".to_owned()
+    } else {
+        "~/.spiti/daemon/spiti.sock".to_owned()
+    }
 }
 
 fn default_reconcile_interval_secs() -> u64 {
@@ -380,6 +388,9 @@ pub fn default_config_path() -> Result<PathBuf> {
     if let Some(override_path) = env::var_os("SPITI_DAEMON_CONFIG").filter(|v| !v.is_empty()) {
         return expand_tilde(&override_path.to_string_lossy());
     }
+    if is_dev_isolation() {
+        return Ok(home_dir()?.join(".spiti/dev/config.json"));
+    }
     Ok(home_dir()?.join(".spiti/daemon/config.json"))
 }
 
@@ -402,8 +413,13 @@ impl ResolvedConfig {
             }
             _ => DaemonConfig::default(),
         };
-        let config_path =
-            config_path_opt.unwrap_or_else(|| PathBuf::from(".spiti/daemon/config.json"));
+        let config_path = config_path_opt.unwrap_or_else(|| {
+            if is_dev_isolation() {
+                PathBuf::from(".spiti/dev/config.json")
+            } else {
+                PathBuf::from(".spiti/daemon/config.json")
+            }
+        });
 
         let state_dir = if let Some(p) = state_dir_override {
             expand_tilde(&p.to_string_lossy())?
@@ -853,6 +869,49 @@ mod tests {
         }));
         assert!(neither.is_err());
 
+        Ok(())
+    }
+
+    #[test]
+    fn dev_isolation_selects_dev_config_and_socket_defaults() -> Result<()> {
+        let prev_dev = env::var_os("SPITI_DEV_ISOLATION");
+        let prev_cfg = env::var_os("SPITI_DAEMON_CONFIG");
+        let prev_sock = env::var_os("SPITI_PEER_SOCKET");
+
+        // SAFETY: Scoped test restoration of process env vars.
+        unsafe {
+            env::set_var("SPITI_DEV_ISOLATION", "1");
+            env::remove_var("SPITI_DAEMON_CONFIG");
+            env::remove_var("SPITI_PEER_SOCKET");
+        }
+
+        let missing_dir = tempdir()?;
+        let missing_cfg = missing_dir.path().join("nonexistent-config.json");
+        let dev_cfg_path = default_config_path()?;
+        let dev_default_cfg = DaemonConfig::default();
+        let dev_resolved = ResolvedConfig::load(Some(&missing_cfg), None, None)?;
+
+        // SAFETY: Restore prior env vars before assertions so panics never leak state.
+        unsafe {
+            match prev_dev {
+                Some(v) => env::set_var("SPITI_DEV_ISOLATION", v),
+                None => env::remove_var("SPITI_DEV_ISOLATION"),
+            }
+            match prev_cfg {
+                Some(v) => env::set_var("SPITI_DAEMON_CONFIG", v),
+                None => env::remove_var("SPITI_DAEMON_CONFIG"),
+            }
+            match prev_sock {
+                Some(v) => env::set_var("SPITI_PEER_SOCKET", v),
+                None => env::remove_var("SPITI_PEER_SOCKET"),
+            }
+        }
+
+        let home = home_dir()?;
+        assert_eq!(dev_cfg_path, home.join(".spiti/dev/config.json"));
+        assert_eq!(dev_default_cfg.socket_path, "~/.spiti/dev/spiti.sock");
+        assert_eq!(dev_resolved.config_path, missing_cfg);
+        assert_eq!(dev_resolved.socket_path, home.join(".spiti/dev/spiti.sock"));
         Ok(())
     }
 }

@@ -18,7 +18,7 @@ use spiti_host::{
 use tokio::time::timeout;
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
-use super::mac_app::{exchange_connect_only, resolve_app_socket_path};
+use super::mac_app::exchange_connect_only;
 use super::{
     mac_app::{ResponseWait, send_app_command},
     resolve_group,
@@ -50,6 +50,7 @@ pub(crate) async fn run_app_command(
     selector: Option<&str>,
     args: RunArgs,
 ) -> Result<()> {
+    let app_socket = args.socket.resolve_app_socket_path(daemon_socket)?;
     if args.complete {
         let prefix = args
             .command
@@ -57,7 +58,7 @@ pub(crate) async fn run_app_command(
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        let report = discover_commands(daemon_socket, COMPLETION_TIMEOUT).await;
+        let report = discover_commands(daemon_socket, &app_socket, COMPLETION_TIMEOUT).await;
         let mut out = stdout().lock();
         for cmd in report.commands {
             if prefix.is_empty() || cmd.id.starts_with(&prefix) {
@@ -68,7 +69,7 @@ pub(crate) async fn run_app_command(
     }
 
     if args.list {
-        let report = discover_commands(daemon_socket, DISCOVERY_TIMEOUT).await;
+        let report = discover_commands(daemon_socket, &app_socket, DISCOVERY_TIMEOUT).await;
         if report.commands.is_empty() && report.endpoints.values().all(|ep| ep.status != "ok") {
             let summary = report
                 .endpoints
@@ -108,7 +109,7 @@ pub(crate) async fn run_app_command(
 
     // Connect-only discovery to check ownership and reject cross-endpoint collisions
     // without launching the Mac app.
-    let discovery = discover_commands(daemon_socket, DISCOVERY_TIMEOUT).await;
+    let discovery = discover_commands(daemon_socket, &app_socket, DISCOVERY_TIMEOUT).await;
     let plugin_command =
         notes_peer::spiti_plugin_api::parse_canonical_plugin_command_id(&command_id).is_some();
     if plugin_command
@@ -167,7 +168,7 @@ pub(crate) async fn run_app_command(
     };
     // A submitted run may still be mutating the workspace after the normal IPC deadline.
     let response = send_app_command(
-        daemon_socket,
+        &app_socket,
         &request,
         args.background,
         "run",
@@ -236,10 +237,14 @@ fn render_command_result(
     Ok(())
 }
 
-async fn discover_commands(daemon_socket: &Path, io_timeout: Duration) -> DiscoveryReport {
+async fn discover_commands(
+    daemon_socket: &Path,
+    app_socket: &Path,
+    io_timeout: Duration,
+) -> DiscoveryReport {
     let (daemon_res, mac_res) = tokio::join!(
         query_daemon_commands(daemon_socket, io_timeout),
-        query_mac_app_commands_connect_only(daemon_socket, io_timeout),
+        query_mac_app_commands_connect_only(app_socket, io_timeout),
     );
     merge_discovery_results(daemon_res, mac_res)
 }
@@ -322,15 +327,14 @@ async fn query_daemon_commands(
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 async fn query_mac_app_commands_connect_only(
-    daemon_socket: &Path,
+    app_socket: &Path,
     io_timeout: Duration,
 ) -> (Vec<CommandDescriptor>, EndpointDiscoveryStatus) {
-    let sock_path = resolve_app_socket_path(daemon_socket);
     let req = MacUiCommandRequest {
         command: "list-commands".to_owned(),
         params: Some(serde_json::json!({ "include_dynamic_parameters": false })),
     };
-    match timeout(io_timeout, exchange_connect_only(&sock_path, &req)).await {
+    match timeout(io_timeout, exchange_connect_only(app_socket, &req)).await {
         Ok(Ok(resp)) if resp.ok => {
             let mut cmds = resp.commands.unwrap_or_default();
             for c in &mut cmds {
