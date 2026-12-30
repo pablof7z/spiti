@@ -1065,7 +1065,10 @@ final class PluginHostTests: XCTestCase {
         XCTAssertTrue(initialKanban.buckets.first { $0.id == "col-unanswered" }?.entries.isEmpty == true)
 
         // Push authoritative plugin metadata for alpha.md -> matches both Notes View and Kanban.
-        let tick0 = store.pathMetadataTick
+        var emittedDeltas: [LivePropertyDelta] = []
+        let sub = store.livePropertySignalBus.deltaPublisher.sink { emittedDeltas.append($0) }
+        defer { sub.cancel() }
+
         let trueField = PathMetadataField(
             key: "mosaico:unanswered-questions",
             label: "Unanswered Questions",
@@ -1073,18 +1076,22 @@ final class PluginHostTests: XCTestCase {
             isReadOnly: true,
             source: .plugin("mosaico")
         )
-        store.replacePluginMetadata(
+        store.patchPluginMetadata(
             pluginID: "mosaico",
-            byStoragePath: ["projects/spiti/work/alpha.md": [trueField]]
+            upserts: ["projects/spiti/work/alpha.md": [trueField]],
+            removals: []
         )
-        XCTAssertEqual(store.pathMetadataTick, tick0 + 1)
+        store.livePropertySignalBus.flushNow()
+        XCTAssertEqual(emittedDeltas.count, 1)
 
-        // No-op push must not bump pathMetadataTick.
-        store.replacePluginMetadata(
+        // No-op push must not emit another delta.
+        store.patchPluginMetadata(
             pluginID: "mosaico",
-            byStoragePath: ["projects/spiti/work/alpha.md": [trueField]]
+            upserts: ["projects/spiti/work/alpha.md": [trueField]],
+            removals: []
         )
-        XCTAssertEqual(store.pathMetadataTick, tick0 + 1)
+        store.livePropertySignalBus.flushNow()
+        XCTAssertEqual(emittedDeltas.count, 1)
 
         let matchedNotes = store.evaluateView(notesView).entries.map(\.path)
         XCTAssertEqual(matchedNotes, ["projects/spiti/work/alpha.md"])
@@ -1103,11 +1110,13 @@ final class PluginHostTests: XCTestCase {
             isReadOnly: true,
             source: .plugin("mosaico")
         )
-        store.replacePluginMetadata(
+        store.patchPluginMetadata(
             pluginID: "mosaico",
-            byStoragePath: ["projects/spiti/work/alpha.md": [falseField]]
+            upserts: ["projects/spiti/work/alpha.md": [falseField]],
+            removals: []
         )
-        XCTAssertEqual(store.pathMetadataTick, tick0 + 2)
+        store.livePropertySignalBus.flushNow()
+        XCTAssertEqual(emittedDeltas.count, 2)
         XCTAssertTrue(store.evaluateView(notesView).entries.isEmpty)
         let answeredKanban = try XCTUnwrap(store.evaluateView(kanbanView).kanbanBoard)
         XCTAssertTrue(answeredKanban.buckets.first { $0.id == "col-unanswered" }?.entries.isEmpty == true)
@@ -2232,16 +2241,21 @@ final class PluginHostTests: XCTestCase {
                 [PluginComputedPropertyDescriptor(key: "spy:flag", label: "Spy Flag", kind: .boolean)]
             }
 
-            func onComputedMetadataLifecycleChanged(
-                enabled: Bool,
+            func onComputedMetadataEvent(
+                _ event: PluginComputedMetadataEvent,
                 context: any PluginHostContext,
                 sink: PluginMetadataSink
             ) {
-                lifecycleEvents.append(enabled)
-                if enabled {
-                    sink.replaceMetadata(byLogicalPath: [
+                switch event {
+                case .activated:
+                    lifecycleEvents.append(true)
+                    sink.patchMetadata(upserts: [
                         "/alpha": [PluginNoteMetadataField(key: "spy:flag", label: "Spy Flag", value: "true")]
                     ])
+                case .deactivated:
+                    lifecycleEvents.append(false)
+                case .bindingsChanged, .localConfigChanged:
+                    break
                 }
             }
 

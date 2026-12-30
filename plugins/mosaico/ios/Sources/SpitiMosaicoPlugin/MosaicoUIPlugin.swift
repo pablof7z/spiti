@@ -57,21 +57,22 @@ public final class MosaicoUIPlugin:
         try? MosaicoLocalSettingsStore.shared.syncToRust(context: context)
     }
 
-    public func onComputedMetadataLifecycleChanged(
-        enabled: Bool,
+    public var observedBindingPropertyKeys: Set<String> { ["mosaico-agent"] }
+
+    public func onComputedMetadataEvent(
+        _ event: PluginComputedMetadataEvent,
         context: any PluginHostContext,
         sink: PluginMetadataSink
     ) {
-        guard enabled else {
+        switch event {
+        case .deactivated:
             sessionPropertiesFeed.cancel()
-            return
-        }
-
-        let bindings = context.workspace.noteBindings(propertyKey: "mosaico-agent")
-            .compactMap { pair -> MosaicoSessionNoteBinding? in
-                let normalized = Self.normalizeAgentHandle(pair.value)
+        case .activated(let bindingsByKey):
+            let rawMap = bindingsByKey["mosaico-agent"] ?? [:]
+            let bindings = rawMap.compactMap { logicalPath, value -> MosaicoSessionNoteBinding? in
+                let normalized = Self.normalizeAgentHandle(value)
                 guard !normalized.isEmpty else { return nil }
-                return MosaicoSessionNoteBinding(logicalPath: pair.logicalPath, handle: normalized)
+                return MosaicoSessionNoteBinding(logicalPath: logicalPath, handle: normalized)
             }
             .sorted { lhs, rhs in
                 if lhs.logicalPath != rhs.logicalPath {
@@ -79,13 +80,38 @@ public final class MosaicoUIPlugin:
                 }
                 return lhs.handle < rhs.handle
             }
-
-        sessionPropertiesFeed.update(
-            bindings: bindings,
-            settingsRevision: MosaicoLocalSettingsStore.shared.revision,
-            context: context,
-            sink: sink
-        )
+            sessionPropertiesFeed.update(
+                bindings: bindings,
+                settingsRevision: MosaicoLocalSettingsStore.shared.revision,
+                context: context,
+                sink: sink
+            )
+        case .bindingsChanged(let propertyKey, let upserts, let removals):
+            guard propertyKey == "mosaico-agent" else { return }
+            let normalizedUpserts = Dictionary(
+                uniqueKeysWithValues: upserts.compactMap { path, value -> (String, String)? in
+                    let normalized = Self.normalizeAgentHandle(value)
+                    return normalized.isEmpty ? nil : (path, normalized)
+                }
+            )
+            var effectiveRemovals = removals
+            for (path, value) in upserts where Self.normalizeAgentHandle(value).isEmpty {
+                effectiveRemovals.insert(path)
+            }
+            sessionPropertiesFeed.applyBindingDelta(
+                upserts: normalizedUpserts,
+                removals: effectiveRemovals,
+                settingsRevision: MosaicoLocalSettingsStore.shared.revision,
+                context: context,
+                sink: sink
+            )
+        case .localConfigChanged:
+            sessionPropertiesFeed.handleLocalConfigChanged(
+                settingsRevision: MosaicoLocalSettingsStore.shared.revision,
+                context: context,
+                sink: sink
+            )
+        }
     }
 
     nonisolated public static func normalizeAgentHandle(_ raw: String) -> String {

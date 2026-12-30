@@ -123,7 +123,6 @@ final class WorkspaceStore {
         noteIndexDidChange.send()
     }
 
-    private(set) var pathMetadataTick: UInt64 = 0
     var assetRevisionTick: Int {
         get { catalog.assetRevisionTick }
         set { catalog.assetRevisionTick = newValue }
@@ -268,20 +267,10 @@ final class WorkspaceStore {
     var presenceByPath: [String: NotePresenceInfo] { groupPresence.infoByPath }
     var activePresenceByPath: [String: [PeerPresence]] { groupPresence.activeByPath }
     var groupPresenceTick: Int { groupPresence.revision }
-    private var activePresencePropertiesByPath: [String: [String: PropertyObservation]] = [:]
-    private var livePluginPropertiesByProvider: [String: [String: [String: PropertyObservation]]] = [:]
+    private var livePropertyIndex = LivePluginPropertyIndex()
 
     var liveQueryPropertiesByPath: [String: [String: PropertyObservation]] {
-        var rows: [String: [String: PropertyObservation]] = [:]
-        for provider in livePluginPropertiesByProvider.keys.sorted() {
-            for (path, values) in livePluginPropertiesByProvider[provider, default: [:]] {
-                rows[path, default: [:]].merge(values, uniquingKeysWith: { first, _ in first })
-            }
-        }
-        for (path, values) in activePresencePropertiesByPath {
-            rows[path, default: [:]].merge(values, uniquingKeysWith: { _, live in live })
-        }
-        return rows
+        livePropertyIndex.mergedPropertiesByPath
     }
 
     func updateGroupPresence(
@@ -296,7 +285,7 @@ final class WorkspaceStore {
             propertiesByPath.compactMap { path, observation in notePath(path).map { ($0, observation) } },
             uniquingKeysWith: { first, _ in first }
         )
-        let propertiesChanged = activePresencePropertiesByPath != normalizedProperties
+        let propertiesChanged = livePropertyIndex.replacePresence(rows: normalizedProperties)
         guard infoChanged || activeChanged || propertiesChanged else { return }
 
         var presenceInfoChangedPaths = Set<String>()
@@ -311,7 +300,6 @@ final class WorkspaceStore {
 
         var metadataDiff = PathMetadataDiff.empty
         if propertiesChanged {
-            activePresencePropertiesByPath = normalizedProperties
             let fieldsByPath = normalizedProperties.mapValues { properties in
                 properties.sorted(by: { $0.key < $1.key }).map { key, observation in
                     PathMetadataField(
@@ -330,9 +318,6 @@ final class WorkspaceStore {
             activeByPath: activeByPath,
             revision: groupPresence.revision + 1
         )
-        if propertiesChanged {
-            pathMetadataTick &+= 1
-        }
         if !metadataDiff.isEmpty || !presenceInfoChangedPaths.isEmpty {
             let delta = LivePropertyDelta(
                 changedKeysByPath: metadataDiff.changedKeysByPath,
@@ -366,27 +351,51 @@ final class WorkspaceStore {
         try reload()
     }
 
+    private func liveObservations(for fields: [PathMetadataField]) -> [String: PropertyObservation] {
+        Dictionary(fields.compactMap { field -> (String, PropertyObservation)? in
+            guard case .text(let raw) = field.value,
+                  let descriptor = pluginHost.computedPropertyDescriptor(forKey: field.key) else { return nil }
+            let observation = PropertyObservation(
+                raw: raw,
+                propertyType: descriptor.kind == .boolean ? .boolean : .string,
+                provider: .plugin
+            )
+            return (PropertySchema.normalizeKey(field.key), observation)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
     func replacePluginMetadata(
         pluginID: String,
         byStoragePath: [String: [PathMetadataField]]
     ) {
-        let liveRows = byStoragePath.mapValues { fields in
-            Dictionary(fields.compactMap { field -> (String, PropertyObservation)? in
-                guard case .text(let raw) = field.value,
-                      let descriptor = pluginHost.computedPropertyDescriptor(forKey: field.key) else { return nil }
-                let observation = PropertyObservation(
-                    raw: raw,
-                    propertyType: descriptor.kind == .boolean ? .boolean : .string,
-                    provider: .plugin
-                )
-                return (PropertySchema.normalizeKey(field.key), observation)
-            }, uniquingKeysWith: { first, _ in first })
-        }.filter { !$0.value.isEmpty }
-        let liveChanged = livePluginPropertiesByProvider[pluginID, default: [:]] != liveRows
+        let liveRows = byStoragePath.mapValues(liveObservations(for:)).filter { !$0.value.isEmpty }
+        let liveChanged = livePropertyIndex.replacePlugin(pluginID: pluginID, rows: liveRows)
         let metadataDiff = pathMetadata.replaceSource(.plugin(pluginID), byPath: byStoragePath)
         guard liveChanged || !metadataDiff.isEmpty else { return }
-        livePluginPropertiesByProvider[pluginID] = liveRows.isEmpty ? nil : liveRows
-        pathMetadataTick &+= 1
+        if !metadataDiff.isEmpty {
+            let delta = LivePropertyDelta(changedKeysByPath: metadataDiff.changedKeysByPath)
+            markDirtyPinnedViews(for: delta)
+            livePropertySignalBus.emit(delta)
+        }
+    }
+
+    func patchPluginMetadata(
+        pluginID: String,
+        upserts: [String: [PathMetadataField]],
+        removals: Set<String>
+    ) {
+        let liveUpserts = upserts.mapValues(liveObservations(for:))
+        let liveChanged = livePropertyIndex.patchPlugin(
+            pluginID: pluginID,
+            upserts: liveUpserts,
+            removals: removals
+        )
+        let metadataDiff = pathMetadata.patchSource(
+            .plugin(pluginID),
+            upserts: upserts,
+            removals: removals
+        )
+        guard liveChanged || !metadataDiff.isEmpty else { return }
         if !metadataDiff.isEmpty {
             let delta = LivePropertyDelta(changedKeysByPath: metadataDiff.changedKeysByPath)
             markDirtyPinnedViews(for: delta)
@@ -1519,7 +1528,6 @@ final class WorkspaceStore {
         }
         let loroDiff = pathMetadata.replaceSource(.loro, byPath: loroFieldsByPath)
         if !loroDiff.isEmpty {
-            pathMetadataTick &+= 1
             livePropertySignalBus.emit(diff: loroDiff)
         }
         let pending = Set(saved.filter(\.pending).map(\.path))

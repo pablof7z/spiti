@@ -25,6 +25,7 @@ struct ViewDetailView: View {
     @State private var lastSyncedView: WorkspaceView?
     @State private var evalCache = EvaluationCache()
     @State private var liveSignalRevision: UInt64 = 0
+    @State private var pendingLiveDelta: LivePropertyDelta?
     @State private var saveErrorMessage: String?
     @State private var showingSaveTargetDialog = false
     @State private var showingCustomSortLimitAlert = false
@@ -102,7 +103,20 @@ struct ViewDetailView: View {
         if evalCache.key == key, let cached = evalCache.result {
             return cached
         }
-        let evaluated = store.evaluateView(view, extraSearchText: inlineSearchQuery)
+        let evaluated: ViewEvaluationResult
+        if let prevKey = evalCache.key,
+           let prevResult = evalCache.result,
+           let delta = pendingLiveDelta,
+           prevKey.differsOnlyByLiveSignalRevision(from: key) {
+            evaluated = store.patchOrEvaluateView(
+                previous: prevResult,
+                view: view,
+                delta: delta,
+                extraSearchText: inlineSearchQuery
+            )
+        } else {
+            evaluated = store.evaluateView(view, extraSearchText: inlineSearchQuery)
+        }
         evalCache.key = key
         evalCache.result = evaluated
         return evaluated
@@ -168,7 +182,8 @@ struct ViewDetailView: View {
                 resolved: resolved,
                 dirty: dirty
             )
-            .onReceive(store.livePropertySignalBus.publisher(for: liveDependency)) {
+            .onReceive(store.livePropertySignalBus.deltaPublisher(for: liveDependency)) { delta in
+                pendingLiveDelta = delta
                 liveSignalRevision &+= 1
             }
             .sheet(isPresented: $showsIconEditor) {

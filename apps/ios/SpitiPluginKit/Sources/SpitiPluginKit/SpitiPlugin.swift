@@ -327,32 +327,6 @@ public struct PluginComputedPropertyDescriptor: Identifiable, Hashable, Codable,
     }
 }
 
-public struct PluginNoteMetadataField: Hashable, Codable, Sendable {
-    public let key: String
-    public let label: String
-    public let value: String
-
-    public init(key: String, label: String, value: String) {
-        self.key = key
-        self.label = label
-        self.value = value
-    }
-}
-
-/// Host-scoped write sink bound to one plugin ID so a plugin can only update its own metadata slice.
-public struct PluginMetadataSink: @unchecked Sendable {
-    private let replaceHandler: @MainActor ([String: [PluginNoteMetadataField]]) -> Void
-
-    public init(replaceHandler: @escaping @MainActor ([String: [PluginNoteMetadataField]]) -> Void) {
-        self.replaceHandler = replaceHandler
-    }
-
-    @MainActor
-    public func replaceMetadata(byLogicalPath: [String: [PluginNoteMetadataField]]) {
-        replaceHandler(byLogicalPath)
-    }
-}
-
 /// Contextual action contributed by a plugin to the native editor selection menu.
 public struct PluginEditorSelectionAction: Identifiable {
     public let id: String
@@ -1260,19 +1234,6 @@ public protocol PluginEditorSelectionActionProviding: SpitiUIPlugin {
         selection: PluginEditorSelection,
         context: any PluginHostContext
     ) -> [PluginEditorSelectionAction]
-}
-
-/// Opt-in capability for declaring read-only plugin-computed note properties and
-/// pushing live values through `PluginMetadataSink`.
-@MainActor
-public protocol PluginComputedPropertyProviding: SpitiUIPlugin {
-    var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] { get }
-
-    func onComputedMetadataLifecycleChanged(
-        enabled: Bool,
-        context: any PluginHostContext,
-        sink: PluginMetadataSink
-    )
 }
 
 /// Host-rendered chrome metadata for a plugin-owned workspace pane.

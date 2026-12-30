@@ -870,4 +870,151 @@ final class LivePropertySignalingTests: XCTestCase {
             "Folder link list sorted by live property must re-sort when child notes' live properties change"
         )
     }
+
+    func testPatchSourceAndLivePluginPropertyIndexApplyIncrementalUpsertsAndRemovals() throws {
+        var metadata = PathMetadataStore()
+        let fieldA = PathMetadataField(
+            key: "mosaico:unanswered-questions",
+            label: "Unanswered Questions",
+            value: .text("true"),
+            isReadOnly: true,
+            source: .plugin("mosaico")
+        )
+        let fieldB = PathMetadataField(
+            key: "mosaico:unanswered-questions",
+            label: "Unanswered Questions",
+            value: .text("false"),
+            isReadOnly: true,
+            source: .plugin("mosaico")
+        )
+
+        let diff1 = metadata.patchSource(
+            .plugin("mosaico"),
+            upserts: ["projects/spiti/a.md": [fieldA], "projects/spiti/b.md": [fieldB]],
+            removals: []
+        )
+        XCTAssertEqual(diff1.changedKeysByPath.count, 2)
+
+        // Patching only a.md leaves b.md untouched and emits only a.md's key.
+        let diff2 = metadata.patchSource(
+            .plugin("mosaico"),
+            upserts: ["projects/spiti/a.md": [fieldB]],
+            removals: []
+        )
+        XCTAssertEqual(diff2.changedKeysByPath, [
+            "projects/spiti/a.md": ["mosaico:unanswered-questions"]
+        ])
+        XCTAssertEqual(
+            metadata.pluginProperties(forStoragePath: "projects/spiti/b.md")["mosaico:unanswered-questions"],
+            "false"
+        )
+
+        // Removing b.md drops only b.md.
+        let diff3 = metadata.patchSource(
+            .plugin("mosaico"),
+            upserts: [:],
+            removals: ["projects/spiti/b.md"]
+        )
+        XCTAssertEqual(diff3.changedKeysByPath, [
+            "projects/spiti/b.md": ["mosaico:unanswered-questions"]
+        ])
+        XCTAssertTrue(metadata.pluginProperties(forStoragePath: "projects/spiti/b.md").isEmpty)
+        XCTAssertEqual(
+            metadata.pluginProperties(forStoragePath: "projects/spiti/a.md")["mosaico:unanswered-questions"],
+            "false"
+        )
+
+        // LivePluginPropertyIndex maintains mergedPropertiesByPath incrementally.
+        var index = LivePluginPropertyIndex()
+        let obsTrue = PropertyObservation(raw: "true", propertyType: .boolean, provider: .plugin)
+        let obsFalse = PropertyObservation(raw: "false", propertyType: .boolean, provider: .plugin)
+        XCTAssertTrue(index.patchPlugin(
+            pluginID: "mosaico",
+            upserts: ["a.md": ["mosaico:unanswered-questions": obsTrue]],
+            removals: []
+        ))
+        XCTAssertEqual(index.mergedPropertiesByPath["a.md"]?["mosaico:unanswered-questions"]?.raw, "true")
+        XCTAssertFalse(index.patchPlugin(
+            pluginID: "mosaico",
+            upserts: ["a.md": ["mosaico:unanswered-questions": obsTrue]],
+            removals: []
+        ))
+        XCTAssertTrue(index.patchPlugin(
+            pluginID: "mosaico",
+            upserts: ["a.md": ["mosaico:unanswered-questions": obsFalse]],
+            removals: []
+        ))
+        XCTAssertEqual(index.mergedPropertiesByPath["a.md"]?["mosaico:unanswered-questions"]?.raw, "false")
+        XCTAssertTrue(index.patchPlugin(pluginID: "mosaico", upserts: [:], removals: ["a.md"]))
+        XCTAssertNil(index.mergedPropertiesByPath["a.md"])
+    }
+
+    func testPatchOrEvaluateViewUpdatesSingleChangedNoteIncrementally() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-incremental-view-patch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("projects/spiti/a.md", text: "# Alpha\n")
+        store.edit("projects/spiti/b.md", text: "# Beta\n")
+
+        let view = WorkspaceView(
+            id: "views/unanswered.md",
+            title: "Unanswered",
+            filter: FilterGroup(
+                id: "where",
+                match: .all,
+                children: [
+                    .rule(FilterRule(
+                        field: .property("mosaico:unanswered-questions"),
+                        op: .equals,
+                        value: .string("true")
+                    ))
+                ]
+            ),
+            sort: SortSpec(clauses: [SortClause(key: .title, direction: .ascending)]),
+            viewAs: .notes
+        )
+
+        let baseline = store.evaluateView(view)
+        XCTAssertTrue(baseline.entries.isEmpty)
+
+        // Patch only a.md -> incremental patch adds a.md without full scan.
+        let trueField = PathMetadataField(
+            key: "mosaico:unanswered-questions",
+            label: "Unanswered Questions",
+            value: .text("true"),
+            isReadOnly: true,
+            source: .plugin("mosaico")
+        )
+        store.patchPluginMetadata(
+            pluginID: "mosaico",
+            upserts: ["projects/spiti/a.md": [trueField]],
+            removals: []
+        )
+        let deltaAdd = LivePropertyDelta(changedKeysByPath: [
+            "projects/spiti/a.md": ["mosaico:unanswered-questions"]
+        ])
+        let afterAdd = store.patchOrEvaluateView(previous: baseline, view: view, delta: deltaAdd)
+        XCTAssertEqual(afterAdd.entries.map(\.path), ["projects/spiti/a.md"])
+        XCTAssertEqual(afterAdd.matchingCount, 1)
+
+        // Patch a.md to false -> incremental patch removes a.md.
+        let falseField = PathMetadataField(
+            key: "mosaico:unanswered-questions",
+            label: "Unanswered Questions",
+            value: .text("false"),
+            isReadOnly: true,
+            source: .plugin("mosaico")
+        )
+        store.patchPluginMetadata(
+            pluginID: "mosaico",
+            upserts: ["projects/spiti/a.md": [falseField]],
+            removals: []
+        )
+        let afterRemove = store.patchOrEvaluateView(previous: afterAdd, view: view, delta: deltaAdd)
+        XCTAssertTrue(afterRemove.entries.isEmpty)
+        XCTAssertEqual(afterRemove.matchingCount, 0)
+    }
 }

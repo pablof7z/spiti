@@ -213,6 +213,35 @@ struct PathMetadataStore: Equatable {
         return PathMetadataDiff(changedKeysByPath: changedKeysByPath)
     }
 
+    @discardableResult
+    mutating func patchSource(
+        _ source: PathMetadataSource,
+        upserts: [String: [PathMetadataField]],
+        removals: Set<String>
+    ) -> PathMetadataDiff {
+        var changedKeysByPath: [String: Set<String>] = [:]
+        var normalizedUpserts: [String: [PathMetadataField]] = [:]
+        normalizedUpserts.reserveCapacity(upserts.count)
+        for (path, fields) in upserts {
+            normalizedUpserts[Self.storageKey(path)] = fields
+        }
+        for path in removals {
+            let pathKey = Self.storageKey(path)
+            guard normalizedUpserts[pathKey] == nil else { continue }
+            let changed = update(path: pathKey, source: source, fields: [])
+            if !changed.isEmpty {
+                changedKeysByPath[pathKey, default: []].formUnion(changed)
+            }
+        }
+        for (pathKey, fields) in normalizedUpserts {
+            let changed = update(path: pathKey, source: source, fields: fields)
+            if !changed.isEmpty {
+                changedKeysByPath[pathKey, default: []].formUnion(changed)
+            }
+        }
+        return PathMetadataDiff(changedKeysByPath: changedKeysByPath)
+    }
+
     func pluginProperties(forStoragePath storagePath: String) -> [String: String] {
         guard let bySource = slicesByPath[Self.storageKey(storagePath)] else {
             return [:]

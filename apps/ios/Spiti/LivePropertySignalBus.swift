@@ -289,12 +289,17 @@ final class LivePropertySignalBus {
     }
 
     func publisher(for dependency: ViewLiveDependency) -> AnyPublisher<Void, Never> {
+        deltaPublisher(for: dependency)
+            .map { _ in () }
+            .eraseToAnyPublisher()
+    }
+
+    func deltaPublisher(for dependency: ViewLiveDependency) -> AnyPublisher<LivePropertyDelta, Never> {
         guard dependency.hasLiveDependencies else {
             return Empty(completeImmediately: false).eraseToAnyPublisher()
         }
         return subject
             .filter { $0.intersects(dependency) }
-            .map { _ in () }
             .eraseToAnyPublisher()
     }
 
@@ -320,6 +325,21 @@ extension WorkspaceStore {
         fileprivate let unseen: Set<String>
         fileprivate let today: Date
         fileprivate let search: String
+
+        func differsOnlyByLiveSignalRevision(from other: ViewEvaluationKey) -> Bool {
+            filter == other.filter
+                && sort == other.sort
+                && presentation == other.presentation
+                && board == other.board
+                && indexRevision == other.indexRevision
+                && visibility == other.visibility
+                && roster == other.roster
+                && memberNames == other.memberNames
+                && unseen == other.unseen
+                && today == other.today
+                && search == other.search
+                && liveSignalRevision != other.liveSignalRevision
+        }
     }
 
     func viewEvaluationKey(

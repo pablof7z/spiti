@@ -119,7 +119,7 @@ final class SpitiPluginHost: ObservableObject {
     private var lastSyncedPeerID: ObjectIdentifier?
     private var lastAttachedPeerID: ObjectIdentifier?
     private var localConfigObserver: NSObjectProtocol?
-    private var activeComputedMetadataPluginIDs: Set<String> = []
+    private let metadataBridge = PluginMetadataBridge()
     private var activeSidebarAccessoryPluginIDs: Set<String> = []
     private var sidebarAccessoriesByPlugin: [String: [HostSidebarAccessory]] = [:]
     private var mountedSidebarObserverCount: Int = 0
@@ -165,7 +165,11 @@ final class SpitiPluginHost: ObservableObject {
                     plugin.onHostAttached(context: self)
                 }
                 self.notifyAnchoredBlockHostsAttached()
-                self.syncComputedMetadataLifecycle(forceNotifyActive: true)
+                self.metadataBridge.notifyLocalConfigChanged(
+                    plugins: self.uiPlugins,
+                    context: self,
+                    store: self.store
+                )
             }
         }
     }
@@ -192,18 +196,7 @@ final class SpitiPluginHost: ObservableObject {
         syncSidebarAccessoryLifecycle()
         mountedWindowToolbarObserverCount = 0
         syncWindowToolbarLifecycle()
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginComputedPropertyProviding else { continue }
-            let pluginID = plugin.pluginID
-            if activeComputedMetadataPluginIDs.remove(pluginID) != nil {
-                provider.onComputedMetadataLifecycleChanged(
-                    enabled: false,
-                    context: self,
-                    sink: makeMetadataSink(for: pluginID)
-                )
-            }
-        }
-        computedPluginMetadataByPlugin.removeAll()
+        metadataBridge.shutdown(plugins: uiPlugins, context: self, store: store)
         lastSyncedPeerID = nil
         lastAttachedPeerID = nil
         transportState.clear()
@@ -274,7 +267,12 @@ final class SpitiPluginHost: ObservableObject {
         guard !isShutDown else { return }
         self.store = store
         self.noteIndexCancellable = store.noteIndexDidChange.sink { [weak self] in
-            self?.syncComputedMetadataLifecycle(forceNotifyActive: true)
+            guard let self else { return }
+            self.metadataBridge.notifyBindingsDidChange(
+                plugins: self.uiPlugins,
+                context: self,
+                store: self.store
+            )
         }
         editorDecorationsCache.clearEntries()
         anchoredBlocksCache.clearEntries()
@@ -371,7 +369,6 @@ final class SpitiPluginHost: ObservableObject {
     private var wildcardNoteContentRevision: Int = 0
     private(set) var pluginOwnedPropertyDescriptors: [FfiPluginPropertyDescriptor] = []
     private(set) var pluginOwnedPropertyKeys: Set<String> = []
-    private var computedPluginMetadataByPlugin: [String: [String: [PathMetadataField]]] = [:]
 
     var persistedPluginPropertyDescriptors: [FfiPluginPropertyDescriptor] {
         pluginOwnedPropertyDescriptors.filter { !$0.liveOnly }
@@ -459,7 +456,7 @@ final class SpitiPluginHost: ObservableObject {
         if peerChanged || forceInvalidateDecorations {
             emitWildcardNoteDataChange()
         }
-        syncComputedMetadataLifecycle(forceNotifyActive: false)
+        metadataBridge.syncLifecycle(plugins: uiPlugins, context: self, store: store)
     }
 
     func refreshFromStore() {
@@ -474,13 +471,10 @@ final class SpitiPluginHost: ObservableObject {
             if !mounts.isEmpty { mounts = [] }
             pluginOwnedPropertyDescriptors = []
             pluginOwnedPropertyKeys = []
-            for pluginID in computedPluginMetadataByPlugin.keys {
-                store?.replacePluginMetadata(pluginID: pluginID, byStoragePath: [:])
-            }
-            computedPluginMetadataByPlugin.removeAll()
+            metadataBridge.clearAllMetadata(store: store)
             emitWildcardNoteDataChange()
             dismissInvalidEditorToolbarModes(clearAll: true)
-            syncComputedMetadataLifecycle(forceNotifyActive: false)
+            metadataBridge.syncLifecycle(plugins: uiPlugins, context: self, store: store)
             return
         }
         applyHostSnapshot(
@@ -509,54 +503,7 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func makeMetadataSink(for pluginID: String) -> PluginMetadataSink {
-        PluginMetadataSink { [weak self] byLogicalPath in
-            guard let self, let store = self.store else { return }
-            var byStoragePath: [String: [PathMetadataField]] = [:]
-            byStoragePath.reserveCapacity(byLogicalPath.count)
-            for (logicalPath, fields) in byLogicalPath {
-                guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
-                    continue
-                }
-                let mapped = fields.compactMap { field -> PathMetadataField? in
-                    let trimmedKey = field.key.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let trimmedValue = field.value.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmedKey.isEmpty, !trimmedValue.isEmpty else { return nil }
-                    return PathMetadataField(
-                        key: trimmedKey,
-                        label: field.label.isEmpty ? trimmedKey : field.label,
-                        value: .text(trimmedValue),
-                        isReadOnly: true,
-                        source: .plugin(pluginID)
-                    )
-                }
-                if !mapped.isEmpty {
-                    byStoragePath[storagePath] = mapped
-                }
-            }
-            self.computedPluginMetadataByPlugin[pluginID] = byStoragePath
-            store.replacePluginMetadata(pluginID: pluginID, byStoragePath: byStoragePath)
-        }
-    }
-
-    private func syncComputedMetadataLifecycle(forceNotifyActive: Bool) {
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginComputedPropertyProviding else { continue }
-            let pluginID = plugin.pluginID
-            let isEnabled = store?.notes != nil
-            let wasActive = activeComputedMetadataPluginIDs.contains(pluginID)
-            let sink = makeMetadataSink(for: pluginID)
-            if isEnabled {
-                activeComputedMetadataPluginIDs.insert(pluginID)
-                if !wasActive || forceNotifyActive {
-                    provider.onComputedMetadataLifecycleChanged(enabled: true, context: self, sink: sink)
-                }
-            } else if wasActive {
-                activeComputedMetadataPluginIDs.remove(pluginID)
-                provider.onComputedMetadataLifecycleChanged(enabled: false, context: self, sink: sink)
-                computedPluginMetadataByPlugin.removeValue(forKey: pluginID)
-                store?.replacePluginMetadata(pluginID: pluginID, byStoragePath: [:])
-            }
-        }
+        metadataBridge.makeSink(for: pluginID, store: store)
     }
 
     var registeredFenceLanguages: Set<String> {

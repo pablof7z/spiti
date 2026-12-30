@@ -118,6 +118,7 @@ struct SegmentedInlineViewSection: View {
     @State private var showsEditorSheet = false
     @State private var cache = EvaluationCache()
     @State private var liveSignalRevision: UInt64 = 0
+    @State private var pendingLiveDelta: LivePropertyDelta?
 
     private struct ResolutionKey: Equatable {
         let rawCode: String
@@ -165,7 +166,20 @@ struct SegmentedInlineViewSection: View {
     private func evaluated(_ view: WorkspaceView) -> ViewEvaluationResult {
         let key = store.viewEvaluationKey(for: view, liveSignalRevision: liveSignalRevision)
         if cache.key == key, let evaluation = cache.evaluation { return evaluation }
-        let evaluation = store.evaluateView(view, excludingHostPath: parentPath)
+        let evaluation: ViewEvaluationResult
+        if let prevKey = cache.key,
+           let prevEval = cache.evaluation,
+           let delta = pendingLiveDelta,
+           prevKey.differsOnlyByLiveSignalRevision(from: key) {
+            evaluation = store.patchOrEvaluateView(
+                previous: prevEval,
+                view: view,
+                delta: delta,
+                excludingHostPath: parentPath
+            )
+        } else {
+            evaluation = store.evaluateView(view, excludingHostPath: parentPath)
+        }
         cache.key = key
         cache.evaluation = evaluation
         cache.outline = nil
@@ -259,7 +273,8 @@ struct SegmentedInlineViewSection: View {
         } message: {
             Text("Review the current checklist and try again.")
         }
-        .onReceive(store.livePropertySignalBus.publisher(for: liveDependency)) {
+        .onReceive(store.livePropertySignalBus.deltaPublisher(for: liveDependency)) { delta in
+            pendingLiveDelta = delta
             liveSignalRevision &+= 1
         }
         .sheet(isPresented: $showsEditorSheet) {

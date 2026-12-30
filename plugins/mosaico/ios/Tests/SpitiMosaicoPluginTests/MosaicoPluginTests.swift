@@ -1103,7 +1103,11 @@ final class MosaicoPluginTests: XCTestCase {
         }
 
         let sink = PluginMetadataSink { _ in }
-        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(
+            .activated(bindingsByKey: ["mosaico-agent": ["/projects/spiti/work/a": "flint-138-agy"]]),
+            context: context,
+            sink: sink
+        )
         await fulfillment(of: [firstWaitStarted], timeout: 2.0)
 
         // Quiet window: zero additional queries or wakeups while stream is idle.
@@ -1112,14 +1116,19 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(tracker.snapshot.callCount, 1, "Quiet push stream must stay parked on 1 stream subscription")
 
         // Rebinding cancels the previous subscription immediately and starts a fresh hydration + subscription.
-        context.bindingsByPropertyKey["mosaico-agent"] = [
-            ("/projects/spiti/work/b", "ember-agy"),
-        ]
-        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(
+            .bindingsChanged(
+                propertyKey: "mosaico-agent",
+                upserts: ["/projects/spiti/work/b": "ember-agy"],
+                removals: ["/projects/spiti/work/a"]
+            ),
+            context: context,
+            sink: sink
+        )
         await fulfillment(of: [secondWaitStarted], timeout: 2.0)
         XCTAssertEqual(tracker.snapshot.maxActiveCount, 1)
 
-        plugin.onComputedMetadataLifecycleChanged(enabled: false, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(.deactivated, context: context, sink: sink)
     }
 
     @MainActor
@@ -1160,29 +1169,50 @@ final class MosaicoPluginTests: XCTestCase {
             return initialData
         }
 
+        var currentPublished: [String: [PluginNoteMetadataField]] = [:]
         var publishedHistory: [[String: [PluginNoteMetadataField]]] = []
-        let sink = PluginMetadataSink { byPath in
-            publishedHistory.append(byPath)
-            if byPath["/projects/spiti/work/a"]?.first?.value == "true" {
+        let sink = PluginMetadataSink { update in
+            switch update {
+            case .replace(let byPath):
+                currentPublished = byPath
+            case .patch(let upserts, let removals):
+                for path in removals { currentPublished.removeValue(forKey: path) }
+                for (path, fields) in upserts { currentPublished[path] = fields }
+            }
+            publishedHistory.append(currentPublished)
+            if currentPublished["/projects/spiti/work/a"]?.first?.value == "true" {
                 initialApplied.fulfill()
             }
         }
 
-        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(
+            .activated(bindingsByKey: [
+                "mosaico-agent": [
+                    "/projects/spiti/work/a": "flint-138-agy",
+                    "/projects/spiti/work/b": "ember-agy",
+                ]
+            ]),
+            context: context,
+            sink: sink
+        )
         await fulfillment(of: [initialApplied], timeout: 2.0)
 
         failSubsequentQueries = true
-        context.bindingsByPropertyKey["mosaico-agent"] = [
-            ("/projects/spiti/work/a", "new-agent-agy"),
-            ("/projects/spiti/work/b", "ember-agy"),
-        ]
-        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(
+            .bindingsChanged(
+                propertyKey: "mosaico-agent",
+                upserts: ["/projects/spiti/work/a": "new-agent-agy"],
+                removals: []
+            ),
+            context: context,
+            sink: sink
+        )
 
         let latest = try XCTUnwrap(publishedHistory.last)
         XCTAssertNil(latest["/projects/spiti/work/a"], "Rebound note must immediately drop stale computed metadata")
         XCTAssertEqual(latest["/projects/spiti/work/b"]?.first?.value, "false")
 
-        plugin.onComputedMetadataLifecycleChanged(enabled: false, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(.deactivated, context: context, sink: sink)
     }
 
     @MainActor
@@ -1261,18 +1291,36 @@ final class MosaicoPluginTests: XCTestCase {
         }
 
         var latestPublished: [String: [PluginNoteMetadataField]] = [:]
-        let sink = PluginMetadataSink { fields in
-            latestPublished = fields
+        var receivedPatchCount = 0
+        let sink = PluginMetadataSink { update in
+            switch update {
+            case .replace(let fields):
+                latestPublished = fields
+            case .patch(let upserts, let removals):
+                receivedPatchCount += 1
+                for path in removals { latestPublished.removeValue(forKey: path) }
+                for (path, fields) in upserts { latestPublished[path] = fields }
+            }
         }
 
-        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(
+            .activated(bindingsByKey: [
+                "mosaico-agent": [
+                    "/projects/spiti/work/a": "flint-138-agy",
+                    "/projects/spiti/work/b": "ember-agy",
+                ]
+            ]),
+            context: context,
+            sink: sink
+        )
         await fulfillment(of: [thirdQueryCompleted], timeout: 2.0)
 
         XCTAssertEqual(sinceRevisions, [0, 1, 2])
+        XCTAssertEqual(receivedPatchCount, 1, "Incremental delta must emit .patch instead of full replace")
         XCTAssertEqual(latestPublished["/projects/spiti/work/a"]?.first?.value, "true")
         XCTAssertEqual(latestPublished["/projects/spiti/work/b"]?.first?.value, "false")
 
-        plugin.onComputedMetadataLifecycleChanged(enabled: false, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(.deactivated, context: context, sink: sink)
     }
 
     @MainActor
@@ -1297,9 +1345,13 @@ final class MosaicoPluginTests: XCTestCase {
         }
 
         let sink = PluginMetadataSink { _ in }
-        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(
+            .activated(bindingsByKey: ["mosaico-agent": ["/projects/spiti/work/a": "flint-138-agy"]]),
+            context: context,
+            sink: sink
+        )
         try await Task.sleep(for: .milliseconds(100))
-        plugin.onComputedMetadataLifecycleChanged(enabled: false, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(.deactivated, context: context, sink: sink)
 
         XCTAssertLessThanOrEqual(
             initialQueryCount,
@@ -1341,14 +1393,24 @@ final class MosaicoPluginTests: XCTestCase {
         }
 
         var latestPublished: [String: [PluginNoteMetadataField]] = [:]
-        let sink = PluginMetadataSink { fields in
-            latestPublished = fields
+        let sink = PluginMetadataSink { update in
+            switch update {
+            case .replace(let fields):
+                latestPublished = fields
+            case .patch(let upserts, let removals):
+                for path in removals { latestPublished.removeValue(forKey: path) }
+                for (path, fields) in upserts { latestPublished[path] = fields }
+            }
         }
 
-        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(
+            .activated(bindingsByKey: ["mosaico-agent": ["/projects/spiti/work/a": "flint-138-agy"]]),
+            context: context,
+            sink: sink
+        )
         // Wait past the 5-second backoff in runStreamLoop()
         try await Task.sleep(for: .milliseconds(5500))
-        plugin.onComputedMetadataLifecycleChanged(enabled: false, context: context, sink: sink)
+        plugin.onComputedMetadataEvent(.deactivated, context: context, sink: sink)
 
         XCTAssertGreaterThanOrEqual(
             queryCount,
@@ -1416,12 +1478,20 @@ final class MosaicoPluginTests: XCTestCase {
         }
 
         let sink = PluginMetadataSink { _ in }
-        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: ctxA, sink: sink)
+        plugin.onComputedMetadataEvent(
+            .activated(bindingsByKey: ["mosaico-agent": ["/projects/spiti/work/a": "flint-138-agy"]]),
+            context: ctxA,
+            sink: sink
+        )
         await fulfillment(of: [firstQueryStarted], timeout: 2.0)
 
         // Cancel active feed and immediately re-enable with replacement context while first query is still in flight.
-        plugin.onComputedMetadataLifecycleChanged(enabled: false, context: ctxA, sink: sink)
-        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: ctxB, sink: sink)
+        plugin.onComputedMetadataEvent(.deactivated, context: ctxA, sink: sink)
+        plugin.onComputedMetadataEvent(
+            .activated(bindingsByKey: ["mosaico-agent": ["/projects/spiti/work/b": "ember-agy"]]),
+            context: ctxB,
+            sink: sink
+        )
         await fulfillment(of: [secondQueryStarted], timeout: 2.0)
 
         // First context's non-cancellable FFI call finishes normally.
@@ -1434,7 +1504,7 @@ final class MosaicoPluginTests: XCTestCase {
             cont.resume(returning: deltaB)
         }
         try await Task.sleep(for: .milliseconds(50))
-        plugin.onComputedMetadataLifecycleChanged(enabled: false, context: ctxB, sink: sink)
+        plugin.onComputedMetadataEvent(.deactivated, context: ctxB, sink: sink)
 
         XCTAssertEqual(
             maxConcurrentGen3Queries,
