@@ -157,7 +157,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             unseenPaths: ["path1/path2/path3.md", "path1/other.md"],
             selection: nil,
             expandedNodeIDs: [],
-            projectionKind: .multiRoot
+            projectionKind: .singleRoot(directory: "", rootNodeID: "root", rootNotePath: "")
         )
         controller.view.layoutIfNeeded()
 
@@ -200,7 +200,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             unseenPaths: ["path1/path2/path3.md", "path1/other.md"],
             selection: nil,
             expandedNodeIDs: ["dir:path1"],
-            projectionKind: .multiRoot
+            projectionKind: .singleRoot(directory: "", rootNodeID: "root", rootNotePath: "")
         )
         collectionView.layoutIfNeeded()
         let expandedCells = collectionView.visibleCells.compactMap { $0 as? WorkspaceSidebarTreeCell }
@@ -311,7 +311,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
                 unseenPaths: unseen,
                 selection: nil,
                 expandedNodeIDs: expanded,
-                projectionKind: .multiRoot
+                projectionKind: .singleRoot(directory: "", rootNodeID: "root", rootNotePath: "")
             )
             let expected = WorkspaceSidebarTree.unseenKindByNodeID(
                 in: tree,

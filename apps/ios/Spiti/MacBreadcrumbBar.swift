@@ -33,52 +33,15 @@ enum MacBreadcrumbBar {
         parents: [WorkspaceHierarchyItem],
         currentPath: String?,
         hoistRootPath: String?,
-        layoutRootPaths: [String] = [],
+        layoutScope: WorkspaceLayoutScope = .fullVault,
         pathCatalog: LogicalPathCatalog? = nil
     ) -> [WorkspaceHierarchyItem] {
-        if let hoistRootPath, !hoistRootPath.isEmpty {
-            if let currentPath, currentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame {
-                return []
-            }
-            if let matchIndex = parents.firstIndex(where: { parent in
-                if case .note(let parentPath) = parent.target {
-                    return parentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame
-                }
-                return false
-            }) {
-                return Array(parents[matchIndex...])
-            }
-        }
-
-        let normalizedLayoutRoots = Set(
-            layoutRootPaths.compactMap { WorkspaceLayoutScope.rootScopePath(from: $0)?.lowercased() }
+        layoutScope.relativeParents(
+            from: parents,
+            currentPath: currentPath,
+            hoistRootPath: hoistRootPath,
+            pathCatalog: pathCatalog
         )
-        guard !normalizedLayoutRoots.isEmpty else {
-            return parents
-        }
-
-        func matchesLayoutRoot(_ storagePath: String) -> Bool {
-            let logical: String
-            if let pathCatalog {
-                logical = CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: storagePath)).rawValue
-            } else {
-                logical = CanonicalLogicalPath(storagePath).rawValue
-            }
-            return normalizedLayoutRoots.contains(logical.lowercased())
-        }
-
-        if let currentPath, matchesLayoutRoot(currentPath) {
-            return []
-        }
-        if let matchIndex = parents.firstIndex(where: { parent in
-            if case .note(let parentPath) = parent.target {
-                return matchesLayoutRoot(parentPath)
-            }
-            return false
-        }) {
-            return Array(parents[matchIndex...])
-        }
-        return parents
     }
 
     static func destination(for selection: WorkspaceSidebarSelection) -> WorkspaceDestination? {
@@ -94,7 +57,7 @@ enum MacBreadcrumbBar {
         layoutScope: WorkspaceLayoutScope = .fullVault
     ) -> String {
         let hoistSuffix = showsSidebar ? (hoistState.hoistRootPath ?? "") : ""
-        let layoutSuffix = layoutScope.rootPaths.joined(separator: ",")
+        let layoutSuffix = layoutScope.rootPath ?? ""
         switch destination {
         case .file(let p, _, _): return "\(p)|\(hoistSuffix)|\(layoutSuffix)"
         case .newDraft(let d): return "\(d.directory)|\(hoistSuffix)|\(layoutSuffix)"
@@ -151,7 +114,7 @@ enum MacBreadcrumbBar {
             parents: hierarchy.parents,
             currentPath: path,
             hoistRootPath: activeHoistRootPath,
-            layoutRootPaths: layoutScope.rootPaths,
+            layoutScope: layoutScope,
             pathCatalog: store.pathCatalog
         )
         crumbs += parents.map { parent in

@@ -838,15 +838,13 @@ enum WorkspaceSidebarTree {
         case vaultRoot(hoistRootPath: String?)
         /// Single-root custom layout: children flattened to depth 0, owning root directory/nodeID tracked.
         case singleRoot(directory: String, rootNodeID: String, rootNotePath: String)
-        /// Multi-root custom layout: each configured root shown as a peer depth-0 section.
-        case multiRoot
-        /// Custom layout whose configured roots no longer exist in the tree.
-        case missingRoots
+        /// Custom layout whose configured root no longer exists in the tree.
+        case missingRoot
 
         var isCustomScoped: Bool {
             switch self {
             case .vaultRoot: return false
-            case .singleRoot, .multiRoot, .missingRoots: return true
+            case .singleRoot, .missingRoot: return true
             }
         }
 
@@ -864,6 +862,11 @@ enum WorkspaceSidebarTree {
             if case .singleRoot(_, let nodeID, _) = self { return nodeID }
             return nil
         }
+
+        var scopedRootNotePath: String? {
+            if case .singleRoot(_, _, let notePath) = self { return notePath }
+            return nil
+        }
     }
 
     struct SidebarTreeProjection: Equatable {
@@ -872,65 +875,36 @@ enum WorkspaceSidebarTree {
 
         var hoistRootPath: String? { kind.hoistRootPath }
         var isCustomScoped: Bool { kind.isCustomScoped }
-        var isMissingAllConfiguredRoots: Bool { kind == .missingRoots }
+        var isMissingConfiguredRoot: Bool { kind == .missingRoot }
         var scopedRootDirectory: String? { kind.scopedRootDirectory }
         var scopedRootNodeID: String? { kind.scopedRootNodeID }
+        var scopedRootNotePath: String? { kind.scopedRootNotePath }
     }
 
-    /// Deduplicates normalized layout root paths case-insensitively while preserving order.
-    static func deduplicatedRootScopes(from rootPaths: [String]) -> [String] {
-        var cleaned: [String] = []
-        var seenLower = Set<String>()
-        for raw in rootPaths {
-            guard let scope = WorkspaceLayoutScope.rootScopePath(from: raw) else { continue }
-            if seenLower.insert(scope.lowercased()).inserted {
-                cleaned.append(scope)
-            }
-        }
-        return cleaned
-    }
-
-    /// Single owning projection boundary for `Default` (full `/` with optional auto-hoist),
-    /// single-root custom layouts (flattened children at depth 0), and multi-root custom layouts
-    /// (ordered peer roots with auto-hoist disabled).
+    /// Single owning projection boundary for `Default` (full `/` with optional auto-hoist)
+    /// and single-root custom layouts (flattened children at depth 0).
     static func project(
         tree: [WorkspaceSidebarNode],
-        rootPaths: [String],
+        rootPath: String?,
         hoistState: WorkspaceSidebarHoistState
     ) -> SidebarTreeProjection {
-        let cleanedRoots = deduplicatedRootScopes(from: rootPaths)
-        guard !cleanedRoots.isEmpty else {
+        guard let cleanedRoot = rootPath.flatMap(WorkspaceLayoutScope.rootScopePath(from:)) else {
             return SidebarTreeProjection(
                 nodes: tree,
                 kind: .vaultRoot(hoistRootPath: hoistState.hoistRootPath)
             )
         }
 
-        if cleanedRoots.count == 1 {
-            guard let match = findNode(forLogicalDirectory: cleanedRoots[0], in: tree) else {
-                return SidebarTreeProjection(nodes: [], kind: .missingRoots)
-            }
-            return SidebarTreeProjection(
-                nodes: match.children ?? [],
-                kind: .singleRoot(
-                    directory: match.childDirectory,
-                    rootNodeID: match.id,
-                    rootNotePath: match.notePath
-                )
-            )
-        }
-
-        var projected: [WorkspaceSidebarNode] = []
-        var seenIDs = Set<String>()
-        for rootScope in cleanedRoots {
-            if let match = findNode(forLogicalDirectory: rootScope, in: tree),
-               seenIDs.insert(match.id).inserted {
-                projected.append(match)
-            }
+        guard let match = findNode(forLogicalDirectory: cleanedRoot, in: tree) else {
+            return SidebarTreeProjection(nodes: [], kind: .missingRoot)
         }
         return SidebarTreeProjection(
-            nodes: projected,
-            kind: projected.isEmpty ? .missingRoots : .multiRoot
+            nodes: match.children ?? [],
+            kind: .singleRoot(
+                directory: match.childDirectory,
+                rootNodeID: match.id,
+                rootNotePath: match.notePath
+            )
         )
     }
 

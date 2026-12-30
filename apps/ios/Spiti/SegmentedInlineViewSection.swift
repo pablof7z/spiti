@@ -110,6 +110,7 @@ struct SegmentedInlineViewSection: View {
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
     @Environment(\.workspaceOpenWebLink) private var openWebLink
+    @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
     #endif
 
     @State private var sessionCompletedIDs: Set<String> = []
@@ -479,7 +480,7 @@ struct SegmentedInlineViewSection: View {
 
     private func inlineListRow(section: WorkspaceTodoOutline.Section) -> some View {
         let group = section.page
-        let breadcrumb = WorkspaceScope.home.relativeBreadcrumb(for: group.pagePath, in: store.index)
+        let breadcrumb = layoutScope.relativeBreadcrumbString(forStoragePath: group.pagePath, in: store.index)
         return Button {
             onOpenPage(group.pagePath)
         } label: {

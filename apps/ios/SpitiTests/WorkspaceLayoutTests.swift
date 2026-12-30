@@ -191,11 +191,11 @@ final class WorkspaceLayoutTests: XCTestCase {
 
         let singleRootProjection = WorkspaceSidebarTree.project(
             tree: [projectsNode],
-            rootPaths: ["/projects", "/projects/"],
+            rootPath: "/projects/",
             hoistState: WorkspaceSidebarHoistState(hoistRootPath: "projects.md")
         )
         XCTAssertTrue(singleRootProjection.isCustomScoped)
-        XCTAssertFalse(singleRootProjection.isMissingAllConfiguredRoots)
+        XCTAssertFalse(singleRootProjection.isMissingConfiguredRoot)
         XCTAssertNil(singleRootProjection.hoistRootPath)
         XCTAssertEqual(
             singleRootProjection.kind,
@@ -208,14 +208,15 @@ final class WorkspaceLayoutTests: XCTestCase {
         )
         XCTAssertEqual(singleRootProjection.scopedRootDirectory, "projects")
         XCTAssertEqual(singleRootProjection.scopedRootNodeID, projectsNode.id)
+        XCTAssertEqual(singleRootProjection.scopedRootNotePath, projectsNode.notePath)
 
         let emptySingleRootProjection = WorkspaceSidebarTree.project(
             tree: [projectsNode],
-            rootPaths: ["/projects/fava"],
+            rootPath: "/projects/fava",
             hoistState: WorkspaceSidebarHoistState()
         )
         XCTAssertTrue(emptySingleRootProjection.isCustomScoped)
-        XCTAssertFalse(emptySingleRootProjection.isMissingAllConfiguredRoots)
+        XCTAssertFalse(emptySingleRootProjection.isMissingConfiguredRoot)
         XCTAssertEqual(
             emptySingleRootProjection.kind,
             .singleRoot(directory: "projects/fava", rootNodeID: favaNode.id, rootNotePath: favaNode.notePath)
@@ -225,26 +226,14 @@ final class WorkspaceLayoutTests: XCTestCase {
             "Empty single-root folder must not render a redundant root row underneath the layout header"
         )
 
-        let projection = WorkspaceSidebarTree.project(
-            tree: [projectsNode],
-            rootPaths: ["/projects/mosaico", "/projects/fava"],
-            hoistState: WorkspaceSidebarHoistState(hoistRootPath: "projects/spiti.md")
-        )
-        XCTAssertEqual(projection.kind, .multiRoot)
-        XCTAssertTrue(projection.isCustomScoped)
-        XCTAssertFalse(projection.isMissingAllConfiguredRoots)
-        XCTAssertNil(projection.hoistRootPath)
-        XCTAssertNil(projection.scopedRootDirectory)
-        XCTAssertEqual(projection.nodes.map(\.id), [mosaicoNode.id, favaNode.id])
-
         let missingProjection = WorkspaceSidebarTree.project(
             tree: [projectsNode],
-            rootPaths: ["/projects/deleted"],
+            rootPath: "/projects/deleted",
             hoistState: WorkspaceSidebarHoistState()
         )
-        XCTAssertEqual(missingProjection.kind, .missingRoots)
+        XCTAssertEqual(missingProjection.kind, .missingRoot)
         XCTAssertTrue(missingProjection.isCustomScoped)
-        XCTAssertTrue(missingProjection.isMissingAllConfiguredRoots)
+        XCTAssertTrue(missingProjection.isMissingConfiguredRoot)
         XCTAssertTrue(missingProjection.nodes.isEmpty)
 
         let catalog = LogicalPathCatalog(storagePaths: [
@@ -254,18 +243,30 @@ final class WorkspaceLayoutTests: XCTestCase {
         ])
         let scope = WorkspaceLayoutScope(
             layoutID: WorkspaceLayoutID(rawValue: "mosaico"),
-            rootPaths: ["/projects/mosaico", "/projects/fava"]
+            rootPath: "/projects/mosaico"
         )
         XCTAssertTrue(scope.contains(path: "projects/mosaico/spec.md", in: catalog))
-        XCTAssertTrue(scope.contains(path: "projects/fava.md", in: catalog))
+        XCTAssertFalse(scope.contains(path: "projects/fava.md", in: catalog))
         XCTAssertFalse(scope.contains(path: "projects/spiti.md", in: catalog))
 
         let input = ["projects/spiti.md", "projects/fava.md", "projects/mosaico/spec.md"]
         let boosted = scope.applySearchOrdering(input, pathOf: { $0 }, in: catalog, strictOnly: false)
-        XCTAssertEqual(boosted, ["projects/fava.md", "projects/mosaico/spec.md", "projects/spiti.md"])
+        XCTAssertEqual(boosted, ["projects/mosaico/spec.md", "projects/spiti.md", "projects/fava.md"])
 
         let strict = scope.applySearchOrdering(input, pathOf: { $0 }, in: catalog, strictOnly: true)
-        XCTAssertEqual(strict, ["projects/fava.md", "projects/mosaico/spec.md"])
+        XCTAssertEqual(strict, ["projects/mosaico/spec.md"])
+
+        // Unified relative display path projection skips the layout root itself.
+        XCTAssertEqual(scope.relativeDirectoryLabel(for: "projects/mosaico"), nil)
+        XCTAssertEqual(scope.relativeDirectoryLabel(for: "projects/mosaico/work/ui"), "work/ui")
+        XCTAssertEqual(scope.relativeDirectoryLabel(for: "recipes/pasta"), "recipes/pasta")
+
+        let quickCrumbs = [
+            QuickOpenBreadcrumb(logicalPath: CanonicalLogicalPath("/projects"), directoryPath: "projects", title: "Projects", icon: nil),
+            QuickOpenBreadcrumb(logicalPath: CanonicalLogicalPath("/projects/mosaico"), directoryPath: "projects/mosaico", title: "Mosaico", icon: nil),
+            QuickOpenBreadcrumb(logicalPath: CanonicalLogicalPath("/projects/mosaico/work"), directoryPath: "projects/mosaico/work", title: "Work", icon: nil),
+        ]
+        XCTAssertEqual(scope.relativeBreadcrumbs(from: quickCrumbs).map(\.title), ["Work"])
     }
 
     func testKeymapDynamicLayoutCommandsSurviveRenameAndPruneOnDelete() {
@@ -276,7 +277,7 @@ final class WorkspaceLayoutTests: XCTestCase {
 
         keymap.syncDynamicLayoutCommands([
             .makeDefault(),
-            WorkspaceLayoutDefinition(id: mosaicoID, order: 1, name: "Mosaico", icon: "🧩", rootPaths: ["/projects/mosaico"], pinnedPaths: []),
+            WorkspaceLayoutDefinition(id: mosaicoID, order: 1, name: "Mosaico", icon: "🧩", rootPath: "/projects/mosaico", pinnedPaths: []),
         ])
         XCTAssertEqual(keymap.dynamicLayoutCommands.count, 2)
         XCTAssertEqual(keymap.title(for: target), "Layout: Switch to Mosaico")
@@ -288,7 +289,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         // Rename Mosaico -> Fabric: hotkey binding stays attached to stable layout ID and title updates.
         keymap.syncDynamicLayoutCommands([
             .makeDefault(),
-            WorkspaceLayoutDefinition(id: mosaicoID, order: 1, name: "Fabric", icon: "🧩", rootPaths: ["/projects/mosaico"], pinnedPaths: []),
+            WorkspaceLayoutDefinition(id: mosaicoID, order: 1, name: "Fabric", icon: "🧩", rootPath: "/projects/mosaico", pinnedPaths: []),
         ])
         XCTAssertEqual(keymap.binding(for: target), binding)
         XCTAssertEqual(keymap.title(for: target), "Layout: Switch to Fabric")
@@ -313,7 +314,7 @@ final class WorkspaceLayoutTests: XCTestCase {
             order: 1,
             name: "Mosaico",
             icon: "🧩",
-            rootPaths: ["/projects/mosaico"],
+            rootPath: "/projects/mosaico",
             pinnedPaths: []
         )
         try store.upsertLayout(mosaico)

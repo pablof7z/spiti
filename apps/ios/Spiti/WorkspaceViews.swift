@@ -237,6 +237,7 @@ struct WorkspaceDocumentScreen: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.pluginNavigation) private var pluginNavigation
     @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
+    @Environment(\.activeWorkspaceLayoutScope) private var activeLayoutScope
     @Environment(\.workspaceWindowSceneID) private var windowSceneID
     @Environment(\.activeEditorTarget) private var activeEditorTarget
     #if targetEnvironment(macCatalyst)
@@ -912,7 +913,7 @@ struct WorkspaceDocumentScreen: View {
             guard isActivePane else {
                 return DocumentToolbarState.inactive
             }
-            let hierarchy: WorkspaceNavigationHierarchy? = showsBackButton
+            let rawHierarchy: WorkspaceNavigationHierarchy? = showsBackButton
                 ? WorkspaceSidebarTree.navigationHierarchy(
                     forPath: activePath,
                     draftDirectory: draftDirectory,
@@ -923,6 +924,16 @@ struct WorkspaceDocumentScreen: View {
                     sidebarTree: store.sidebarTree
                 )
                 : nil
+            let hierarchy: WorkspaceNavigationHierarchy? = rawHierarchy.map { h in
+                WorkspaceNavigationHierarchy(
+                    parents: activeLayoutScope.relativeParents(
+                        from: h.parents,
+                        currentPath: activePath,
+                        pathCatalog: store.pathCatalog
+                    ),
+                    siblings: h.siblings
+                )
+            }
             let collaborators: [DocumentToolbarCollaborator] = isDraft ? [] : sync.collaborators.map { peer in
                 let label: String
                 let isExternal: Bool

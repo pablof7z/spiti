@@ -732,6 +732,7 @@ struct WorkspaceEntryRow: View {
     var showRelativeDate: Bool = true
     var showsDueBadge: Bool = true
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -777,9 +778,10 @@ struct WorkspaceEntryRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if !entry.tags.isEmpty || entry.directoryLabel != nil {
+            let displayDir = layoutScope.relativeDirectoryLabel(for: entry.directoryLabel)
+            if !entry.tags.isEmpty || displayDir != nil {
                 VStack(alignment: .leading, spacing: 4) {
-                    if let dir = entry.directoryLabel, !entry.isContact {
+                    if let dir = displayDir, !entry.isContact {
                         Text(dir)
                             .font(.caption)
                             .foregroundStyle(HighContrastTint.secondaryText)

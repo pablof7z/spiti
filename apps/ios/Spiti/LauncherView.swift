@@ -80,6 +80,7 @@ struct LauncherView: View {
         let pinnedCommandsRevision: Int
         let pipelines: [CommandPipeline]
         let scope: CanonicalLogicalPath?
+        let layoutRootPath: String?
         let showHiddenPaths: Bool
     }
 
@@ -433,6 +434,7 @@ struct LauncherView: View {
             pinnedCommandsRevision: store.pinnedCommandsRevisionTick,
             pipelines: [],
             scope: scope?.logicalPath,
+            layoutRootPath: layoutScope.rootPath,
             showHiddenPaths: store.showHiddenPaths
         )
         let activeEntries: [WorkspaceEntrySummary]
@@ -448,7 +450,9 @@ struct LauncherView: View {
             globalDescriptorsWithoutViews = cachedGlobalDescriptorsWithoutViews
             scopedDescriptors = cachedScopedDescriptors
         } else {
-            let filtered = store.index.entries.filter(\.isDiscoveryAdmitted)
+            let filtered = store.index.entries.filter { entry in
+                entry.isDiscoveryAdmitted && layoutScope.contains(path: entry.path, in: store.pathCatalog)
+            }
             let globalWithViews = globalCommandsProvider()
 
             let scopedCmds: [LauncherCommand]
@@ -665,26 +669,30 @@ struct LauncherView: View {
                     }
                 }
                 if let scope = activeScope {
-                    LauncherScopeBar(
-                        scope: scope,
-                        isActionsMode: selectedTab == .commands,
-                        resolvedBreadcrumbs: resolvedBreadcrumbs(from: scope.breadcrumbs),
-                        hasDescendants: cachedVisibleParentScopes.contains(scope.logicalPath),
-                        onSelectIndex: { index in
-                            var next = presentation
-                            next.navigationStack.removeAll()
-                            if let truncated = scope.truncated(to: index) {
-                                next.pathScope = truncated.logicalPath
-                                if selectedTab == .commands {
-                                    next.tab = .paths
+                    let visibleScopeCrumbs = layoutScope.relativeBreadcrumbs(from: scope.breadcrumbs)
+                    let strippedPrefixCount = scope.breadcrumbs.count - visibleScopeCrumbs.count
+                    if !visibleScopeCrumbs.isEmpty {
+                        LauncherScopeBar(
+                            scope: scope,
+                            isActionsMode: selectedTab == .commands,
+                            resolvedBreadcrumbs: resolvedBreadcrumbs(from: visibleScopeCrumbs),
+                            hasDescendants: cachedVisibleParentScopes.contains(scope.logicalPath),
+                            onSelectIndex: { relativeIndex in
+                                var next = presentation
+                                next.navigationStack.removeAll()
+                                if let truncated = scope.truncated(to: relativeIndex + strippedPrefixCount) {
+                                    next.pathScope = truncated.logicalPath
+                                    if selectedTab == .commands {
+                                        next.tab = .paths
+                                    }
+                                } else {
+                                    next.pathScope = nil
                                 }
-                            } else {
-                                next.pathScope = nil
+                                presentation = next
+                                isSearchFocused = true
                             }
-                            presentation = next
-                            isSearchFocused = true
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -1068,7 +1076,10 @@ struct LauncherView: View {
                 List {
                     ForEach(items) { item in
                         let isRecordingItem = (recordingTarget != nil && item.target == recordingTarget)
-                        let relativeCrumbs = LauncherRanker.relativeBreadcrumbs(for: item, in: currentScope)
+                        let relativeCrumbs = layoutScope.relativeBreadcrumbs(
+                            from: item.breadcrumbs,
+                            stripping: currentScope?.breadcrumbs ?? []
+                        )
                         let feedforward = WorkspaceNavigationPolicy.feedforwardSuffix(
                             for: item.openTargetCapabilities(catalog: store.commandCatalog),
                             surface: .launcher,

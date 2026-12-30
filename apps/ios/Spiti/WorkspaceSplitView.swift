@@ -34,9 +34,7 @@ struct WorkspaceSplitView: View {
     var onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? = nil
     var activeLayoutID: WorkspaceLayoutID = .default
     var onSelectLayout: ((WorkspaceLayoutID) -> Void)? = nil
-    var onCreateLayout: (() -> Void)? = nil
-    var onEditLayout: ((WorkspaceLayoutDefinition) -> Void)? = nil
-    var onAddRootToLayout: ((String, WorkspaceLayoutID) -> Void)? = nil
+    var onDeleteLayout: ((WorkspaceLayoutID) -> Void)? = nil
     var onOpenFolderInNewLayout: ((String) -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -106,8 +104,7 @@ struct WorkspaceSplitView: View {
                         onRunPinnedCommand: onRunPinnedCommand,
                         onSelectHistoryTarget: onSelectHistoryTarget,
                         onSelectLayout: onSelectLayout,
-                        onEditLayout: onEditLayout,
-                        onAddRootToLayout: onAddRootToLayout,
+                        onDeleteLayout: onDeleteLayout,
                         onOpenFolderInNewLayout: onOpenFolderInNewLayout,
                         onExpandAncestors: expandAncestorsIfNeeded,
                         onOpenWithDisposition: {

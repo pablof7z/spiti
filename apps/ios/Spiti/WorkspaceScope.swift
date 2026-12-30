@@ -48,16 +48,24 @@ struct WorkspaceScope: Equatable, Hashable {
             return nil
         }
 
+        let scopeSegments: [String] = isHome
+            ? []
+            : index.pathCatalog.companionDirectory(forStorage: rootPath)
+                .split(separator: "/").map(String.init)
+        return Self.relativeBreadcrumb(for: candidate, in: index, strippingScopeSegments: scopeSegments)
+    }
+
+    static func relativeBreadcrumb(
+        for path: String,
+        in index: WorkspaceIndex,
+        strippingScopeSegments scopeSegments: [String]
+    ) -> String? {
+        let candidate = WorkspacePath.normalize(path) ?? path
         let candidateLogical = index.pathCatalog.logicalPath(forStorage: candidate)
         guard candidateLogical != "/" else { return nil }
         let logicalParts = candidateLogical.split(separator: "/").map(String.init)
         let ancestorSegments = Array(logicalParts.dropLast(1))
         guard !ancestorSegments.isEmpty else { return nil }
-
-        let scopeSegments: [String] = isHome
-            ? []
-            : index.pathCatalog.companionDirectory(forStorage: rootPath)
-                .split(separator: "/").map(String.init)
 
         var prefixLength = 0
         if !scopeSegments.isEmpty, ancestorSegments.count >= scopeSegments.count {
@@ -139,31 +147,33 @@ struct WorkspaceLayoutID: RawRepresentable, Codable, Equatable, Hashable, Sendab
 }
 
 struct WorkspaceLayoutScope: Equatable, Hashable, Sendable {
-    static let fullVault = WorkspaceLayoutScope(layoutID: .default, rootPaths: [])
+    static let fullVault = WorkspaceLayoutScope(layoutID: .default, rootPath: nil)
 
     let layoutID: WorkspaceLayoutID
-    let rootPaths: [String]
+    let rootPath: String?
 
-    init(layoutID: WorkspaceLayoutID, rootPaths: [String]) {
+    init(layoutID: WorkspaceLayoutID, rootPath: String?) {
         self.layoutID = layoutID
         if layoutID.isDefault {
-            self.rootPaths = []
+            self.rootPath = nil
         } else {
-            var seen = Set<String>()
-            var cleaned: [String] = []
-            for raw in rootPaths {
-                guard let normalized = Self.rootScopePath(from: raw) else { continue }
-                let lower = normalized.lowercased()
-                if seen.insert(lower).inserted {
-                    cleaned.append(normalized)
-                }
-            }
-            self.rootPaths = cleaned
+            self.rootPath = rootPath.flatMap(Self.rootScopePath(from:))
         }
     }
 
     var isFullVault: Bool {
-        rootPaths.isEmpty
+        rootPath == nil
+    }
+
+    /// Relative directory path without leading slash (e.g. `"projects/spiti"`), or `nil` for full vault.
+    var rootDirectoryPath: String? {
+        guard let rootPath else { return nil }
+        let dir = CanonicalLogicalPath(rootPath).relativeDirectoryPath
+        return dir.isEmpty ? nil : dir
+    }
+
+    var rootSegments: [String] {
+        rootDirectoryPath?.split(separator: "/").map(String.init) ?? []
     }
 
     /// Validates and canonicalizes a non-root directory scope path, returning `nil` for the vault root.
@@ -173,15 +183,127 @@ struct WorkspaceLayoutScope: Equatable, Hashable, Sendable {
     }
 
     func contains(path: String, in catalog: LogicalPathCatalog) -> Bool {
-        if isFullVault { return true }
+        guard let rootPath else { return true }
         let logical = CanonicalLogicalPath(catalog.logicalPath(forStorage: path))
-        for root in rootPaths {
-            let rootPath = CanonicalLogicalPath(root)
-            if logical == rootPath || logical.rawValue.lowercased().hasPrefix("\(rootPath.rawValue.lowercased())/") {
-                return true
+        let root = CanonicalLogicalPath(rootPath)
+        return logical == root || logical.rawValue.lowercased().hasPrefix("\(root.rawValue.lowercased())/")
+    }
+
+    // MARK: - Unified Display Path Projection
+
+    /// Single authoritative parent-breadcrumb trimmer shared by Mac breadcrumbs and iOS/iPad
+    /// back-button hierarchy menus. When a custom layout root is active, omits the layout root
+    /// and every ancestor above it so `/path1/path2/path3/path4` displays as `path3 > path4`.
+    func relativeParents(
+        from parents: [WorkspaceHierarchyItem],
+        currentPath: String?,
+        hoistRootPath: String? = nil,
+        pathCatalog: LogicalPathCatalog? = nil
+    ) -> [WorkspaceHierarchyItem] {
+        if let hoistRootPath, !hoistRootPath.isEmpty {
+            if let currentPath, currentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame {
+                return []
+            }
+            if let matchIndex = parents.firstIndex(where: { parent in
+                if case .note(let parentPath) = parent.target {
+                    return parentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame
+                }
+                return false
+            }) {
+                return Array(parents[matchIndex...])
             }
         }
-        return false
+
+        guard let normalizedRoot = rootPath?.lowercased() else {
+            return parents
+        }
+
+        func matchesLayoutRoot(_ storagePath: String) -> Bool {
+            let logical: String
+            if let pathCatalog {
+                logical = CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: storagePath)).rawValue
+            } else {
+                logical = CanonicalLogicalPath(storagePath).rawValue
+            }
+            return logical.lowercased() == normalizedRoot
+        }
+
+        if let currentPath, matchesLayoutRoot(currentPath) {
+            return []
+        }
+        if let matchIndex = parents.firstIndex(where: { parent in
+            if case .note(let parentPath) = parent.target {
+                return matchesLayoutRoot(parentPath)
+            }
+            return false
+        }) {
+            return Array(parents.dropFirst(matchIndex + 1))
+        }
+        return parents
+    }
+
+    /// Strips the active layout root prefix (and any additional drill-down scope prefix) from
+    /// quick-open / launcher / command-picker breadcrumbs.
+    func relativeBreadcrumbs(
+        from breadcrumbs: [QuickOpenBreadcrumb],
+        stripping additionalScopeBreadcrumbs: [QuickOpenBreadcrumb] = []
+    ) -> [QuickOpenBreadcrumb] {
+        var result = breadcrumbs
+        if let rootDir = rootDirectoryPath {
+            if let matchIndex = result.firstIndex(where: {
+                $0.directoryPath.caseInsensitiveCompare(rootDir) == .orderedSame
+            }) {
+                result = Array(result.dropFirst(matchIndex + 1))
+            }
+        }
+        if !additionalScopeBreadcrumbs.isEmpty {
+            let scopeDir = additionalScopeBreadcrumbs.last?.directoryPath
+            if let scopeDir,
+               let matchIndex = result.firstIndex(where: {
+                   $0.directoryPath.caseInsensitiveCompare(scopeDir) == .orderedSame
+               }) {
+                result = Array(result.dropFirst(matchIndex + 1))
+            }
+        }
+        return result
+    }
+
+    /// Strips the active layout root prefix from a raw slash-separated directory label
+    /// (used by Search, Cards, Calendar, and `[[` wikilink autocomplete).
+    func relativeDirectoryLabel(for rawDirectoryLabel: String?) -> String? {
+        guard let rawDirectoryLabel, !rawDirectoryLabel.isEmpty else { return nil }
+        guard let rootDir = rootDirectoryPath else { return rawDirectoryLabel }
+        let trimmed = rawDirectoryLabel.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.caseInsensitiveCompare(rootDir) == .orderedSame {
+            return nil
+        }
+        let prefix = "\(rootDir)/"
+        if trimmed.count > prefix.count,
+           trimmed.prefix(prefix.count).caseInsensitiveCompare(prefix) == .orderedSame {
+            return String(trimmed.dropFirst(prefix.count))
+        }
+        return rawDirectoryLabel
+    }
+
+    /// Formats a `›`-joined relative breadcrumb string for a storage path under this layout
+    /// (used by Todos and inline Views).
+    func relativeBreadcrumbString(
+        forStoragePath path: String,
+        in index: WorkspaceIndex,
+        fallbackScope: WorkspaceScope = .home
+    ) -> String? {
+        if let rootDir = rootDirectoryPath {
+            let logical = CanonicalLogicalPath(index.pathCatalog.logicalPath(forStorage: path)).relativeDirectoryPath
+            if logical.caseInsensitiveCompare(rootDir) == .orderedSame {
+                return nil
+            }
+            return WorkspaceScope.relativeBreadcrumb(
+                for: path,
+                in: index,
+                strippingScopeSegments: rootSegments
+            )
+        }
+        return fallbackScope.relativeBreadcrumb(for: path, in: index)
     }
 
     /// Boosts in-layout items ahead of out-of-scope items (or filters strictly to in-layout items)

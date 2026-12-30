@@ -243,7 +243,7 @@ extension WorkspaceSidebarOutlineController {
             func appendNodes(_ nodes: [WorkspaceSidebarNode], to parent: RowID?, parentKey: String, directory: String) {
                 let displayNodes: [WorkspaceSidebarNode]
                 let collapsedCount: Int
-                let allowLeafCollapse = shouldCollapseLeaves && !(projectionKind == .multiRoot && parent == nil)
+                let allowLeafCollapse = shouldCollapseLeaves
                 if allowLeafCollapse {
                     let window = collapseWindowForDirectory?(directory) ?? .default
                     let partition = WorkspaceSidebarTree.partitionSiblingsForDisplay(

@@ -384,7 +384,7 @@ final class LauncherDrillDownTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         let workID = WorkspaceLayoutID(rawValue: "work")
         try store.upsertLayout(
-            WorkspaceLayoutDefinition(id: workID, order: 1, name: "Work", icon: "💼", rootPaths: ["/projects"], pinnedPaths: [])
+            WorkspaceLayoutDefinition(id: workID, order: 1, name: "Work", icon: "💼", rootPath: "/projects", pinnedPaths: [])
         )
 
         let descriptor = try XCTUnwrap(store.commandCatalog.command(id: CommandID.layoutSwitch))

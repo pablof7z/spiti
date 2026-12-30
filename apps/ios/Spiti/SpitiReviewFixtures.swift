@@ -606,7 +606,7 @@ enum SpitiReviewFixtures {
                     order: 1,
                     name: "Focus",
                     icon: "🎯",
-                    rootPaths: ["/projects"],
+                    rootPath: "/projects",
                     pinnedPaths: []
                 ))
                 if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_DELETED_COMMAND_PIN"] == "1" {

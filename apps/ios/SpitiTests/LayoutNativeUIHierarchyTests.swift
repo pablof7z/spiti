@@ -28,14 +28,14 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         return result
     }
 
-    func testWorkspaceTitleIsAPlainDeHoistButtonAndLayoutIconsResolveFromRoots() throws {
+    func testSidebarLayoutHeaderRendersActiveLayoutRowAndFlatSwitcherButton() throws {
         let projectsID = WorkspaceLayoutID(rawValue: "projects")
         let projectsLayout = WorkspaceLayoutDefinition(
             id: projectsID,
             order: 1,
             name: "Projects",
             icon: nil,
-            rootPaths: ["/projects"],
+            rootPath: "/projects",
             pinnedPaths: []
         )
         let projectsTree = [
@@ -86,74 +86,24 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             .image(sampleImage)
         )
 
-        var deHoistCount = 0
-        let view = SidebarGroupSwitcherView(
+        var activatedRootCount = 0
+        let headerState = SidebarLayoutHeaderState(
             groupTitle: "Personal",
-            style: .macHeader,
-            accessibilityID: "test-switcher",
-            onDeHoist: { deHoistCount += 1 }
-        )
-        let (window, host) = mountInWindow(view)
-        defer { window.isHidden = true }
-
-        let root = try XCTUnwrap(host.view)
-        XCTAssertGreaterThan(root.bounds.width, 0)
-        let menuButtons = collectSubviews(ofType: UIButton.self, in: root).filter {
-            $0.menu != nil || $0.showsMenuAsPrimaryAction
-        }
-        XCTAssertTrue(menuButtons.isEmpty, "Workspace title must not present a dropdown menu")
-        if let button = collectSubviews(ofType: UIButton.self, in: root).first(where: {
-            $0.accessibilityIdentifier == "test-switcher"
-        }) {
-            button.sendActions(for: .touchUpInside)
-            XCTAssertEqual(deHoistCount, 1)
-        }
-    }
-
-    func testLayoutEditorSheetMountsNativeGroupedFormAndTextFields() {
-        let view = LayoutEditorSheet(
-            existingLayout: nil,
-            sidebarTree: [],
-            onSave: { _ in }
-        )
-        let (window, host) = mountInWindow(view)
-        defer { window.isHidden = true }
-
-        let collections = collectSubviews(ofType: UICollectionView.self, in: host.view)
-        let textFields = collectSubviews(ofType: UITextField.self, in: host.view)
-        XCTAssertFalse(collections.isEmpty, "LayoutEditorSheet must mount the native inline folder picker (UICollectionView)")
-        XCTAssertFalse(textFields.isEmpty, "LayoutEditorSheet must mount a native UITextField for the layout name")
-    }
-
-    func testMultiRootSidebarMountsNativeCollectionViewListCells() {
-        let rootA = WorkspaceSidebarNode(
-            id: "projects/mosaico.md",
-            title: "Mosaico",
-            notePath: "projects/mosaico.md",
-            logicalPath: "/projects/mosaico",
-            childDirectory: "projects/mosaico",
-            isDirectory: true,
-            iconKind: .folder,
-            icon: nil,
-            children: nil
-        )
-        let rootB = WorkspaceSidebarNode(
-            id: "projects/fava.md",
-            title: "Fava",
-            notePath: "projects/fava.md",
-            logicalPath: "/projects/fava",
-            childDirectory: "projects/fava",
-            isDirectory: true,
-            iconKind: .folder,
-            icon: nil,
-            children: nil
+            activeLayout: projectsLayout,
+            allLayouts: [.makeDefault(), projectsLayout],
+            rootNotePath: "projects.md",
+            activeIcon: .emoji("🛠️")
         )
         let view = WorkspaceSidebarOutlineView(
-            tree: [rootA, rootB],
+            tree: [],
             pinnedItems: [],
             selection: .constant(nil),
             expandedNodeIDs: .constant([]),
-            projectionKind: .multiRoot,
+            projectionKind: .singleRoot(directory: "projects", rootNodeID: "projects.md", rootNotePath: "projects.md"),
+            layoutHeaderState: headerState,
+            fullTreeForLayoutIcons: projectsTree,
+            onActivateLayoutHeader: { activatedRootCount += 1 },
+            onSelectLayout: { _ in },
             onSelect: { _ in },
             onOpenPinned: { _ in },
             onSetPinned: { _, _ in },
@@ -164,10 +114,17 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         let (window, host) = mountInWindow(view)
         defer { window.isHidden = true }
 
-        let collections = collectSubviews(ofType: UICollectionView.self, in: host.view)
-        let cells = collectSubviews(ofType: UICollectionViewListCell.self, in: host.view)
-        XCTAssertFalse(collections.isEmpty, "Multi-root sidebar must mount a real UICollectionView")
-        XCTAssertGreaterThanOrEqual(cells.count, 2, "Multi-root sidebar must render native UICollectionViewListCell rows for projected roots")
+        let root = try XCTUnwrap(host.view)
+        let headerCell = collectSubviews(ofType: UICollectionViewListCell.self, in: root).first {
+            $0.accessibilityIdentifier == "sidebar-layout-header"
+        }
+        XCTAssertNotNil(headerCell, "Active layout must render as a native list cell inside the sidebar")
+        let switcherButton = collectSubviews(ofType: UIButton.self, in: root).first {
+            $0.accessibilityIdentifier == "sidebar-layout-switcher-button"
+        }
+        XCTAssertNotNil(switcherButton, "Active layout row must show a flat trailing layout switcher button when multiple layouts exist")
+        XCTAssertTrue(switcherButton?.showsMenuAsPrimaryAction == true)
+        XCTAssertEqual(activatedRootCount, 0)
     }
 
     private func collectViewControllers(in root: UIViewController) -> [UIViewController] {
@@ -178,15 +135,14 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         return result
     }
 
-    func testAllRootsDeletedShowsNativeContentUnavailableConfiguration() {
+    func testMissingRootShowsNativeContentUnavailableConfiguration() {
         let view = WorkspaceSidebarOutlineView(
             tree: [],
             pinnedItems: [],
             selection: .constant(nil),
             expandedNodeIDs: .constant([]),
-            projectionKind: .missingRoots,
+            projectionKind: .missingRoot,
             emptyRootsLayoutName: "Mosaico",
-            onAddRootsForEmptyLayout: {},
             onSwitchToDefaultLayout: {},
             onSelect: { _ in },
             onOpenPinned: { _ in },
@@ -201,11 +157,11 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         let controllers = collectViewControllers(in: host)
         XCTAssertTrue(
             controllers.contains(where: { $0.contentUnavailableConfiguration != nil }),
-            "All-roots-deleted sidebar must configure native UIViewController.contentUnavailableConfiguration"
+            "Missing-root sidebar must configure native UIViewController.contentUnavailableConfiguration"
         )
     }
 
-    func testOutlineControllerUpdatesContentUnavailableWhenTransitioningFromEmptyVaultToMissingRoots() {
+    func testOutlineControllerUpdatesContentUnavailableWhenTransitioningFromEmptyVaultToMissingRoot() {
         let controller = WorkspaceSidebarOutlineController()
         let window = UIWindow(frame: CGRect(origin: .zero, size: CGSize(width: 280, height: 600)))
         window.rootViewController = controller
@@ -229,12 +185,12 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             pinnedItems: [],
             selection: nil,
             expandedNodeIDs: [],
-            projectionKind: .missingRoots,
+            projectionKind: .missingRoot,
             emptyRootsLayoutName: "Projects"
         )
         XCTAssertNotNil(
             controller.contentUnavailableConfiguration,
-            "Transitioning to .missingRoots with unchanged empty tree must still configure contentUnavailableConfiguration"
+            "Transitioning to .missingRoot with unchanged empty tree must still configure contentUnavailableConfiguration"
         )
     }
 
@@ -302,7 +258,7 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         ]
         let projected = WorkspaceSidebarTree.project(
             tree: tree,
-            rootPaths: ["/books"],
+            rootPath: "/books",
             hoistState: WorkspaceSidebarHoistState()
         )
         let firstNote = WorkspaceSidebarTree.firstExistingNotePath(in: projected.nodes, catalog: catalog)
@@ -612,20 +568,21 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             WorkspaceHierarchyItem(target: .note(path: "projects/spiti/work.md"), title: "Work", systemImage: "folder", icon: nil, isCurrent: false),
         ]
 
+        let spitiScope = WorkspaceLayoutScope(layoutID: WorkspaceLayoutID(rawValue: "spiti"), rootPath: "/projects/spiti")
         let inLayoutDescendant = MacBreadcrumbBar.hoistAdjustedParents(
             parents: parents,
             currentPath: "projects/spiti/work/ui.md",
             hoistRootPath: nil,
-            layoutRootPaths: ["/projects/spiti"],
+            layoutScope: spitiScope,
             pathCatalog: catalog
         )
-        XCTAssertEqual(inLayoutDescendant.map(\.title), ["Spiti+", "Work"])
+        XCTAssertEqual(inLayoutDescendant.map(\.title), ["Work"])
 
         let onLayoutRoot = MacBreadcrumbBar.hoistAdjustedParents(
             parents: [parents[0]],
             currentPath: "projects/spiti.md",
             hoistRootPath: nil,
-            layoutRootPaths: ["/projects/spiti"],
+            layoutScope: spitiScope,
             pathCatalog: catalog
         )
         XCTAssertEqual(onLayoutRoot.map(\.title), [])
@@ -636,7 +593,7 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             ],
             currentPath: "recipes/pasta.md",
             hoistRootPath: nil,
-            layoutRootPaths: ["/projects/spiti"],
+            layoutScope: spitiScope,
             pathCatalog: catalog
         )
         XCTAssertEqual(outOfScope.map(\.title), ["Recipes"])
@@ -648,7 +605,6 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             hoistState: WorkspaceSidebarHoistState(),
             layoutScope: .fullVault
         )
-        let spitiScope = WorkspaceLayoutScope(layoutID: WorkspaceLayoutID(rawValue: "spiti"), rootPaths: ["/projects/spiti"])
         let spitiID = MacBreadcrumbBar.targetIdentity(
             for: destination,
             showsSidebar: true,

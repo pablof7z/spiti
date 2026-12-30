@@ -83,6 +83,7 @@ fn normalize_root_paths_inner(id: &str, raw_paths: &[String], strict: bool) -> O
             result.push(scope);
         }
     }
+    result.truncate(1);
     Some(result)
 }
 
@@ -482,7 +483,7 @@ pub fn reconcile_moved_paths(
 pub fn reconcile_deleted_paths(
     root: &mut JsonMap<String, JsonValue>,
     deleted_note_keys: &HashSet<String>,
-    remaining_note_keys: &HashSet<String>,
+    _remaining_note_keys: &HashSet<String>,
 ) -> bool {
     if deleted_note_keys.is_empty() {
         return false;
@@ -502,40 +503,6 @@ pub fn reconcile_deleted_paths(
                     && prune_pinned_array(pins, deleted_note_keys)
                 {
                     changed = true;
-                }
-                if let Some(JsonValue::Array(roots)) = obj.get_mut("root_paths") {
-                    let deleted_notes: Vec<WorkspacePath> = deleted_note_keys
-                        .iter()
-                        .filter_map(|key| WorkspacePath::parse_normalized(key).ok())
-                        .collect();
-                    let remaining_notes: Vec<WorkspacePath> = remaining_note_keys
-                        .iter()
-                        .filter_map(|key| WorkspacePath::parse_normalized(key).ok())
-                        .collect();
-                    let before = roots.len();
-                    roots.retain(|item| {
-                        let Some(s) = item.as_str() else {
-                            return true;
-                        };
-                        let Ok(root_scope) = SettingsPath::from_scope_path(s) else {
-                            return false;
-                        };
-                        if root_scope.scope_path() == "/" {
-                            return false;
-                        }
-                        if !deleted_notes
-                            .iter()
-                            .any(|note| root_scope.contains_note(note))
-                        {
-                            return true;
-                        }
-                        remaining_notes
-                            .iter()
-                            .any(|note| root_scope.contains_note(note))
-                    });
-                    if roots.len() != before {
-                        changed = true;
-                    }
                 }
             }
         }

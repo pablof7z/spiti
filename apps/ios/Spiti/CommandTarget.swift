@@ -89,8 +89,6 @@ enum CommandID {
     static let focusPaneDown = "panes.focus-down"
 
     // Layouts
-    static let layoutNew = "layout.new"
-    static let layoutEditCurrent = "layout.edit-current"
     static let layoutDeleteCurrent = "layout.delete-current"
     static let layoutSwitch = "layout.switch"
 

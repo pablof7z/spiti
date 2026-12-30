@@ -407,14 +407,6 @@ struct WorkspaceCommandCatalog {
         addDispatched(CommandID.goHome, title: "Go to Home", category: .navigation, systemImage: "house",
             keywords: ["home", "root", "start"], footerVerb: "open")
 
-        addDispatched(CommandID.layoutNew, title: "Layout: New Layout…",
-            subtitle: "Create a live workspace layout",
-            category: .navigation, systemImage: "square.grid.2x2.fill",
-            keywords: ["layout", "workspace", "space", "new", "create"], footerVerb: "create")
-        addDispatched(CommandID.layoutEditCurrent, title: "Layout: Edit Current Layout…",
-            subtitle: "Rename, change icon, or edit workspace roots",
-            category: .navigation, systemImage: "slider.horizontal.3",
-            keywords: ["layout", "workspace", "roots", "edit"], footerVerb: "open")
         if !env.layoutController.activeLayoutID.isDefault {
             addDispatched(CommandID.layoutDeleteCurrent, title: "Layout: Delete Current Layout…",
                 subtitle: "Remove \(store.layout(id: env.layoutController.activeLayoutID).name)",

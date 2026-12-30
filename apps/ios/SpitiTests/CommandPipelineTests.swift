@@ -798,7 +798,7 @@ final class CommandPipelineTests: XCTestCase {
         store.edit("projects/trip.md", text: "# Trip\n")
         let focus = WorkspaceLayoutID(rawValue: "focus")
         try store.upsertLayout(
-            WorkspaceLayoutDefinition(id: focus, order: 1, name: "Focus", icon: "🎯", rootPaths: ["/projects"], pinnedPaths: [])
+            WorkspaceLayoutDefinition(id: focus, order: 1, name: "Focus", icon: "🎯", rootPath: "/projects", pinnedPaths: [])
         )
         let file = try store.notes.createCommandFile(
             operation: UUID().uuidString,
@@ -894,7 +894,7 @@ final class CommandPipelineTests: XCTestCase {
         store.edit("projects/second.md", text: "# Second\n")
         let focus = WorkspaceLayoutID(rawValue: "focus")
         try store.upsertLayout(
-            WorkspaceLayoutDefinition(id: focus, order: 1, name: "Focus", icon: "🎯", rootPaths: ["/projects"], pinnedPaths: [])
+            WorkspaceLayoutDefinition(id: focus, order: 1, name: "Focus", icon: "🎯", rootPath: "/projects", pinnedPaths: [])
         )
         var openedLayouts: [WorkspaceLayoutID] = []
         let workspace = WorkspaceRootView(
@@ -1132,8 +1132,6 @@ final class CommandPipelineTests: XCTestCase {
             (CommandID.newWindow, ["window"]),
             (CommandID.openFolder, ["window", "uri", "folder"]),
             (CommandID.layoutSwitch, ["layout", "name"]),
-            (CommandID.layoutNew, ["layout", "name"]),
-            (CommandID.layoutEditCurrent, ["layout", "name"]),
             (CommandID.editorAttachPhoto, ["attachment", "attachments", "path", "uri"]),
             (CommandID.editorTakePhoto, ["attachment", "attachments", "path", "uri"]),
             (CommandID.editorRecordVoiceNote, ["attachment", "attachments", "path", "uri"]),
@@ -1442,8 +1440,6 @@ final class CommandPipelineTests: XCTestCase {
             CommandID.newWindow: ["window"],
             CommandID.openFolder: ["window", "uri", "folder"],
             CommandID.addDevice: ["uri"],
-            CommandID.layoutNew: ["layout", "name"],
-            CommandID.layoutEditCurrent: ["layout", "name"],
             CommandID.layoutSwitch: ["layout", "name"],
             CommandID.editorCreatePage: ["path", "uri", "pane"],
             CommandID.editorAttachPhoto: ["attachment", "attachments", "path", "uri"],
@@ -1541,7 +1537,7 @@ final class CommandPipelineTests: XCTestCase {
         // layout.switch with disposition=new-window launches a new window for the requested layout
         let workID = WorkspaceLayoutID(rawValue: "work")
         try store.upsertLayout(
-            WorkspaceLayoutDefinition(id: workID, order: 1, name: "Work", icon: "💼", rootPaths: ["/notes"], pinnedPaths: [])
+            WorkspaceLayoutDefinition(id: workID, order: 1, name: "Work", icon: "💼", rootPath: "/notes", pinnedPaths: [])
         )
         var openedLayoutInWindow: WorkspaceLayoutID?
         let windowWorkspace = WorkspaceRootView(

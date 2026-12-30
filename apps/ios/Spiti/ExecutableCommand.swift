@@ -921,13 +921,13 @@ private extension LayoutSwitchArgs {
         guard parameterID == LayoutSwitchArgs.layout, let store else { return [] }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return store.layouts.compactMap { layout in
-            let rootTitles = layout.rootPaths.map { rootPath in
+            let rootTitle = layout.rootPath.map { rootPath in
                 WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)?.title
                     ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
             }
             let label = SidebarSwitcherLayoutPresentation.displayLabel(for: layout, sidebarTree: store.sidebarTree)
             if !q.isEmpty {
-                let haystack = ([label, layout.name, layout.id.rawValue] + rootTitles + layout.rootPaths)
+                let haystack = ([label, layout.name, layout.id.rawValue] + [rootTitle, layout.rootPath].compactMap { $0 })
                     .joined(separator: " ")
                     .lowercased()
                 guard haystack.contains(q) else { return nil }
@@ -935,7 +935,7 @@ private extension LayoutSwitchArgs {
             return PluginCommandCompletion(
                 id: layout.id.rawValue,
                 title: label,
-                subtitle: rootTitles.isEmpty ? "Full workspace" : rootTitles.joined(separator: ", "),
+                subtitle: rootTitle ?? "Full workspace",
                 systemImage: "square.grid.2x2",
                 section: "Layouts"
             )

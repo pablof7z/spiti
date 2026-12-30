@@ -21,8 +21,7 @@ struct WorkspaceSplitSidebarColumn: View {
     let onRunPinnedCommand: ((ResolvedPinnedCommand, String?, UUID?) -> Void)?
     let onSelectHistoryTarget: (WorkspaceSidebarSelection) -> Void
     let onSelectLayout: ((WorkspaceLayoutID) -> Void)?
-    let onEditLayout: ((WorkspaceLayoutDefinition) -> Void)?
-    let onAddRootToLayout: ((String, WorkspaceLayoutID) -> Void)?
+    let onDeleteLayout: ((WorkspaceLayoutID) -> Void)?
     let onOpenFolderInNewLayout: ((String) -> Void)?
     let onExpandAncestors: (WorkspaceSidebarSelection?, [WorkspaceSidebarNode]) -> Void
     let onOpenWithDisposition: ((WorkspaceSidebarSelection, Disposition) -> Void)?
@@ -31,7 +30,6 @@ struct WorkspaceSplitSidebarColumn: View {
     @State private var appearanceTarget: SettingsPathTarget?
     @State private var deleteErrorMessage: String?
     #if targetEnvironment(macCatalyst)
-    @State private var macTopBarHeight: CGFloat = 0
     @State private var macBottomAccessoryHeight: CGFloat = 0
     #endif
 
@@ -45,13 +43,13 @@ struct WorkspaceSplitSidebarColumn: View {
         return $expandedNodeIDs
     }
 
-    private func leaveHoist() {
-        let projection = WorkspaceSidebarTree.project(
-            tree: tree,
-            rootPaths: activeLayoutDefinition.rootPaths,
-            hoistState: hoistState
-        )
-        guard !projection.isCustomScoped else { return }
+    private func activateLayoutHeader(projection: WorkspaceSidebarTree.SidebarTreeProjection) {
+        if let rootNotePath = projection.scopedRootNotePath {
+            let target: WorkspaceSidebarSelection = .note(path: rootNotePath)
+            pendingSidebarNavigationTarget = selection == target ? nil : target
+            onSelectHistoryTarget(target)
+            return
+        }
         var state = hoistState
         state.applyNavigation(
             selection: selection,
@@ -59,20 +57,47 @@ struct WorkspaceSplitSidebarColumn: View {
             tree: tree
         )
         hoistState = state
-        onExpandAncestors(selection, tree)
+        if let startPath = store.resolvedStartPageStoragePath {
+            let target: WorkspaceSidebarSelection = .note(path: startPath)
+            pendingSidebarNavigationTarget = selection == target ? nil : target
+            onSelectHistoryTarget(target)
+        } else {
+            onExpandAncestors(selection, tree)
+        }
     }
 
     var body: some View {
         let activeLayout = activeLayoutDefinition
         let projection = WorkspaceSidebarTree.project(
             tree: tree,
-            rootPaths: activeLayout.rootPaths,
+            rootPath: activeLayout.rootPath,
             hoistState: hoistState
         )
-        let customLayouts = store.layouts.filter { !$0.id.isDefault }
+        let startPagePath = store.resolvedStartPageStoragePath
+        let startPageIcon = startPagePath.flatMap { store.linkMetadataEntry(forPath: $0)?.icon }
+        let activeIcon: ResolvedLayoutIcon? = activeLayout.id.isDefault
+            ? SidebarSwitcherLayoutPresentation.resolvedDefaultIcon(
+                startPagePath: startPagePath,
+                startPageIcon: startPageIcon,
+                folderIconImage: { store.folderIconImage(forDirectory: $0) },
+                noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) }
+            )
+            : SidebarSwitcherLayoutPresentation.resolvedIcon(
+                for: activeLayout,
+                sidebarTree: tree,
+                folderIconImage: { store.folderIconImage(forDirectory: $0) },
+                noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) }
+            )
+        let headerState = SidebarLayoutHeaderState(
+            groupTitle: resolvedGroupTitle,
+            activeLayout: activeLayout,
+            allLayouts: store.layouts,
+            rootNotePath: activeLayout.id.isDefault ? startPagePath : projection.scopedRootNotePath,
+            activeIcon: activeIcon
+        )
 
         #if targetEnvironment(macCatalyst)
-        let extraInsets = UIEdgeInsets(top: macTopBarHeight, left: 0, bottom: macBottomAccessoryHeight, right: 0)
+        let extraInsets = UIEdgeInsets(top: 0, left: 0, bottom: macBottomAccessoryHeight, right: 0)
         #else
         let extraInsets: UIEdgeInsets = .zero
         #endif
@@ -107,11 +132,13 @@ struct WorkspaceSplitSidebarColumn: View {
             selection: $selection,
             expandedNodeIDs: sidebarExpandedBinding,
             projectionKind: projection.kind,
-            emptyRootsLayoutName: projection.isMissingAllConfiguredRoots ? activeLayout.name : nil,
-            onAddRootsForEmptyLayout: projection.isMissingAllConfiguredRoots ? { onEditLayout?(activeLayout) } : nil,
-            onSwitchToDefaultLayout: projection.isMissingAllConfiguredRoots ? { onSelectLayout?(.default) } : nil,
-            customLayoutsForMenu: customLayouts,
-            onAddFolderToLayout: onAddRootToLayout,
+            emptyRootsLayoutName: projection.isMissingConfiguredRoot ? activeLayout.name : nil,
+            layoutHeaderState: headerState,
+            fullTreeForLayoutIcons: tree,
+            onActivateLayoutHeader: { activateLayoutHeader(projection: projection) },
+            onSelectLayout: onSelectLayout,
+            onDeleteLayout: onDeleteLayout,
+            onSwitchToDefaultLayout: projection.isMissingConfiguredRoot ? { onSelectLayout?(.default) } : nil,
             onOpenFolderInNewLayout: onOpenFolderInNewLayout,
             hoistRootPath: projection.hoistRootPath,
             onSelectHoistRoot: { targetRootPath in
@@ -254,29 +281,16 @@ struct WorkspaceSplitSidebarColumn: View {
                     actions: toolbarActions
                 )
             )
-            .safeAreaBar(edge: .top, spacing: 0) {
-                HStack(spacing: 8) {
-                    SidebarGroupSwitcherView(
-                        groupTitle: resolvedGroupTitle,
-                        style: .macHeader,
-                        accessibilityID: "sidebar-group-switcher",
-                        onDeHoist: leaveHoist
-                    )
-                    Spacer(minLength: 0)
-                    WorkspaceDownloadIndicator(download: sync.download)
-                }
-                .padding(.leading, 6)
-                .padding(.trailing, 12)
-                .padding(.top, 2)
-                .padding(.bottom, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { macTopBarHeight = $0 }
-            }
             .safeAreaBar(edge: .bottom, spacing: 0) {
-                SidebarAccessoriesHostView(
-                    pluginHost: store.pluginHost,
-                    onHeightChange: { macBottomAccessoryHeight = $0 }
-                )
+                VStack(alignment: .leading, spacing: 0) {
+                    WorkspaceDownloadIndicator(download: sync.download)
+                        .padding(.horizontal, 12)
+                    SidebarAccessoriesHostView(
+                        pluginHost: store.pluginHost,
+                        onHeightChange: { _ in }
+                    )
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { macBottomAccessoryHeight = $0 }
             }
         #else
         outline
@@ -284,16 +298,6 @@ struct WorkspaceSplitSidebarColumn: View {
                 WorkspaceDownloadIndicator(download: sync.download)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
-            }
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    SidebarGroupSwitcherView(
-                        groupTitle: resolvedGroupTitle,
-                        style: .macHeader,
-                        accessibilityID: "sidebar-group-switcher",
-                        onDeHoist: leaveHoist
-                    )
-                }
             }
             .modifier(SidebarSettingsToolbarModifier(actions: toolbarActions))
         #endif

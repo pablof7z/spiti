@@ -368,20 +368,6 @@ extension WorkspaceSceneCommandDispatcher {
             if let definition = BuiltInExecutableCommands.definition(for: id) {
                 return await definition.dispatch(self, input, canPrompt)
             }
-            if id == CommandID.layoutNew {
-                await environment.dismissLauncherBeforeCommand()
-                guard let saved = await environment.presentNewLayoutAsync(nil) else {
-                    return .unavailable(reason: "Cancelled")
-                }
-                return .executed(CommandOutputSchemas.layoutValue(layout: saved.id.rawValue, name: saved.name))
-            }
-            if id == CommandID.layoutEditCurrent {
-                await environment.dismissLauncherBeforeCommand()
-                guard let saved = await environment.presentEditCurrentLayoutAsync() else {
-                    return .unavailable(reason: "Cancelled")
-                }
-                return .executed(CommandOutputSchemas.layoutValue(layout: saved.id.rawValue, name: saved.name))
-            }
             if id == CommandID.editorCreatePage {
                 if let reason = CommandRegistry.builtInsByID[id]?.availability?.unavailableReason(
                     hasWindow: true,

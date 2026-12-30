@@ -259,7 +259,6 @@
 		A2FEE5FE34761B9AF9F68571 /* KanbanBoardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AAD6740AA0F04B6C50E3ABC /* KanbanBoardView.swift */; };
 		A3680B09C42F0CBBC258F903 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD91540E3B6EA5D1324A95F4 /* SearchView.swift */; };
 		A3BA371A6B42289291733E99 /* DevicePairingCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51C618B9D440AE09E9FC789D /* DevicePairingCoordinator.swift */; };
-		A4126C4E6410FFEEED1C3FD4 /* LayoutEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DFDBC2CC93B4EDDD75BBDBF /* LayoutEditorSheet.swift */; };
 		A4C7EC6F048A23D1977A75C4 /* WorkspaceNavigator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9E9DA17A1E9B43BA49F441A /* WorkspaceNavigator.swift */; };
 		A5723C23FC7EF67A8B69580C /* AppleCalendarMirrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82E5480D376C41F0C5DFAB52 /* AppleCalendarMirrorTests.swift */; };
 		A69EFD7B15B0ED26A12D2E71 /* EditorPreferencesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CA5DD364625A2DCE1ECA716 /* EditorPreferencesStore.swift */; };
@@ -674,7 +673,6 @@
 		8B15C423DDBA1F08BE97545B /* WorkspaceMentionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceMentionsTests.swift; sourceTree = "<group>"; };
 		8C0D93272A8F79D8C7197985 /* FloatingPaletteOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingPaletteOverlay.swift; sourceTree = "<group>"; };
 		8CE6C91B5E032BFEF4A990FD /* TemplateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateTests.swift; sourceTree = "<group>"; };
-		8DFDBC2CC93B4EDDD75BBDBF /* LayoutEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutEditorSheet.swift; sourceTree = "<group>"; };
 		8EF0CA38DEF51685CC53297B /* LocalDirectoryWorkspaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalDirectoryWorkspaceTests.swift; sourceTree = "<group>"; };
 		8F2061D41A33451FBF4BC21E /* WorkspaceSplitToolbars.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSplitToolbars.swift; sourceTree = "<group>"; };
 		8FCB68AA68F79ED243728A58 /* WorkspaceSyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSyncCoordinator.swift; sourceTree = "<group>"; };
@@ -978,7 +976,6 @@
 				E5644D1CA23757A33079856E /* LauncherSearchHeaderView.swift */,
 				E1320F5AE8821BC537A70939 /* LauncherView.swift */,
 				D69C2AC195634E2F5EEF9255 /* LayeredSettings.swift */,
-				8DFDBC2CC93B4EDDD75BBDBF /* LayoutEditorSheet.swift */,
 				22CD2509E14C9FBE3809477E /* LinkListDisplayCell.swift */,
 				75FFF60E6F6A0F7863E2BF8F /* LinkListDisplayProjection.swift */,
 				29FF6086737ABF5B105C365F /* LinkPresentation.swift */,
@@ -1870,7 +1867,6 @@
 				C7412C7B4C5D988A420C4D35 /* LauncherSearchHeaderView.swift in Sources */,
 				AE47B5F680055E4FBF06ADDE /* LauncherView.swift in Sources */,
 				4E67595F9E3E771508A20395 /* LayeredSettings.swift in Sources */,
-				A4126C4E6410FFEEED1C3FD4 /* LayoutEditorSheet.swift in Sources */,
 				D131FE6FC6619D6D158A3A34 /* LinkListDisplayCell.swift in Sources */,
 				50F5F4F8177F61E6BF137805 /* LinkListDisplayProjection.swift in Sources */,
 				861D41A9B99F8C2AF0F4F8EF /* LinkPresentation.swift in Sources */,

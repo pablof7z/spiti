@@ -149,8 +149,6 @@ struct WorkspaceRootView: View {
     @State var macPaneFrames: [UUID: CGRect] = [:]
     @State var macSplitContainerSize: CGSize = .zero
 
-    @State var layoutEditorPresentation: LayoutEditorPresentation? = nil
-    @State var pendingLayoutEditorCompletion: (@MainActor (WorkspaceLayoutDefinition?) -> Void)? = nil
     @State var pendingPluginSheetDismiss: (@MainActor () -> Void)? = nil
     @State var pendingDeleteLayoutID: WorkspaceLayoutID? = nil
     @State var showingTreeSheet = false
@@ -315,19 +313,14 @@ struct WorkspaceRootView: View {
                     onOpenInNewWindow: macOpenInNewWindowHandler,
                     activeLayoutID: layoutController.activeLayoutID,
                     onSelectLayout: { selectLayout($0) },
-                    onCreateLayout: { presentNewLayoutSheet(initialRootPath: nil) },
-                    onEditLayout: { layoutEditorPresentation = LayoutEditorPresentation(existingLayout: $0, initialRootPath: nil) },
-                    onAddRootToLayout: { rootPath, layoutID in
-                        try? store.addRootPath(rootPath, to: layoutID)
-                    },
-                    onOpenFolderInNewLayout: { rootPath in
-                        presentNewLayoutSheet(initialRootPath: rootPath)
-                    }
+                    onDeleteLayout: { pendingDeleteLayoutID = $0 },
+                    onOpenFolderInNewLayout: { openFolderInLayout($0) }
                 )
                 .environment(\.workspaceWebViewPool, webViewPool)
                 .environment(\.documentBlockRequests, documentBlockRequests)
                 .environment(\.activeEditorTarget, activeEditorTarget)
                 .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
+                .environment(\.activeWorkspaceLayoutScope, activeLayoutScope)
                 .environment(\.workspaceWindowSceneID, windowSceneID)
             } else {
                 ZStack {
@@ -336,6 +329,7 @@ struct WorkspaceRootView: View {
                         .environment(\.documentBlockRequests, documentBlockRequests)
                         .environment(\.activeEditorTarget, activeEditorTarget)
                         .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
+                .environment(\.activeWorkspaceLayoutScope, activeLayoutScope)
                         .environment(\.workspaceWindowSceneID, windowSceneID)
                         .environment(\.workspaceRunPinnedCommand, { resolved, notePath in
                             makeCommandDispatcher().executePinnedCommand(resolved, contextNotePath: notePath)
@@ -403,57 +397,19 @@ struct WorkspaceRootView: View {
                             openSettings()
                         },
                         activeLayoutID: layoutController.activeLayoutID,
-                        onCreateLayout: {
-                            showingTreeSheet = false
-                            presentNewLayoutSheet(initialRootPath: nil)
+                        onSelectLayout: {
+                            selectLayout($0)
                         },
-                        onEditLayout: { layout in
+                        onDeleteLayout: {
                             showingTreeSheet = false
-                            layoutEditorPresentation = LayoutEditorPresentation(existingLayout: layout, initialRootPath: nil)
+                            pendingDeleteLayoutID = $0
                         },
-                        onSwitchToDefaultLayout: {
-                            selectLayout(.default)
+                        onOpenFolderInNewLayout: { rootPath in
+                            openFolderInLayout(rootPath)
                         }
                     )
                 }
             }
-        }
-        .sheet(item: $layoutEditorPresentation, onDismiss: {
-            let pending = pendingLayoutEditorCompletion
-            pendingLayoutEditorCompletion = nil
-            pending?(nil)
-        }) { presentation in
-            let initialRootNode: WorkspaceSidebarNode? = presentation.initialRootPath.flatMap { rootPath in
-                WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)
-            }
-            let initialName: String? = presentation.initialRootPath.map { rootPath in
-                initialRootNode?.title
-                    ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
-            }
-            let initialRoots: [String] = presentation.initialRootPath.map { [$0] } ?? []
-            LayoutEditorSheet(
-                existingLayout: presentation.existingLayout,
-                initialName: initialName,
-                initialRootPaths: initialRoots,
-                nextOrder: store.nextCustomLayoutOrder,
-                sidebarTree: store.sidebarTree,
-                folderIconImage: { store.folderIconImage(forDirectory: $0) },
-                noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
-                onSave: { definition in
-                    saveLayoutDefinition(definition, switchAfterCreate: presentation.existingLayout == nil)
-                    let pending = pendingLayoutEditorCompletion
-                    pendingLayoutEditorCompletion = nil
-                    pending?(definition)
-                },
-                onDelete: presentation.existingLayout.map { _ in
-                    { id in
-                        performDeleteLayout(id: id)
-                        let pending = pendingLayoutEditorCompletion
-                        pendingLayoutEditorCompletion = nil
-                        pending?(nil)
-                    }
-                }
-            )
         }
         .confirmationDialog(
             "Delete Current Layout?",
@@ -553,7 +509,6 @@ struct WorkspaceRootView: View {
             #endif
             webViewPool.evictAll()
             let dismiss = pendingPluginSheetDismiss; pendingPluginSheetDismiss = nil; dismiss?()
-            let layoutDone = pendingLayoutEditorCompletion; pendingLayoutEditorCompletion = nil; layoutDone?(nil)
             let contactDone = pendingContactPickerCompletion; pendingContactPickerCompletion = nil; contactDone?(nil)
             newContactTarget?.onComplete?(nil); newViewTarget?.onComplete?(nil)
             let registered = commandBridge.registeredSceneID ?? ActiveSceneTracker.registrationID(for: windowSceneID)
@@ -646,6 +601,7 @@ struct WorkspaceRootView: View {
                 if let path = commandPalettePageSettingsPath {
                     commandPalettePageSettings(for: path)
                         .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
+                .environment(\.activeWorkspaceLayoutScope, activeLayoutScope)
                 }
             }
 

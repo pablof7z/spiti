@@ -6,10 +6,19 @@ private struct ActiveWorkspaceLayoutIDKey: EnvironmentKey {
     static let defaultValue: WorkspaceLayoutID = .default
 }
 
+private struct ActiveWorkspaceLayoutScopeKey: EnvironmentKey {
+    static let defaultValue: WorkspaceLayoutScope = .fullVault
+}
+
 extension EnvironmentValues {
     var activeWorkspaceLayoutID: WorkspaceLayoutID {
         get { self[ActiveWorkspaceLayoutIDKey.self] }
         set { self[ActiveWorkspaceLayoutIDKey.self] = newValue }
+    }
+
+    var activeWorkspaceLayoutScope: WorkspaceLayoutScope {
+        get { self[ActiveWorkspaceLayoutScopeKey.self] }
+        set { self[ActiveWorkspaceLayoutScopeKey.self] = newValue }
     }
 }
 import SpitiPluginKit
@@ -740,7 +749,7 @@ struct WorkspaceLayoutDefinition: Codable, Equatable, Hashable, Identifiable, Se
     var order: UInt32
     var name: String
     var icon: String?
-    var rootPaths: [String]
+    var rootPath: String?
     var pinnedPaths: [String]
 
     static func makeDefault(pinnedPaths: [String] = []) -> WorkspaceLayoutDefinition {
@@ -749,13 +758,13 @@ struct WorkspaceLayoutDefinition: Codable, Equatable, Hashable, Identifiable, Se
             order: 0,
             name: "Default",
             icon: nil,
-            rootPaths: [],
+            rootPath: nil,
             pinnedPaths: pinnedPaths
         )
     }
 
     var scope: WorkspaceLayoutScope {
-        WorkspaceLayoutScope(layoutID: id, rootPaths: rootPaths)
+        WorkspaceLayoutScope(layoutID: id, rootPath: rootPath)
     }
 }
 

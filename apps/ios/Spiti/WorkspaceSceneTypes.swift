@@ -18,13 +18,6 @@ struct PendingTemplateLaunch: Identifiable {
     let sourcePaneID: UUID?
 }
 
-struct LayoutEditorPresentation: Identifiable {
-    let id = UUID()
-    let existingLayout: WorkspaceLayoutDefinition?
-    let initialRootPath: String?
-    var onComplete: (@MainActor (WorkspaceLayoutDefinition?) -> Void)? = nil
-}
-
 struct WorkspaceCreationSheetsModifier: ViewModifier {
     let store: WorkspaceStore
     let activeNewNoteDirectory: String

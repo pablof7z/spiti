@@ -377,7 +377,7 @@ fn person_layouts_upsert_delete_root_normalization_and_move_delete_reconciliatio
     };
     assert!(peer.upsert_person_layout(bad).is_err());
 
-    // Valid multi-root layout normalizes directory scopes and note pins.
+    // Single-root layout normalizes its directory scope (keeping at most one root) and note pins.
     let mosaico = notes_peer::WorkspaceLayoutRecord {
         id: "mosaico".into(),
         order: 1,
@@ -390,10 +390,7 @@ fn person_layouts_upsert_delete_root_normalization_and_move_delete_reconciliatio
     let layouts = peer.person_layouts().unwrap();
     assert_eq!(layouts.len(), 2);
     assert_eq!(layouts[1].id, "mosaico");
-    assert_eq!(
-        layouts[1].root_paths,
-        vec!["/projects/mosaico", "/projects/fava"]
-    );
+    assert_eq!(layouts[1].root_paths, vec!["/projects/mosaico"]);
     assert_eq!(layouts[1].pinned_paths, vec!["projects/mosaico/home.md"]);
 
     // Moving directory remaps both root_paths and pinned_paths in SETTINGS_ROOM.
@@ -405,17 +402,15 @@ fn person_layouts_upsert_delete_root_normalization_and_move_delete_reconciliatio
     )
     .unwrap();
     let after_move = peer.person_layouts().unwrap();
-    assert_eq!(
-        after_move[1].root_paths,
-        vec!["/archive/mosaico", "/projects/fava"]
-    );
+    assert_eq!(after_move[1].root_paths, vec!["/archive/mosaico"]);
     assert_eq!(after_move[1].pinned_paths, vec!["archive/mosaico/home.md"]);
 
-    // Deleting notes prunes vanished pinned_paths and emptied root_paths.
+    // Deleting notes prunes vanished pinned_paths while preserving the layout's configured root
+    // so a custom layout never silently degrades into a full-vault layout.
     peer.delete_notes_with_assets(vec!["archive/mosaico/home.md".into()])
         .unwrap();
     let after_delete = peer.person_layouts().unwrap();
-    assert_eq!(after_delete[1].root_paths, vec!["/projects/fava"]);
+    assert_eq!(after_delete[1].root_paths, vec!["/archive/mosaico"]);
     assert!(after_delete[1].pinned_paths.is_empty());
 
     // Default layout cannot be deleted; custom layout can.

@@ -40,8 +40,6 @@ struct WorkspaceCommandEnvironment {
     let presentNewContactAsync: (String, String, Disposition?, UUID?) async -> CreatedNoteResult?
     let presentNewViewAsync: (String, String, Disposition?, UUID?) async -> CreatedNoteResult?
     let startTemplateLaunch: (TemplateLaunchRequest, Disposition, UUID?) -> NavigationPlacement
-    let presentNewLayoutAsync: (String?) async -> WorkspaceLayoutDefinition?
-    let presentEditCurrentLayoutAsync: () async -> WorkspaceLayoutDefinition?
     let confirmDeleteCurrentLayout: () -> Void
     let selectLayout: (WorkspaceLayoutID) -> Void
     let presentPageSettings: (String) -> Void
@@ -770,15 +768,6 @@ extension WorkspaceRootView {
             },
             startTemplateLaunch: { request, disposition, sourcePaneID in
                 startTemplateLaunch(request, disposition: disposition, sourcePaneID: sourcePaneID)
-            },
-            presentNewLayoutAsync: { initialRootPath in
-                await presentLayoutEditorAndAwait(existingLayout: nil, initialRootPath: initialRootPath)
-            },
-            presentEditCurrentLayoutAsync: {
-                await presentLayoutEditorAndAwait(
-                    existingLayout: store.layout(id: layoutController.activeLayoutID),
-                    initialRootPath: nil
-                )
             },
             confirmDeleteCurrentLayout: { pendingDeleteLayoutID = layoutController.activeLayoutID },
             selectLayout: { selectLayout($0) },

@@ -47,9 +47,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
     var onOpenLauncher: (() -> Void)? = nil
     let onOpenSettings: () -> Void
     var activeLayoutID: WorkspaceLayoutID = .default
-    var onCreateLayout: (() -> Void)? = nil
-    var onEditLayout: ((WorkspaceLayoutDefinition) -> Void)? = nil
-    var onSwitchToDefaultLayout: (() -> Void)? = nil
+    var onSelectLayout: ((WorkspaceLayoutID) -> Void)? = nil
+    var onDeleteLayout: ((WorkspaceLayoutID) -> Void)? = nil
+    var onOpenFolderInNewLayout: ((String) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expandedNodeIDs: Set<String> = []
@@ -59,7 +59,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
     @State private var isDraggingHorizontally = false
     @State private var pendingDeletePaths: [String] = []
     @State private var deleteErrorMessage: String?
-    @State private var topBarHeight: CGFloat = 0
     @State private var bottomBarHeight: CGFloat = 0
 
     private var drawerAnimation: Animation? {
@@ -100,8 +99,30 @@ struct WorkspaceSidebarDrawerOverlay: View {
         let activeLayout = store.layout(id: activeLayoutID)
         let projection = WorkspaceSidebarTree.project(
             tree: tree,
-            rootPaths: activeLayout.rootPaths,
+            rootPath: activeLayout.rootPath,
             hoistState: hoistState
+        )
+        let startPagePath = store.resolvedStartPageStoragePath
+        let startPageIcon = startPagePath.flatMap { store.linkMetadataEntry(forPath: $0)?.icon }
+        let activeIcon: ResolvedLayoutIcon? = activeLayout.id.isDefault
+            ? SidebarSwitcherLayoutPresentation.resolvedDefaultIcon(
+                startPagePath: startPagePath,
+                startPageIcon: startPageIcon,
+                folderIconImage: { store.folderIconImage(forDirectory: $0) },
+                noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) }
+            )
+            : SidebarSwitcherLayoutPresentation.resolvedIcon(
+                for: activeLayout,
+                sidebarTree: tree,
+                folderIconImage: { store.folderIconImage(forDirectory: $0) },
+                noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) }
+            )
+        let headerState = SidebarLayoutHeaderState(
+            groupTitle: groupTitle,
+            activeLayout: activeLayout,
+            allLayouts: store.layouts,
+            rootNotePath: activeLayout.id.isDefault ? startPagePath : projection.scopedRootNotePath,
+            activeIcon: activeIcon
         )
 
         GeometryReader { geo in
@@ -156,11 +177,14 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     expandedNodeIDs: $expandedNodeIDs,
                     scrollToSelectionToken: scrollToSelectionToken,
                     projectionKind: projection.kind,
-                    emptyRootsLayoutName: projection.isMissingAllConfiguredRoots ? activeLayout.name : nil,
-                    onAddRootsForEmptyLayout: onEditLayout.map { handler in
-                        { handler(activeLayout) }
-                    },
-                    onSwitchToDefaultLayout: onSwitchToDefaultLayout,
+                    emptyRootsLayoutName: projection.isMissingConfiguredRoot ? activeLayout.name : nil,
+                    layoutHeaderState: headerState,
+                    fullTreeForLayoutIcons: tree,
+                    onActivateLayoutHeader: { activateLayoutHeader(projection: projection) },
+                    onSelectLayout: onSelectLayout,
+                    onDeleteLayout: onDeleteLayout,
+                    onSwitchToDefaultLayout: projection.isMissingConfiguredRoot ? { onSelectLayout?(.default) } : nil,
+                    onOpenFolderInNewLayout: onOpenFolderInNewLayout,
                     hoistRootPath: projection.hoistRootPath,
                     onSelectHoistRoot: { targetRootPath in
                         guard !projection.isCustomScoped else { return }
@@ -239,16 +263,10 @@ struct WorkspaceSidebarDrawerOverlay: View {
                             handler(resolved, notePath)
                         }
                     },
-                    extraContentInsets: UIEdgeInsets(top: topBarHeight, left: 0, bottom: bottomBarHeight, right: 0)
+                    extraContentInsets: UIEdgeInsets(top: 0, left: 0, bottom: bottomBarHeight, right: 0)
                 )
-                .ignoresSafeArea()
+                .ignoresSafeArea(edges: .bottom)
                 .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-                .safeAreaBar(edge: .top, spacing: 0) {
-                    drawerHeader()
-                        .padding(.top, 4)
-                        .padding(.bottom, 2)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBarHeight = $0 }
-                }
                 .safeAreaBar(edge: .bottom, spacing: 0) {
                     drawerFooterBar
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
@@ -379,15 +397,12 @@ struct WorkspaceSidebarDrawerOverlay: View {
         }
     }
 
-    private func leaveHoist() {
+    private func activateLayoutHeader(projection: WorkspaceSidebarTree.SidebarTreeProjection) {
+        if let rootNotePath = projection.scopedRootNotePath {
+            onSelectDestination(.note(path: rootNotePath))
+            return
+        }
         let tree = store.sidebarTree
-        let activeLayout = store.layout(id: activeLayoutID)
-        let projection = WorkspaceSidebarTree.project(
-            tree: tree,
-            rootPaths: activeLayout.rootPaths,
-            hoistState: hoistState
-        )
-        guard !projection.isCustomScoped else { return }
         var state = hoistState
         state.applyNavigation(
             selection: currentSelection,
@@ -395,19 +410,13 @@ struct WorkspaceSidebarDrawerOverlay: View {
             tree: tree
         )
         hoistState = state
-        if let notePath = currentSelection.activeNotePath {
+        if let startPath = store.resolvedStartPageStoragePath {
+            onSelectDestination(.note(path: startPath))
+        } else if let notePath = currentSelection.activeNotePath {
             expandedNodeIDs.formUnion(
                 WorkspaceSidebarTree.ancestorIDs(forNotePath: notePath, in: tree)
             )
         }
-    }
-
-    private func drawerHeader() -> some View {
-        SidebarGroupSwitcherView(
-            groupTitle: groupTitle,
-            accessibilityID: "sidebar-drawer-header",
-            onDeHoist: leaveHoist
-        )
     }
 
     private var drawerFooterBar: some View {

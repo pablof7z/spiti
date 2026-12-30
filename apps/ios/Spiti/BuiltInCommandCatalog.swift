@@ -534,22 +534,6 @@ enum CommandRegistry {
             iPadDefault: HotkeyBinding(key: .character("t"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
-            id: CommandID.layoutNew, title: "Layout: New Layout…", subtitle: "Create a live workspace layout",
-            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil,
-            discovery: .init(scope: .window, description: "Create a live workspace layout", capability: \CommandMenuCapabilities.hasActiveWorkspace, unavailableReason: "No active workspace"),
-            outputFields: CommandOutputSchemas.layout,
-            requiresInteractiveUI: true
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.layoutEditCurrent, title: "Layout: Edit Current Layout…", subtitle: "Rename, change icon, or edit workspace roots",
-            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
-            macDefault: nil, iPadDefault: nil,
-            discovery: .init(scope: .window, description: "Edit the current workspace layout", capability: \CommandMenuCapabilities.hasActiveWorkspace, unavailableReason: "No active workspace"),
-            outputFields: CommandOutputSchemas.layout,
-            requiresInteractiveUI: true
-        ),
-        BuiltInCommandDefinition(
             id: CommandID.layoutDeleteCurrent, title: "Layout: Delete Current Layout…", subtitle: "Remove the active custom layout",
             scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
             macDefault: nil, iPadDefault: nil,

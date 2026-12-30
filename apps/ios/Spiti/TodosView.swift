@@ -29,6 +29,7 @@ struct TodosView: View {
     @Environment(\.workspaceOpenWebLink) private var openWebLink
     @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
     @Environment(\.navigationHoverPreview) private var hoverPreview
+    @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
     #endif
 
     @State private var sortSpec: SortSpec
@@ -384,7 +385,7 @@ struct TodosView: View {
                                         .font(.body)
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
-                                    if let breadcrumb = activeScope.relativeBreadcrumb(for: section.page.pagePath, in: store.index) {
+                                    if let breadcrumb = layoutScope.relativeBreadcrumbString(forStoragePath: section.page.pagePath, in: store.index, fallbackScope: activeScope) {
                                         Text(breadcrumb)
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
@@ -1199,11 +1200,12 @@ struct TodoSectionHeaderRow: View {
     let activeScope: WorkspaceScope
     let index: WorkspaceIndex
     let onOpenPage: (String) -> Void
+    @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
 
     var body: some View {
         let group = section.page
         let count = section.openCount
-        let breadcrumb = activeScope.relativeBreadcrumb(for: group.pagePath, in: index)
+        let breadcrumb = layoutScope.relativeBreadcrumbString(forStoragePath: group.pagePath, in: index, fallbackScope: activeScope)
         HStack(alignment: .center, spacing: 8) {
             Button {
                 onOpenPage(group.pagePath)

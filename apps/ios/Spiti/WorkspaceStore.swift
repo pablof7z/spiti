@@ -1357,7 +1357,7 @@ final class WorkspaceStore {
                     order: rec.order,
                     name: rec.name,
                     icon: rec.icon,
-                    rootPaths: rec.rootPaths,
+                    rootPath: rec.rootPaths.first,
                     pinnedPaths: rec.pinnedPaths
                 )
             }
@@ -3981,7 +3981,7 @@ final class WorkspaceStore {
             order: definition.order,
             name: definition.name,
             icon: definition.icon,
-            rootPaths: definition.rootPaths,
+            rootPaths: definition.rootPath.map { [$0] } ?? [],
             pinnedPaths: definition.pinnedPaths
         )
         try notes.upsertPersonLayout(layout: record)
@@ -3993,19 +3993,6 @@ final class WorkspaceStore {
         try notes.deletePersonLayout(layoutId: id.rawValue)
         try reload()
         notifyChangeObservers(.layoutDeleted(id))
-    }
-
-    func addRootPath(_ rawScopePath: String, to layoutID: WorkspaceLayoutID) throws {
-        guard !layoutID.isDefault,
-              let normalized = WorkspaceLayoutScope.rootScopePath(from: rawScopePath) else {
-            return
-        }
-        var target = layout(id: layoutID)
-        guard !target.rootPaths.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) else {
-            return
-        }
-        target.rootPaths.append(normalized)
-        try upsertLayout(target)
     }
 
     func pinnedPaths(for layoutID: WorkspaceLayoutID) -> [String] {

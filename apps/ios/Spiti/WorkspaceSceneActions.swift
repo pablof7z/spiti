@@ -87,15 +87,13 @@ extension WorkspaceRootView {
     }
 
     var activeLayoutScope: WorkspaceLayoutScope {
-        let def = activeLayoutDefinition
-        return WorkspaceLayoutScope(layoutID: def.id, rootPaths: def.rootPaths)
+        activeLayoutDefinition.scope
     }
 
     var defaultScopedNewNoteDirectory: String {
         let layout = store.layout(id: layoutController.activeLayoutID)
-        let uniqueRoots = WorkspaceSidebarTree.deduplicatedRootScopes(from: layout.rootPaths)
-        guard uniqueRoots.count == 1 else { return "" }
-        return CanonicalLogicalPath(uniqueRoots[0]).relativeDirectoryPath
+        guard let rootPath = layout.rootPath.flatMap(WorkspaceLayoutScope.rootScopePath(from:)) else { return "" }
+        return CanonicalLogicalPath(rootPath).relativeDirectoryPath
     }
 
     var activeNewNoteDirectory: String {
@@ -448,19 +446,38 @@ extension WorkspaceRootView {
         #endif
     }
 
-    func presentNewLayoutSheet(initialRootPath: String?) {
-        layoutEditorPresentation = LayoutEditorPresentation(
-            existingLayout: nil,
-            initialRootPath: initialRootPath
+    func openFolderInLayout(_ rawRootPath: String) {
+        guard let scope = WorkspaceLayoutScope.rootScopePath(from: rawRootPath) else { return }
+        if let existing = store.layouts.first(where: {
+            !$0.id.isDefault && $0.rootPath?.caseInsensitiveCompare(scope) == .orderedSame
+        }) {
+            selectLayout(existing.id)
+            return
+        }
+        let rootNode = WorkspaceSidebarTree.node(forLogicalPath: scope, in: store.sidebarTree)
+        let rawName = rootNode?.title
+            ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(scope).relativeDirectoryPath)
+        let name = String(rawName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
+        let definition = WorkspaceLayoutDefinition(
+            id: .generate(),
+            order: max(1, store.nextCustomLayoutOrder),
+            name: name.isEmpty ? "Layout" : name,
+            icon: nil,
+            rootPath: scope,
+            pinnedPaths: []
         )
+        saveLayoutDefinition(definition, switchAfterCreate: true)
     }
 
     static func fallbackSelection(for layoutID: WorkspaceLayoutID, in store: WorkspaceStore) -> WorkspaceSidebarSelection {
         let def = store.layout(id: layoutID)
-        guard !def.rootPaths.isEmpty else { return store.defaultSelection }
+        guard let rootPath = def.rootPath else { return store.defaultSelection }
+        if let rootStoragePath = store.pathCatalog.resolveStoragePath(forLogical: rootPath) {
+            return .note(path: rootStoragePath)
+        }
         let projected = WorkspaceSidebarTree.project(
             tree: store.sidebarTree,
-            rootPaths: def.rootPaths,
+            rootPath: rootPath,
             hoistState: WorkspaceSidebarHoistState()
         )
         if let firstNote = WorkspaceSidebarTree.firstExistingNotePath(
@@ -468,10 +485,6 @@ extension WorkspaceRootView {
             catalog: store.pathCatalog
         ) {
             return .note(path: firstNote)
-        }
-        if let firstRoot = def.rootPaths.first,
-           let storagePath = store.pathCatalog.resolveStoragePath(forLogical: firstRoot) {
-            return .note(path: storagePath)
         }
         return store.defaultSelection
     }
@@ -617,24 +630,6 @@ extension WorkspaceRootView {
             sourcePaneID: sourcePaneID,
             onComplete: { result in action.finish(result) }
         )
-        return await action.wait()
-    }
-
-    func presentLayoutEditorAndAwait(
-        existingLayout: WorkspaceLayoutDefinition?,
-        initialRootPath: String?
-    ) async -> WorkspaceLayoutDefinition? {
-        let prior = pendingLayoutEditorCompletion
-        pendingLayoutEditorCompletion = nil
-        prior?(nil)
-        let action = SingleShotAction<WorkspaceLayoutDefinition>()
-        let presentation = LayoutEditorPresentation(
-            existingLayout: existingLayout,
-            initialRootPath: initialRootPath,
-            onComplete: { saved in action.finish(saved) }
-        )
-        pendingLayoutEditorCompletion = presentation.onComplete
-        layoutEditorPresentation = presentation
         return await action.wait()
     }
 

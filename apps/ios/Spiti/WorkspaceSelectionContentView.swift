@@ -362,7 +362,7 @@ struct WorkspaceDestinationRouter: View {
             .id(destination)
         case .search:
             let layoutDef = store.layout(id: activeWorkspaceLayoutID)
-            let layoutScope = WorkspaceLayoutScope(layoutID: layoutDef.id, rootPaths: layoutDef.rootPaths)
+            let layoutScope = layoutDef.scope
             WorkspaceSearchView(
                 store: store,
                 sync: sync,

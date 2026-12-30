@@ -122,6 +122,7 @@ struct CardsBlockEditorSheet: View {
     let onSave: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
     @State private var items: [EditableCardItem]
     @State private var colors: [String]
     @State private var isAddingCard = false
@@ -274,6 +275,7 @@ private struct CardLinkPickerSheet: View {
     let onPick: (_ target: String, _ label: String, _ alias: String?, _ usesWikilink: Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
     @State private var targetText = ""
     @State private var aliasText = ""
     @State private var searchQuery = ""
@@ -320,7 +322,7 @@ private struct CardLinkPickerSheet: View {
                                     Text(entry.title)
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
-                                    if let dir = entry.directoryLabel, !dir.isEmpty {
+                                    if let dir = layoutScope.relativeDirectoryLabel(for: entry.directoryLabel), !dir.isEmpty {
                                         Text(dir)
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
