@@ -401,6 +401,11 @@ final class WorkspacePool: ObservableObject {
         reconcileSyncActivity()
     }
 
+    func markSceneFocused(_ sceneID: String) {
+        guard let windowID = windowRegistry.windowID(for: sceneID) else { return }
+        setWindowActive(windowID, isActive: true)
+    }
+
     func unregisterWindow(_ windowID: UUID) {
         windowLocations.removeValue(forKey: windowID)
         windowActiveStates.removeValue(forKey: windowID)

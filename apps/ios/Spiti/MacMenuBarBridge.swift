@@ -72,6 +72,37 @@ final class SpitiMacBridgeLoader {
         return NavigationModifiers(rawValue: Int(bits & 0xF))
     }
 
+    func currentKeySceneID() -> String? {
+        guard let instance = ensureLoaded() else { return nil }
+        let selector = NSSelectorFromString("currentKeySceneID")
+        guard instance.responds(to: selector) else { return nil }
+        return instance.perform(selector)?.takeUnretainedValue() as? String
+    }
+
+    func installKeyWindowMonitor(_ onChange: @escaping @MainActor (String?) -> Void) {
+        guard let instance = ensureLoaded() else { return }
+        let selector = NSSelectorFromString("installKeyWindowMonitor:")
+        guard let imp = instance.method(for: selector) else {
+            Self.logger.error("SpitiMacBridgePlugin missing installKeyWindowMonitor: selector")
+            return
+        }
+        typealias InstallKeyWindowFn = @convention(c) (
+            AnyObject,
+            Selector,
+            @convention(block) (NSString?) -> Void
+        ) -> Void
+        let fn = unsafeBitCast(imp, to: InstallKeyWindowFn.self)
+        let block: @convention(block) (NSString?) -> Void = { raw in
+            let sceneID = raw as String?
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { onChange(sceneID) }
+            } else {
+                Task { @MainActor in onChange(sceneID) }
+            }
+        }
+        fn(instance, selector, block)
+    }
+
     func setCursorKind(_ kind: MacCursorKind) {
         guard let instance = ensureLoaded() else { return }
         let selector = NSSelectorFromString("setCursorKind:")

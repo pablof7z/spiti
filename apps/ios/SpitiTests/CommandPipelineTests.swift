@@ -2342,52 +2342,70 @@ final class CommandPipelineTests: XCTestCase {
         let sceneAID = sceneA.session.persistentIdentifier
         let sceneBID = sceneB.session.persistentIdentifier
 
-        var didBecomeKeyCount = 0
-        let keyObs = NotificationCenter.default.addObserver(
-            forName: UIWindow.didBecomeKeyNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            didBecomeKeyCount += 1
-        }
-        defer { NotificationCenter.default.removeObserver(keyObs) }
-
         let tracker = ActiveSceneTracker()
         let router = WorkspaceCommandRouter(tracker: tracker)
         let dispA = SceneRecordingDispatcher()
         let dispB = SceneRecordingDispatcher()
-        let tokenA = router.register(sceneID: sceneAID, dispatcher: dispA, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true, hasToggleSidebar: true), catalog: dispA)
-        let tokenB = router.register(sceneID: sceneBID, dispatcher: dispB, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true, hasToggleSidebar: true), catalog: dispB)
+        let tokenA = router.register(
+            sceneID: sceneAID,
+            dispatcher: dispA,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true, hasToggleSidebar: true, isLauncherOpen: true),
+            catalog: dispA
+        )
+        let tokenB = router.register(
+            sceneID: sceneBID,
+            dispatcher: dispB,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true, hasToggleSidebar: true, isLauncherOpen: false),
+            catalog: dispB
+        )
         defer {
             router.unregister(sceneID: sceneAID, token: tokenA)
             router.unregister(sceneID: sceneBID, token: tokenB)
         }
 
         // Focus sceneB
+        MacMenuBarBridge.shared.activateApp()
         UIApplication.shared.requestSceneSessionActivation(sceneB.session, userActivity: nil, options: nil, errorHandler: nil)
         sceneB.keyWindow?.makeKeyAndVisible()
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(nanoseconds: 300_000_000)
 
-        let diagB = "after-focus-B: sceneA.isKey=\(String(describing: sceneA.keyWindow?.isKeyWindow)) sceneB.isKey=\(String(describing: sceneB.keyWindow?.isKeyWindow)) sceneA.state=\(sceneA.activationState.rawValue) sceneB.state=\(sceneB.activationState.rawValue) didBecomeKeyCount=\(didBecomeKeyCount)"
+        let diagB = "after-focus-B: sceneAID=\(sceneAID) sceneBID=\(sceneBID) bridgeKey=\(String(describing: SpitiMacBridgeLoader.shared.currentKeySceneID()))"
         _ = await router.dispatch(.command(id: CommandID.launcher), input: .interactive())
         _ = await router.dispatch(.command(id: CommandID.toggleSidebar), input: .interactive())
 
         XCTAssertEqual(dispB.dispatchedTargets, [.command(id: CommandID.launcher), .command(id: CommandID.toggleSidebar)], "Expected sceneB to receive hotkeys while focused (\(diagB))")
         XCTAssertTrue(dispA.dispatchedTargets.isEmpty, "Expected sceneA not to receive hotkeys while sceneB is focused (\(diagB))")
+        XCTAssertEqual(ActiveSceneTracker.shared.mostRecentForegroundSceneID, sceneBID, "Expected key-window monitor to mark sceneB active (\(diagB))")
 
         // Now focus sceneA
         dispA.dispatchedTargets.removeAll()
         dispB.dispatchedTargets.removeAll()
         UIApplication.shared.requestSceneSessionActivation(sceneA.session, userActivity: nil, options: nil, errorHandler: nil)
         sceneA.keyWindow?.makeKeyAndVisible()
-        try await Task.sleep(nanoseconds: 250_000_000)
+        try await Task.sleep(nanoseconds: 300_000_000)
 
-        let diagA = "after-focus-A: sceneA.isKey=\(String(describing: sceneA.keyWindow?.isKeyWindow)) sceneB.isKey=\(String(describing: sceneB.keyWindow?.isKeyWindow)) sceneA.state=\(sceneA.activationState.rawValue) sceneB.state=\(sceneB.activationState.rawValue) didBecomeKeyCount=\(didBecomeKeyCount)"
+        let diagA = "after-focus-A: sceneAID=\(sceneAID) sceneBID=\(sceneBID) bridgeKey=\(String(describing: SpitiMacBridgeLoader.shared.currentKeySceneID()))"
         _ = await router.dispatch(.command(id: CommandID.launcher), input: .interactive())
         _ = await router.dispatch(.command(id: CommandID.toggleSidebar), input: .interactive())
 
         XCTAssertEqual(dispA.dispatchedTargets, [.command(id: CommandID.launcher), .command(id: CommandID.toggleSidebar)], "Expected sceneA to receive hotkeys while focused (\(diagA))")
         XCTAssertTrue(dispB.dispatchedTargets.isEmpty, "Expected sceneB not to receive hotkeys while sceneA is focused (\(diagA))")
+        XCTAssertEqual(ActiveSceneTracker.shared.mostRecentForegroundSceneID, sceneAID, "Expected key-window monitor to mark sceneA active (\(diagA))")
+
+        // Focus sceneB a second time to prove repeated switching keeps tracking the focused window.
+        dispA.dispatchedTargets.removeAll()
+        dispB.dispatchedTargets.removeAll()
+        UIApplication.shared.requestSceneSessionActivation(sceneB.session, userActivity: nil, options: nil, errorHandler: nil)
+        sceneB.keyWindow?.makeKeyAndVisible()
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        let diagB2 = "after-focus-B-again: sceneAID=\(sceneAID) sceneBID=\(sceneBID) bridgeKey=\(String(describing: SpitiMacBridgeLoader.shared.currentKeySceneID()))"
+        _ = await router.dispatch(.command(id: CommandID.launcher), input: .interactive())
+        _ = await router.dispatch(.command(id: CommandID.toggleSidebar), input: .interactive())
+
+        XCTAssertEqual(dispB.dispatchedTargets, [.command(id: CommandID.launcher), .command(id: CommandID.toggleSidebar)], "Expected sceneB to receive hotkeys after switching back (\(diagB2))")
+        XCTAssertTrue(dispA.dispatchedTargets.isEmpty, "Expected sceneA not to receive hotkeys after switching back to sceneB (\(diagB2))")
+        XCTAssertEqual(ActiveSceneTracker.shared.mostRecentForegroundSceneID, sceneBID, "Expected key-window monitor to mark sceneB active again (\(diagB2))")
     }
     #endif
 }

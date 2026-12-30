@@ -11,6 +11,10 @@ public final class SpitiMacBridgePlugin: NSObject {
     private var modifierMonitor: Any?
     private var resignActiveObserver: NSObjectProtocol?
     private var onModifiersChangedHandler: ((UInt) -> Void)?
+    private var didBecomeKeyObserver: NSObjectProtocol?
+    private var willCloseObserver: NSObjectProtocol?
+    private var onKeySceneChangedHandler: ((NSString?) -> Void)?
+    private var sceneIDByWindowNumber: [Int: String] = [:]
 
     public override init() {
         super.init()
@@ -99,6 +103,79 @@ public final class SpitiMacBridgePlugin: NSObject {
     @objc(currentModifierFlags)
     public func currentModifierFlags() -> UInt {
         Self.modifierBitmask(from: NSEvent.modifierFlags)
+    }
+
+    @objc(currentKeySceneID)
+    public func currentKeySceneID() -> NSString? {
+        sceneIdentifier(for: NSApp.keyWindow) as NSString?
+    }
+
+    @objc(installKeyWindowMonitor:)
+    public func installKeyWindowMonitor(_ onChange: @escaping @convention(block) (NSString?) -> Void) {
+        let block = { [weak self] in
+            guard let self else { return }
+            self.onKeySceneChangedHandler = onChange
+            if self.didBecomeKeyObserver == nil {
+                self.didBecomeKeyObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didBecomeKeyNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] notification in
+                    guard let self else { return }
+                    let window = notification.object as? NSWindow ?? NSApp.keyWindow
+                    let sceneID = self.sceneIdentifier(for: window) as NSString?
+                    self.onKeySceneChangedHandler?(sceneID)
+                }
+            }
+            if self.willCloseObserver == nil {
+                self.willCloseObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.willCloseNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] notification in
+                    guard let self, let window = notification.object as? NSWindow else { return }
+                    self.sceneIDByWindowNumber.removeValue(forKey: window.windowNumber)
+                }
+            }
+            onChange(self.sceneIdentifier(for: NSApp.keyWindow) as NSString?)
+        }
+        if Thread.isMainThread {
+            block()
+        } else {
+            DispatchQueue.main.async(execute: block)
+        }
+    }
+
+    private func sceneIdentifier(for window: NSWindow?) -> String? {
+        var cursor = window
+        let uiWindowsSelector = NSSelectorFromString("uiWindows")
+        let windowSceneSelector = NSSelectorFromString("windowScene")
+        let sessionSelector = NSSelectorFromString("session")
+        let persistentIDSelector = NSSelectorFromString("persistentIdentifier")
+        while let current = cursor {
+            let windowNumber = current.windowNumber
+            if let cached = sceneIDByWindowNumber[windowNumber] {
+                return cached
+            }
+            if current.responds(to: uiWindowsSelector),
+               let uiWindows = current.perform(uiWindowsSelector)?.takeUnretainedValue() as? [NSObject] {
+                for uiWindow in uiWindows {
+                    guard uiWindow.responds(to: windowSceneSelector),
+                          let scene = uiWindow.perform(windowSceneSelector)?.takeUnretainedValue() as? NSObject,
+                          scene.responds(to: sessionSelector),
+                          let session = scene.perform(sessionSelector)?.takeUnretainedValue() as? NSObject,
+                          session.responds(to: persistentIDSelector),
+                          let persistentID = session.perform(persistentIDSelector)?.takeUnretainedValue() as? String,
+                          !persistentID.isEmpty else {
+                        continue
+                    }
+                    sceneIDByWindowNumber[windowNumber] = persistentID
+                    return persistentID
+                }
+            }
+            cursor = current.sheetParent ?? current.parent
+        }
+        return nil
     }
 
     @objc(genericPasswordForService:account:)

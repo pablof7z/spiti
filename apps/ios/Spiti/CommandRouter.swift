@@ -392,11 +392,8 @@ final class WorkspaceCommandRouter: ObservableObject {
 
     private static func defaultKeySceneID() -> String? {
         #if targetEnvironment(macCatalyst)
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            if windowScene.keyWindow?.isKeyWindow == true {
-                return windowScene.session.persistentIdentifier
-            }
+        if let keySceneID = SpitiMacBridgeLoader.shared.currentKeySceneID(), !keySceneID.isEmpty {
+            return keySceneID
         }
         #endif
         return nil

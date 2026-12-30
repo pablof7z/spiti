@@ -144,6 +144,11 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
     ) -> Bool {
         MainActor.assumeIsolated {
             MacKeyModifiers.installLiveMonitorIfNeeded()
+            SpitiMacBridgeLoader.shared.installKeyWindowMonitor { sceneID in
+                guard let sceneID, !sceneID.isEmpty else { return }
+                ActiveSceneTracker.shared.markActive(sceneID: sceneID)
+                Self.boundPool?.markSceneFocused(sceneID)
+            }
         }
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil &&
            !ProcessInfo.isBenchmarkIsolated {
