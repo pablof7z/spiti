@@ -19,6 +19,63 @@ use crate::{
     workspace_path::{AssetPath, SettingsPath, WorkspacePath},
 };
 
+pub(crate) struct PrefetchedDiskNote {
+    path: WorkspacePath,
+    hash: Option<String>,
+}
+
+pub(crate) struct PrefetchedDiskAsset {
+    path: AssetPath,
+    fingerprint: Option<(blake3::Hash, u64)>,
+}
+
+pub(crate) struct PrefetchedDiskSettings {
+    path: SettingsPath,
+    hash: Option<String>,
+}
+
+fn prefetch_disk_notes(files: &MarkdownRoot, paths: &[String]) -> Result<Vec<PrefetchedDiskNote>> {
+    let mut out = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let path = WorkspacePath::parse(raw)?;
+        let hash = files
+            .read(&path)
+            .ok()
+            .flatten()
+            .map(|text| blake3::hash(text.as_bytes()).to_hex().to_string());
+        out.push(PrefetchedDiskNote { path, hash });
+    }
+    Ok(out)
+}
+
+fn prefetch_disk_assets(files: &MarkdownRoot, paths: &[String]) -> Vec<PrefetchedDiskAsset> {
+    let mut out = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let Ok(path) = AssetPath::parse(raw) else {
+            continue;
+        };
+        let fingerprint = files.fingerprint_asset(&path).ok().flatten();
+        out.push(PrefetchedDiskAsset { path, fingerprint });
+    }
+    out
+}
+
+fn prefetch_disk_settings(files: &MarkdownRoot, paths: &[String]) -> Vec<PrefetchedDiskSettings> {
+    let mut out = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let Ok(path) = SettingsPath::parse(raw) else {
+            continue;
+        };
+        let hash = files
+            .read_settings(&path)
+            .ok()
+            .flatten()
+            .map(|text| blake3::hash(text.as_bytes()).to_hex().to_string());
+        out.push(PrefetchedDiskSettings { path, hash });
+    }
+    out
+}
+
 struct CatalogCache {
     doc: RoomCheckpoint,
     catalog: Catalog,
@@ -228,10 +285,13 @@ impl<'a> FolderProjection<'a> {
         };
         let mut pending_checked = Vec::new();
         for chunk in paths.chunks(RECONCILE_CHUNK_SIZE) {
+            // Read and hash unchanged files *outside* `store.lock()` so concurrent
+            // presence/sync/CLI readers are not blocked behind disk I/O or blake3.
+            let prefetched = prefetch_disk_notes(files, chunk)?;
             std::thread::yield_now();
             let mut guard = store.lock().map_err(|_| lock_err())?;
-            changed |= FolderProjection::new(&mut guard, files).reconcile_note_batch(
-                chunk,
+            changed |= FolderProjection::new(&mut guard, files).reconcile_prefetched_note_batch(
+                &prefetched,
                 &mut catalog_vv,
                 &mut pending_checked,
             )?;
@@ -251,10 +311,11 @@ impl<'a> FolderProjection<'a> {
             };
             changed |= assets_changed;
             for chunk in asset_paths.chunks(RECONCILE_CHUNK_SIZE) {
+                let prefetched = prefetch_disk_assets(files, chunk);
                 std::thread::yield_now();
                 let mut guard = store.lock().map_err(|_| lock_err())?;
                 changed |= FolderProjection::new(&mut guard, files)
-                    .reconcile_asset_batch(chunk, &mut assets_vv)?;
+                    .reconcile_prefetched_asset_batch(&prefetched, &mut assets_vv)?;
             }
             let (settings_changed, settings_paths, mut settings_vv) = {
                 std::thread::yield_now();
@@ -264,10 +325,11 @@ impl<'a> FolderProjection<'a> {
             };
             changed |= settings_changed;
             for chunk in settings_paths.chunks(RECONCILE_CHUNK_SIZE) {
+                let prefetched = prefetch_disk_settings(files, chunk);
                 std::thread::yield_now();
                 let mut guard = store.lock().map_err(|_| lock_err())?;
                 changed |= FolderProjection::new(&mut guard, files)
-                    .reconcile_settings_batch(chunk, &mut settings_vv)?;
+                    .reconcile_prefetched_settings_batch(&prefetched, &mut settings_vv)?;
             }
         } else if !disk.settings.is_empty() {
             let (settings_changed, settings_paths, mut settings_vv) = {
@@ -278,10 +340,11 @@ impl<'a> FolderProjection<'a> {
             };
             changed |= settings_changed;
             for chunk in settings_paths.chunks(RECONCILE_CHUNK_SIZE) {
+                let prefetched = prefetch_disk_settings(files, chunk);
                 std::thread::yield_now();
                 let mut guard = store.lock().map_err(|_| lock_err())?;
                 changed |= FolderProjection::new(&mut guard, files)
-                    .reconcile_settings_batch(chunk, &mut settings_vv)?;
+                    .reconcile_prefetched_settings_batch(&prefetched, &mut settings_vv)?;
             }
         }
         Ok(changed)
@@ -568,6 +631,60 @@ impl<'a> FolderProjection<'a> {
         Ok(true)
     }
 
+    pub(crate) fn reconcile_prefetched_note_batch(
+        &mut self,
+        items: &[PrefetchedDiskNote],
+        catalog_vv: &mut Vec<u8>,
+        pending_checked: &mut Vec<(WorkspacePath, Option<String>, String)>,
+    ) -> Result<bool> {
+        ensure_unrestricted_folder_scope(self.store)?;
+        let mut changed = false;
+        let current_vv = self.store.load(CATALOG_ROOM)?.document.oplog_vv().encode();
+        if current_vv != *catalog_vv {
+            changed |= self.resolve_catalog_conflicts()?;
+            changed |= self.cleanup_tombstoned_notes()?;
+            changed |= self.reconcile_remote_moves()?;
+        }
+        let mut cache: Option<CatalogCache> = None;
+        for item in items {
+            if let Some(observed_hash) = item.hash.as_deref() {
+                if cache.is_none() {
+                    cache = Some(CatalogCache::load(self.store)?);
+                }
+                let loaded = cache.as_ref().expect("catalog cache loaded");
+                let claims = loaded
+                    .claims
+                    .get(&item.path.comparison_key())
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                if claims.len() == 1 && claims[0].path == item.path {
+                    let room = format!("note/{}", claims[0].document);
+                    if let Some(previous) = self.store.projection(&room)?
+                        && !previous.pending
+                        && previous.expected.as_deref() == Some(observed_hash)
+                        && let Some((applied_version, false)) =
+                            self.store.applied_version_and_pending(&room)?
+                        && previous.expected_version == applied_version
+                    {
+                        continue;
+                    }
+                }
+            }
+            match self.reconcile_external_with_cache(&item.path, &mut cache, pending_checked) {
+                Ok(did_change) => changed |= did_change,
+                Err(_) => {
+                    cache = None;
+                    eprintln!("Markdown reconciliation deferred");
+                }
+            }
+        }
+        *catalog_vv = match cache {
+            Some(cache) => cache.doc.document.oplog_vv().encode(),
+            None => self.store.load(CATALOG_ROOM)?.document.oplog_vv().encode(),
+        };
+        Ok(changed)
+    }
+
     pub(crate) fn reconcile_note_batch(
         &mut self,
         paths: &[String],
@@ -750,6 +867,49 @@ impl<'a> FolderProjection<'a> {
             }
         }
         Ok((changed, paths.into_iter().collect(), assets_vv))
+    }
+
+    pub(crate) fn reconcile_prefetched_asset_batch(
+        &mut self,
+        items: &[PrefetchedDiskAsset],
+        assets_vv: &mut Vec<u8>,
+    ) -> Result<bool> {
+        ensure_unrestricted_folder_scope(self.store)?;
+        let mut changed = false;
+        let current_vv = self.store.load(ASSETS_ROOM)?.document.oplog_vv().encode();
+        if current_vv != *assets_vv {
+            changed |= self.cleanup_and_dedup_assets()?;
+        }
+        let catalog_doc = self.store.load(ASSETS_ROOM)?;
+        let catalog = AssetsCatalog::load(&catalog_doc.document)?;
+        let claims = catalog.claims();
+        let blobs = self.store.blob_store().clone();
+        let mut slow_paths = Vec::new();
+        for item in items {
+            if let Some((disk_hash, _)) = item.fingerprint
+                && let Some(entry) = claims
+                    .get(&item.path.comparison_key())
+                    .and_then(|group| group.first())
+                && disk_hash == blake3::Hash::from_bytes(entry.blake3_hash)
+                && blobs.has_blob(&entry.blake3_hash)
+                && let Some(existing_job) =
+                    self.store.projection(&format!("blob/{}", entry.document))?
+                && existing_job
+                    .expected
+                    .as_deref()
+                    .and_then(|hex| blake3::Hash::from_hex(hex).ok())
+                    == Some(disk_hash)
+            {
+                continue;
+            }
+            slow_paths.push(item.path.as_str().to_owned());
+        }
+        if !slow_paths.is_empty() {
+            changed |= self.reconcile_asset_batch(&slow_paths, assets_vv)?;
+        } else {
+            *assets_vv = current_vv;
+        }
+        Ok(changed)
     }
 
     pub(crate) fn reconcile_asset_batch(
@@ -1200,6 +1360,48 @@ impl<'a> FolderProjection<'a> {
             }
         }
         Ok((changed, paths.into_iter().collect(), settings_vv))
+    }
+
+    pub(crate) fn reconcile_prefetched_settings_batch(
+        &mut self,
+        items: &[PrefetchedDiskSettings],
+        settings_vv: &mut Vec<u8>,
+    ) -> Result<bool> {
+        ensure_unrestricted_folder_scope(self.store)?;
+        let mut changed = false;
+        let current_vv = self.store.load(SETTINGS_ROOM)?.document.oplog_vv().encode();
+        if current_vv != *settings_vv {
+            changed |= self.cleanup_and_dedup_settings()?;
+        }
+        let catalog_doc = self.store.load(SETTINGS_ROOM)?;
+        let catalog = SettingsCatalog::load(&catalog_doc.document)?;
+        let settings_claims = catalog.claims();
+        let mut slow_paths = Vec::new();
+        for item in items {
+            if let Some(disk_hex) = item.hash.as_deref()
+                && let Some(entry) = settings_claims
+                    .get(&item.path.comparison_key())
+                    .and_then(|group| group.iter().min_by_key(|entry| entry.document))
+            {
+                let room = format!("settings/{}", entry.document);
+                if let Some(projection) = self.store.projection(&room)?
+                    && projection.expected.as_deref() == Some(disk_hex)
+                    && !projection.expected_version.is_empty()
+                    && let Some((applied_version, false)) =
+                        self.store.applied_version_and_pending(&room)?
+                    && projection.expected_version == applied_version
+                {
+                    continue;
+                }
+            }
+            slow_paths.push(item.path.as_str().to_owned());
+        }
+        if !slow_paths.is_empty() {
+            changed |= self.reconcile_settings_batch(&slow_paths, settings_vv)?;
+        } else {
+            *settings_vv = current_vv;
+        }
+        Ok(changed)
     }
 
     pub(crate) fn reconcile_settings_batch(
@@ -2122,6 +2324,58 @@ mod tests {
             !folder.join("note-0069.md").exists(),
             "Tombstoned unmodified note-0069.md should be removed from disk"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn prefetched_reconcile_skips_unchanged_and_re_reads_concurrently_edited_note() -> Result<()> {
+        let dir = tempdir()?;
+        let folder = dir.path().join("notes");
+        std::fs::create_dir_all(&folder)?;
+        let root = MarkdownRoot::open(&folder)?;
+        let store = std::sync::Mutex::new(CheckpointStore::open(&dir.path().join("state.sqlite"))?);
+
+        std::fs::write(folder.join("alpha.md"), "# Alpha\n\ninitial\n")?;
+        std::fs::write(folder.join("beta.md"), "# Beta\n\ninitial\n")?;
+
+        // Initial reconcile ingests both notes and records projections.
+        assert!(FolderProjection::reconcile_notes_chunked(&store, &root)?);
+
+        // Idle chunked reconcile reports no changes via the off-lock prefetched fast path.
+        assert!(!FolderProjection::reconcile_notes_chunked(&store, &root)?);
+
+        // Simulate a stale prefetch followed by an external edit before acquiring store.lock():
+        // the prefetched hash matches the old disk state, then alpha.md changes on disk,
+        // and beta.md is prefetched with a stale mismatch that must re-read linearizably.
+        let mut prefetched = prefetch_disk_notes(&root, &["alpha.md".into(), "beta.md".into()])?;
+        // Corrupt beta's prefetched hash to force the slow path and verify it re-reads disk cleanly.
+        prefetched[1].hash = Some("stale-hash".into());
+        let mut guard = store.lock().unwrap();
+        let mut catalog_vv = guard.load(CATALOG_ROOM)?.document.oplog_vv().encode();
+        let mut pending_checked = Vec::new();
+        let changed = FolderProjection::new(&mut guard, &root).reconcile_prefetched_note_batch(
+            &prefetched,
+            &mut catalog_vv,
+            &mut pending_checked,
+        )?;
+        assert!(
+            !changed,
+            "stale prefetched hash must re-read linearizably and see unchanged disk"
+        );
+        drop(guard);
+
+        // Genuine external edit is picked up on the next chunked reconcile.
+        std::fs::write(folder.join("alpha.md"), "# Alpha\n\nupdated\n")?;
+        assert!(FolderProjection::reconcile_notes_chunked(&store, &root)?);
+        let guard = store.lock().unwrap();
+        let catalog = Catalog::load(&guard.load(CATALOG_ROOM)?.document)?;
+        let alpha_id = catalog
+            .entries()
+            .find(|e| e.path.as_str() == "alpha.md")
+            .expect("alpha.md in catalog")
+            .document;
+        let doc = guard.load(&format!("note/{alpha_id}"))?.document;
+        assert_eq!(doc.get_text("content").to_string(), "# Alpha\n\nupdated\n");
         Ok(())
     }
 }
