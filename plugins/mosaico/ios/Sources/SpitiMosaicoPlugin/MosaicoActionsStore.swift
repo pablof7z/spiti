@@ -126,42 +126,45 @@ public enum MosaicoActionsStore {
         let rendered: String
     }
 
-    private static var cachedRevision: UInt64 = 0
-    private static var cachedGroupID: String?
-    private static var cachedInspections: [MosaicoActionInspection] = []
-    private static var cachedTitlesByLowerID: [String: String] = [:]
+    private struct GroupActionCache {
+        var revision: UInt64 = 0
+        var inspections: [MosaicoActionInspection] = []
+        var titlesByLowerID: [String: String] = [:]
+    }
 
-    public static func cachedTitle(for actionID: String) -> String? {
-        cachedTitlesByLowerID[actionID.lowercased()]
+    private static var cacheByGroupID: [String: GroupActionCache] = [:]
+
+    private static func cacheKey(for groupID: String?) -> String {
+        groupID ?? "__default__"
+    }
+
+    public static func cachedTitle(for actionID: String, groupID: String? = nil) -> String? {
+        cacheByGroupID[cacheKey(for: groupID)]?.titlesByLowerID[actionID.lowercased()]
     }
 
     public static func fetchInspectedActions(
         context: any PluginHostContext
     ) async -> [MosaicoActionInspection] {
-        let groupID = context.activeGroupID
-        if groupID != cachedGroupID {
-            cachedGroupID = groupID
-            cachedRevision = 0
-            cachedInspections = []
-            cachedTitlesByLowerID = [:]
-        }
+        let key = cacheKey(for: context.activeGroupID)
+        var entry = cacheByGroupID[key] ?? GroupActionCache()
         guard let delta = try? await context.queryPlugin(
             pluginID: "mosaico",
             queryID: "actions_projection_delta",
-            params: ProjectionDeltaRequest(sinceRevision: cachedRevision),
+            params: ProjectionDeltaRequest(sinceRevision: entry.revision),
             as: MosaicoActionProjectionDelta.self
         ) else {
-            return cachedInspections
+            return entry.inspections
         }
         if delta.fullSnapshot {
-            cachedInspections = delta.actions
-            cachedTitlesByLowerID = Dictionary(
+            entry.inspections = delta.actions
+            entry.titlesByLowerID = Dictionary(
                 delta.actions.map { ($0.action.id.lowercased(), $0.action.title) },
                 uniquingKeysWith: { first, _ in first }
             )
         }
-        cachedRevision = delta.revision
-        return cachedInspections
+        entry.revision = delta.revision
+        cacheByGroupID[key] = entry
+        return entry.inspections
     }
 
     public static func upsertAction(
@@ -182,7 +185,8 @@ public enum MosaicoActionsStore {
                 params: action
             )
         }
-        cachedRevision = 0
+        let key = cacheKey(for: context.activeGroupID)
+        cacheByGroupID[key]?.revision = 0
         _ = await fetchInspectedActions(context: context)
     }
 
@@ -195,7 +199,8 @@ public enum MosaicoActionsStore {
             mutationID: "delete_action",
             params: DeleteActionRequest(id: id)
         )
-        cachedRevision = 0
+        let key = cacheKey(for: context.activeGroupID)
+        cacheByGroupID[key]?.revision = 0
         _ = await fetchInspectedActions(context: context)
     }
 

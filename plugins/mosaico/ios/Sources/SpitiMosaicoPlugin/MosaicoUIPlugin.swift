@@ -257,6 +257,8 @@ public final class MosaicoUIPlugin:
         let mounts = context.mountPoints(for: pluginID).filter(\.available)
         let mountKey = mounts.map(\.logicalPath).sorted().joined(separator: "|")
         if mountKey != cachedMountKey {
+            rosterInitialLoadTask?.cancel()
+            rosterInitialLoadTask = nil
             rosterStreamTask?.cancel()
             rosterStreamTask = nil
             rosterStreamGeneration &+= 1
@@ -480,7 +482,7 @@ public final class MosaicoUIPlugin:
         guard commandID == "send-action", let raw = value.stringValue else { return nil }
         switch parameterID {
         case "action":
-            return MosaicoActionsStore.cachedTitle(for: raw) ?? raw
+            return MosaicoActionsStore.cachedTitle(for: raw, groupID: context.activeGroupID) ?? raw
         case "agent":
             return raw
         default:

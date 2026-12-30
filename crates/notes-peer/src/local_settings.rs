@@ -1,8 +1,9 @@
 //! Per-workspace authoritative cache of root plugin settings (`plugins.settings.*`).
 //!
-//! Shared via `LIVE_PEERS` across co-hosted `LocalNotes` handles so settings reads
-//! avoid repeated `CheckpointStore` / `SETTINGS_ROOM` scans and notify compiled
-//! plugins with monotonic revisions whenever root plugin settings change.
+//! Shared via `LIVE_PEERS` across co-hosted `LocalNotes` handles and version-stamped
+//! against `SETTINGS_ROOM` and `PEOPLE_ROOM` `applied_version` so remote syncs,
+//! disk reconciles, CLI writes, and scope changes invalidate automatically without
+//! repeated `LoroDoc` decodes on steady-state reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -13,6 +14,8 @@ use tokio::sync::watch;
 #[derive(Default)]
 struct LocalSettingsState {
     hydrated: bool,
+    settings_room_version: Option<Vec<u8>>,
+    people_room_version: Option<Vec<u8>>,
     revision: u64,
     by_plugin: BTreeMap<String, JsonObject>,
 }
@@ -37,23 +40,26 @@ impl LocalSettingsIndex {
         }
     }
 
-    pub fn snapshot_if_hydrated(&self) -> Option<(u64, BTreeMap<String, JsonObject>)> {
+    pub fn snapshot_if_fresh(
+        &self,
+        settings_room_version: &Option<Vec<u8>>,
+        people_room_version: &Option<Vec<u8>>,
+    ) -> Option<(u64, BTreeMap<String, JsonObject>)> {
         let guard = self.inner.lock().ok()?;
-        guard
-            .hydrated
-            .then(|| (guard.revision, guard.by_plugin.clone()))
-    }
-
-    pub fn snapshot_for_plugin(&self, plugin_id: &str) -> Option<(u64, Option<JsonObject>)> {
-        let guard = self.inner.lock().ok()?;
-        guard
-            .hydrated
-            .then(|| (guard.revision, guard.by_plugin.get(plugin_id).cloned()))
+        let is_fresh = guard.hydrated
+            && guard.settings_room_version == *settings_room_version
+            && guard.people_room_version == *people_room_version;
+        is_fresh.then(|| (guard.revision, guard.by_plugin.clone()))
     }
 
     /// Replaces the cached root plugin settings map and returns `(revision, changed_plugin_ids)`.
     /// Bumps the monotonic revision only on initial hydration or when at least one plugin entry changed.
-    pub fn replace_all(&self, next: BTreeMap<String, JsonObject>) -> (u64, BTreeSet<String>) {
+    pub fn replace_all(
+        &self,
+        next: BTreeMap<String, JsonObject>,
+        settings_room_version: Option<Vec<u8>>,
+        people_room_version: Option<Vec<u8>>,
+    ) -> (u64, BTreeSet<String>) {
         let Ok(mut guard) = self.inner.lock() else {
             return (*self.rev_tx.borrow(), BTreeSet::new());
         };
@@ -70,6 +76,8 @@ impl LocalSettingsIndex {
         }
         let first_hydration = !guard.hydrated;
         guard.hydrated = true;
+        guard.settings_room_version = settings_room_version;
+        guard.people_room_version = people_room_version;
         if first_hydration || !changed.is_empty() {
             guard.by_plugin = next;
             guard.revision = guard.revision.saturating_add(1).max(1);
@@ -102,30 +110,35 @@ mod tests {
     }
 
     #[test]
-    fn monotonic_revisions_suppress_noops_and_track_changed_plugins() {
+    fn version_stamped_cache_detects_remote_settings_and_people_changes() {
         let idx = LocalSettingsIndex::new();
-        assert!(idx.snapshot_if_hydrated().is_none());
+        let v1 = Some(vec![1u8]);
+        let v2 = Some(vec![2u8]);
+        let p1 = Some(vec![10u8]);
+        let p2 = Some(vec![20u8]);
+        assert!(idx.snapshot_if_fresh(&v1, &p1).is_none());
 
         let mut initial = BTreeMap::new();
         initial.insert("mosaico".to_string(), obj(r#"{"actions":[]}"#));
-        let (rev1, changed1) = idx.replace_all(initial.clone());
+        let (rev1, changed1) = idx.replace_all(initial.clone(), v1.clone(), p1.clone());
         assert_eq!(rev1, 1);
         assert!(changed1.contains("mosaico"));
+        assert!(idx.snapshot_if_fresh(&v1, &p1).is_some());
 
-        // Identical map must not bump revision.
-        let (rev2, changed2) = idx.replace_all(initial);
+        // Remote SETTINGS_ROOM or PEOPLE_ROOM version bump invalidates freshness immediately.
+        assert!(idx.snapshot_if_fresh(&v2, &p1).is_none());
+        assert!(idx.snapshot_if_fresh(&v1, &p2).is_none());
+
+        // Identical map at new version must not bump revision.
+        let (rev2, changed2) = idx.replace_all(initial, v2.clone(), p1.clone());
         assert_eq!(rev2, 1);
         assert!(changed2.is_empty());
 
         // Changing one plugin bumps revision and reports only that plugin.
         let mut updated = BTreeMap::new();
         updated.insert("mosaico".to_string(), obj(r#"{"actions":[{"id":"a"}]}"#));
-        let (rev3, changed3) = idx.replace_all(updated);
+        let (rev3, changed3) = idx.replace_all(updated, v2.clone(), p1.clone());
         assert_eq!(rev3, 2);
         assert_eq!(changed3.into_iter().collect::<Vec<_>>(), vec!["mosaico"]);
-
-        // Invalidating forces re-hydration on next check.
-        idx.invalidate();
-        assert!(idx.snapshot_if_hydrated().is_none());
     }
 }
