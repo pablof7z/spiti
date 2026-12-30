@@ -448,13 +448,13 @@ fn apply_missing_blob_fixes(
         if store.blob_store().has_blob(&entry.blake3_hash) {
             continue;
         }
-        let Some((hash, _)) = files.fingerprint_asset(&entry.path)? else {
+        let Some((hash, _)) = files.fingerprint_asset(&entry.path).ok().flatten() else {
             continue;
         };
         if *hash.as_bytes() != entry.blake3_hash {
             continue;
         }
-        let Some(mut file) = files.open_asset(&entry.path)? else {
+        let Some(mut file) = files.open_asset(&entry.path).ok().flatten() else {
             continue;
         };
         let _ = store.blob_store().ingest_reader(&mut file)?;
@@ -572,7 +572,9 @@ fn inspect_workspace(
     for entry in assets_by_key.values() {
         if !store.blob_store().has_blob(&entry.blake3_hash) {
             let disk_recoverable = files
-                .fingerprint_asset(&entry.path)?
+                .fingerprint_asset(&entry.path)
+                .ok()
+                .flatten()
                 .is_some_and(|(hash, _)| *hash.as_bytes() == entry.blake3_hash);
             let message = if disk_recoverable {
                 format!(

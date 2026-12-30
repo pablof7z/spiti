@@ -493,9 +493,9 @@ struct GroupSettingsView: View {
                             .accessibilityIdentifier("promote-workspace-name-field")
                     }
                     Section("What Gets Shared") {
-                        Label("Markdown notes and non-ignored attachments in this folder sync in place.", systemImage: "doc.text")
+                        Label("Markdown notes and attachments in this folder sync in place.", systemImage: "doc.text")
                             .font(.footnote)
-                        Label("Files matching ~/.spiti/ignore and .gitignore, plus symlinks, stay excluded.", systemImage: "eye.slash")
+                        Label("Hidden dotfiles (other than .settings.json) and symlinks stay excluded.", systemImage: "eye.slash")
                             .font(.footnote)
                         Label("Your local folder and existing edits remain untouched.", systemImage: "folder")
                             .font(.footnote)
