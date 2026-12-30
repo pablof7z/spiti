@@ -40,7 +40,12 @@ public enum SpitiTmuxServer {
             set-option -g history-limit 50000 \\; \
             set-option -g mouse on \\; \
             set-option -g set-clipboard on \\; \
+            set-option -g prefix None \\; \
             set-option -g default-terminal 'tmux-256color' 2>/dev/null || true
+            \(escapedTmux) -L \(socketName) \
+            set-option -g extended-keys always \\; \
+            set-option -g extended-keys-format csi-u \\; \
+            set-option -g terminal-features 'xterm*:clipboard:ccolour:cstyle:focus:title:extkeys:RGB' 2>/dev/null || true
             exec \(escapedTmux) -L \(socketName) attach-session -t \(escapedSession)
             """
             return (shellBinary, ["-l", "-c", script])
@@ -163,66 +168,93 @@ final class SpitiTerminalView: TerminalView {
         }
     }
 
-    private lazy var terminalKeyCommands: [UIKeyCommand] = {
-        var commands: [UIKeyCommand] = []
-        let controlInputs = Array("abcdefghijklmnopqrstuvwxyz").map(String.init)
-            + [" ", "[", "\\", "]", "^", "_", "-", "/", "@", "2", "6"]
-        for input in controlInputs {
-            let cmd = UIKeyCommand(
-                input: input,
-                modifierFlags: [.control],
-                action: #selector(handleControlKeyCommand(_:))
-            )
-            cmd.wantsPriorityOverSystemBehavior = true
-            commands.append(cmd)
+    static func keySequence(
+        keyCode: UIKeyboardHIDUsage,
+        charactersIgnoringModifiers: String,
+        modifierFlags: UIKeyModifierFlags
+    ) -> [UInt8]? {
+        let relevant: UIKeyModifierFlags = modifierFlags.intersection([.shift, .control, .alternate, .command])
+
+        // Command-modified macOS terminal shortcuts (keep other Command chords for app/system menus).
+        if relevant == [.command] {
+            switch keyCode {
+            case .keyboardDeleteOrBackspace:
+                return [0x15] // Ctrl-U (kill to start of line)
+            case .keyboardLeftArrow:
+                return [0x01] // Ctrl-A (start of line)
+            case .keyboardRightArrow:
+                return [0x05] // Ctrl-E (end of line)
+            default:
+                return nil
+            }
+        }
+        guard !relevant.contains(.command) else { return nil }
+
+        // Return / Keypad Enter with modifiers (SwiftTerm ignores modifiers on Return).
+        if keyCode == .keyboardReturnOrEnter || keyCode == .keyboardReturn || keyCode == .keypadEnter {
+            if relevant == [.shift] {
+                return Array("\u{1b}[13;2u".utf8)
+            }
+            if relevant == [.alternate] {
+                return [0x1b, 0x0d]
+            }
+            if relevant == [.control] {
+                return Array("\u{1b}[13;5u".utf8)
+            }
+            if relevant == [.control, .shift] {
+                return Array("\u{1b}[13;6u".utf8)
+            }
+            return nil
         }
 
-        let shiftTab = UIKeyCommand(
-            input: "\t",
-            modifierFlags: [.shift],
-            action: #selector(handleShiftTabCommand)
-        )
-        shiftTab.wantsPriorityOverSystemBehavior = true
-        commands.append(shiftTab)
+        // Shift+Tab -> Backtab (CSI Z).
+        if keyCode == .keyboardTab, relevant == [.shift] {
+            return [0x1b, 0x5b, 0x5a]
+        }
 
-        let optionBackspace = UIKeyCommand(
-            input: "\u{8}",
-            modifierFlags: [.alternate],
-            action: #selector(handleOptionBackspaceCommand)
-        )
-        optionBackspace.wantsPriorityOverSystemBehavior = true
-        commands.append(optionBackspace)
+        // Option+Backspace -> ESC DEL (delete word backward).
+        if keyCode == .keyboardDeleteOrBackspace, relevant == [.alternate] {
+            return [0x1b, 0x7f]
+        }
 
-        let clearScreen = UIKeyCommand(
-            input: "k",
-            modifierFlags: [.command],
-            action: #selector(handleClearCommand)
-        )
-        clearScreen.wantsPriorityOverSystemBehavior = true
-        commands.append(clearScreen)
+        // F12 (ignored by SwiftTerm iOS pressesBegan).
+        if keyCode == .keyboardF12, relevant.isEmpty {
+            return Array("\u{1b}[24~".utf8)
+        }
 
-        return commands
-    }()
+        // Modified arrow keys that SwiftTerm's iOS pressesBegan omits (Shift+Arrow, Ctrl/Alt+Up/Down).
+        if !relevant.isEmpty {
+            let arrowLetter: String?
+            switch keyCode {
+            case .keyboardUpArrow: arrowLetter = "A"
+            case .keyboardDownArrow: arrowLetter = "B"
+            case .keyboardRightArrow: arrowLetter = "C"
+            case .keyboardLeftArrow: arrowLetter = "D"
+            default: arrowLetter = nil
+            }
+            if let arrowLetter {
+                // Keep SwiftTerm's classic macOS/Emacs Option+Left/Right (\eb / \ef) and Ctrl+Left/Right.
+                let handledBySwiftTerm = (keyCode == .keyboardLeftArrow || keyCode == .keyboardRightArrow)
+                    && (relevant == [.alternate] || relevant == [.control])
+                if !handledBySwiftTerm {
+                    let modCode = 1
+                        + (relevant.contains(.shift) ? 1 : 0)
+                        + (relevant.contains(.alternate) ? 2 : 0)
+                        + (relevant.contains(.control) ? 4 : 0)
+                    return Array("\u{1b}[1;\(modCode)\(arrowLetter)".utf8)
+                }
+            }
+        }
 
-    override var keyCommands: [UIKeyCommand]? {
-        (super.keyCommands ?? []) + terminalKeyCommands
-    }
+        // Control chords (Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+Space, Ctrl+[, etc.).
+        if relevant.contains(.control), let byte = controlByte(for: charactersIgnoringModifiers) {
+            if relevant.contains(.alternate) {
+                return [0x1b, byte]
+            }
+            return [byte]
+        }
 
-    @objc private func handleControlKeyCommand(_ command: UIKeyCommand) {
-        guard let input = command.input, let byte = Self.controlByte(for: input) else { return }
-        send([byte])
-    }
-
-    @objc private func handleShiftTabCommand() {
-        send([0x1b, 0x5b, 0x5a])
-    }
-
-    @objc private func handleOptionBackspaceCommand() {
-        send([0x1b, 0x7f])
-    }
-
-    @objc private func handleClearCommand() {
-        send([0x0c])
+        return nil
     }
 
     // MARK: - Mac Trackpad / Mouse Wheel & Pointer Selection
@@ -664,14 +696,136 @@ final class TerminalContainerUIView: UIView {
     var isActivePane = false
     private var lastLaidOutSize: CGSize = .zero
 
+    /// SwiftTerm's `TerminalView.canPerformAction(_:withSender:)` is non-open and whitelists only
+    /// copy/paste/select/selectAll/resetCmd, which causes UIKit to silently drop any custom
+    /// `UIKeyCommand` registered on `SpitiTerminalView`. Hosting the commands on its immediate
+    /// superview (`TerminalContainerUIView`) lets `target(forAction:withSender:)` resolve here
+    /// with `wantsPriorityOverSystemBehavior = true` before Catalyst text bindings or
+    /// `TerminalView.pressesBegan` intercept them.
+    private lazy var terminalKeyCommands: [UIKeyCommand] = {
+        var commands: [UIKeyCommand] = []
+        let controlInputs = Array("abcdefghijklmnopqrstuvwxyz").map(String.init)
+            + [" ", "[", "\\", "]", "^", "_", "-", "/", "@", "2", "6"]
+        for input in controlInputs {
+            let cmd = UIKeyCommand(
+                input: input,
+                modifierFlags: [.control],
+                action: #selector(handleControlKeyCommand(_:))
+            )
+            cmd.wantsPriorityOverSystemBehavior = true
+            commands.append(cmd)
+        }
+
+        let extraBindings: [(String, UIKeyModifierFlags, Selector)] = [
+            ("\t", [.shift], #selector(handleShiftTabCommand)),
+            ("\r", [.shift], #selector(handleShiftReturnCommand)),
+            ("\r", [.alternate], #selector(handleOptionReturnCommand)),
+            ("\r", [.control], #selector(handleControlReturnCommand)),
+            ("\r", [.control, .shift], #selector(handleControlShiftReturnCommand)),
+            ("\u{8}", [.alternate], #selector(handleOptionBackspaceCommand)),
+            ("\u{8}", [.command], #selector(handleCommandBackspaceCommand)),
+            (UIKeyCommand.inputLeftArrow, [.command], #selector(handleCommandLeftArrowCommand)),
+            (UIKeyCommand.inputRightArrow, [.command], #selector(handleCommandRightArrowCommand)),
+            (UIKeyCommand.inputUpArrow, [.shift], #selector(handleModifiedArrowCommand(_:))),
+            (UIKeyCommand.inputDownArrow, [.shift], #selector(handleModifiedArrowCommand(_:))),
+            (UIKeyCommand.inputLeftArrow, [.shift], #selector(handleModifiedArrowCommand(_:))),
+            (UIKeyCommand.inputRightArrow, [.shift], #selector(handleModifiedArrowCommand(_:))),
+            (UIKeyCommand.inputUpArrow, [.alternate], #selector(handleModifiedArrowCommand(_:))),
+            (UIKeyCommand.inputDownArrow, [.alternate], #selector(handleModifiedArrowCommand(_:))),
+            (UIKeyCommand.inputUpArrow, [.control], #selector(handleModifiedArrowCommand(_:))),
+            (UIKeyCommand.inputDownArrow, [.control], #selector(handleModifiedArrowCommand(_:))),
+            (UIKeyCommand.f12, [], #selector(handleF12Command)),
+            ("k", [.command], #selector(handleClearCommand)),
+        ]
+        for (input, modifiers, action) in extraBindings {
+            let cmd = UIKeyCommand(input: input, modifierFlags: modifiers, action: action)
+            cmd.wantsPriorityOverSystemBehavior = true
+            commands.append(cmd)
+        }
+        return commands
+    }()
+
+    override var keyCommands: [UIKeyCommand]? {
+        (super.keyCommands ?? []) + terminalKeyCommands
+    }
+
+    @objc private func handleControlKeyCommand(_ command: UIKeyCommand) {
+        guard let input = command.input, let byte = SpitiTerminalView.controlByte(for: input) else { return }
+        terminalView.send([byte])
+    }
+
+    @objc private func handleShiftTabCommand() {
+        terminalView.send([0x1b, 0x5b, 0x5a])
+    }
+
+    @objc private func handleShiftReturnCommand() {
+        terminalView.send(Array("\u{1b}[13;2u".utf8))
+    }
+
+    @objc private func handleOptionReturnCommand() {
+        terminalView.send([0x1b, 0x0d])
+    }
+
+    @objc private func handleControlReturnCommand() {
+        terminalView.send(Array("\u{1b}[13;5u".utf8))
+    }
+
+    @objc private func handleControlShiftReturnCommand() {
+        terminalView.send(Array("\u{1b}[13;6u".utf8))
+    }
+
+    @objc private func handleOptionBackspaceCommand() {
+        terminalView.send([0x1b, 0x7f])
+    }
+
+    @objc private func handleCommandBackspaceCommand() {
+        terminalView.send([0x15])
+    }
+
+    @objc private func handleCommandLeftArrowCommand() {
+        terminalView.send([0x01])
+    }
+
+    @objc private func handleCommandRightArrowCommand() {
+        terminalView.send([0x05])
+    }
+
+    @objc private func handleModifiedArrowCommand(_ command: UIKeyCommand) {
+        let keyCode: UIKeyboardHIDUsage
+        switch command.input {
+        case UIKeyCommand.inputUpArrow: keyCode = .keyboardUpArrow
+        case UIKeyCommand.inputDownArrow: keyCode = .keyboardDownArrow
+        case UIKeyCommand.inputLeftArrow: keyCode = .keyboardLeftArrow
+        case UIKeyCommand.inputRightArrow: keyCode = .keyboardRightArrow
+        default: return
+        }
+        if let bytes = SpitiTerminalView.keySequence(
+            keyCode: keyCode,
+            charactersIgnoringModifiers: "",
+            modifierFlags: command.modifierFlags
+        ) {
+            terminalView.send(bytes)
+        }
+    }
+
+    @objc private func handleF12Command() {
+        terminalView.send(Array("\u{1b}[24~".utf8))
+    }
+
+    @objc private func handleClearCommand() {
+        terminalView.send([0x0c])
+    }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var remaining = Set<UIPress>()
         for press in presses {
             if let key = press.key,
-               key.modifierFlags.contains(.control),
-               !key.modifierFlags.contains(.command),
-               let byte = SpitiTerminalView.controlByte(for: key.charactersIgnoringModifiers) {
-                terminalView.send([byte])
+               let bytes = SpitiTerminalView.keySequence(
+                   keyCode: key.keyCode,
+                   charactersIgnoringModifiers: key.charactersIgnoringModifiers,
+                   modifierFlags: key.modifierFlags
+               ) {
+                terminalView.send(bytes)
             } else {
                 remaining.insert(press)
             }

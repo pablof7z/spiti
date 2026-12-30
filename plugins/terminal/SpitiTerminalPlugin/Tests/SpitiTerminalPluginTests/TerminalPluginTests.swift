@@ -148,6 +148,9 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertEqual(tmuxGlobalOption(tmuxBinary: tmuxBinary, name: "status"), "off")
         XCTAssertEqual(tmuxGlobalOption(tmuxBinary: tmuxBinary, name: "mouse"), "on")
         XCTAssertEqual(tmuxGlobalOption(tmuxBinary: tmuxBinary, name: "set-clipboard"), "on")
+        XCTAssertEqual(tmuxGlobalOption(tmuxBinary: tmuxBinary, name: "prefix"), "None")
+        XCTAssertEqual(tmuxGlobalOption(tmuxBinary: tmuxBinary, name: "extended-keys"), "always")
+        XCTAssertEqual(tmuxGlobalOption(tmuxBinary: tmuxBinary, name: "extended-keys-format"), "csi-u")
 
         // Detaching (app quit) MUST leave the tmux session running so restart reattaches.
         session.detachClient()
@@ -239,15 +242,82 @@ final class TerminalPluginTests: XCTestCase {
             XCTAssertEqual(view.writingToolsBehavior, .none)
         }
 
-        // Control keys need priority over Catalyst's system keyboard bindings.
-        let commands = view.keyCommands ?? []
+        // Control keys and modified terminal keys live on TerminalContainerUIView so they bypass
+        // SwiftTerm.TerminalView's non-open canPerformAction whitelist and resolve via the
+        // responder chain from SpitiTerminalView -> TerminalContainerUIView.
+        let container = TerminalContainerUIView(terminalView: view)
+        let commands = container.keyCommands ?? []
         let ctrlC = commands.first { $0.input == "c" && $0.modifierFlags == [.control] }
         let ctrlD = commands.first { $0.input == "d" && $0.modifierFlags == [.control] }
+        let shiftReturn = commands.first { $0.input == "\r" && $0.modifierFlags == [.shift] }
+        let optionReturn = commands.first { $0.input == "\r" && $0.modifierFlags == [.alternate] }
+        let shiftTab = commands.first { $0.input == "\t" && $0.modifierFlags == [.shift] }
+        let optionBackspace = commands.first { $0.input == "\u{8}" && $0.modifierFlags == [.alternate] }
         XCTAssertNotNil(ctrlC)
         XCTAssertNotNil(ctrlD)
-        for cmd in [ctrlC, ctrlD].compactMap({ $0 }) {
+        XCTAssertNotNil(shiftReturn)
+        XCTAssertNotNil(optionReturn)
+        XCTAssertNotNil(shiftTab)
+        XCTAssertNotNil(optionBackspace)
+        for cmd in [ctrlC, ctrlD, shiftReturn, optionReturn, shiftTab, optionBackspace].compactMap({ $0 }) {
             XCTAssertTrue(cmd.wantsPriorityOverSystemBehavior)
+            if let action = cmd.action {
+                XCTAssertTrue(
+                    container.canPerformAction(action, withSender: cmd),
+                    "TerminalContainerUIView.canPerformAction must accept \(action)"
+                )
+                XCTAssertTrue(
+                    view.target(forAction: action, withSender: cmd) as AnyObject === container,
+                    "Responder chain from SpitiTerminalView must resolve \(action) to TerminalContainerUIView"
+                )
+            }
         }
+    }
+
+    func testKeySequenceEncodesControlShiftReturnAndModifiedKeys() {
+        XCTAssertEqual(
+            SpitiTerminalView.keySequence(keyCode: .keyboardC, charactersIgnoringModifiers: "c", modifierFlags: [.control]),
+            [0x03]
+        )
+        XCTAssertEqual(
+            SpitiTerminalView.keySequence(keyCode: .keyboardD, charactersIgnoringModifiers: "d", modifierFlags: [.control]),
+            [0x04]
+        )
+        XCTAssertEqual(
+            SpitiTerminalView.keySequence(keyCode: .keyboardReturn, charactersIgnoringModifiers: "\r", modifierFlags: [.shift]),
+            Array("\u{1b}[13;2u".utf8)
+        )
+        XCTAssertEqual(
+            SpitiTerminalView.keySequence(keyCode: .keyboardReturn, charactersIgnoringModifiers: "\r", modifierFlags: [.alternate]),
+            [0x1b, 0x0d]
+        )
+        XCTAssertEqual(
+            SpitiTerminalView.keySequence(keyCode: .keyboardReturn, charactersIgnoringModifiers: "\r", modifierFlags: [.control]),
+            Array("\u{1b}[13;5u".utf8)
+        )
+        XCTAssertNil(
+            SpitiTerminalView.keySequence(keyCode: .keyboardReturn, charactersIgnoringModifiers: "\r", modifierFlags: [])
+        )
+        XCTAssertEqual(
+            SpitiTerminalView.keySequence(keyCode: .keyboardTab, charactersIgnoringModifiers: "\t", modifierFlags: [.shift]),
+            [0x1b, 0x5b, 0x5a]
+        )
+        XCTAssertEqual(
+            SpitiTerminalView.keySequence(keyCode: .keyboardDeleteOrBackspace, charactersIgnoringModifiers: "\u{8}", modifierFlags: [.alternate]),
+            [0x1b, 0x7f]
+        )
+        XCTAssertEqual(
+            SpitiTerminalView.keySequence(keyCode: .keyboardDeleteOrBackspace, charactersIgnoringModifiers: "\u{8}", modifierFlags: [.command]),
+            [0x15]
+        )
+        XCTAssertEqual(
+            SpitiTerminalView.keySequence(keyCode: .keyboardUpArrow, charactersIgnoringModifiers: "", modifierFlags: [.shift]),
+            Array("\u{1b}[1;2A".utf8)
+        )
+        // App shortcuts with Command+Control (e.g. Cmd+Ctrl+T) must not be swallowed.
+        XCTAssertNil(
+            SpitiTerminalView.keySequence(keyCode: .keyboardT, charactersIgnoringModifiers: "t", modifierFlags: [.command, .control])
+        )
     }
 
     func testScrollWheelSendsMouseWheelEventsWhenMouseReportingIsActive() {
