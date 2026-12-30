@@ -57,7 +57,7 @@ class SortConformanceTests {
     @Test
     fun folderUsesInheritedThirdClauseAndRealPresenceBeforeTheProperty() {
         val settings = checkNotNull(SettingsNode.fromJson("""{"sort":["title","-lastPresence","-property:priority"]}"""))
-        val sort = LayeredSettingsResolver.resolveFolderSort("/projects/demo", "group", mapOf("/projects" to settings))
+        val sort = LayeredSettingsResolver.resolveFolderSort("/projects/demo", mapOf("/projects" to settings))
         assertEquals(3, sort.clauses.size)
         assertEquals(sort, SettingsNode.fromJson(checkNotNull(settings.toJsonString()))?.folderSort)
         val paths = listOf("a.md", "b.md", "c.md", "d.md")

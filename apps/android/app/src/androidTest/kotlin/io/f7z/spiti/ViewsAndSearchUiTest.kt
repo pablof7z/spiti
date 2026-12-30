@@ -403,7 +403,6 @@ class ViewsAndSearchUiTest {
             var liveShared by remember { mutableStateOf(sharedSettings) }
             SpitiTheme {
                 AppearanceSettingsScreen(
-                    groupKey = "group-1",
                     groupTitle = "Athens Home",
                     localSettings = localDoc,
                     sharedPathSettings = liveShared,
@@ -412,11 +411,14 @@ class ViewsAndSearchUiTest {
                         localDoc = next
                         localStore.save(next)
                     },
-                    onUpdateSharedPathSettings = { pathKey, node ->
-                        val next = if (node == null) {
-                            liveShared - pathKey
-                        } else {
-                            liveShared + (pathKey to node)
+                    onUpdateSharedPathSettings = { updates ->
+                        val next = liveShared.toMutableMap()
+                        for ((pathKey, node) in updates) {
+                            if (node == null) {
+                                next.remove(pathKey)
+                            } else {
+                                next[pathKey] = node
+                            }
                         }
                         liveShared = next
                         sharedSettings = next
@@ -432,7 +434,7 @@ class ViewsAndSearchUiTest {
         composeRule.onNodeWithTag("appearance-app-size-large").performClick()
         assertEquals(FontSizeSetting.LARGE, localStore.load().app.appearanceFontSize)
 
-        // Open Group Root override, ensure shared mode, and set Serif font preserving unknown keys
+        // Open Group Root override and set Serif font preserving unknown keys
         composeRule.onNodeWithTag("appearance-override-group-root").performScrollTo().performClick()
         composeRule.onNodeWithTag("path-appearance-screen").assertIsDisplayed()
         composeRule.onNodeWithTag("path-appearance-font-row").performScrollTo().performClick()
@@ -444,7 +446,6 @@ class ViewsAndSearchUiTest {
         assertEquals(
             FontSetting.Serif,
             LayeredSettingsResolver.resolveAppearance(
-                groupKey = "group-1",
                 path = "/trips",
                 local = LocalSettingsDocument(),
                 shared = sharedSettings,

@@ -314,9 +314,7 @@ data class WorkspaceUiState(
 
     fun resolvedAppearance(forNotePath: String? = destination.activeNotePath): AppearanceSettings {
         val scope = forNotePath?.let { LayeredSettingsResolver.scopePath(it) } ?: "/"
-        val groupKey = activeGroupId ?: LocalSettingsDocument.LOCAL_GROUP_KEY
         return LayeredSettingsResolver.resolveAppearance(
-            groupKey = groupKey,
             path = scope,
             local = localSettings,
             shared = sharedPathSettings,
@@ -1995,12 +1993,6 @@ class WorkspaceStore(
                     withContext(Dispatchers.IO) {
                         storageLayout.saveGroupRegistry(nextRegistry)
                         storageLayout.groupDir(target.dir).deleteRecursively()
-                        val localDoc = localSettingsStore.load()
-                        if (localDoc.groupPaths.containsKey(groupId)) {
-                            localSettingsStore.save(
-                                localDoc.copy(groupPaths = localDoc.groupPaths - groupId)
-                            )
-                        }
                     }
 
                     runCatching { onGroupRemoved(groupId) }
@@ -3441,19 +3433,23 @@ class WorkspaceStore(
     }
 
     fun updateSharedPathSettings(
-        scopePath: String,
-        node: SettingsNode?,
+        updates: Map<String, SettingsNode?>,
         expectedGroupId: String? = _uiState.value.activeGroupId,
-    ) = updatePathSettings(expectedGroupId) { notes ->
-        notes.setPathSettings(scopePath, node?.takeUnless { it.isEmpty }?.toJsonString())
-        notes.nudgeSync()
-        true
+    ) {
+        if (updates.isEmpty()) return
+        updatePathSettings(expectedGroupId) { notes ->
+            for ((scopePath, node) in updates) {
+                notes.setPathSettings(scopePath, node?.takeUnless { it.isEmpty }?.toJsonString())
+            }
+            notes.nudgeSync()
+            true
+        }
     }
 
     fun updateFolderSort(target: SettingsPathTarget, sort: SortSpec, expectedGroupId: String?) =
         updatePathSettings(expectedGroupId) { notes ->
             val settings = notes.pathSettings()
-            val (path, node) = LayeredSettingsResolver.updatedSharedDirectoryNode(
+            val updates = LayeredSettingsResolver.updatedSharedDirectoryNodes(
                 value = sort,
                 getter = SettingsNode::folderSort,
                 setter = SettingsNode::withFolderSort,
@@ -3461,7 +3457,9 @@ class WorkspaceStore(
                 target = target,
                 shared = settings.mapValues { (_, json) -> checkNotNull(SettingsNode.fromJson(json)) },
             )
-            notes.setPathSettingsIfUnchanged(path, settings[path], node?.toJsonString())
+            updates.entries.all { (path, node) ->
+                notes.setPathSettingsIfUnchanged(path, settings[path], node?.toJsonString())
+            }
         }
 
     private fun updatePathSettings(

@@ -627,9 +627,9 @@ final class WorkspaceStoreTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.01)
         store.edit("work/active.md", text: "# Active\nBody.\n")
 
-        try store.setPersonalPathFolderSort(
+        try WorkspaceSyncCoordinator(store: store, sharingEnabled: false).setSharedPathFolderSort(
             SortSpec(clauses: [SortClause(key: .updatedAt, direction: .descending)]),
-            forScopePath: "/work"
+            for: SettingsPathTarget(scopePath: "/work", isDirectory: true, displayTitle: "Work")
         )
         // Warm cachedSidebarTree so `work/active.md` is at index 0.
         let initialTree = store.sidebarTree
@@ -663,9 +663,9 @@ final class WorkspaceStoreTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: root)
         store.edit("work/a.md", text: "---\npriority: 1\n---\n# A\nBody.\n")
         store.edit("work/b.md", text: "---\npriority: 2\n---\n# B\nBody.\n")
-        try store.setPersonalPathFolderSort(
+        try WorkspaceSyncCoordinator(store: store, sharingEnabled: false).setSharedPathFolderSort(
             SortSpec(clauses: [SortClause(key: .property("priority"), direction: .ascending)]),
-            forScopePath: "/work"
+            for: SettingsPathTarget(scopePath: "/work", isDirectory: true, displayTitle: "Work")
         )
         _ = store.sidebarTree
         let tickBefore = store.sidebarRevisionTick
@@ -808,13 +808,14 @@ final class WorkspaceStoreTests: XCTestCase {
         store.edit("work/newest.md", text: "# Newest\nBody.\n")
         store.edit("alice.md", text: "---\ntype: contact\n---\n# Alice\nNotes.\n")
 
-        try store.setPersonalPathFolderSort(
+        let localSync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        try localSync.setSharedPathFolderSort(
             SortSpec(clauses: [SortClause(key: .updatedAt, direction: .descending)]),
-            forScopePath: "/work"
+            for: SettingsPathTarget(scopePath: "/work", isDirectory: true, displayTitle: "Work")
         )
-        try store.setPersonalPathFolderSort(
+        try localSync.setSharedPathFolderSort(
             SortSpec(clauses: [SortClause(key: .updatedAt, direction: .descending)]),
-            forScopePath: "/"
+            for: SettingsPathTarget(scopePath: "/", isDirectory: true, displayTitle: "/")
         )
         _ = store.sidebarTree
 
@@ -838,9 +839,9 @@ final class WorkspaceStoreTests: XCTestCase {
         for i in 1...6 {
             store.edit("work/n\(i).md", text: "# N\(i)\nBody.\n")
         }
-        try store.setPersonalPathFolderSort(
+        try WorkspaceSyncCoordinator(store: store, sharingEnabled: false).setSharedPathFolderSort(
             SortSpec(clauses: [SortClause(key: .updatedAt, direction: .descending)]),
-            forScopePath: "/work"
+            for: SettingsPathTarget(scopePath: "/work", isDirectory: true, displayTitle: "Work")
         )
         let twoHoursAgo = Date().addingTimeInterval(-7200)
         for path in ["work/active.md", "work/n1.md", "work/n2.md", "work/n3.md", "work/n4.md", "work/n5.md", "work/n6.md"] {
@@ -1484,18 +1485,19 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
         lastTopology = store.directoryTopologyRevision
 
-        try store.setPersonalPathHidden(true, forScopePath: "/projects/spiti/beta")
+        let localSync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        try localSync.setSharedPathHidden(true, for: SettingsPathTarget(scopePath: "/projects/spiti/beta", isDirectory: false, displayTitle: "Beta"))
         XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
         lastTopology = store.directoryTopologyRevision
 
-        try store.setPersonalPathFolderSort(
+        try localSync.setSharedPathFolderSort(
             SortSpec(key: .createdAt, direction: .ascending),
-            forScopePath: "/projects/spiti"
+            for: SettingsPathTarget(scopePath: "/projects/spiti", isDirectory: true, displayTitle: "Spiti")
         )
         XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
         lastTopology = store.directoryTopologyRevision
 
-        try store.setPersonalPathFolderCollapseWindow(.oneWeek, forScopePath: "/projects/spiti")
+        try localSync.setSharedPathFolderCollapseWindow(.oneWeek, for: SettingsPathTarget(scopePath: "/projects/spiti", isDirectory: true, displayTitle: "Spiti"))
         XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
         lastTopology = store.directoryTopologyRevision
 
@@ -1529,17 +1531,12 @@ final class WorkspaceStoreTests: XCTestCase {
             "/": rootNode,
             "/secret": secretNode,
         ]
-        let local = LocalSettingsDocument()
         let sig = LayeredSettingsResolver.HiddenSettingsSignature(
-            groupKey: "g1",
-            local: local,
             shared: shared
         )
         for path in ["/", "/normal", "/secret", "/Secret/", "/secret/nested/doc", "/secret/public", "/secret/public/child"] {
             let expected = LayeredSettingsResolver.resolveHidden(
-                groupKey: "g1",
                 path: path,
-                local: local,
                 shared: shared
             ).value
             XCTAssertEqual(sig.isHidden(scopePath: path), expected, "Mismatch for \(path)")
@@ -1637,17 +1634,12 @@ final class WorkspaceStoreTests: XCTestCase {
         var secretNode = SettingsNode()
         secretNode.isHidden = true
         let shared: [String: SettingsNode] = ["/secret": secretNode]
-        let local = LocalSettingsDocument()
         let sig = LayeredSettingsResolver.HiddenSettingsSignature(
-            groupKey: "g1",
-            local: local,
             shared: shared
         )
         for path in ["secret", " /secret ", "/secret//nested"] {
             let expected = LayeredSettingsResolver.resolveHidden(
-                groupKey: "g1",
                 path: path,
-                local: local,
                 shared: shared
             ).value
             XCTAssertEqual(sig.isHidden(scopePath: path), expected, "Mismatch for \(path)")
@@ -1894,7 +1886,10 @@ final class ObservableReactivityRegressionTests: XCTestCase {
         driver.selection = .note(path: "zeta.md")
         pump(host, seconds: 0.15)
 
-        try store.setPersonalPathFolderSort(SortSpec(key: .title, direction: .descending), forScopePath: "/")
+        try WorkspaceSyncCoordinator(store: store, sharingEnabled: false).setSharedPathFolderSort(
+            SortSpec(key: .title, direction: .descending),
+            for: SettingsPathTarget(scopePath: "/", isDirectory: true, displayTitle: "/")
+        )
         XCTAssertEqual(store.sidebarTree.map(\.notePath), ["zeta.md", "alpha.md"])
 
         pump(host, seconds: 0.25)

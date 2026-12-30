@@ -334,11 +334,9 @@ object SettingsNodeSerializer : KSerializer<SettingsNode> {
 data class LocalSettingsDocument(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val app: SettingsNode = SettingsNode(),
-    val groupPaths: Map<String, Map<String, SettingsNode>> = emptyMap()
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
-        const val LOCAL_GROUP_KEY = "local"
     }
 }
 
@@ -373,32 +371,23 @@ class LocalSettingsStore(private val storageDirectory: File? = null) {
     }
 }
 
-enum class SettingsWriteScope(val title: String) {
-    EVERYONE_IN_GROUP("Everyone in Group"),
-    ONLY_FOR_ME("Only for Me")
-}
-
 sealed class FontSettingSource {
     data object SystemDefault : FontSettingSource()
     data class SharedPath(val path: String) : FontSettingSource()
     data object AppPersonal : FontSettingSource()
-    data class PersonalPath(val path: String) : FontSettingSource()
 
     val description: String
         get() = when (this) {
             SystemDefault -> "System Default"
             is SharedPath -> if (path == "/") "Group Root (Shared)" else "$path (Shared)"
             AppPersonal -> "App Appearance (Personal)"
-            is PersonalPath -> if (path == "/") "Group Root (Only for Me)" else "$path (Only for Me)"
         }
 }
 
 data class ResolvedSetting<Value>(
     val value: Value,
     val source: FontSettingSource,
-    val inheritedForPersonal: Value,
     val inheritedForShared: Value,
-    val explicitPersonal: Value?,
     val explicitShared: Value?
 )
 
@@ -492,39 +481,18 @@ object LayeredSettingsResolver {
         return sharedDirectoryNode(parentDir, inShared)?.child(stem)?.let(getter)
     }
 
-    fun <V> explicitPersonalValue(
-        getter: (SettingsNode) -> V?,
-        groupKey: String,
-        atNormalizedPath: String,
-        inLocal: LocalSettingsDocument
-    ): V? {
-        val groupMap = inLocal.groupPaths[groupKey] ?: return null
-        val targetKey = normalizePath(atNormalizedPath).lowercase(Locale.ROOT)
-        for ((key, node) in groupMap) {
-            if (normalizePath(key).lowercase(Locale.ROOT) == targetKey) {
-                return getter(node)
-            }
-        }
-        return null
-    }
-
     fun <V> resolve(
         getter: (SettingsNode) -> V?,
         defaultValue: V,
-        groupKey: String,
         path: String,
         local: LocalSettingsDocument,
         shared: Map<String, SettingsNode>
     ): ResolvedSetting<V> {
         val normalized = normalizePath(path)
-        val explicitPersonal = explicitPersonalValue(getter, groupKey, normalized, local)
         val explicitShared = explicitSharedValue(getter, normalized, shared)
 
         val (value, source) = resolveEffective(
-            getter, defaultValue, groupKey, normalized, local, shared, skipPersonalAtLeaf = false
-        )
-        val (inheritedForPersonal, _) = resolveEffective(
-            getter, defaultValue, groupKey, normalized, local, shared, skipPersonalAtLeaf = true
+            getter, defaultValue, normalized, local, shared
         )
         val inheritedForShared = resolveSharedOnly(
             getter, defaultValue, normalized, shared, skipSharedAtLeaf = true
@@ -533,61 +501,52 @@ object LayeredSettingsResolver {
         return ResolvedSetting(
             value = value,
             source = source,
-            inheritedForPersonal = inheritedForPersonal,
             inheritedForShared = inheritedForShared,
-            explicitPersonal = explicitPersonal,
             explicitShared = explicitShared
         )
     }
 
     fun resolveAppearance(
-        groupKey: String,
         path: String,
         local: LocalSettingsDocument,
         shared: Map<String, SettingsNode>
     ): ResolvedAppearance = ResolvedAppearance(
-        bodyFont = resolveFont(groupKey, path, local, shared),
-        headingFont = resolveHeadingFont(groupKey, path, local, shared),
-        fontSize = resolveFontSize(groupKey, path, local, shared)
+        bodyFont = resolveFont(path, local, shared),
+        headingFont = resolveHeadingFont(path, local, shared),
+        fontSize = resolveFontSize(path, local, shared)
     )
 
     fun resolveFont(
-        groupKey: String,
         path: String,
         local: LocalSettingsDocument,
         shared: Map<String, SettingsNode>
     ): ResolvedFont = resolve(
         getter = { it.appearanceFont },
         defaultValue = FontSetting.Default,
-        groupKey = groupKey,
         path = path,
         local = local,
         shared = shared
     )
 
     fun resolveHeadingFont(
-        groupKey: String,
         path: String,
         local: LocalSettingsDocument,
         shared: Map<String, SettingsNode>
     ): ResolvedSetting<HeadingFontSetting> = resolve(
         getter = { it.appearanceHeadingFont },
         defaultValue = HeadingFontSetting.SameAsBody,
-        groupKey = groupKey,
         path = path,
         local = local,
         shared = shared
     )
 
     fun resolveFontSize(
-        groupKey: String,
         path: String,
         local: LocalSettingsDocument,
         shared: Map<String, SettingsNode>
     ): ResolvedSetting<FontSizeSetting> = resolve(
         getter = { it.appearanceFontSize },
         defaultValue = FontSizeSetting.DEFAULT,
-        groupKey = groupKey,
         path = path,
         local = local,
         shared = shared
@@ -596,29 +555,15 @@ object LayeredSettingsResolver {
     private fun <V> resolveEffective(
         getter: (SettingsNode) -> V?,
         defaultValue: V,
-        groupKey: String,
         normalizedPath: String,
         local: LocalSettingsDocument,
-        shared: Map<String, SettingsNode>,
-        skipPersonalAtLeaf: Boolean
+        shared: Map<String, SettingsNode>
     ): Pair<V, FontSettingSource> {
         val chain = ancestors(normalizedPath)
         for (index in (chain.size - 1) downTo 1) {
             val current = chain[index]
-            val isLeaf = index == chain.lastIndex
-            if (!(isLeaf && skipPersonalAtLeaf)) {
-                explicitPersonalValue(getter, groupKey, current, local)?.let {
-                    return it to FontSettingSource.PersonalPath(current)
-                }
-            }
             explicitSharedValue(getter, current, shared)?.let {
                 return it to FontSettingSource.SharedPath(current)
-            }
-        }
-        val rootIsLeaf = chain.size == 1
-        if (!(rootIsLeaf && skipPersonalAtLeaf)) {
-            explicitPersonalValue(getter, groupKey, "/", local)?.let {
-                return it to FontSettingSource.PersonalPath("/")
             }
         }
         val appVal = getter(local.app)
@@ -661,126 +606,24 @@ object LayeredSettingsResolver {
             app = local.app.withAppearanceFontSize(if (size == FontSizeSetting.DEFAULT) null else size)
         )
 
-    fun <V> setPersonalPathValue(
-        value: V,
-        getter: (SettingsNode) -> V?,
-        setter: (SettingsNode, V?) -> SettingsNode,
-        defaultValue: V,
-        groupKey: String,
-        path: String,
-        local: LocalSettingsDocument,
-        shared: Map<String, SettingsNode>
-    ): LocalSettingsDocument {
-        val normalized = normalizePath(path)
-        val resolved = resolve(getter, defaultValue, groupKey, normalized, local, shared)
-        val shouldPrune = value == resolved.inheritedForPersonal
-
-        val groupMap = (local.groupPaths[groupKey] ?: emptyMap()).toMutableMap()
-        val targetKey = normalized.lowercase(Locale.ROOT)
-        val existingKey = groupMap.keys.firstOrNull { normalizePath(it).lowercase(Locale.ROOT) == targetKey }
-        val storageKey = existingKey ?: normalized
-        val node = setter(existingKey?.let { groupMap[it] } ?: SettingsNode(), if (shouldPrune) null else value)
-
-        if (node.isEmpty) {
-            if (existingKey != null) groupMap.remove(existingKey)
-        } else {
-            groupMap[storageKey] = node
-        }
-
-        val nextGroupPaths = local.groupPaths.toMutableMap()
-        if (groupMap.isEmpty()) {
-            nextGroupPaths.remove(groupKey)
-        } else {
-            nextGroupPaths[groupKey] = groupMap
-        }
-        return local.copy(groupPaths = nextGroupPaths)
-    }
-
-    fun setPersonalPathFont(
-        font: FontSetting,
-        groupKey: String,
-        path: String,
-        local: LocalSettingsDocument,
-        shared: Map<String, SettingsNode>
-    ): LocalSettingsDocument = setPersonalPathValue(
-        value = font,
-        getter = { it.appearanceFont },
-        setter = { n, v -> n.withAppearanceFont(v) },
-        defaultValue = FontSetting.Default,
-        groupKey = groupKey,
-        path = path,
-        local = local,
-        shared = shared
-    )
-
-    fun setPersonalPathHeadingFont(
-        font: HeadingFontSetting,
-        groupKey: String,
-        path: String,
-        local: LocalSettingsDocument,
-        shared: Map<String, SettingsNode>
-    ): LocalSettingsDocument = setPersonalPathValue(
-        value = font,
-        getter = { it.appearanceHeadingFont },
-        setter = { n, v -> n.withAppearanceHeadingFont(v) },
-        defaultValue = HeadingFontSetting.SameAsBody,
-        groupKey = groupKey,
-        path = path,
-        local = local,
-        shared = shared
-    )
-
-    fun setPersonalPathFontSize(
-        size: FontSizeSetting,
-        groupKey: String,
-        path: String,
-        local: LocalSettingsDocument,
-        shared: Map<String, SettingsNode>
-    ): LocalSettingsDocument = setPersonalPathValue(
-        value = size,
-        getter = { it.appearanceFontSize },
-        setter = { n, v -> n.withAppearanceFontSize(v) },
-        defaultValue = FontSizeSetting.DEFAULT,
-        groupKey = groupKey,
-        path = path,
-        local = local,
-        shared = shared
-    )
-
-    fun <V> updatedSharedDirectoryNode(
+    fun <V> updatedSharedDirectoryNodes(
         value: V,
         getter: (SettingsNode) -> V?,
         setter: (SettingsNode, V?) -> SettingsNode,
         defaultValue: V,
         target: SettingsPathTarget,
         shared: Map<String, SettingsNode>
-    ): Pair<String, SettingsNode?> {
+    ): Map<String, SettingsNode?> {
         val normalized = normalizePath(target.scopePath)
         val inherited = resolveSharedOnly(getter, defaultValue, normalized, shared, skipSharedAtLeaf = true)
-        val shouldPrune = value == inherited
-
-        val existingDirKey = shared.keys.firstOrNull { normalizePath(it).equals(normalized, ignoreCase = true) }
-        val writeToOwnDirectory = target.isDirectory || normalized == "/" || existingDirKey != null
-
-        if (writeToOwnDirectory) {
-            val dirPath = existingDirKey ?: normalized
-            val node = setter(existingDirKey?.let { shared[it] } ?: SettingsNode(), if (shouldPrune) null else value)
-            return dirPath to (if (node.isEmpty) null else node)
-        }
-
-        val parentStem = parentAndStem(normalized)
-        if (parentStem == null) {
-            val dirPath = existingDirKey ?: "/"
-            val node = setter(existingDirKey?.let { shared[it] } ?: SettingsNode(), if (shouldPrune) null else value)
-            return dirPath to (if (node.isEmpty) null else node)
-        }
-        val (parentDir, stem) = parentStem
-        val existingParentKey = shared.keys.firstOrNull { normalizePath(it).equals(parentDir, ignoreCase = true) }
-        val dirPath = existingParentKey ?: parentDir
-        val parentNode = existingParentKey?.let { shared[it] } ?: SettingsNode()
-        val childNode = setter(parentNode.child(stem) ?: SettingsNode(), if (shouldPrune) null else value)
-        val updatedParent = parentNode.withChild(if (childNode.isEmpty) null else childNode, stem)
-        return dirPath to (if (updatedParent.isEmpty) null else updatedParent)
+        val nextValue: V? = if (value == inherited) null else value
+        return updatedSharedDirectoryNodes(
+            target = target,
+            shared = shared,
+            mutate = { setter(it, nextValue) },
+            clearChild = { setter(it, null) },
+            isSetInNode = { getter(it) != null },
+        )
     }
 
     fun updatedSharedDirectoryNodes(
@@ -819,11 +662,11 @@ object LayeredSettingsResolver {
         return updates
     }
 
-    fun updatedSharedDirectoryNodeForFont(
+    fun updatedSharedDirectoryNodesForFont(
         font: FontSetting,
         target: SettingsPathTarget,
         shared: Map<String, SettingsNode>
-    ): Pair<String, SettingsNode?> = updatedSharedDirectoryNode(
+    ): Map<String, SettingsNode?> = updatedSharedDirectoryNodes(
         value = font,
         getter = { it.appearanceFont },
         setter = { n, v -> n.withAppearanceFont(v) },
@@ -832,11 +675,11 @@ object LayeredSettingsResolver {
         shared = shared
     )
 
-    fun updatedSharedDirectoryNodeForHeadingFont(
+    fun updatedSharedDirectoryNodesForHeadingFont(
         font: HeadingFontSetting,
         target: SettingsPathTarget,
         shared: Map<String, SettingsNode>
-    ): Pair<String, SettingsNode?> = updatedSharedDirectoryNode(
+    ): Map<String, SettingsNode?> = updatedSharedDirectoryNodes(
         value = font,
         getter = { it.appearanceHeadingFont },
         setter = { n, v -> n.withAppearanceHeadingFont(v) },
@@ -845,11 +688,11 @@ object LayeredSettingsResolver {
         shared = shared
     )
 
-    fun updatedSharedDirectoryNodeForFontSize(
+    fun updatedSharedDirectoryNodesForFontSize(
         size: FontSizeSetting,
         target: SettingsPathTarget,
         shared: Map<String, SettingsNode>
-    ): Pair<String, SettingsNode?> = updatedSharedDirectoryNode(
+    ): Map<String, SettingsNode?> = updatedSharedDirectoryNodes(
         value = size,
         getter = { it.appearanceFontSize },
         setter = { n, v -> n.withAppearanceFontSize(v) },
@@ -860,29 +703,23 @@ object LayeredSettingsResolver {
 
     fun resolveFolderSort(
         targetPath: String,
-        groupKey: String,
         shared: Map<String, SettingsNode>,
-        local: LocalSettingsDocument = LocalSettingsDocument(),
     ): SortSpec = resolve(
         getter = { it.folderSort },
         defaultValue = SortSpec.DEFAULT_FOLDER,
-        groupKey = groupKey,
         path = normalizePath(targetPath),
-        local = local,
+        local = LocalSettingsDocument(),
         shared = shared,
     ).value
 
     fun resolveFolderCollapseWindow(
         targetPath: String,
-        groupKey: String,
         shared: Map<String, SettingsNode>,
-        local: LocalSettingsDocument = LocalSettingsDocument(),
     ): FolderCollapseWindow = resolve(
         getter = { it.folderCollapseWindow },
         defaultValue = FolderCollapseWindow.DEFAULT,
-        groupKey = groupKey,
         path = normalizePath(targetPath),
-        local = local,
+        local = LocalSettingsDocument(),
         shared = shared,
     ).value
 

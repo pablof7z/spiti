@@ -430,7 +430,7 @@ final class PathShellTests: XCTestCase {
         )
 
         // Verify independent sidebar sort still reorders children under /projects/spiti.
-        try store.setPersonalPathFolderSort(SortSpec(key: .title, direction: .descending), forScopePath: folderTarget.scopePath)
+        try sync.setSharedPathFolderSort(SortSpec(key: .title, direction: .descending), for: folderTarget)
         func findNode(named name: String, in nodes: [WorkspaceSidebarNode]) -> WorkspaceSidebarNode? {
             for node in nodes {
                 if node.title == name { return node }

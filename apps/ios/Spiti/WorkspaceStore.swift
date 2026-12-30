@@ -671,7 +671,7 @@ final class WorkspaceStore {
     // MARK: - Layered Appearance Settings
 
     var settingsGroupKey: String {
-        groupID?.uuidString ?? LocalSettingsDocument.localGroupKey
+        groupID?.uuidString ?? "local"
     }
 
     var appFontSetting: FontSetting {
@@ -707,7 +707,6 @@ final class WorkspaceStore {
     private var cachedAppearanceByScope: [String: ResolvedAppearance] = [:]
 
     private struct AppearanceCacheKey: Equatable {
-        let groupKey: String
         let local: LocalSettingsDocument
         let shared: [String: SettingsNode]
     }
@@ -742,7 +741,6 @@ final class WorkspaceStore {
 
     func resolvedAppearance(forScopePath scopePath: String) -> ResolvedAppearance {
         let key = AppearanceCacheKey(
-            groupKey: settingsGroupKey,
             local: localSettings,
             shared: sharedPathSettings
         )
@@ -754,7 +752,6 @@ final class WorkspaceStore {
             return cached
         }
         let resolved = LayeredSettingsResolver.resolveAppearance(
-            groupKey: key.groupKey,
             path: scopePath,
             local: key.local,
             shared: key.shared
@@ -770,7 +767,6 @@ final class WorkspaceStore {
 
     func resolvedFont(forScopePath scopePath: String) -> ResolvedFont {
         LayeredSettingsResolver.resolveFont(
-            groupKey: settingsGroupKey,
             path: scopePath,
             local: localSettings,
             shared: sharedPathSettings
@@ -805,70 +801,16 @@ final class WorkspaceStore {
         localSettings = next
     }
 
-    func setPersonalPathFont(_ font: FontSetting, forScopePath scopePath: String) throws {
-        var next = localSettings
-        LayeredSettingsResolver.setPersonalPathFont(
-            font,
-            groupKey: settingsGroupKey,
-            path: scopePath,
-            local: &next,
-            shared: sharedPathSettings
-        )
-        try localSettingsStore.save(next)
-        localSettings = next
-    }
-
-    func setPersonalPathHeadingFont(_ font: HeadingFontSetting, forScopePath scopePath: String) throws {
-        var next = localSettings
-        LayeredSettingsResolver.setPersonalPathHeadingFont(
-            font,
-            groupKey: settingsGroupKey,
-            path: scopePath,
-            local: &next,
-            shared: sharedPathSettings
-        )
-        try localSettingsStore.save(next)
-        localSettings = next
-    }
-
-    func setPersonalPathFontSize(_ size: FontSizeSetting, forScopePath scopePath: String) throws {
-        var next = localSettings
-        LayeredSettingsResolver.setPersonalPathFontSize(
-            size,
-            groupKey: settingsGroupKey,
-            path: scopePath,
-            local: &next,
-            shared: sharedPathSettings
-        )
-        try localSettingsStore.save(next)
-        localSettings = next
-    }
-
-    func setPersonalPathContentWidth(_ width: ContentWidthSetting, forScopePath scopePath: String) throws {
-        var next = localSettings
-        LayeredSettingsResolver.setPersonalPathContentWidth(
-            width,
-            groupKey: settingsGroupKey,
-            path: scopePath,
-            local: &next,
-            shared: sharedPathSettings
-        )
-        try localSettingsStore.save(next)
-        localSettings = next
-    }
-
     // MARK: - Hidden Paths
 
     var folderSortAndCollapseSignature: LayeredSettingsResolver.FolderSortAndCollapseSignature {
         LayeredSettingsResolver.FolderSortAndCollapseSignature(
-            groupKey: settingsGroupKey,
-            local: localSettings,
             shared: sharedPathSettings
         )
     }
 
     var hiddenSettingsSignature: LayeredSettingsResolver.HiddenSettingsSignature {
-        settings.hiddenSettingsSignature(groupKey: settingsGroupKey)
+        settings.hiddenSettingsSignature()
     }
 
     var hasAnyHiddenPaths: Bool {
@@ -877,17 +819,13 @@ final class WorkspaceStore {
 
     var explicitHiddenPathOverrides: [LayeredSettingsResolver.HiddenPathOverride] {
         LayeredSettingsResolver.explicitHiddenPathOverrides(
-            groupKey: settingsGroupKey,
-            local: localSettings,
             shared: sharedPathSettings
         )
     }
 
     func resolvedHidden(forScopePath scopePath: String) -> ResolvedSetting<Bool> {
         LayeredSettingsResolver.resolveHidden(
-            groupKey: settingsGroupKey,
             path: scopePath,
-            local: localSettings,
             shared: sharedPathSettings
         )
     }
@@ -906,30 +844,6 @@ final class WorkspaceStore {
         }
         let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: pathCatalog)
         return isHidden(scopePath: scope)
-    }
-
-    func setPersonalPathHidden(_ hidden: Bool, forScopePath scopePath: String) throws {
-        let previousSig = hiddenSettingsSignature
-        var next = localSettings
-        LayeredSettingsResolver.setPersonalPathHidden(
-            hidden,
-            groupKey: settingsGroupKey,
-            path: scopePath,
-            local: &next,
-            shared: sharedPathSettings
-        )
-        try localSettingsStore.save(next)
-        localSettings = next
-        if hiddenSettingsSignature != previousSig {
-            sidebarRevisionTick += 1
-            todosRevisionTick += 1
-            viewsDefinitionRevisionTick += 1
-            directoryTopologyRevision += 1
-            linkMetadataTick += 1
-            pinnedViewSummariesTick += 1
-            bumpRevisionTick(notifyUI: true)
-            notifyMetadataIndexChanged()
-        }
     }
 
     func toggleShowHiddenPaths() {
@@ -952,9 +866,7 @@ final class WorkspaceStore {
 
     func folderSort(forScopePath scopePath: String) -> SortSpec {
         LayeredSettingsResolver.resolveFolderSort(
-            groupKey: settingsGroupKey,
             path: scopePath,
-            local: localSettings,
             shared: sharedPathSettings
         )
     }
@@ -964,29 +876,9 @@ final class WorkspaceStore {
         return folderSort(forScopePath: scope)
     }
 
-    func setPersonalPathFolderSort(_ sort: SortSpec, forScopePath scopePath: String) throws {
-        var next = localSettings
-        LayeredSettingsResolver.setPersonalPathFolderSort(
-            sort,
-            groupKey: settingsGroupKey,
-            path: scopePath,
-            local: &next,
-            shared: sharedPathSettings
-        )
-        try localSettingsStore.save(next)
-        localSettings = next
-        pinnedCommandsRevisionTick += 1
-        sidebarRevisionTick += 1
-        directoryTopologyRevision += 1
-        linkMetadataTick += 1
-        notifyMetadataIndexChanged()
-    }
-
     func folderCollapseWindow(forScopePath scopePath: String) -> FolderCollapseWindow {
         LayeredSettingsResolver.resolveFolderCollapseWindow(
-            groupKey: settingsGroupKey,
             path: scopePath,
-            local: localSettings,
             shared: sharedPathSettings
         )
     }
@@ -994,24 +886,6 @@ final class WorkspaceStore {
     func folderCollapseWindow(forNotePath notePath: String) -> FolderCollapseWindow {
         let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: pathCatalog)
         return folderCollapseWindow(forScopePath: scope)
-    }
-
-    func setPersonalPathFolderCollapseWindow(_ window: FolderCollapseWindow, forScopePath scopePath: String) throws {
-        var next = localSettings
-        LayeredSettingsResolver.setPersonalPathFolderCollapseWindow(
-            window,
-            groupKey: settingsGroupKey,
-            path: scopePath,
-            local: &next,
-            shared: sharedPathSettings
-        )
-        try localSettingsStore.save(next)
-        localSettings = next
-        pinnedCommandsRevisionTick += 1
-        sidebarRevisionTick += 1
-        directoryTopologyRevision += 1
-        linkMetadataTick += 1
-        notifyMetadataIndexChanged()
     }
 
     // MARK: - Path Pinned Commands
@@ -1299,13 +1173,6 @@ final class WorkspaceStore {
             displayTitle: displayName.isEmpty ? "New Note" : displayName
         )
         return .newDraft(draft)
-    }
-
-    func prunePersonalSettings(forGroupID removedGroupID: UUID) {
-        var next = localSettingsStore.load()
-        guard next.pruneGroup(removedGroupID) else { return }
-        try? localSettingsStore.save(next)
-        localSettings = next
     }
 
     private struct ReloadSnapshot: Sendable {

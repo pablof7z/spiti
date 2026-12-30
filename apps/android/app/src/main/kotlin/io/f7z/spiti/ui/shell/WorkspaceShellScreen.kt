@@ -906,9 +906,7 @@ private fun ShellMainContent(
                                 ),
                                 directorySort = LayeredSettingsResolver.resolveFolderSort(
                                     LayeredSettingsResolver.scopePath(currentPath),
-                                    state.activeGroupId ?: "local",
                                     state.sharedPathSettings,
-                                    state.localSettings,
                                 ),
                                 directorySortContext = remember(state.groupPresenceByPath, state.index, state.roster) {
                                     ItemSortContext(

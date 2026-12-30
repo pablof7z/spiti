@@ -544,64 +544,32 @@ extension SettingsNode: Codable {
 
 struct LocalSettingsDocument: Codable, Equatable, Sendable {
     static let currentSchemaVersion = 1
-    static let localGroupKey = "local"
-
     var schemaVersion: Int
     var app: SettingsNode
-    var groupPaths: [String: [String: SettingsNode]]
 
     init(
         schemaVersion: Int = Self.currentSchemaVersion,
-        app: SettingsNode = SettingsNode(),
-        groupPaths: [String: [String: SettingsNode]] = [:]
+        app: SettingsNode = SettingsNode()
     ) {
         self.schemaVersion = schemaVersion
         self.app = app
-        self.groupPaths = groupPaths
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
         case app
-        case groupPaths
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
         self.app = try container.decodeIfPresent(SettingsNode.self, forKey: .app) ?? SettingsNode()
-        self.groupPaths = try container.decodeIfPresent([String: [String: SettingsNode]].self, forKey: .groupPaths) ?? [:]
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(app, forKey: .app)
-        try container.encode(groupPaths, forKey: .groupPaths)
-    }
-
-    @discardableResult
-    mutating func pruneGroup(_ groupID: UUID) -> Bool {
-        let target = groupID.uuidString.lowercased()
-        let pathKeys = groupPaths.keys.filter { $0.lowercased() == target }
-        for key in pathKeys {
-            groupPaths.removeValue(forKey: key)
-        }
-        return !pathKeys.isEmpty
-    }
-}
-
-enum SettingsWriteScope: String, CaseIterable, Identifiable, Sendable {
-    case everyoneInGroup
-    case onlyForMe
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .everyoneInGroup: return "Everyone in Group"
-        case .onlyForMe: return "Only for Me"
-        }
     }
 }
 
@@ -609,7 +577,6 @@ enum FontSettingSource: Equatable, Sendable {
     case systemDefault
     case sharedPath(String)
     case appPersonal
-    case personalPath(String)
 
     var description: String {
         switch self {
@@ -619,8 +586,6 @@ enum FontSettingSource: Equatable, Sendable {
             return path == "/" ? "Group Root (Shared)" : "\(path) (Shared)"
         case .appPersonal:
             return "App Appearance (Personal)"
-        case .personalPath(let path):
-            return path == "/" ? "Group Root (Only for Me)" : "\(path) (Only for Me)"
         }
     }
 }
@@ -628,9 +593,7 @@ enum FontSettingSource: Equatable, Sendable {
 struct ResolvedSetting<Value: Equatable & Sendable>: Equatable, Sendable {
     let value: Value
     let source: FontSettingSource
-    let inheritedForPersonal: Value
     let inheritedForShared: Value
-    let explicitPersonal: Value?
     let explicitShared: Value?
 }
 
@@ -747,20 +710,6 @@ enum LayeredSettingsResolver {
         explicitSharedValue(keyPath: keyPath, at: CanonicalLogicalPath(normalizedPath), in: shared)
     }
 
-    static func explicitPersonalValue<Value>(
-        keyPath: KeyPath<SettingsNode, Value?>,
-        groupKey: String,
-        at normalizedPath: String,
-        in local: LocalSettingsDocument
-    ) -> Value? {
-        guard let groupMap = local.groupPaths[groupKey] else { return nil }
-        let targetKey = normalizePath(normalizedPath).lowercased()
-        for (key, node) in groupMap where normalizePath(key).lowercased() == targetKey {
-            return node[keyPath: keyPath]
-        }
-        return nil
-    }
-
     static func explicitSharedFont(
         at normalizedPath: String,
         in shared: [String: SettingsNode]
@@ -768,45 +717,24 @@ enum LayeredSettingsResolver {
         explicitSharedValue(keyPath: \.appearanceFont, at: normalizedPath, in: shared)
     }
 
-    static func explicitPersonalFont(
-        groupKey: String,
-        at normalizedPath: String,
-        in local: LocalSettingsDocument
-    ) -> FontSetting? {
-        explicitPersonalValue(keyPath: \.appearanceFont, groupKey: groupKey, at: normalizedPath, in: local)
-    }
-
     // MARK: - Resolution
 
     static func resolve<Value: Equatable & Sendable>(
         keyPath: KeyPath<SettingsNode, Value?>,
         defaultValue: Value,
-        groupKey: String,
         path: String,
         local: LocalSettingsDocument,
         shared: [String: SettingsNode]
     ) -> ResolvedSetting<Value> {
         let normalized = normalizePath(path)
-        let explicitPersonal = explicitPersonalValue(keyPath: keyPath, groupKey: groupKey, at: normalized, in: local)
         let explicitShared = explicitSharedValue(keyPath: keyPath, at: normalized, in: shared)
 
         let (value, source) = resolveEffective(
             keyPath: keyPath,
             defaultValue: defaultValue,
-            groupKey: groupKey,
             normalizedPath: normalized,
             local: local,
-            shared: shared,
-            skipPersonalAtLeaf: false
-        )
-        let (inheritedForPersonal, _) = resolveEffective(
-            keyPath: keyPath,
-            defaultValue: defaultValue,
-            groupKey: groupKey,
-            normalizedPath: normalized,
-            local: local,
-            shared: shared,
-            skipPersonalAtLeaf: true
+            shared: shared
         )
         let inheritedForShared = resolveSharedOnly(
             keyPath: keyPath,
@@ -819,51 +747,46 @@ enum LayeredSettingsResolver {
         return ResolvedSetting(
             value: value,
             source: source,
-            inheritedForPersonal: inheritedForPersonal,
             inheritedForShared: inheritedForShared,
-            explicitPersonal: explicitPersonal,
             explicitShared: explicitShared
         )
     }
 
     static func resolveAppearance(
-        groupKey: String,
         path: String,
         local: LocalSettingsDocument,
         shared: [String: SettingsNode]
     ) -> ResolvedAppearance {
         ResolvedAppearance(
-            bodyFont: resolveFont(groupKey: groupKey, path: path, local: local, shared: shared),
-            headingFont: resolveHeadingFont(groupKey: groupKey, path: path, local: local, shared: shared),
-            fontSize: resolveFontSize(groupKey: groupKey, path: path, local: local, shared: shared),
-            contentWidth: resolveContentWidth(groupKey: groupKey, path: path, local: local, shared: shared)
+            bodyFont: resolveFont(path: path, local: local, shared: shared),
+            headingFont: resolveHeadingFont(path: path, local: local, shared: shared),
+            fontSize: resolveFontSize(path: path, local: local, shared: shared),
+            contentWidth: resolveContentWidth(path: path, local: local, shared: shared)
         )
     }
 
-    static func resolveFont(groupKey: String, path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedFont {
-        resolve(keyPath: \.appearanceFont, defaultValue: .default, groupKey: groupKey, path: path, local: local, shared: shared)
+    static func resolveFont(path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedFont {
+        resolve(keyPath: \.appearanceFont, defaultValue: .default, path: path, local: local, shared: shared)
     }
 
-    static func resolveHeadingFont(groupKey: String, path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedSetting<HeadingFontSetting> {
-        resolve(keyPath: \.appearanceHeadingFont, defaultValue: .sameAsBody, groupKey: groupKey, path: path, local: local, shared: shared)
+    static func resolveHeadingFont(path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedSetting<HeadingFontSetting> {
+        resolve(keyPath: \.appearanceHeadingFont, defaultValue: .sameAsBody, path: path, local: local, shared: shared)
     }
 
-    static func resolveFontSize(groupKey: String, path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedSetting<FontSizeSetting> {
-        resolve(keyPath: \.appearanceFontSize, defaultValue: .default, groupKey: groupKey, path: path, local: local, shared: shared)
+    static func resolveFontSize(path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedSetting<FontSizeSetting> {
+        resolve(keyPath: \.appearanceFontSize, defaultValue: .default, path: path, local: local, shared: shared)
     }
 
-    static func resolveContentWidth(groupKey: String, path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedSetting<ContentWidthSetting> {
-        resolve(keyPath: \.appearanceContentWidth, defaultValue: .default, groupKey: groupKey, path: path, local: local, shared: shared)
+    static func resolveContentWidth(path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedSetting<ContentWidthSetting> {
+        resolve(keyPath: \.appearanceContentWidth, defaultValue: .default, path: path, local: local, shared: shared)
     }
 
     private static func resolveEffective<Value: Equatable>(
         keyPath: KeyPath<SettingsNode, Value?>,
         defaultValue: Value,
-        groupKey: String,
         normalizedPath: String,
         local: LocalSettingsDocument,
-        shared: [String: SettingsNode],
-        skipPersonalAtLeaf: Bool
+        shared: [String: SettingsNode]
     ) -> (Value, FontSettingSource) {
         let chain = ancestors(of: normalizedPath)
         // Walk deepest-first for non-root paths (depth >= 1). Page/path settings are strictly group-level (shared).
@@ -928,111 +851,19 @@ enum LayeredSettingsResolver {
         setAppValue(width, keyPath: \.appearanceContentWidth, defaultValue: .default, in: &local)
     }
 
-    static func setPersonalPathValue<Value: Equatable & Sendable>(
-        _ value: Value,
-        keyPath: WritableKeyPath<SettingsNode, Value?>,
-        defaultValue: Value,
-        groupKey: String,
-        path: String,
-        local: inout LocalSettingsDocument,
-        shared: [String: SettingsNode]
-    ) {
-        let normalized = normalizePath(path)
-        let resolved = resolve(
-            keyPath: keyPath,
-            defaultValue: defaultValue,
-            groupKey: groupKey,
-            path: normalized,
-            local: local,
-            shared: shared
-        )
-        let shouldPrune = (value == resolved.inheritedForPersonal)
-
-        var groupMap = local.groupPaths[groupKey] ?? [:]
-        let targetKey = normalized.lowercased()
-        let existingKey = groupMap.keys.first { normalizePath($0).lowercased() == targetKey }
-        let storageKey = existingKey ?? normalized
-        var node = existingKey.flatMap { groupMap[$0] } ?? SettingsNode()
-
-        node[keyPath: keyPath] = shouldPrune ? nil : value
-
-        if node.isEmpty {
-            if let existingKey {
-                groupMap.removeValue(forKey: existingKey)
-            }
-        } else {
-            groupMap[storageKey] = node
-        }
-
-        if groupMap.isEmpty {
-            local.groupPaths.removeValue(forKey: groupKey)
-        } else {
-            local.groupPaths[groupKey] = groupMap
-        }
-    }
-
-    /// Updates personal font for `(groupKey, path)`.
-    /// If `font == resolved.inheritedForPersonal`, removes the override and prunes empty containers.
-    static func setPersonalPathFont(
-        _ font: FontSetting,
-        groupKey: String,
-        path: String,
-        local: inout LocalSettingsDocument,
-        shared: [String: SettingsNode]
-    ) {
-        setPersonalPathValue(
-            font,
-            keyPath: \.appearanceFont,
-            defaultValue: .default,
-            groupKey: groupKey,
-            path: path,
-            local: &local,
-            shared: shared
-        )
-    }
-
-    static func setPersonalPathHeadingFont(
-        _ font: HeadingFontSetting,
-        groupKey: String,
-        path: String,
-        local: inout LocalSettingsDocument,
-        shared: [String: SettingsNode]
-    ) {
-        setPersonalPathValue(
-            font,
-            keyPath: \.appearanceHeadingFont,
-            defaultValue: .sameAsBody,
-            groupKey: groupKey,
-            path: path,
-            local: &local,
-            shared: shared
-        )
-    }
-
-    static func setPersonalPathFontSize(
-        _ size: FontSizeSetting, groupKey: String, path: String, local: inout LocalSettingsDocument, shared: [String: SettingsNode]
-    ) {
-        setPersonalPathValue(size, keyPath: \.appearanceFontSize, defaultValue: .default, groupKey: groupKey, path: path, local: &local, shared: shared)
-    }
-
-    static func setPersonalPathContentWidth(
-        _ width: ContentWidthSetting, groupKey: String, path: String, local: inout LocalSettingsDocument, shared: [String: SettingsNode]
-    ) {
-        setPersonalPathValue(width, keyPath: \.appearanceContentWidth, defaultValue: .default, groupKey: groupKey, path: path, local: &local, shared: shared)
-    }
-
-    /// Computes the directory path and next `SettingsNode?` to persist for a shared path appearance edit.
-    /// - For directory targets (`/` or folder index notes), writes to `<dir>/.settings.json` root.
+    /// Computes the directory `.settings.json` updates to persist for a shared path appearance edit.
+    /// - For directory targets (`/` or folder index notes), writes to `<dir>/.settings.json` root
+    ///   and clears any stale parent `children[stem]` entry for the same key.
     /// - For named-page targets (`trips/athens.md`), writes to `/trips/.settings.json` → `children["athens"]`
     ///   (unless `/trips/athens/.settings.json` already exists on disk/CRDT), avoiding phantom empty folders.
-    /// - Preserves unknown/reserved keys and returns `node = nil` when the resulting directory node is empty.
-    static func updatedSharedDirectoryNode<Value: Equatable & Sendable>(
+    /// - Preserves unknown/reserved keys and emits `node = nil` when the resulting directory node is empty.
+    static func updatedSharedDirectoryNodes<Value: Equatable & Sendable>(
         _ value: Value,
         keyPath: WritableKeyPath<SettingsNode, Value?>,
         defaultValue: Value,
         target: SettingsPathTarget,
         shared: [String: SettingsNode]
-    ) -> (directoryPath: String, node: SettingsNode?) {
+    ) -> [(directoryPath: String, node: SettingsNode?)] {
         let normalized = normalizePath(target.scopePath)
         let inherited = resolveSharedOnly(
             keyPath: keyPath,
@@ -1042,63 +873,45 @@ enum LayeredSettingsResolver {
             skipSharedAtLeaf: true
         )
         let shouldPrune = (value == inherited)
-
-        let existingDirKey = shared.keys.first { normalizePath($0).lowercased() == normalized.lowercased() }
-        let writeToOwnDirectory = target.isDirectory || normalized == "/" || existingDirKey != nil
-
-        if writeToOwnDirectory {
-            let dirPath = existingDirKey ?? normalized
-            var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
-            node[keyPath: keyPath] = shouldPrune ? nil : value
-            return (dirPath, node.isEmpty ? nil : node)
-        }
-
-        // Write into containing directory's `.settings.json` under `children[stem]`.
-        guard let (parentDir, stem) = parentAndStem(of: normalized) else {
-            let dirPath = existingDirKey ?? "/"
-            var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
-            node[keyPath: keyPath] = shouldPrune ? nil : value
-            return (dirPath, node.isEmpty ? nil : node)
-        }
-        let existingParentKey = shared.keys.first { normalizePath($0).lowercased() == parentDir.lowercased() }
-        let dirPath = existingParentKey ?? parentDir
-        var parentNode = existingParentKey.flatMap { shared[$0] } ?? SettingsNode()
-        var childNode = parentNode.child(named: stem) ?? SettingsNode()
-        childNode[keyPath: keyPath] = shouldPrune ? nil : value
-        parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
-        return (dirPath, parentNode.isEmpty ? nil : parentNode)
+        return updatedSharedDirectoryNodes(
+            target: target,
+            shared: shared,
+            mutate: { $0[keyPath: keyPath] = shouldPrune ? nil : value },
+            clearChild: { $0[keyPath: keyPath] = nil },
+            isSetInNode: { $0[keyPath: keyPath] != nil }
+        )
     }
 
-    static func updatedSharedDirectoryNodeForFont(
+    static func updatedSharedDirectoryNodesForFont(
         _ font: FontSetting,
         target: SettingsPathTarget,
         shared: [String: SettingsNode]
-    ) -> (directoryPath: String, node: SettingsNode?) {
-        updatedSharedDirectoryNode(font, keyPath: \.appearanceFont, defaultValue: .default, target: target, shared: shared)
+    ) -> [(directoryPath: String, node: SettingsNode?)] {
+        updatedSharedDirectoryNodes(font, keyPath: \.appearanceFont, defaultValue: .default, target: target, shared: shared)
     }
 
-    static func updatedSharedDirectoryNodeForHeadingFont(
+    static func updatedSharedDirectoryNodesForHeadingFont(
         _ font: HeadingFontSetting,
         target: SettingsPathTarget,
         shared: [String: SettingsNode]
-    ) -> (directoryPath: String, node: SettingsNode?) {
-        updatedSharedDirectoryNode(font, keyPath: \.appearanceHeadingFont, defaultValue: .sameAsBody, target: target, shared: shared)
+    ) -> [(directoryPath: String, node: SettingsNode?)] {
+        updatedSharedDirectoryNodes(font, keyPath: \.appearanceHeadingFont, defaultValue: .sameAsBody, target: target, shared: shared)
     }
 
-    static func updatedSharedDirectoryNodeForFontSize(
+    static func updatedSharedDirectoryNodesForFontSize(
         _ size: FontSizeSetting,
         target: SettingsPathTarget,
         shared: [String: SettingsNode]
-    ) -> (directoryPath: String, node: SettingsNode?) {
-        updatedSharedDirectoryNode(size, keyPath: \.appearanceFontSize, defaultValue: .default, target: target, shared: shared)
+    ) -> [(directoryPath: String, node: SettingsNode?)] {
+        updatedSharedDirectoryNodes(size, keyPath: \.appearanceFontSize, defaultValue: .default, target: target, shared: shared)
     }
 
-    static func updatedSharedDirectoryNodeForContentWidth(
+    static func updatedSharedDirectoryNodesForContentWidth(
         _ width: ContentWidthSetting,
         target: SettingsPathTarget,
         shared: [String: SettingsNode]
-    ) -> (directoryPath: String, node: SettingsNode?) {
-        updatedSharedDirectoryNode(width, keyPath: \.appearanceContentWidth, defaultValue: .default, target: target, shared: shared)
+    ) -> [(directoryPath: String, node: SettingsNode?)] {
+        updatedSharedDirectoryNodes(width, keyPath: \.appearanceContentWidth, defaultValue: .default, target: target, shared: shared)
     }
 
     /// Reads the root `.settings.json` node using `"/"` (or any normalized root key).
@@ -1125,18 +938,15 @@ enum LayeredSettingsResolver {
     struct HiddenPathOverride: Equatable, Identifiable, Sendable {
         let scopePath: String
         let isSharedHidden: Bool
-        let isPersonalHidden: Bool
 
         var id: String { scopePath }
     }
 
     fileprivate static func collectNodeValues<Value>(
-        groupKey: String,
-        local: LocalSettingsDocument,
         shared: [String: SettingsNode],
         includeRoot: Bool,
         extract: (SettingsNode) -> Value?
-    ) -> (shared: [String: Value], personal: [String: Value]) {
+    ) -> [String: Value] {
         var sValues: [String: Value] = [:]
         // Populate parent `children[stem]` entries first, then directory-level root entries so
         // directory-level settings always override parent `children[stem]` (matching `explicitSharedValue`
@@ -1159,32 +969,18 @@ enum LayeredSettingsResolver {
                 sValues[normDir.lowercased()] = value
             }
         }
-        var pValues: [String: Value] = [:]
-        if let personalMap = local.groupPaths[groupKey] {
-            for (path, node) in personalMap {
-                let norm = normalizePath(path)
-                if (includeRoot || norm != "/"), let value = extract(node) {
-                    pValues[norm.lowercased()] = value
-                }
-            }
-        }
-        return (sValues, pValues)
+        return sValues
     }
 
     struct HiddenSettingsSignature: Equatable, Sendable {
         let sharedFlags: [String: Bool]
-        let personalFlags: [String: Bool]
 
-        init(groupKey: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) {
-            let collected = LayeredSettingsResolver.collectNodeValues(
-                groupKey: groupKey,
-                local: local,
+        init(shared: [String: SettingsNode]) {
+            self.sharedFlags = LayeredSettingsResolver.collectNodeValues(
                 shared: shared,
                 includeRoot: false,
                 extract: \.isHidden
             )
-            self.sharedFlags = collected.shared
-            self.personalFlags = collected.personal
         }
 
         /// Fast O(depth) hidden check equivalent to `LayeredSettingsResolver.resolveHidden(...).value`
@@ -1203,7 +999,7 @@ enum LayeredSettingsResolver {
         }
 
         var hasAnyHiddenPath: Bool {
-            sharedFlags.values.contains(true) || personalFlags.values.contains(true)
+            sharedFlags.values.contains(true)
         }
     }
 
@@ -1214,29 +1010,22 @@ enum LayeredSettingsResolver {
         }
 
         let sharedEntries: [String: Entry]
-        let personalEntries: [String: Entry]
 
-        init(groupKey: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) {
-            let collected = LayeredSettingsResolver.collectNodeValues(
-                groupKey: groupKey,
-                local: local,
+        init(shared: [String: SettingsNode]) {
+            self.sharedEntries = LayeredSettingsResolver.collectNodeValues(
                 shared: shared,
                 includeRoot: true
             ) { node -> Entry? in
                 guard node.folderSort != nil || node.folderCollapseWindow != nil else { return nil }
                 return Entry(sort: node.folderSort, collapse: node.folderCollapseWindow)
             }
-            self.sharedEntries = collected.shared
-            self.personalEntries = collected.personal
         }
     }
 
     /// Resolves whether `path` is hidden (inherited from non-root ancestor paths).
     /// Group root `"/"` is never hidden.
     static func resolveHidden(
-        groupKey: String,
         path: String,
-        local: LocalSettingsDocument,
         shared: [String: SettingsNode]
     ) -> ResolvedSetting<Bool> {
         let normalized = normalizePath(path)
@@ -1244,29 +1033,15 @@ enum LayeredSettingsResolver {
             return ResolvedSetting(
                 value: false,
                 source: .systemDefault,
-                inheritedForPersonal: false,
                 inheritedForShared: false,
-                explicitPersonal: nil,
                 explicitShared: nil
             )
         }
 
-        let explicitPersonal = explicitPersonalValue(keyPath: \.isHidden, groupKey: groupKey, at: normalized, in: local)
         let explicitShared = explicitSharedValue(keyPath: \.isHidden, at: normalized, in: shared)
-
         let (value, source) = resolveHiddenEffective(
-            groupKey: groupKey,
             normalizedPath: normalized,
-            local: local,
-            shared: shared,
-            skipPersonalAtLeaf: false
-        )
-        let (inheritedForPersonal, _) = resolveHiddenEffective(
-            groupKey: groupKey,
-            normalizedPath: normalized,
-            local: local,
-            shared: shared,
-            skipPersonalAtLeaf: true
+            shared: shared
         )
         let inheritedForShared = resolveHiddenSharedOnly(
             normalizedPath: normalized,
@@ -1277,19 +1052,14 @@ enum LayeredSettingsResolver {
         return ResolvedSetting(
             value: value,
             source: source,
-            inheritedForPersonal: inheritedForPersonal,
             inheritedForShared: inheritedForShared,
-            explicitPersonal: explicitPersonal,
             explicitShared: explicitShared
         )
     }
 
     private static func resolveHiddenEffective(
-        groupKey: String,
         normalizedPath: String,
-        local: LocalSettingsDocument,
-        shared: [String: SettingsNode],
-        skipPersonalAtLeaf: Bool
+        shared: [String: SettingsNode]
     ) -> (Bool, FontSettingSource) {
         let chain = ancestors(of: normalizedPath)
         guard chain.count > 1 else { return (false, .systemDefault) }
@@ -1318,84 +1088,30 @@ enum LayeredSettingsResolver {
         return false
     }
 
-    static func setPersonalPathHidden(
-        _ hidden: Bool,
-        groupKey: String,
-        path: String,
-        local: inout LocalSettingsDocument,
-        shared: [String: SettingsNode]
-    ) {
-        let normalized = normalizePath(path)
-        guard normalized != "/" else { return }
-        let resolved = resolveHidden(
-            groupKey: groupKey,
-            path: normalized,
-            local: local,
-            shared: shared
-        )
-        let shouldPrune = (hidden == resolved.inheritedForPersonal)
-
-        var groupMap = local.groupPaths[groupKey] ?? [:]
-        let targetKey = normalized.lowercased()
-        let existingKey = groupMap.keys.first { normalizePath($0).lowercased() == targetKey }
-        let storageKey = existingKey ?? normalized
-        var node = existingKey.flatMap { groupMap[$0] } ?? SettingsNode()
-
-        node.isHidden = shouldPrune ? nil : hidden
-
-        if node.isEmpty {
-            if let existingKey {
-                groupMap.removeValue(forKey: existingKey)
-            }
-        } else {
-            groupMap[storageKey] = node
-        }
-
-        if groupMap.isEmpty {
-            local.groupPaths.removeValue(forKey: groupKey)
-        } else {
-            local.groupPaths[groupKey] = groupMap
-        }
-    }
-
-    static func updatedSharedDirectoryNodeForHidden(
+    static func updatedSharedDirectoryNodesForHidden(
         _ hidden: Bool,
         target: SettingsPathTarget,
         shared: [String: SettingsNode]
-    ) -> (directoryPath: String, node: SettingsNode?)? {
+    ) -> [(directoryPath: String, node: SettingsNode?)] {
         let normalized = normalizePath(target.scopePath)
-        guard normalized != "/" else { return nil }
+        guard normalized != "/" else { return [] }
         let inherited = resolveHiddenSharedOnly(
             normalizedPath: normalized,
             shared: shared,
             skipSharedAtLeaf: true
         )
         let shouldPrune = (hidden == inherited)
-
-        let existingDirKey = shared.keys.first { normalizePath($0).lowercased() == normalized.lowercased() }
-        let writeToOwnDirectory = target.isDirectory || existingDirKey != nil
-
-        if writeToOwnDirectory {
-            let dirPath = existingDirKey ?? normalized
-            var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
-            node.isHidden = shouldPrune ? nil : hidden
-            return (dirPath, node.isEmpty ? nil : node)
-        }
-
-        guard let (parentDir, stem) = parentAndStem(of: normalized) else { return nil }
-        let existingParentKey = shared.keys.first { normalizePath($0).lowercased() == parentDir.lowercased() }
-        let dirPath = existingParentKey ?? parentDir
-        var parentNode = existingParentKey.flatMap { shared[$0] } ?? SettingsNode()
-        var childNode = parentNode.child(named: stem) ?? SettingsNode()
-        childNode.isHidden = shouldPrune ? nil : hidden
-        parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
-        return (dirPath, parentNode.isEmpty ? nil : parentNode)
+        return updatedSharedDirectoryNodes(
+            target: target,
+            shared: shared,
+            mutate: { $0.isHidden = shouldPrune ? nil : hidden },
+            clearChild: { $0.isHidden = nil },
+            isSetInNode: { $0.isHidden != nil }
+        )
     }
 
-    /// Returns all non-root paths explicitly marked hidden (shared or personal) in sorted order.
+    /// Returns all non-root paths explicitly marked hidden in sorted order.
     static func explicitHiddenPathOverrides(
-        groupKey: String,
-        local: LocalSettingsDocument,
         shared: [String: SettingsNode]
     ) -> [HiddenPathOverride] {
         var displayByLower: [String: String] = [:]
@@ -1423,8 +1139,7 @@ enum LayeredSettingsResolver {
             .map { lower, displayPath in
                 HiddenPathOverride(
                     scopePath: displayPath,
-                    isSharedHidden: sharedHidden.contains(lower),
-                    isPersonalHidden: false
+                    isSharedHidden: sharedHidden.contains(lower)
                 )
             }
     }
@@ -1434,28 +1149,11 @@ enum LayeredSettingsResolver {
     /// Resolves the per-folder sort setting for `path` (does not inherit from ancestors;
     /// defaults to alphabetical ascending).
     static func resolveFolderSort(
-        groupKey: String,
         path: String,
-        local: LocalSettingsDocument,
         shared: [String: SettingsNode]
     ) -> SortSpec {
         let normalized = normalizePath(path)
-        if let personal = explicitPersonalValue(keyPath: \.folderSort, groupKey: groupKey, at: normalized, in: local) {
-            return personal
-        }
-        if let sharedVal = explicitSharedValue(keyPath: \.folderSort, at: normalized, in: shared) {
-            return sharedVal
-        }
-        return .defaultFolder
-    }
-
-    static func updatedSharedDirectoryNodeForFolderSort(
-        _ sort: SortSpec,
-        target: SettingsPathTarget,
-        shared: [String: SettingsNode]
-    ) -> (directoryPath: String, node: SettingsNode?) {
-        updatedSharedDirectoryNodesForFolderSort(sort, target: target, shared: shared).first
-            ?? (normalizePath(target.scopePath), nil)
+        return explicitSharedValue(keyPath: \.folderSort, at: normalized, in: shared) ?? .defaultFolder
     }
 
     static func updatedSharedDirectoryNodes(
@@ -1516,65 +1214,16 @@ enum LayeredSettingsResolver {
         )
     }
 
-    static func setPersonalPathFolderSort(
-        _ sort: SortSpec,
-        groupKey: String,
-        path: String,
-        local: inout LocalSettingsDocument,
-        shared: [String: SettingsNode] = [:]
-    ) {
-        let normalized = normalizePath(path)
-        let sharedValue = explicitSharedValue(keyPath: \.folderSort, at: normalized, in: shared) ?? .defaultFolder
-        let shouldPrune = (sort == sharedValue)
-        var groupMap = local.groupPaths[groupKey] ?? [:]
-        let targetKey = normalized.lowercased()
-        let existingKey = groupMap.keys.first { normalizePath($0).lowercased() == targetKey }
-        let storageKey = existingKey ?? normalized
-        var node = existingKey.flatMap { groupMap[$0] } ?? SettingsNode()
-        node.folderSort = shouldPrune ? nil : sort
-
-        if node.isEmpty {
-            if let existingKey {
-                groupMap.removeValue(forKey: existingKey)
-            }
-        } else {
-            groupMap[storageKey] = node
-        }
-
-        if groupMap.isEmpty {
-            local.groupPaths.removeValue(forKey: groupKey)
-        } else {
-            local.groupPaths[groupKey] = groupMap
-        }
-    }
-
     // MARK: - Folder Collapse Window
 
     /// Resolves the per-folder inactivity window before collapsing siblings (non-inheriting;
     /// defaults to 1 hour).
     static func resolveFolderCollapseWindow(
-        groupKey: String,
         path: String,
-        local: LocalSettingsDocument,
         shared: [String: SettingsNode]
     ) -> FolderCollapseWindow {
         let normalized = normalizePath(path)
-        if let personal = explicitPersonalValue(keyPath: \.folderCollapseWindow, groupKey: groupKey, at: normalized, in: local) {
-            return personal
-        }
-        if let sharedVal = explicitSharedValue(keyPath: \.folderCollapseWindow, at: normalized, in: shared) {
-            return sharedVal
-        }
-        return .default
-    }
-
-    static func updatedSharedDirectoryNodeForFolderCollapseWindow(
-        _ window: FolderCollapseWindow,
-        target: SettingsPathTarget,
-        shared: [String: SettingsNode]
-    ) -> (directoryPath: String, node: SettingsNode?) {
-        updatedSharedDirectoryNodesForFolderCollapseWindow(window, target: target, shared: shared).first
-            ?? (normalizePath(target.scopePath), nil)
+        return explicitSharedValue(keyPath: \.folderCollapseWindow, at: normalized, in: shared) ?? .default
     }
 
     static func updatedSharedDirectoryNodesForFolderCollapseWindow(
@@ -1590,37 +1239,5 @@ enum LayeredSettingsResolver {
             clearChild: { $0.folderCollapseWindow = nil },
             isSetInNode: { $0.folderCollapseWindow != nil }
         )
-    }
-
-    static func setPersonalPathFolderCollapseWindow(
-        _ window: FolderCollapseWindow,
-        groupKey: String,
-        path: String,
-        local: inout LocalSettingsDocument,
-        shared: [String: SettingsNode] = [:]
-    ) {
-        let normalized = normalizePath(path)
-        let sharedValue = explicitSharedValue(keyPath: \.folderCollapseWindow, at: normalized, in: shared) ?? .default
-        let shouldPrune = (window == sharedValue)
-        var groupMap = local.groupPaths[groupKey] ?? [:]
-        let targetKey = normalized.lowercased()
-        let existingKey = groupMap.keys.first { normalizePath($0).lowercased() == targetKey }
-        let storageKey = existingKey ?? normalized
-        var node = existingKey.flatMap { groupMap[$0] } ?? SettingsNode()
-        node.folderCollapseWindow = shouldPrune ? nil : window
-
-        if node.isEmpty {
-            if let existingKey {
-                groupMap.removeValue(forKey: existingKey)
-            }
-        } else {
-            groupMap[storageKey] = node
-        }
-
-        if groupMap.isEmpty {
-            local.groupPaths.removeValue(forKey: groupKey)
-        } else {
-            local.groupPaths[groupKey] = groupMap
-        }
     }
 }

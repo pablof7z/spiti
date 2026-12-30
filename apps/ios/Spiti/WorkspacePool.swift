@@ -1459,9 +1459,6 @@ final class WorkspacePool: ObservableObject {
     #endif
 
     private func cleanupRemovedGroup(groupID: UUID?, location: WorkspaceLocation, store: WorkspaceStore) {
-        if let groupID {
-            store.prunePersonalSettings(forGroupID: groupID)
-        }
         if case .workspace = location {
             let dir = location.directory(in: storageDirectory)
             let mirror = AppleCalendarMirrorCoordinator(rootDirectory: dir)
@@ -1506,9 +1503,6 @@ final class WorkspacePool: ObservableObject {
             let hadFallback = groupRegistry.fallbackEntry(excluding: activeLocation) != nil
             var nextRegistry = groupRegistry
             nextRegistry.remove(location: activeLocation)
-            if let unlinkingGroupID = current.store.groupID ?? entry.groupID {
-                current.store.prunePersonalSettings(forGroupID: unlinkingGroupID)
-            }
 
             let replacement: WorkspaceSession
             if let fallback = nextRegistry.fallbackEntry(excluding: activeLocation) {

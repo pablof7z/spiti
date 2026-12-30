@@ -4,74 +4,79 @@ import XCTest
 @testable import Spiti
 
 final class HiddenPathsTests: XCTestCase {
-    private let groupKey = "22222222-2222-2222-2222-222222222222"
-
     // MARK: - LayeredSettingsResolver Hidden Path Rules
 
     func testHiddenPathInheritancePrecedenceAndRootProtection() {
-        var local = LocalSettingsDocument()
         var shared: [String: SettingsNode] = [:]
 
         // Root "/" can never be hidden even if present in raw JSON.
         var rootNode = SettingsNode()
         rootNode.isHidden = true
         shared["/"] = rootNode
-        local.groupPaths[groupKey] = ["/": rootNode]
 
         XCTAssertFalse(
-            LayeredSettingsResolver.resolveHidden(groupKey: groupKey, path: "/", local: local, shared: shared).value
+            LayeredSettingsResolver.resolveHidden(path: "/", shared: shared).value
         )
         XCTAssertFalse(
-            LayeredSettingsResolver.resolveHidden(groupKey: groupKey, path: "/notes/a", local: local, shared: shared).value
+            LayeredSettingsResolver.resolveHidden(path: "/notes/a", shared: shared).value
         )
-        XCTAssertNil(
-            LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(
+        XCTAssertTrue(
+            LayeredSettingsResolver.updatedSharedDirectoryNodesForHidden(
                 true,
                 target: SettingsPathTarget(scopePath: "/", isDirectory: true, displayTitle: "/"),
                 shared: shared
-            )
+            ).isEmpty
         )
 
         // Marking /views hidden via shared settings cascades to all descendants and spares /views-2.
         let viewsTarget = SettingsPathTarget(scopePath: "/views", isDirectory: true, displayTitle: "Views (/views)")
-        let write = LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(true, target: viewsTarget, shared: [:])
+        let write = LayeredSettingsResolver.updatedSharedDirectoryNodesForHidden(true, target: viewsTarget, shared: [:]).first
         XCTAssertEqual(write?.directoryPath, "/views")
         XCTAssertEqual(write?.node?.isHidden, true)
         shared = ["/views": write!.node!]
-        local = LocalSettingsDocument()
 
-        let rViews = LayeredSettingsResolver.resolveHidden(groupKey: groupKey, path: "/views", local: local, shared: shared)
+        let rViews = LayeredSettingsResolver.resolveHidden(path: "/views", shared: shared)
         XCTAssertTrue(rViews.value)
         XCTAssertEqual(rViews.explicitShared, true)
         XCTAssertEqual(rViews.source, .sharedPath("/views"))
 
-        let rChild = LayeredSettingsResolver.resolveHidden(groupKey: groupKey, path: "/views/work-board/sub", local: local, shared: shared)
+        let rChild = LayeredSettingsResolver.resolveHidden(path: "/views/work-board/sub", shared: shared)
         XCTAssertTrue(rChild.value)
         XCTAssertNil(rChild.explicitShared)
         XCTAssertTrue(rChild.inheritedForShared)
         XCTAssertEqual(rChild.source, .sharedPath("/views"))
 
         XCTAssertFalse(
-            LayeredSettingsResolver.resolveHidden(groupKey: groupKey, path: "/views-2/note", local: local, shared: shared).value
+            LayeredSettingsResolver.resolveHidden(path: "/views-2/note", shared: shared).value
         )
-
-        // Stale personal child override (hidden: false) is ignored; group-level shared ancestor hidden: true stays authoritative.
-        LayeredSettingsResolver.setPersonalPathHidden(false, groupKey: groupKey, path: "/views/public", local: &local, shared: shared)
-        let rPublic = LayeredSettingsResolver.resolveHidden(groupKey: groupKey, path: "/views/public/doc", local: local, shared: shared)
-        XCTAssertTrue(rPublic.value)
-        XCTAssertEqual(rPublic.source, .sharedPath("/views"))
 
         // Unhiding /views prunes the shared node (preserving unknown keys when present).
         var withExtra = shared["/views"]!
         withExtra.raw["custom_flag"] = .string("keep")
         shared["/views"] = withExtra
-        let unhideWithExtra = LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(false, target: viewsTarget, shared: shared)
+        let unhideWithExtra = LayeredSettingsResolver.updatedSharedDirectoryNodesForHidden(false, target: viewsTarget, shared: shared).first
         XCTAssertNil(unhideWithExtra?.node?.isHidden)
         XCTAssertEqual(unhideWithExtra?.node?.raw["custom_flag"], .string("keep"))
 
         shared["/views"] = write!.node!
-        let unhideEmpty = LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(false, target: viewsTarget, shared: shared)
+        let unhideEmpty = LayeredSettingsResolver.updatedSharedDirectoryNodesForHidden(false, target: viewsTarget, shared: shared).first
         XCTAssertNil(unhideEmpty?.node, "Empty .settings.json node should prune to nil")
+
+        // Writing a directory's own hidden flag clears any stale parent children[stem] entry.
+        var parentWithStale = SettingsNode()
+        var childHidden = SettingsNode()
+        childHidden.isHidden = true
+        parentWithStale.setChild(childHidden, named: "views")
+        let clearedUpdates = LayeredSettingsResolver.updatedSharedDirectoryNodesForHidden(
+            false,
+            target: viewsTarget,
+            shared: ["/" : parentWithStale, "/views": write!.node!]
+        )
+        XCTAssertEqual(clearedUpdates.count, 2)
+        XCTAssertEqual(clearedUpdates[0].directoryPath, "/views")
+        XCTAssertNil(clearedUpdates[0].node)
+        XCTAssertEqual(clearedUpdates[1].directoryPath, "/")
+        XCTAssertNil(clearedUpdates[1].node)
     }
 
     func testNamedNoteHiddenTargetsContainingDirectoryChildrenAndCascadesToCompanionSubtree() {
@@ -80,26 +85,24 @@ final class HiddenPathsTests: XCTestCase {
         XCTAssertFalse(secretTarget.isDirectory)
         XCTAssertEqual(secretTarget.scopePath, "/projects/secret")
 
-        let write = LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(true, target: secretTarget, shared: shared)
+        let write = LayeredSettingsResolver.updatedSharedDirectoryNodesForHidden(true, target: secretTarget, shared: shared).first
         XCTAssertEqual(write?.directoryPath, "/projects")
         XCTAssertEqual(write?.node?.child(named: "secret")?.isHidden, true)
         shared[write!.directoryPath] = write!.node
 
-        let local = LocalSettingsDocument()
         XCTAssertTrue(
-            LayeredSettingsResolver.resolveHidden(groupKey: groupKey, path: "/projects/secret", local: local, shared: shared).value
+            LayeredSettingsResolver.resolveHidden(path: "/projects/secret", shared: shared).value
         )
         XCTAssertTrue(
-            LayeredSettingsResolver.resolveHidden(groupKey: groupKey, path: "/projects/secret/nested", local: local, shared: shared).value
+            LayeredSettingsResolver.resolveHidden(path: "/projects/secret/nested", shared: shared).value
         )
         XCTAssertFalse(
-            LayeredSettingsResolver.resolveHidden(groupKey: groupKey, path: "/projects/public", local: local, shared: shared).value
+            LayeredSettingsResolver.resolveHidden(path: "/projects/public", shared: shared).value
         )
 
-        let overrides = LayeredSettingsResolver.explicitHiddenPathOverrides(groupKey: groupKey, local: local, shared: shared)
+        let overrides = LayeredSettingsResolver.explicitHiddenPathOverrides(shared: shared)
         XCTAssertEqual(overrides.map(\.scopePath), ["/projects/secret"])
         XCTAssertEqual(overrides.first?.isSharedHidden, true)
-        XCTAssertEqual(overrides.first?.isPersonalHidden, false)
     }
 
     // MARK: - WorkspaceIndex, Sidebar, Quick Open, and ViewEvaluator
@@ -118,9 +121,8 @@ final class HiddenPathsTests: XCTestCase {
         var viewsNode = SettingsNode()
         viewsNode.isHidden = true
         let shared: [String: SettingsNode] = ["/views": viewsNode]
-        let local = LocalSettingsDocument()
         let isHiddenScope: (String) -> Bool = { scopePath in
-            LayeredSettingsResolver.resolveHidden(groupKey: self.groupKey, path: scopePath, local: local, shared: shared).value
+            LayeredSettingsResolver.resolveHidden(path: scopePath, shared: shared).value
         }
 
         let now = Date(timeIntervalSince1970: 1_765_000_000)

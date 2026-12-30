@@ -41,7 +41,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -66,7 +65,6 @@ import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.LocalSettingsDocument
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.SettingsPathTarget
-import io.f7z.spiti.domain.views.SettingsWriteScope
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
 import io.f7z.spiti.ui.theme.buildSpitiTypography
 import java.util.Locale
@@ -79,21 +77,18 @@ private enum class FontTargetKind {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppearanceSettingsScreen(
-    groupKey: String?,
     groupTitle: String,
     localSettings: LocalSettingsDocument,
     sharedPathSettings: Map<String, SettingsNode>,
     sidebarNodes: List<WorkspaceSidebarNode> = emptyList(),
     canEditShared: Boolean = true,
     onUpdateLocalSettings: (LocalSettingsDocument) -> Unit,
-    onUpdateSharedPathSettings: (scopePath: String, node: SettingsNode?) -> Unit,
+    onUpdateSharedPathSettings: (Map<String, SettingsNode?>) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var selectedPathTarget by remember { mutableStateOf<SettingsPathTarget?>(null) }
     var activeAppFontPicker by remember { mutableStateOf<FontTargetKind?>(null) }
-
-    val effectiveGroupKey = groupKey ?: LocalSettingsDocument.LOCAL_GROUP_KEY
 
     BackHandler {
         when {
@@ -106,12 +101,10 @@ fun AppearanceSettingsScreen(
     val currentTarget = selectedPathTarget
     if (currentTarget != null) {
         PathAppearanceScreen(
-            groupKey = effectiveGroupKey,
             target = currentTarget,
             localSettings = localSettings,
             sharedPathSettings = sharedPathSettings,
             canEditShared = canEditShared,
-            onUpdateLocalSettings = onUpdateLocalSettings,
             onUpdateSharedPathSettings = onUpdateSharedPathSettings,
             onBack = { selectedPathTarget = null },
             modifier = modifier,
@@ -136,12 +129,10 @@ fun AppearanceSettingsScreen(
         )
     }
 
-    val pathTargets = remember(sidebarNodes, sharedPathSettings, localSettings, effectiveGroupKey) {
+    val pathTargets = remember(sidebarNodes, sharedPathSettings) {
         collectAppearanceTargets(
             sidebarNodes = sidebarNodes,
             shared = sharedPathSettings,
-            local = localSettings,
-            groupKey = effectiveGroupKey,
         )
     }
 
@@ -223,7 +214,6 @@ fun AppearanceSettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     val rootResolved = LayeredSettingsResolver.resolveAppearance(
-                        groupKey = effectiveGroupKey,
                         path = "/",
                         local = localSettings,
                         shared = sharedPathSettings,
@@ -233,28 +223,21 @@ fun AppearanceSettingsScreen(
                         summary = "${rootResolved.effective.bodyFont.displayName} · ${rootResolved.effective.fontSize.displayName}",
                         isGroupRoot = true,
                         hasOverride = rootResolved.bodyFont.explicitShared != null ||
-                            rootResolved.bodyFont.explicitPersonal != null ||
                             rootResolved.headingFont.explicitShared != null ||
-                            rootResolved.headingFont.explicitPersonal != null ||
-                            rootResolved.fontSize.explicitShared != null ||
-                            rootResolved.fontSize.explicitPersonal != null,
+                            rootResolved.fontSize.explicitShared != null,
                         onClick = { selectedPathTarget = groupRootTarget },
                         testTag = "appearance-override-group-root",
                     )
 
                     pathTargets.forEach { target ->
                         val resolved = LayeredSettingsResolver.resolveAppearance(
-                            groupKey = effectiveGroupKey,
                             path = target.scopePath,
                             local = localSettings,
                             shared = sharedPathSettings,
                         )
                         val hasExplicit = resolved.bodyFont.explicitShared != null ||
-                            resolved.bodyFont.explicitPersonal != null ||
                             resolved.headingFont.explicitShared != null ||
-                            resolved.headingFont.explicitPersonal != null ||
-                            resolved.fontSize.explicitShared != null ||
-                            resolved.fontSize.explicitPersonal != null
+                            resolved.fontSize.explicitShared != null
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         OverrideTargetRow(
                             title = target.displayTitle,
@@ -301,14 +284,11 @@ fun AppearanceSettingsScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PathAppearanceSheet(
-    groupKey: String,
     target: SettingsPathTarget,
     localSettings: LocalSettingsDocument,
     sharedPathSettings: Map<String, SettingsNode>,
     canEditShared: Boolean = true,
-    defaultScope: SettingsWriteScope = SettingsWriteScope.EVERYONE_IN_GROUP,
-    onUpdateLocalSettings: (LocalSettingsDocument) -> Unit,
-    onUpdateSharedPathSettings: (scopePath: String, node: SettingsNode?) -> Unit,
+    onUpdateSharedPathSettings: (Map<String, SettingsNode?>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -317,13 +297,10 @@ fun PathAppearanceSheet(
         sheetState = sheetState,
     ) {
         PathAppearanceBody(
-            groupKey = groupKey,
             target = target,
             localSettings = localSettings,
             sharedPathSettings = sharedPathSettings,
             canEditShared = canEditShared,
-            defaultScope = defaultScope,
-            onUpdateLocalSettings = onUpdateLocalSettings,
             onUpdateSharedPathSettings = onUpdateSharedPathSettings,
             onClose = onDismiss,
             modifier = Modifier
@@ -337,14 +314,11 @@ fun PathAppearanceSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PathAppearanceScreen(
-    groupKey: String,
     target: SettingsPathTarget,
     localSettings: LocalSettingsDocument,
     sharedPathSettings: Map<String, SettingsNode>,
     canEditShared: Boolean = true,
-    defaultScope: SettingsWriteScope = SettingsWriteScope.EVERYONE_IN_GROUP,
-    onUpdateLocalSettings: (LocalSettingsDocument) -> Unit,
-    onUpdateSharedPathSettings: (scopePath: String, node: SettingsNode?) -> Unit,
+    onUpdateSharedPathSettings: (Map<String, SettingsNode?>) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -376,13 +350,10 @@ fun PathAppearanceScreen(
         },
     ) { innerPadding ->
         PathAppearanceBody(
-            groupKey = groupKey,
             target = target,
             localSettings = localSettings,
             sharedPathSettings = sharedPathSettings,
             canEditShared = canEditShared,
-            defaultScope = defaultScope,
-            onUpdateLocalSettings = onUpdateLocalSettings,
             onUpdateSharedPathSettings = onUpdateSharedPathSettings,
             onClose = null,
             modifier = Modifier
@@ -395,49 +366,27 @@ fun PathAppearanceScreen(
 
 @Composable
 private fun PathAppearanceBody(
-    groupKey: String,
     target: SettingsPathTarget,
     localSettings: LocalSettingsDocument,
     sharedPathSettings: Map<String, SettingsNode>,
     canEditShared: Boolean,
-    defaultScope: SettingsWriteScope,
-    onUpdateLocalSettings: (LocalSettingsDocument) -> Unit,
-    onUpdateSharedPathSettings: (scopePath: String, node: SettingsNode?) -> Unit,
+    onUpdateSharedPathSettings: (Map<String, SettingsNode?>) -> Unit,
     onClose: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    var onlyForMe by remember(target.scopePath, defaultScope, canEditShared) {
-        mutableStateOf(!canEditShared || defaultScope == SettingsWriteScope.ONLY_FOR_ME)
-    }
     var activePicker by remember { mutableStateOf<FontTargetKind?>(null) }
 
-    val activeScope = if (!canEditShared || onlyForMe) {
-        SettingsWriteScope.ONLY_FOR_ME
-    } else {
-        SettingsWriteScope.EVERYONE_IN_GROUP
-    }
-
-    val resolved = remember(groupKey, target.scopePath, localSettings, sharedPathSettings) {
+    val resolved = remember(target.scopePath, localSettings, sharedPathSettings) {
         LayeredSettingsResolver.resolveAppearance(
-            groupKey = groupKey,
             path = target.scopePath,
             local = localSettings,
             shared = sharedPathSettings,
         )
     }
 
-    val selectedBody = when (activeScope) {
-        SettingsWriteScope.EVERYONE_IN_GROUP -> resolved.bodyFont.explicitShared ?: resolved.bodyFont.inheritedForShared
-        SettingsWriteScope.ONLY_FOR_ME -> resolved.bodyFont.explicitPersonal ?: resolved.bodyFont.inheritedForPersonal
-    }
-    val selectedHeading = when (activeScope) {
-        SettingsWriteScope.EVERYONE_IN_GROUP -> resolved.headingFont.explicitShared ?: resolved.headingFont.inheritedForShared
-        SettingsWriteScope.ONLY_FOR_ME -> resolved.headingFont.explicitPersonal ?: resolved.headingFont.inheritedForPersonal
-    }
-    val selectedSize = when (activeScope) {
-        SettingsWriteScope.EVERYONE_IN_GROUP -> resolved.fontSize.explicitShared ?: resolved.fontSize.inheritedForShared
-        SettingsWriteScope.ONLY_FOR_ME -> resolved.fontSize.explicitPersonal ?: resolved.fontSize.inheritedForPersonal
-    }
+    val selectedBody = resolved.bodyFont.explicitShared ?: resolved.bodyFont.inheritedForShared
+    val selectedHeading = resolved.headingFont.explicitShared ?: resolved.headingFont.inheritedForShared
+    val selectedSize = resolved.fontSize.explicitShared ?: resolved.fontSize.inheritedForShared
 
     val previewAppearance = AppearanceSettings(
         bodyFont = selectedBody,
@@ -450,39 +399,6 @@ private fun PathAppearanceBody(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (canEditShared) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Change only for me", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            text = if (onlyForMe) {
-                                "Saved privately in local-settings.json"
-                            } else {
-                                "Shared with everyone via .settings.json"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = onlyForMe,
-                        onCheckedChange = { onlyForMe = it },
-                        modifier = Modifier.testTag("path-appearance-scope-toggle"),
-                    )
-                }
-            }
-        }
-
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             modifier = Modifier.fillMaxWidth(),
@@ -492,7 +408,7 @@ private fun PathAppearanceBody(
                     label = "Body Font",
                     value = selectedBody.displayName,
                     supporting = "Effective source: ${resolved.bodyFont.source.description}",
-                    onClick = { activePicker = FontTargetKind.BODY },
+                    onClick = { if (canEditShared) activePicker = FontTargetKind.BODY },
                     testTag = "path-appearance-font-row",
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -500,7 +416,7 @@ private fun PathAppearanceBody(
                     label = "Heading Font",
                     value = selectedHeading.displayName,
                     supporting = "Effective source: ${resolved.headingFont.source.description}",
-                    onClick = { activePicker = FontTargetKind.HEADING },
+                    onClick = { if (canEditShared) activePicker = FontTargetKind.HEADING },
                     testTag = "path-appearance-heading-font-row",
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -508,23 +424,14 @@ private fun PathAppearanceBody(
                     selected = selectedSize,
                     supporting = "Effective source: ${resolved.fontSize.source.description}",
                     onSelect = { size ->
-                        if (activeScope == SettingsWriteScope.ONLY_FOR_ME) {
-                            onUpdateLocalSettings(
-                                LayeredSettingsResolver.setPersonalPathFontSize(
+                        if (canEditShared) {
+                            onUpdateSharedPathSettings(
+                                LayeredSettingsResolver.updatedSharedDirectoryNodesForFontSize(
                                     size = size,
-                                    groupKey = groupKey,
-                                    path = target.scopePath,
-                                    local = localSettings,
+                                    target = target,
                                     shared = sharedPathSettings,
                                 )
                             )
-                        } else {
-                            val (dirPath, node) = LayeredSettingsResolver.updatedSharedDirectoryNodeForFontSize(
-                                size = size,
-                                target = target,
-                                shared = sharedPathSettings,
-                            )
-                            onUpdateSharedPathSettings(dirPath, node)
                         }
                     },
                     testTagPrefix = "path-appearance-size",
@@ -534,46 +441,38 @@ private fun PathAppearanceBody(
 
         AppearancePreviewCard(
             appearance = previewAppearance,
-            subtitle = "Scope: ${activeScope.title} · ${target.scopePath}",
+            subtitle = "Shared via .settings.json · ${target.scopePath}",
         )
 
-        val hasPersonalOverride = resolved.bodyFont.explicitPersonal != null ||
-            resolved.headingFont.explicitPersonal != null ||
-            resolved.fontSize.explicitPersonal != null
         val hasSharedOverride = resolved.bodyFont.explicitShared != null ||
             resolved.headingFont.explicitShared != null ||
             resolved.fontSize.explicitShared != null
 
-        if ((activeScope == SettingsWriteScope.ONLY_FOR_ME && hasPersonalOverride) ||
-            (activeScope == SettingsWriteScope.EVERYONE_IN_GROUP && hasSharedOverride)
-        ) {
+        if (canEditShared && hasSharedOverride) {
             TextButton(
                 onClick = {
-                    if (activeScope == SettingsWriteScope.ONLY_FOR_ME) {
-                        var nextLocal = LayeredSettingsResolver.setPersonalPathFont(
-                            resolved.bodyFont.inheritedForPersonal, groupKey, target.scopePath, localSettings, sharedPathSettings,
-                        )
-                        nextLocal = LayeredSettingsResolver.setPersonalPathHeadingFont(
-                            resolved.headingFont.inheritedForPersonal, groupKey, target.scopePath, nextLocal, sharedPathSettings,
-                        )
-                        nextLocal = LayeredSettingsResolver.setPersonalPathFontSize(
-                            resolved.fontSize.inheritedForPersonal, groupKey, target.scopePath, nextLocal, sharedPathSettings,
-                        )
-                        onUpdateLocalSettings(nextLocal)
-                    } else {
-                        val (k1, n1) = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(
-                            resolved.bodyFont.inheritedForShared, target, sharedPathSettings,
-                        )
-                        val afterFont = if (n1 == null) sharedPathSettings - k1 else sharedPathSettings + (k1 to n1)
-                        val (k2, n2) = LayeredSettingsResolver.updatedSharedDirectoryNodeForHeadingFont(
-                            resolved.headingFont.inheritedForShared, target, afterFont,
-                        )
-                        val afterHeading = if (n2 == null) afterFont - k2 else afterFont + (k2 to n2)
-                        val (_, n3) = LayeredSettingsResolver.updatedSharedDirectoryNodeForFontSize(
-                            resolved.fontSize.inheritedForShared, target, afterHeading,
-                        )
-                        onUpdateSharedPathSettings(k1, n3)
+                    fun applyUpdates(
+                        base: Map<String, SettingsNode>,
+                        updates: Map<String, SettingsNode?>,
+                    ): Map<String, SettingsNode> {
+                        val next = base.toMutableMap()
+                        for ((k, v) in updates) {
+                            if (v == null) next.remove(k) else next[k] = v
+                        }
+                        return next
                     }
+                    val u1 = LayeredSettingsResolver.updatedSharedDirectoryNodesForFont(
+                        resolved.bodyFont.inheritedForShared, target, sharedPathSettings,
+                    )
+                    val afterFont = applyUpdates(sharedPathSettings, u1)
+                    val u2 = LayeredSettingsResolver.updatedSharedDirectoryNodesForHeadingFont(
+                        resolved.headingFont.inheritedForShared, target, afterFont,
+                    )
+                    val afterHeading = applyUpdates(afterFont, u2)
+                    val u3 = LayeredSettingsResolver.updatedSharedDirectoryNodesForFontSize(
+                        resolved.fontSize.inheritedForShared, target, afterHeading,
+                    )
+                    onUpdateSharedPathSettings(u1 + u2 + u3)
                 },
                 modifier = Modifier.testTag("path-appearance-reset"),
             ) {
@@ -593,28 +492,17 @@ private fun PathAppearanceBody(
     when (activePicker) {
         FontTargetKind.BODY -> {
             FontChoiceDialog(
-                title = "Body Font (${activeScope.title})",
+                title = "Body Font",
                 current = selectedBody,
                 includeSameAsBody = false,
                 onSelectBody = { picked ->
-                    if (activeScope == SettingsWriteScope.ONLY_FOR_ME) {
-                        onUpdateLocalSettings(
-                            LayeredSettingsResolver.setPersonalPathFont(
-                                font = picked,
-                                groupKey = groupKey,
-                                path = target.scopePath,
-                                local = localSettings,
-                                shared = sharedPathSettings,
-                            )
-                        )
-                    } else {
-                        val (dirPath, node) = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(
+                    onUpdateSharedPathSettings(
+                        LayeredSettingsResolver.updatedSharedDirectoryNodesForFont(
                             font = picked,
                             target = target,
                             shared = sharedPathSettings,
                         )
-                        onUpdateSharedPathSettings(dirPath, node)
-                    }
+                    )
                     activePicker = null
                 },
                 onDismiss = { activePicker = null },
@@ -622,27 +510,16 @@ private fun PathAppearanceBody(
         }
         FontTargetKind.HEADING -> {
             HeadingFontChoiceDialog(
-                title = "Heading Font (${activeScope.title})",
+                title = "Heading Font",
                 current = selectedHeading,
                 onSelectHeading = { picked ->
-                    if (activeScope == SettingsWriteScope.ONLY_FOR_ME) {
-                        onUpdateLocalSettings(
-                            LayeredSettingsResolver.setPersonalPathHeadingFont(
-                                font = picked,
-                                groupKey = groupKey,
-                                path = target.scopePath,
-                                local = localSettings,
-                                shared = sharedPathSettings,
-                            )
-                        )
-                    } else {
-                        val (dirPath, node) = LayeredSettingsResolver.updatedSharedDirectoryNodeForHeadingFont(
+                    onUpdateSharedPathSettings(
+                        LayeredSettingsResolver.updatedSharedDirectoryNodesForHeadingFont(
                             font = picked,
                             target = target,
                             shared = sharedPathSettings,
                         )
-                        onUpdateSharedPathSettings(dirPath, node)
-                    }
+                    )
                     activePicker = null
                 },
                 onDismiss = { activePicker = null },
@@ -1011,8 +888,6 @@ private fun HeadingFontChoiceDialog(
 private fun collectAppearanceTargets(
     sidebarNodes: List<WorkspaceSidebarNode>,
     shared: Map<String, SettingsNode>,
-    local: LocalSettingsDocument,
-    groupKey: String,
 ): List<SettingsPathTarget> {
     val byNormalizedPath = linkedMapOf<String, SettingsPathTarget>()
 
@@ -1034,17 +909,6 @@ private fun collectAppearanceTargets(
 
     for (rawDir in shared.keys) {
         val norm = LayeredSettingsResolver.normalizePath(rawDir)
-        if (norm != "/" && norm.lowercase(Locale.ROOT) !in byNormalizedPath) {
-            byNormalizedPath[norm.lowercase(Locale.ROOT)] = SettingsPathTarget(
-                scopePath = norm,
-                isDirectory = true,
-                displayTitle = norm,
-            )
-        }
-    }
-
-    for (rawPath in local.groupPaths[groupKey].orEmpty().keys) {
-        val norm = LayeredSettingsResolver.normalizePath(rawPath)
         if (norm != "/" && norm.lowercase(Locale.ROOT) !in byNormalizedPath) {
             byNormalizedPath[norm.lowercase(Locale.ROOT)] = SettingsPathTarget(
                 scopePath = norm,

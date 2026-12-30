@@ -50,29 +50,24 @@ final class WorkspaceSettingsStore {
     private(set) var settingsCacheRevision: Int = 0
 
     @ObservationIgnored private var cachedHiddenSettingsSignature: LayeredSettingsResolver.HiddenSettingsSignature?
-    @ObservationIgnored private var cachedHiddenSettingsGroupKey: String?
     @ObservationIgnored private var cachedPinnedCommandsTopology: Int = -1
     @ObservationIgnored private var cachedResolvedPinnedCommands: [CanonicalLogicalPath: [ResolvedPinnedCommand]] = [:]
 
     func invalidateCaches() {
         cachedResolvedPinnedCommands.removeAll()
         cachedHiddenSettingsSignature = nil
-        cachedHiddenSettingsGroupKey = nil
         settingsCacheRevision &+= 1
     }
 
-    func hiddenSettingsSignature(groupKey: String) -> LayeredSettingsResolver.HiddenSettingsSignature {
+    func hiddenSettingsSignature() -> LayeredSettingsResolver.HiddenSettingsSignature {
         _ = settingsCacheRevision
-        if let cachedHiddenSettingsSignature, cachedHiddenSettingsGroupKey == groupKey {
+        if let cachedHiddenSettingsSignature {
             return cachedHiddenSettingsSignature
         }
         let signature = LayeredSettingsResolver.HiddenSettingsSignature(
-            groupKey: groupKey,
-            local: localSettings,
             shared: sharedPathSettings
         )
         cachedHiddenSettingsSignature = signature
-        cachedHiddenSettingsGroupKey = groupKey
         return signature
     }
 

@@ -1038,16 +1038,19 @@ final class LauncherTests: XCTestCase {
         try store.reload()
 
         let secretTarget = SettingsPathTarget(scopePath: "/secret", isDirectory: true, displayTitle: "secret")
-        let update = try XCTUnwrap(LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(
+        let updates = LayeredSettingsResolver.updatedSharedDirectoryNodesForHidden(
             true,
             target: secretTarget,
             shared: store.sharedPathSettings
-        ))
-        try PathSettingsBridge.save(
-            path: update.directoryPath,
-            node: update.node,
-            to: store.notes
         )
+        XCTAssertFalse(updates.isEmpty)
+        for update in updates {
+            try PathSettingsBridge.save(
+                path: update.directoryPath,
+                node: update.node,
+                to: store.notes
+            )
+        }
         try store.reload()
 
         XCTAssertFalse(store.showHiddenPaths)

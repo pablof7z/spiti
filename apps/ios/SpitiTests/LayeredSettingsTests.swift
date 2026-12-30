@@ -2,8 +2,6 @@ import XCTest
 @testable import Spiti
 
 final class LayeredSettingsTests: XCTestCase {
-    private let groupKey = "11111111-1111-1111-1111-111111111111"
-
     private func node(font: FontSetting?, extra: [String: SettingsJSONValue] = [:]) -> SettingsNode {
         var n = SettingsNode(raw: extra)
         n.appearanceFont = font
@@ -18,72 +16,64 @@ final class LayeredSettingsTests: XCTestCase {
         ]
 
         // 1. App-level default (unset) + shared "/" mono -> mono
-        let r1 = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/notes/a", local: local, shared: shared)
+        let r1 = LayeredSettingsResolver.resolveFont(path: "/notes/a", local: local, shared: shared)
         XCTAssertEqual(r1.value, .mono)
         XCTAssertEqual(r1.source, .sharedPath("/"))
 
         // 2. Shared "/" mono beats app-level personal serif (group-level settings are authoritative over app defaults)
         LayeredSettingsResolver.setAppFont(.serif, in: &local)
-        let r2 = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/notes/a", local: local, shared: shared)
+        let r2 = LayeredSettingsResolver.resolveFont(path: "/notes/a", local: local, shared: shared)
         XCTAssertEqual(r2.value, .mono)
         XCTAssertEqual(r2.source, .sharedPath("/"))
 
         // 2b. When shared "/" is unset, app-level personal serif applies
-        let r2b = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/notes/a", local: local, shared: [:])
+        let r2b = LayeredSettingsResolver.resolveFont(path: "/notes/a", local: local, shared: [:])
         XCTAssertEqual(r2b.value, .serif)
         XCTAssertEqual(r2b.source, .appPersonal)
 
         // 3. Shared "/path1" explicit default overrides both shared "/" and app-level serif
-        let r3 = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/path1/path2/path3", local: local, shared: shared)
+        let r3 = LayeredSettingsResolver.resolveFont(path: "/path1/path2/path3", local: local, shared: shared)
         XCTAssertEqual(r3.value, .default)
         XCTAssertEqual(r3.source, .sharedPath("/path1"))
 
-        // 4. Stale personal per-path overrides do NOT shadow group-level shared settings
-        LayeredSettingsResolver.setPersonalPathFont(.serif, groupKey: groupKey, path: "/path1/path2", local: &local, shared: shared)
-        let r4 = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/path1/path2/file", local: local, shared: shared)
-        XCTAssertEqual(r4.value, .default)
-        XCTAssertEqual(r4.source, .sharedPath("/path1"))
-
-        // 5. Deeper shared "/path1/path2" overrides shallower shared "/path1"
+        // 4. Deeper shared "/path1/path2" overrides shallower shared "/path1"
         let sharedDeep: [String: SettingsNode] = [
             "/path1": node(font: .serif),
             "/path1/path2": node(font: .mono),
         ]
-        let r5 = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/path1/path2/file", local: local, shared: sharedDeep)
-        XCTAssertEqual(r5.value, .mono)
-        XCTAssertEqual(r5.source, .sharedPath("/path1/path2"))
+        let r4 = LayeredSettingsResolver.resolveFont(path: "/path1/path2/file", local: local, shared: sharedDeep)
+        XCTAssertEqual(r4.value, .mono)
+        XCTAssertEqual(r4.source, .sharedPath("/path1/path2"))
     }
 
-    func testAutoPruningPersonalAndSharedOverrides() {
-        var local = LocalSettingsDocument()
+    func testAutoPruningSharedOverridesAndClearingStaleParentChild() {
         var shared: [String: SettingsNode] = [
-            "/path1": node(font: .mono)
+            "/path1": node(font: .serif)
         ]
-
-        // Personal override at /path1/path2 = serif, then back to mono -> pruned!
-        LayeredSettingsResolver.setPersonalPathFont(.serif, groupKey: groupKey, path: "/path1/path2", local: &local, shared: shared)
-        XCTAssertEqual(local.groupPaths[groupKey]?["/path1/path2"]?.appearanceFont, .serif)
-
-        LayeredSettingsResolver.setPersonalPathFont(.mono, groupKey: groupKey, path: "/path1/path2", local: &local, shared: shared)
-        XCTAssertNil(local.groupPaths[groupKey])
-
-        // Changing /path1 later cascades to /path1/path2 automatically
-        shared["/path1"] = node(font: .serif)
-        let afterCascade = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/path1/path2", local: local, shared: shared)
-        XCTAssertEqual(afterCascade.value, .serif)
 
         // Shared override at /path1/path2 = mono, preserving unknown `members` key, then back to serif -> font pruned, members kept!
         let target = SettingsPathTarget(scopePath: "/path1/path2", isDirectory: true, displayTitle: "/path1/path2")
         shared["/path1/path2"] = node(font: .mono, extra: ["members": .array([.string("pablo")])])
-        let prunedWithUnknown = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(.serif, target: target, shared: shared)
-        XCTAssertEqual(prunedWithUnknown.directoryPath, "/path1/path2")
-        XCTAssertNil(prunedWithUnknown.node?.appearanceFont)
-        XCTAssertEqual(prunedWithUnknown.node?.raw["members"], .array([.string("pablo")]))
+        let prunedWithUnknown = LayeredSettingsResolver.updatedSharedDirectoryNodesForFont(.serif, target: target, shared: shared)
+        XCTAssertEqual(prunedWithUnknown.first?.directoryPath, "/path1/path2")
+        XCTAssertNil(prunedWithUnknown.first?.node?.appearanceFont)
+        XCTAssertEqual(prunedWithUnknown.first?.node?.raw["members"], .array([.string("pablo")]))
 
         // When no unknown keys exist, pruning returns nil node (deleting the `.settings.json` file)
         shared["/path1/path2"] = node(font: .mono)
-        let prunedEmpty = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(.serif, target: target, shared: shared)
-        XCTAssertNil(prunedEmpty.node)
+        let prunedEmpty = LayeredSettingsResolver.updatedSharedDirectoryNodesForFont(.serif, target: target, shared: shared)
+        XCTAssertNil(prunedEmpty.first?.node)
+
+        // Writing a directory's own font also clears any stale parent children[stem] entry for font.
+        var parentWithStaleChild = node(font: .serif)
+        parentWithStaleChild.setChild(node(font: .mono), named: "path2")
+        shared["/path1"] = parentWithStaleChild
+        let clearedUpdates = LayeredSettingsResolver.updatedSharedDirectoryNodesForFont(.mono, target: target, shared: shared)
+        XCTAssertEqual(clearedUpdates.count, 2)
+        XCTAssertEqual(clearedUpdates[0].directoryPath, "/path1/path2")
+        XCTAssertEqual(clearedUpdates[0].node?.appearanceFont, .mono)
+        XCTAssertEqual(clearedUpdates[1].directoryPath, "/path1")
+        XCTAssertNil(clearedUpdates[1].node?.child(named: "path2"))
     }
 
     func testNamedPageTargetsContainingDirectoryChildrenAndAffectsDescendants() {
@@ -92,7 +82,7 @@ final class LayeredSettingsTests: XCTestCase {
         XCTAssertFalse(athensTarget.isDirectory)
         XCTAssertEqual(athensTarget.scopePath, "/trips/athens")
 
-        let write = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(.serif, target: athensTarget, shared: shared)
+        let write = LayeredSettingsResolver.updatedSharedDirectoryNodesForFont(.serif, target: athensTarget, shared: shared)[0]
         XCTAssertEqual(write.directoryPath, "/trips")
         XCTAssertEqual(write.node?.child(named: "athens")?.appearanceFont, .serif)
         shared[write.directoryPath] = write.node
@@ -100,15 +90,15 @@ final class LayeredSettingsTests: XCTestCase {
         let local = LocalSettingsDocument()
         // Affects athens.md AND athens/partenon.md, NOT sibling rome.md
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: LayeredSettingsResolver.scopePath(forNotePath: "trips/athens.md", in: .empty), local: local, shared: shared).value,
+            LayeredSettingsResolver.resolveFont(path: LayeredSettingsResolver.scopePath(forNotePath: "trips/athens.md", in: .empty), local: local, shared: shared).value,
             .serif
         )
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: LayeredSettingsResolver.scopePath(forNotePath: "trips/athens/partenon.md", in: .empty), local: local, shared: shared).value,
+            LayeredSettingsResolver.resolveFont(path: LayeredSettingsResolver.scopePath(forNotePath: "trips/athens/partenon.md", in: .empty), local: local, shared: shared).value,
             .serif
         )
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: LayeredSettingsResolver.scopePath(forNotePath: "trips/rome.md", in: .empty), local: local, shared: shared).value,
+            LayeredSettingsResolver.resolveFont(path: LayeredSettingsResolver.scopePath(forNotePath: "trips/rome.md", in: .empty), local: local, shared: shared).value,
             .default
         )
     }
@@ -154,7 +144,6 @@ final class LayeredSettingsTests: XCTestCase {
 
         // Inherits body font, heading font, and font size from shared root
         let resolvedRoot = LayeredSettingsResolver.resolveAppearance(
-            groupKey: groupKey,
             path: "/notes/a",
             local: local,
             shared: shared
@@ -166,29 +155,21 @@ final class LayeredSettingsTests: XCTestCase {
 
         // Override heading font back to Same as Body at /code (beats inherited Georgia)
         let codeTarget = SettingsPathTarget(scopePath: "/code", isDirectory: true, displayTitle: "/code")
-        let sharedHeadingUpdate = LayeredSettingsResolver.updatedSharedDirectoryNodeForHeadingFont(
+        let sharedHeadingUpdate = LayeredSettingsResolver.updatedSharedDirectoryNodesForHeadingFont(
             .sameAsBody,
             target: codeTarget,
             shared: shared
-        )
+        )[0]
         XCTAssertEqual(sharedHeadingUpdate.node?.appearanceHeadingFont, .sameAsBody)
         var sharedWithCode = shared
         sharedWithCode["/code"] = sharedHeadingUpdate.node
         let resolvedCode = LayeredSettingsResolver.resolveAppearance(
-            groupKey: groupKey,
             path: "/code/spec",
             local: local,
             shared: sharedWithCode
         )
         XCTAssertEqual(resolvedCode.headingFont.value, .sameAsBody)
         XCTAssertEqual(resolvedCode.effective.effectiveHeadingFont, .serif)
-
-        // Stale personal font size override at /code does not shadow shared group-level .large
-        LayeredSettingsResolver.setPersonalPathFontSize(.extraLarge, groupKey: groupKey, path: "/code", local: &local, shared: sharedWithCode)
-        XCTAssertEqual(
-            LayeredSettingsResolver.resolveFontSize(groupKey: groupKey, path: "/code/spec", local: local, shared: sharedWithCode).value,
-            .large
-        )
 
         // App-level heading font and font size persist and prune on default
         LayeredSettingsResolver.setAppHeadingFont(.font(.mono), in: &local)
@@ -227,20 +208,6 @@ final class LayeredSettingsTests: XCTestCase {
         XCTAssertGreaterThan(distinctH1.pointSize, matchHeading.pointSize)
     }
 
-    func testLocalSettingsDocumentGroupPruning() throws {
-        let groupA = UUID()
-        let groupB = UUID()
-        var doc = LocalSettingsDocument()
-        LayeredSettingsResolver.setPersonalPathFont(.serif, groupKey: groupA.uuidString, path: "/notes", local: &doc, shared: [:])
-        LayeredSettingsResolver.setPersonalPathFont(.mono, groupKey: groupB.uuidString, path: "/notes", local: &doc, shared: [:])
-
-        XCTAssertTrue(doc.pruneGroup(groupA))
-        XCTAssertNil(doc.groupPaths[groupA.uuidString])
-        XCTAssertNotNil(doc.groupPaths[groupB.uuidString])
-        // Second prune for same group is a no-op
-        XCTAssertFalse(doc.pruneGroup(groupA))
-    }
-
     func testContentWidthParsingCodableDefaultsAndLayeredResolution() throws {
         // Parsing aliases and defaults
         XCTAssertEqual(ContentWidthSetting(rawValue: "narrow"), .narrow)
@@ -276,7 +243,7 @@ final class LayeredSettingsTests: XCTestCase {
         XCTAssertEqual(local.app.appearanceContentWidth, .wide)
         XCTAssertTrue(local.app.hasAppearanceOverrides)
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveAppearance(groupKey: groupKey, path: "/notes/a", local: local, shared: [:]).effective.contentWidth,
+            LayeredSettingsResolver.resolveAppearance(path: "/notes/a", local: local, shared: [:]).effective.contentWidth,
             .wide
         )
 
@@ -285,27 +252,21 @@ final class LayeredSettingsTests: XCTestCase {
         rootNode.appearanceContentWidth = .narrow
         var shared: [String: SettingsNode] = ["/": rootNode]
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveContentWidth(groupKey: groupKey, path: "/notes/a", local: local, shared: shared).value,
+            LayeredSettingsResolver.resolveContentWidth(path: "/notes/a", local: local, shared: shared).value,
             .narrow
         )
 
         let docsTarget = SettingsPathTarget(scopePath: "/docs", isDirectory: true, displayTitle: "/docs")
-        let fullUpdate = LayeredSettingsResolver.updatedSharedDirectoryNodeForContentWidth(.full, target: docsTarget, shared: shared)
+        let fullUpdate = LayeredSettingsResolver.updatedSharedDirectoryNodesForContentWidth(.full, target: docsTarget, shared: shared)[0]
         XCTAssertEqual(fullUpdate.node?.appearanceContentWidth, .full)
         shared["/docs"] = fullUpdate.node
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveAppearance(groupKey: groupKey, path: "/docs/spec", local: local, shared: shared).effective.contentWidth,
+            LayeredSettingsResolver.resolveAppearance(path: "/docs/spec", local: local, shared: shared).effective.contentWidth,
             .full
         )
 
-        // Personal path override stores when differing from inherited, prunes when matching inherited
-        LayeredSettingsResolver.setPersonalPathContentWidth(.wide, groupKey: groupKey, path: "/docs", local: &local, shared: shared)
-        XCTAssertEqual(local.groupPaths[groupKey]?["/docs"]?.appearanceContentWidth, .wide)
-        LayeredSettingsResolver.setPersonalPathContentWidth(.full, groupKey: groupKey, path: "/docs", local: &local, shared: shared)
-        XCTAssertNil(local.groupPaths[groupKey])
-
         // Setting shared /docs back to inherited (.narrow) prunes the node
-        let prunedShared = LayeredSettingsResolver.updatedSharedDirectoryNodeForContentWidth(.narrow, target: docsTarget, shared: shared)
+        let prunedShared = LayeredSettingsResolver.updatedSharedDirectoryNodesForContentWidth(.narrow, target: docsTarget, shared: shared)[0]
         XCTAssertNil(prunedShared.node)
 
         // Resetting app-level content width to .default prunes local.app

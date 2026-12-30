@@ -221,30 +221,6 @@ final class SettingsTests: XCTestCase {
         )
     }
 
-    func testPrunePersonalSettingsRemovesPathOverridesForRemovedGroup() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = try WorkspaceStore(rootDirectory: dir)
-        let groupA = UUID()
-        let groupB = UUID()
-
-        var doc = store.localSettingsStore.load()
-        LayeredSettingsResolver.setPersonalPathFont(.serif, groupKey: groupA.uuidString, path: "/notes", local: &doc, shared: [:])
-        LayeredSettingsResolver.setPersonalPathFont(.mono, groupKey: groupB.uuidString, path: "/notes", local: &doc, shared: [:])
-        try store.localSettingsStore.save(doc)
-
-        // Prune groupA -> removes groupA's path overrides on disk and in memory, keeps groupB
-        store.prunePersonalSettings(forGroupID: groupA)
-        XCTAssertNil(store.localSettings.groupPaths[groupA.uuidString])
-        XCTAssertNotNil(store.localSettings.groupPaths[groupB.uuidString])
-
-        // Verify persisted across WorkspaceStore reload
-        let reloaded = try WorkspaceStore(rootDirectory: dir)
-        XCTAssertNil(reloaded.localSettings.groupPaths[groupA.uuidString])
-        XCTAssertNotNil(reloaded.localSettings.groupPaths[groupB.uuidString])
-    }
-
     func testMacSettingsSidebarRowsUseCompactMetrics() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

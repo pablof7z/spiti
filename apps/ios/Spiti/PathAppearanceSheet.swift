@@ -647,7 +647,7 @@ struct PathAdvancedContentView: View {
     private var inheritedFromPath: String? {
         guard resolved.explicitShared == nil, resolved.inheritedForShared else { return nil }
         switch resolved.source {
-        case .sharedPath(let p), .personalPath(let p):
+        case .sharedPath(let p):
             return p.caseInsensitiveCompare(normalizedScopePath) == .orderedSame ? nil : p
         case .systemDefault, .appPersonal:
             return nil
@@ -759,6 +759,7 @@ struct PathSortContentView: View {
                             }
                         }
                     }
+                    .disabled(!canEditShared)
                     .accessibilityIdentifier("path-sort-field-\(key.wireKey)")
                 }
 
@@ -768,6 +769,7 @@ struct PathSortContentView: View {
                     propertyOptions: store.availableCustomSortOptions,
                     onSelectSort: applySort
                 )
+                .disabled(!canEditShared)
             } header: {
                 Text("Sort By")
             } footer: {
@@ -795,6 +797,7 @@ struct PathSortContentView: View {
                             }
                         }
                     }
+                    .disabled(!canEditShared)
                     .accessibilityIdentifier("path-sort-direction-\(direction.rawValue)")
                 }
             }
@@ -815,6 +818,7 @@ struct PathSortContentView: View {
                             }
                         }
                     }
+                    .disabled(!canEditShared)
                     .accessibilityIdentifier("path-sort-collapse-\(window.rawValue)")
                 }
             } header: {
@@ -837,14 +841,10 @@ struct PathSortContentView: View {
     }
 
     private func applySort(_ sort: SortSpec) {
-        guard sort != currentSort else { return }
+        guard canEditShared, sort != currentSort else { return }
         errorMessage = nil
         do {
-            if canEditShared {
-                try sync.setSharedPathFolderSort(sort, for: target)
-            } else {
-                try store.setPersonalPathFolderSort(sort, forScopePath: target.scopePath)
-            }
+            try sync.setSharedPathFolderSort(sort, for: target)
             UISelectionFeedbackGenerator().selectionChanged()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -853,14 +853,10 @@ struct PathSortContentView: View {
     }
 
     private func applyCollapseWindow(_ window: FolderCollapseWindow) {
-        guard window != currentCollapseWindow else { return }
+        guard canEditShared, window != currentCollapseWindow else { return }
         errorMessage = nil
         do {
-            if canEditShared {
-                try sync.setSharedPathFolderCollapseWindow(window, for: target)
-            } else {
-                try store.setPersonalPathFolderCollapseWindow(window, forScopePath: target.scopePath)
-            }
+            try sync.setSharedPathFolderCollapseWindow(window, for: target)
             UISelectionFeedbackGenerator().selectionChanged()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)

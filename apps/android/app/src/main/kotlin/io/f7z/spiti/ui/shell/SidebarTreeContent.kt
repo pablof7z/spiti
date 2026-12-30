@@ -171,9 +171,7 @@ fun SidebarTreeContent(
             expandedIds = expandedIds,
             expandedCollapsedFolders = expandedCollapsedFolders,
             activePath = activePath,
-            groupKey = state.activeGroupId ?: "local",
             sharedSettings = state.sharedPathSettings,
-            localSettings = state.localSettings,
             createdAtByPath = state.createdAtByPath,
             updatedAtByPath = state.updatedAtByPath,
             index = state.index,
@@ -584,7 +582,7 @@ fun SidebarTreeContent(
         val groupId = state.activeGroupId
         SortDialog(
             sort = LayeredSettingsResolver.resolveFolderSort(
-                target.scopePath, groupId ?: "local", state.sharedPathSettings, state.localSettings,
+                target.scopePath, state.sharedPathSettings,
             ),
             fields = io.f7z.spiti.ui.views.buildSortFields(
                 state.index.allPropertyKeys,
@@ -1067,9 +1065,7 @@ private fun flattenSidebarTree(
     expandedIds: Set<String>,
     expandedCollapsedFolders: Set<String>,
     activePath: String?,
-    groupKey: String,
     sharedSettings: Map<String, io.f7z.spiti.domain.views.SettingsNode>,
-    localSettings: io.f7z.spiti.domain.views.LocalSettingsDocument,
     createdAtByPath: Map<String, Long>,
     updatedAtByPath: Map<String, Long>,
     index: WorkspaceIndex,
@@ -1083,7 +1079,7 @@ private fun flattenSidebarTree(
     }
 
     fun visit(list: List<WorkspaceSidebarNode>, folderPath: String, depth: Int) {
-        val sort = LayeredSettingsResolver.resolveFolderSort(folderPath, groupKey, sharedSettings, localSettings)
+        val sort = LayeredSettingsResolver.resolveFolderSort(folderPath, sharedSettings)
         val sorted = ItemSorter.sort(list, sort, sortContext.zone) { node ->
             val entry = index.entry(node.notePath)
             sortContext.forPath(
@@ -1093,7 +1089,7 @@ private fun flattenSidebarTree(
                 updatedAtMs = entry?.updatedAtMs ?: updatedAtByPath[node.notePath] ?: 0L,
             )
         }
-        val collapseWindow = LayeredSettingsResolver.resolveFolderCollapseWindow(folderPath, groupKey, sharedSettings, localSettings)
+        val collapseWindow = LayeredSettingsResolver.resolveFolderCollapseWindow(folderPath, sharedSettings)
         val windowMs = collapseWindow.millis
         val shouldCollapse = windowMs != null &&
             sorted.size > SIDEBAR_SIBLING_COLLAPSE_TRIGGER_COUNT &&

@@ -39,15 +39,15 @@ class AndroidParityWaveTests {
         val shared = mapOf("/projects" to decoded)
         assertEquals(
             SortSpec(SortKey.UpdatedAt, SortDirection.DESCENDING),
-            LayeredSettingsResolver.resolveFolderSort("/projects/spiti", "personal", shared),
+            LayeredSettingsResolver.resolveFolderSort("/projects/spiti", shared),
         )
         assertEquals(
             FolderCollapseWindow.ONE_DAY,
-            LayeredSettingsResolver.resolveFolderCollapseWindow("/projects/spiti", "personal", shared),
+            LayeredSettingsResolver.resolveFolderCollapseWindow("/projects/spiti", shared),
         )
         assertEquals(
             FolderCollapseWindow.ONE_HOUR,
-            LayeredSettingsResolver.resolveFolderCollapseWindow("/inbox", "personal", shared),
+            LayeredSettingsResolver.resolveFolderCollapseWindow("/inbox", shared),
         )
     }
 

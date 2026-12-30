@@ -175,15 +175,14 @@ fun SettingsScreen(
             onBack = navigateBack,
         )
         SettingsRoute.APPEARANCE -> AppearanceSettingsScreen(
-            groupKey = state.activeGroupId,
             groupTitle = state.resolvedGroupTitle,
             localSettings = state.localSettings,
             sharedPathSettings = state.sharedPathSettings,
             sidebarNodes = state.sidebarTree,
             canEditShared = state.canMutateGroupSettings,
             onUpdateLocalSettings = { store.updateLocalSettings(it) },
-            onUpdateSharedPathSettings = { scopePath, node ->
-                store.updateSharedPathSettings(scopePath, node)
+            onUpdateSharedPathSettings = { updates ->
+                store.updateSharedPathSettings(updates)
             },
             onBack = navigateBack,
         )

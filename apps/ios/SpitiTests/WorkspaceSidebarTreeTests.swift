@@ -1186,22 +1186,22 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
     func testFolderSortSettingDoesNotInheritAndPrunesDefault() {
         let target = SettingsPathTarget(scopePath: "/projects/spiti/work", isDirectory: true, displayTitle: "Work")
         let customSort = SortSpec(key: .updatedAt, direction: .descending)
-        let updated = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderSort(customSort, target: target, shared: [:])
+        let updated = LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderSort(customSort, target: target, shared: [:])[0]
         XCTAssertEqual(updated.directoryPath, "/projects/spiti/work")
         let shared = [updated.directoryPath: updated.node!]
 
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFolderSort(groupKey: "g", path: "/projects/spiti/work", local: LocalSettingsDocument(), shared: shared),
+            LayeredSettingsResolver.resolveFolderSort(path: "/projects/spiti/work", shared: shared),
             customSort
         )
         // Subfolder does not inherit parent's custom sort
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFolderSort(groupKey: "g", path: "/projects/spiti/work/sub", local: LocalSettingsDocument(), shared: shared),
+            LayeredSettingsResolver.resolveFolderSort(path: "/projects/spiti/work/sub", shared: shared),
             .defaultFolder
         )
 
         // Resetting back to default prunes the settings node
-        let reset = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderSort(.defaultFolder, target: target, shared: shared)
+        let reset = LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderSort(.defaultFolder, target: target, shared: shared)[0]
         XCTAssertNil(reset.node)
     }
 
@@ -1390,22 +1390,22 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
     func testFolderCollapseWindowSettingRoundTripAndPruning() {
         let target = SettingsPathTarget(scopePath: "/projects/spiti/work", isDirectory: true, displayTitle: "Work")
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/projects/spiti/work", local: LocalSettingsDocument(), shared: [:]),
+            LayeredSettingsResolver.resolveFolderCollapseWindow(path: "/projects/spiti/work", shared: [:]),
             .oneHour
         )
-        let updated = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderCollapseWindow(.never, target: target, shared: [:])
+        let updated = LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderCollapseWindow(.never, target: target, shared: [:])[0]
         let shared = [updated.directoryPath: updated.node!]
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/projects/spiti/work", local: LocalSettingsDocument(), shared: shared),
+            LayeredSettingsResolver.resolveFolderCollapseWindow(path: "/projects/spiti/work", shared: shared),
             .never
         )
         // Subfolder does not inherit
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/projects/spiti/work/sub", local: LocalSettingsDocument(), shared: shared),
+            LayeredSettingsResolver.resolveFolderCollapseWindow(path: "/projects/spiti/work/sub", shared: shared),
             .oneHour
         )
         // Resetting back to default (.oneHour) prunes
-        let reset = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderCollapseWindow(.oneHour, target: target, shared: shared)
+        let reset = LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderCollapseWindow(.oneHour, target: target, shared: shared)[0]
         XCTAssertNil(reset.node)
     }
 
@@ -2111,9 +2111,9 @@ final class FolderSortRegressionTests: XCTestCase {
         store.edit("work/alpha.md", text: "# Alpha\nInitial.\n")
         Thread.sleep(forTimeInterval: 0.03)
         store.edit("work/beta.md", text: "# Beta\nInitial.\n")
-        try store.setPersonalPathFolderSort(
+        try WorkspaceSyncCoordinator(store: store, sharingEnabled: false).setSharedPathFolderSort(
             SortSpec(key: .updatedAt, direction: .descending),
-            forScopePath: "/work"
+            for: SettingsPathTarget(scopePath: "/work", isDirectory: true, displayTitle: "Work")
         )
 
         _ = store.sidebarTree
@@ -2178,7 +2178,7 @@ final class FolderSortRegressionTests: XCTestCase {
         XCTAssertEqual(cards.map(\.title), ["Misc", "Alpha"])
     }
 
-    func testPersonalAndSharedResetToDefaultOverrides() {
+    func testSharedResetToDefaultOverridesClearsStaleParentChild() {
         let folderTarget = SettingsPathTarget(scopePath: "/work", isDirectory: false, displayTitle: "Work")
         let childTarget = SettingsPathTarget(scopePath: "/work/task", isDirectory: false, displayTitle: "Task")
         var shared: [String: SettingsNode] = [:]
@@ -2199,22 +2199,9 @@ final class FolderSortRegressionTests: XCTestCase {
             if let n = u.node { shared[u.directoryPath] = n } else { shared.removeValue(forKey: u.directoryPath) }
         }
 
-        // 2. Personal override can reset non-default shared setting back to default
-        var local = LocalSettingsDocument()
-        LayeredSettingsResolver.setPersonalPathFolderSort(.defaultFolder, groupKey: "g", path: "/work", local: &local, shared: shared)
-        LayeredSettingsResolver.setPersonalPathFolderCollapseWindow(.oneHour, groupKey: "g", path: "/work", local: &local, shared: shared)
-        XCTAssertEqual(
-            LayeredSettingsResolver.resolveFolderSort(groupKey: "g", path: "/work", local: local, shared: shared),
-            .defaultFolder
-        )
-        XCTAssertEqual(
-            LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/work", local: local, shared: shared),
-            .oneHour
-        )
-
-        // 3. Any child setting under /work creates shared["/work"]; resetting shared /work to default clears stale parent child too
-        if let u3 = LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(true, target: childTarget, shared: shared) {
-            shared[u3.directoryPath] = u3.node
+        // 2. Any child setting under /work creates shared["/work"]; resetting shared /work to default clears stale parent child too
+        for u3 in LayeredSettingsResolver.updatedSharedDirectoryNodesForHidden(true, target: childTarget, shared: shared) {
+            if let n = u3.node { shared[u3.directoryPath] = n } else { shared.removeValue(forKey: u3.directoryPath) }
         }
         for u in LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderSort(.defaultFolder, target: folderTarget, shared: shared) {
             if let n = u.node { shared[u.directoryPath] = n } else { shared.removeValue(forKey: u.directoryPath) }
@@ -2223,11 +2210,11 @@ final class FolderSortRegressionTests: XCTestCase {
             if let n = u.node { shared[u.directoryPath] = n } else { shared.removeValue(forKey: u.directoryPath) }
         }
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFolderSort(groupKey: "g", path: "/work", local: LocalSettingsDocument(), shared: shared),
+            LayeredSettingsResolver.resolveFolderSort(path: "/work", shared: shared),
             .defaultFolder
         )
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/work", local: LocalSettingsDocument(), shared: shared),
+            LayeredSettingsResolver.resolveFolderCollapseWindow(path: "/work", shared: shared),
             .default
         )
     }

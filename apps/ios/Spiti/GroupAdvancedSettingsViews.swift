@@ -139,9 +139,6 @@ struct GroupHiddenPathsSettingsView: View {
     private func unhide(_ entry: LayeredSettingsResolver.HiddenPathOverride, target: SettingsPathTarget) {
         errorMessage = nil
         do {
-            if entry.isPersonalHidden {
-                try store.setPersonalPathHidden(false, forScopePath: entry.scopePath)
-            }
             if entry.isSharedHidden {
                 try sync.setSharedPathHidden(false, for: target)
             }

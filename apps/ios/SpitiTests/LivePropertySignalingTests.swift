@@ -808,9 +808,9 @@ final class LivePropertySignalingTests: XCTestCase {
         store.edit("projects/spiti/b.md", text: "# Beta\n")
         store.edit("projects/spiti.md", text: "# Spiti\n\n- [Alpha](spiti/a.md)\n- [Beta](spiti/b.md)\n")
 
-        try store.setPersonalPathFolderSort(
+        try sync.setSharedPathFolderSort(
             SortSpec(key: .property("mosaico:unanswered-questions"), direction: .descending),
-            forScopePath: "/projects/spiti"
+            for: SettingsPathTarget(scopePath: "/projects/spiti", isDirectory: true, displayTitle: "Spiti")
         )
 
         func setUnanswered(_ map: [String: String]) {

@@ -225,15 +225,18 @@ final class WorkspaceSyncCoordinator {
         store.notes.nudgeSync()
     }
 
-    private func commitSharedPathSettingsUpdate(_ update: (directoryPath: String, node: SettingsNode?)) throws {
+    private func commitSharedPathSettingsUpdates(_ updates: [(directoryPath: String, node: SettingsNode?)]) throws {
+        guard !updates.isEmpty else { return }
         if isLinked && !canRenameGroup {
             throw WorkspaceError.ApprovalRequired
         }
-        try PathSettingsBridge.save(
-            path: update.directoryPath,
-            node: update.node,
-            to: store.notes
-        )
+        for update in updates {
+            try PathSettingsBridge.save(
+                path: update.directoryPath,
+                node: update.node,
+                to: store.notes
+            )
+        }
         try store.reload()
         if isLinked {
             store.notes.nudgeSync()
@@ -241,94 +244,73 @@ final class WorkspaceSyncCoordinator {
     }
 
     func setSharedPathFont(_ font: FontSetting, for target: SettingsPathTarget) throws {
-        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(
-            font,
-            target: target,
-            shared: store.sharedPathSettings
+        try commitSharedPathSettingsUpdates(
+            LayeredSettingsResolver.updatedSharedDirectoryNodesForFont(
+                font,
+                target: target,
+                shared: store.sharedPathSettings
+            )
         )
-        try commitSharedPathSettingsUpdate(update)
     }
 
     func setSharedPathHeadingFont(_ font: HeadingFontSetting, for target: SettingsPathTarget) throws {
-        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForHeadingFont(
-            font,
-            target: target,
-            shared: store.sharedPathSettings
+        try commitSharedPathSettingsUpdates(
+            LayeredSettingsResolver.updatedSharedDirectoryNodesForHeadingFont(
+                font,
+                target: target,
+                shared: store.sharedPathSettings
+            )
         )
-        try commitSharedPathSettingsUpdate(update)
     }
 
     func setSharedPathFontSize(_ size: FontSizeSetting, for target: SettingsPathTarget) throws {
-        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForFontSize(
-            size,
-            target: target,
-            shared: store.sharedPathSettings
+        try commitSharedPathSettingsUpdates(
+            LayeredSettingsResolver.updatedSharedDirectoryNodesForFontSize(
+                size,
+                target: target,
+                shared: store.sharedPathSettings
+            )
         )
-        try commitSharedPathSettingsUpdate(update)
     }
 
     func setSharedPathContentWidth(_ width: ContentWidthSetting, for target: SettingsPathTarget) throws {
-        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForContentWidth(
-            width,
-            target: target,
-            shared: store.sharedPathSettings
+        try commitSharedPathSettingsUpdates(
+            LayeredSettingsResolver.updatedSharedDirectoryNodesForContentWidth(
+                width,
+                target: target,
+                shared: store.sharedPathSettings
+            )
         )
-        try commitSharedPathSettingsUpdate(update)
     }
 
     func setSharedPathHidden(_ hidden: Bool, for target: SettingsPathTarget) throws {
-        guard let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(
-            hidden,
-            target: target,
-            shared: store.sharedPathSettings
-        ) else {
-            return
-        }
-        try commitSharedPathSettingsUpdate(update)
+        try commitSharedPathSettingsUpdates(
+            LayeredSettingsResolver.updatedSharedDirectoryNodesForHidden(
+                hidden,
+                target: target,
+                shared: store.sharedPathSettings
+            )
+        )
     }
 
     func setSharedPathFolderSort(_ sort: SortSpec, for target: SettingsPathTarget) throws {
-        if isLinked && !canRenameGroup {
-            throw WorkspaceError.ApprovalRequired
-        }
-        let updates = LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderSort(
-            sort,
-            target: target,
-            shared: store.sharedPathSettings
-        )
-        for update in updates {
-            try PathSettingsBridge.save(
-                path: update.directoryPath,
-                node: update.node,
-                to: store.notes
+        try commitSharedPathSettingsUpdates(
+            LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderSort(
+                sort,
+                target: target,
+                shared: store.sharedPathSettings
             )
-        }
-        try store.reload()
-        if isLinked {
-            store.notes.nudgeSync()
-        }
+        )
     }
 
     func setSharedPathFolderCollapseWindow(_ window: FolderCollapseWindow, for target: SettingsPathTarget) throws {
-        if isLinked && !canRenameGroup {
-            throw WorkspaceError.ApprovalRequired
-        }
-        let updates = LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderCollapseWindow(
-            window,
-            target: target,
-            shared: store.sharedPathSettings
-        )
-        for update in updates {
-            try PathSettingsBridge.save(
-                path: update.directoryPath,
-                node: update.node,
-                to: store.notes
+        try commitSharedPathSettingsUpdates(
+            LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderCollapseWindow(
+                window,
+                target: target,
+                shared: store.sharedPathSettings
             )
-        }
-        try store.reload()
-        if isLinked {
-            store.notes.nudgeSync()
-        }
+        )
     }
 
     func setActive(_ active: Bool) {

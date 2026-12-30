@@ -221,7 +221,6 @@ class WorkspaceViewsAgentParityTests {
     @Test
     fun `layered settings precedence, children cascade, and auto-pruning fixtures`() {
         val fixture = readFixtureJson("settings/layered-settings-cases.json")
-        val groupKey = fixture["groupKey"]!!.jsonPrimitive.content
 
         for (caseElem in fixture["precedenceCases"]!!.jsonArray) {
             val c = caseElem.jsonObject
@@ -232,25 +231,17 @@ class WorkspaceViewsAgentParityTests {
             val shared = c["shared"]!!.jsonObject.mapValues { (_, v) ->
                 SettingsNode.fromJson(v.toString())!!
             }
-            val personalMap = c["personal"]!!.jsonObject.mapValues { (_, v) ->
-                SettingsNode.fromJson(v.toString())!!
-            }
             val local = LocalSettingsDocument(
                 app = SettingsNode().withAppearanceFont(appFont),
-                groupPaths = if (personalMap.isEmpty()) emptyMap() else mapOf(groupKey to personalMap)
             )
 
-            val resolved = LayeredSettingsResolver.resolveFont(groupKey, queryPath, local, shared)
+            val resolved = LayeredSettingsResolver.resolveFont(queryPath, local, shared)
             val expectedFont = FontSetting.parse(c["expectedFont"]!!.jsonPrimitive.content)!!
             assertEquals("Failed font on case $name", expectedFont, resolved.value)
 
             when (c["expectedSourceType"]!!.jsonPrimitive.content) {
                 "sharedPath" -> assertEquals(
                     FontSettingSource.SharedPath(c["expectedSourcePath"]!!.jsonPrimitive.content),
-                    resolved.source
-                )
-                "personalPath" -> assertEquals(
-                    FontSettingSource.PersonalPath(c["expectedSourcePath"]!!.jsonPrimitive.content),
                     resolved.source
                 )
                 "appPersonal" -> assertEquals(FontSettingSource.AppPersonal, resolved.source)
@@ -265,11 +256,11 @@ class WorkspaceViewsAgentParityTests {
             title = cascade["noteTitle"]!!.jsonPrimitive.content
         )
         assertFalse(athensTarget.isDirectory)
-        val (writeDir, writeNode) = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(
+        val (writeDir, writeNode) = LayeredSettingsResolver.updatedSharedDirectoryNodesForFont(
             font = FontSetting.parse(cascade["font"]!!.jsonPrimitive.content)!!,
             target = athensTarget,
             shared = emptyMap()
-        )
+        ).entries.single()
         assertEquals(cascade["expectedWriteDirectory"]!!.jsonPrimitive.content, writeDir)
         assertEquals(
             FontSetting.Serif,
@@ -279,7 +270,7 @@ class WorkspaceViewsAgentParityTests {
         for ((scopePath, expectedRaw) in cascade["expectedScopeFonts"]!!.jsonObject) {
             assertEquals(
                 FontSetting.parse(expectedRaw.jsonPrimitive.content),
-                LayeredSettingsResolver.resolveFont(groupKey, scopePath, LocalSettingsDocument(), sharedAfterWrite).value
+                LayeredSettingsResolver.resolveFont(scopePath, LocalSettingsDocument(), sharedAfterWrite).value
             )
         }
 
@@ -287,7 +278,6 @@ class WorkspaceViewsAgentParityTests {
         val hCase = fixture["headingAndSizeInheritance"]!!.jsonObject
         val hShared = hCase["shared"]!!.jsonObject.mapValues { (_, v) -> SettingsNode.fromJson(v.toString())!! }
         val resolvedApp = LayeredSettingsResolver.resolveAppearance(
-            groupKey = groupKey,
             path = hCase["queryPath"]!!.jsonPrimitive.content,
             local = LocalSettingsDocument(),
             shared = hShared
@@ -304,31 +294,35 @@ class WorkspaceViewsAgentParityTests {
             store.save(doc)
             assertEquals(FontSetting.Custom("PT Mono"), store.load().app.appearanceFont)
 
-            val sharedBase = mapOf("/path1" to SettingsNode().withAppearanceFont(FontSetting.Mono))
-            doc = LayeredSettingsResolver.setPersonalPathFont(FontSetting.Serif, groupKey, "/path1/path2", doc, sharedBase)
-            assertEquals(FontSetting.Serif, doc.groupPaths[groupKey]?.get("/path1/path2")?.appearanceFont)
-
-            doc = LayeredSettingsResolver.setPersonalPathFont(FontSetting.Mono, groupKey, "/path1/path2", doc, sharedBase)
-            assertNull(doc.groupPaths[groupKey])
-
             val sharedSerifBase = mapOf("/path1" to SettingsNode().withAppearanceFont(FontSetting.Serif))
             val dirTarget = SettingsPathTarget("/path1/path2", isDirectory = true, displayTitle = "/path1/path2")
             val nodeWithUnknown = SettingsNode(mapOf("members" to JsonArray(listOf(JsonPrimitive("pablo")))))
                 .withAppearanceFont(FontSetting.Mono)
-            val (_, prunedUnknown) = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(
+            val prunedUnknown = LayeredSettingsResolver.updatedSharedDirectoryNodesForFont(
                 FontSetting.Serif,
                 dirTarget,
                 sharedSerifBase + ("/path1/path2" to nodeWithUnknown)
-            )
+            )["/path1/path2"]
             assertNull(prunedUnknown?.appearanceFont)
             assertNotNull(prunedUnknown?.raw?.get("members"))
 
-            val (_, prunedEmpty) = LayeredSettingsResolver.updatedSharedDirectoryNodeForFont(
+            val prunedEmpty = LayeredSettingsResolver.updatedSharedDirectoryNodesForFont(
                 FontSetting.Serif,
                 dirTarget,
                 sharedSerifBase + ("/path1/path2" to SettingsNode().withAppearanceFont(FontSetting.Mono))
-            )
+            )["/path1/path2"]
             assertNull(prunedEmpty)
+
+            val parentWithStale = SettingsNode()
+                .withAppearanceFont(FontSetting.Serif)
+                .withChild(SettingsNode().withAppearanceFont(FontSetting.Mono), "path2")
+            val clearedUpdates = LayeredSettingsResolver.updatedSharedDirectoryNodesForFont(
+                FontSetting.Mono,
+                dirTarget,
+                mapOf("/path1" to parentWithStale)
+            )
+            assertEquals(FontSetting.Mono, clearedUpdates["/path1/path2"]?.appearanceFont)
+            assertNull(clearedUpdates["/path1"]?.child("path2"))
         } finally {
             tmpDir.deleteRecursively()
         }
