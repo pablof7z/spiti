@@ -19,19 +19,7 @@ struct PathPinnedCommandsSettingsView: View {
         List {
             if let snapshot {
                 Section("Pinned on \(target.displayTitle)") {
-                    ForEach(ids, id: \.self) { commandID in
-                        pinLabel(commandID)
-                    }
-                    .onMove { from, to in
-                        var next = ids
-                        next.move(fromOffsets: from, toOffset: to)
-                        save(next, against: snapshot)
-                    }
-                    .onDelete { offsets in
-                        var next = ids
-                        next.remove(atOffsets: offsets)
-                        save(next, against: snapshot)
-                    }
+                    pinRows(for: snapshot)
                     Button {
                         showsPicker = true
                     } label: {
@@ -102,19 +90,7 @@ struct PathPinnedCommandsSettingsView: View {
             if let editingInherited {
                 NavigationStack {
                     List {
-                        ForEach(editingInherited.value.ids ?? [], id: \.self) { commandID in
-                            pinLabel(commandID)
-                        }
-                        .onMove { from, to in
-                            var next = editingInherited.value.ids ?? []
-                            next.move(fromOffsets: from, toOffset: to)
-                            save(next, against: editingInherited)
-                        }
-                        .onDelete { offsets in
-                            var next = editingInherited.value.ids ?? []
-                            next.remove(atOffsets: offsets)
-                            save(next, against: editingInherited)
-                        }
+                        pinRows(for: editingInherited)
                     }
                     .navigationTitle(editingInherited.source.scope.authoredPath)
                     .toolbar { Button("Done") { self.editingInherited = nil } }
@@ -145,11 +121,51 @@ struct PathPinnedCommandsSettingsView: View {
         }
     }
 
-    private func pinLabel(_ commandID: String) -> some View {
-        Label(
-            store.commandCatalog.pinTitle(commandID: commandID),
-            systemImage: store.commandCatalog.pinIcon(commandID: commandID)
-        )
+    private func pinRows(for snapshot: CommandPinSnapshot) -> some View {
+        let ids = snapshot.value.ids ?? []
+        return ForEach(Array(ids.enumerated()), id: \.element) { index, commandID in
+            let title = store.commandCatalog.pinTitle(commandID: commandID)
+            HStack {
+                Label(title, systemImage: store.commandCatalog.pinIcon(commandID: commandID))
+                Spacer()
+                Menu {
+                    if index > 0 {
+                        Button("Move Up", systemImage: "arrow.up") {
+                            var next = ids
+                            next.swapAt(index, index - 1)
+                            save(next, against: snapshot)
+                        }
+                    }
+                    if index < ids.count - 1 {
+                        Button("Move Down", systemImage: "arrow.down") {
+                            var next = ids
+                            next.swapAt(index, index + 1)
+                            save(next, against: snapshot)
+                        }
+                    }
+                    Button("Remove Pin", systemImage: "pin.slash", role: .destructive) {
+                        var next = ids
+                        next.remove(at: index)
+                        save(next, against: snapshot)
+                    }
+                } label: {
+                    Label("Actions for \(title)", systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("path-pin-actions-\(commandID)")
+            }
+        }
+        .onMove { from, to in
+            var next = ids
+            next.move(fromOffsets: from, toOffset: to)
+            save(next, against: snapshot)
+        }
+        .onDelete { offsets in
+            var next = ids
+            next.remove(atOffsets: offsets)
+            save(next, against: snapshot)
+        }
     }
 
     private func load() {

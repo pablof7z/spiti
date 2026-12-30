@@ -898,6 +898,9 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         let focusCommand = app.buttons.matching(NSPredicate(format: "label == %@", "Focus Layout")).firstMatch
         XCTAssertTrue(focusCommand.waitForExistence(timeout: 5), app.debugDescription)
         activateElement(focusCommand)
+        let pinActions = elements.matching(NSPredicate(format: "identifier BEGINSWITH 'path-pin-actions-/.commands/'")).firstMatch
+        XCTAssertTrue(pinActions.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Focus Layout in Pinned Commands Settings", in: app)
         let closeSettings = elements["path-settings-close"].firstMatch
         XCTAssertTrue(closeSettings.waitForExistence(timeout: 5), app.debugDescription)
         activateElement(closeSettings)
