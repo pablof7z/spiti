@@ -1357,6 +1357,27 @@ struct WorkspaceDocumentScreen: View {
         let isArchivedNote = activePath.map { store.isArchived(path: $0) } ?? false
         let supportsProperties = activePath != nil || draft != nil
         let showsInlineProperties = supportsProperties && document.isContact
+        let applyEdit: (String, String, PeerNoteEditSnapshot?, Bool) -> Bool = { original, body, snapshot, isDebounced in
+            let baseSource: String
+            if hasSavedDocument || (activePath != nil && store.exists(effectivePath)) {
+                guard store.exists(effectivePath), let snapshot,
+                      let source = store.editorSource(for: effectivePath, snapshot: snapshot, displaying: original) else {
+                    noteActionIssue = "This note changed during editing. Please try that edit again."
+                    return false
+                }
+                baseSource = source
+            } else {
+                baseSource = currentSource
+            }
+            let base = NoteDocument(baseSource)
+            guard base.body.utf16.elementsEqual(original.utf16) ||
+                (!hasSavedDocument && hasSyntheticBody && editorBody.utf16.elementsEqual(original.utf16)) else {
+                noteActionIssue = "This note changed during editing. Please try that edit again."
+                return false
+            }
+            handleBodyEdit(body, base: base, snapshot: snapshot, isDebounced: isDebounced)
+            return true
+        }
         return SegmentedNoteEditor(
             store: store,
             sync: sync,
@@ -1398,25 +1419,10 @@ struct WorkspaceDocumentScreen: View {
             onPropertyChange: { _ = try handlePropertyChange($0) },
             imageProvider: { store.image(for: $0, relativeTo: effectivePath) },
             onEdit: { original, body, snapshot in
-                let baseSource: String
-                if hasSavedDocument || (activePath != nil && store.exists(effectivePath)) {
-                    guard store.exists(effectivePath), let snapshot,
-                          let source = store.editorSource(for: effectivePath, snapshot: snapshot, displaying: original) else {
-                        noteActionIssue = "This note changed during editing. Please try that edit again."
-                        return false
-                    }
-                    baseSource = source
-                } else {
-                    baseSource = currentSource
-                }
-                let base = NoteDocument(baseSource)
-                guard base.body.utf16.elementsEqual(original.utf16) ||
-                    (!hasSavedDocument && hasSyntheticBody && editorBody.utf16.elementsEqual(original.utf16)) else {
-                    noteActionIssue = "This note changed during editing. Please try that edit again."
-                    return false
-                }
-                handleBodyEdit(body, base: base, snapshot: snapshot)
-                return true
+                applyEdit(original, body, snapshot, false)
+            },
+            onDebouncedEdit: { original, body, snapshot in
+                applyEdit(original, body, snapshot, true)
             },
             onOpenLinkedTarget: { handleOpenLinkedTarget($0, disposition: $1) },
             onOpenWorkspacePage: { targetPath in
@@ -1586,7 +1592,12 @@ struct WorkspaceDocumentScreen: View {
         return imported.assetPath
     }
 
-    private func handleBodyEdit(_ newBody: String, base: NoteDocument, snapshot: PeerNoteEditSnapshot?) {
+    private func handleBodyEdit(
+        _ newBody: String,
+        base: NoteDocument,
+        snapshot: PeerNoteEditSnapshot?,
+        isDebounced: Bool = false
+    ) {
         if let pendingSubNote, activePath == nil {
             let content = newBody.trimmingCharacters(in: .whitespacesAndNewlines)
             let prefilledTitle = pendingSubNote.initialBody.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1604,7 +1615,15 @@ struct WorkspaceDocumentScreen: View {
         let updated = promoted?.source ?? base.replacingBody(with: newBody)
         if let activePath {
             sync.recordLocalBodyEdit(from: base.body, to: NoteDocument(updated).body, for: activePath)
-            if let snapshot { store.applyEditorEdit(activePath, from: snapshot, markdown: updated) } else { store.edit(activePath, text: updated) }
+            if let snapshot {
+                if isDebounced && !store.isDraft(path: activePath) {
+                    store.applyEditorEditAsync(activePath, from: snapshot, markdown: updated)
+                } else {
+                    store.applyEditorEdit(activePath, from: snapshot, markdown: updated)
+                }
+            } else {
+                store.edit(activePath, text: updated)
+            }
             hasEditedSinceLastExplicitSave = true
             if store.isDraft(path: activePath) { publishDraftIfReady(path: activePath, markdown: updated, force: false) }
             return

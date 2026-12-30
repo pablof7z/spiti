@@ -49,6 +49,7 @@ struct SegmentedNoteEditor: View {
     let imageProvider: (String) -> UIImage?
 
     let onEdit: (_ original: String, _ updated: String, _ snapshot: PeerNoteEditSnapshot?) -> Bool
+    var onDebouncedEdit: ((_ original: String, _ updated: String, _ snapshot: PeerNoteEditSnapshot?) -> Bool)? = nil
     let onOpenLinkedTarget: (String, Disposition?) -> Void
     var onOpenWorkspacePage: ((String) -> Void)? = nil
     let onOpenCreatedPage: (String) -> Void
@@ -860,7 +861,11 @@ struct SegmentedNoteEditor: View {
         session.onAttachmentRejected = onAttachmentRejected
         session.liveHighlights = liveHighlights
         session.onEdit = { [weak session] original, updated in
-            onEdit(original, updated, session?.snapshotForEdit())
+            let snapshot = session?.snapshotForEdit()
+            if session?.isDebouncedAutosave == true, let onDebouncedEdit {
+                return onDebouncedEdit(original, updated, snapshot)
+            }
+            return onEdit(original, updated, snapshot)
         }
         session.onHideProperties = onHideProperties
         session.onOpenLinkedTarget = { target in onOpenLinkedTarget(target, nil) }

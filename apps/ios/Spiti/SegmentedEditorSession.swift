@@ -655,6 +655,7 @@ final class SegmentedEditorSession {
     }
 
     @ObservationIgnored var onEdit: ((_ original: String, _ updated: String) -> Bool)?
+    @ObservationIgnored private(set) var isDebouncedAutosave: Bool = false
     @ObservationIgnored private var editSnapshot: PeerNoteEditSnapshot?
     @ObservationIgnored var onHideProperties: (() -> Void)?
     @ObservationIgnored var onOpenLinkedTarget: ((String) -> Void)?
@@ -1249,8 +1250,10 @@ final class SegmentedEditorSession {
         let delay = persistDebounceNanoseconds
         pendingPersistTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: delay)
-            guard !Task.isCancelled else { return }
-            _ = self?.flushPendingPersist()
+            guard !Task.isCancelled, let self else { return }
+            self.isDebouncedAutosave = true
+            defer { self.isDebouncedAutosave = false }
+            _ = self.flushPendingPersist()
         }
     }
 
