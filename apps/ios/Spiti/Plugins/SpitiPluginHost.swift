@@ -43,6 +43,7 @@ struct ScenePluginRouter {
     let openURL: (_ url: URL) -> Void
     let openPluginTarget: (_ target: PluginNavigationTarget, _ disposition: Disposition?, _ revealIfOpen: Bool) -> String?
     let updatePluginPane: (_ paneID: UUID, _ title: String?) -> Void
+    var closePluginPane: (_ paneID: UUID) -> Void = { _ in }
     let ownsPane: (_ paneID: UUID) -> Bool
     let selectedLogicalPath: () -> String?
     let presentSheet: (_ sheet: IdentifiedPluginSheet) -> Void
@@ -953,6 +954,11 @@ final class SpitiPluginHost: ObservableObject {
     func updatePluginPane(paneID: UUID, title: String?) {
         let router = sceneRegistry.allEntries.first(where: { $0.ownsPane(paneID) }) ?? sceneRegistry.activeEntry
         router?.updatePluginPane(paneID, title)
+    }
+
+    func closePluginPane(paneID: UUID) {
+        let router = sceneRegistry.allEntries.first(where: { $0.ownsPane(paneID) }) ?? sceneRegistry.activeEntry
+        router?.closePluginPane(paneID)
     }
 
     var groupMembers: [PluginGroupMember] {

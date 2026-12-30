@@ -876,6 +876,7 @@ public protocol PluginHostContext: AnyObject {
     ) async throws -> TypedPluginActionResult<Response>
     func subscribeVirtualStream(at logicalPath: String) -> AsyncThrowingStream<UInt64, Error>
     func updatePluginPane(paneID: UUID, title: String?)
+    func closePluginPane(paneID: UUID)
     func invalidateLinkPresentations()
     var workspace: any PluginWorkspaceHost { get }
     var navigation: any PluginNavigationHost { get }
@@ -978,6 +979,7 @@ public extension PluginHostContext {
         }
     }
     func updatePluginPane(paneID: UUID, title: String?) {}
+    func closePluginPane(paneID: UUID) {}
     func invalidateLinkPresentations() {}
 }
 

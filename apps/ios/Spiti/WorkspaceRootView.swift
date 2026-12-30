@@ -225,6 +225,11 @@ struct WorkspaceRootView: View {
                 layoutController.updatePluginPane(id: paneID, title: title)
                 #endif
             }
+            commandBridge.onClosePluginPane = { paneID in
+                #if targetEnvironment(macCatalyst)
+                layoutController.closePane(id: paneID)
+                #endif
+            }
             commandBridge.onOwnsPane = { paneID in
                 #if targetEnvironment(macCatalyst)
                 layoutController.tabs.contains { $0.root.pane(id: paneID) != nil }

@@ -199,6 +199,10 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
             existing.onTitleChange = { [weak context] nextTitle in
                 context?.updatePluginPane(paneID: paneID, title: nextTitle)
             }
+            existing.onSessionExit = { [weak self, weak context] in
+                self?.processState.sessions.removeValue(forKey: paneID)
+                context?.closePluginPane(paneID: paneID)
+            }
             return existing
         }
         let payload = descriptor.decodePayload(TerminalPanePayload.self)
@@ -217,6 +221,10 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
         )
         session.onTitleChange = { [weak context] nextTitle in
             context?.updatePluginPane(paneID: paneID, title: nextTitle)
+        }
+        session.onSessionExit = { [weak self, weak context] in
+            self?.processState.sessions.removeValue(forKey: paneID)
+            context?.closePluginPane(paneID: paneID)
         }
         processState.sessions[paneID] = session
         return session

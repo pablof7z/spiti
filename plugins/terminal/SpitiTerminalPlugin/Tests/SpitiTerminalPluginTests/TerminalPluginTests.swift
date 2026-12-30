@@ -351,6 +351,37 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertTrue(downSeq.hasPrefix("\u{1b}[<65;"), "Expected SGR wheel-down (button 65), got \(downSeq.debugDescription)")
     }
 
+    func testSessionExitClosesPluginPaneWithoutShowingSessionEndedOverlay() {
+        let suiteName = "TerminalExitCloseTest-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let processState = TerminalUIPlugin.ProcessState()
+        let plugin = TerminalUIPlugin(
+            processState: processState,
+            preferences: TerminalPreferences(defaults: defaults)
+        )
+        let context = FakeTerminalHostContext()
+        let paneID = UUID()
+        let descriptor = PluginPaneDescriptor(
+            pluginID: TerminalUIPlugin.id,
+            paneKind: TerminalUIPlugin.paneKind,
+            payload: TerminalPanePayload(sessionName: "spiti-exit-test", workingDirectory: "/tmp"),
+            title: "tmp",
+            systemImage: "terminal"
+        )
+
+        _ = plugin.makePaneView(paneID: paneID, descriptor: descriptor, isActive: true, context: context)
+        let session = try? XCTUnwrap(processState.sessions[paneID])
+        XCTAssertNotNil(session)
+
+        session?.handleProcessEOF()
+
+        XCTAssertEqual(context.closedPaneIDs, [paneID])
+        XCTAssertNil(processState.sessions[paneID])
+        XCTAssertNil(session?.exitMessage)
+    }
+
     private func tmuxGlobalOption(tmuxBinary: String, name: String) -> String? {
         let pipe = Pipe()
         var fileActions: posix_spawn_file_actions_t?
@@ -407,6 +438,12 @@ private final class FakeTerminalHostContext: PluginHostContext {
     var navigation: any PluginNavigationHost { fakeNavigation }
     var openedPanes: [(descriptor: PluginPaneDescriptor, disposition: Disposition?)] {
         fakeNavigation.openedPanes
+    }
+
+    var closedPaneIDs: [UUID] = []
+
+    func closePluginPane(paneID: UUID) {
+        closedPaneIDs.append(paneID)
     }
 
     func mountPoints(for pluginID: String) -> [PluginMountPoint] { [] }

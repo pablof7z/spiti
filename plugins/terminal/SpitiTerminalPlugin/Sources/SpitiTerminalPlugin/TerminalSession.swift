@@ -401,6 +401,7 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
     @Published private(set) var exitMessage: String?
 
     var onTitleChange: ((String) -> Void)?
+    var onSessionExit: (() -> Void)?
 
     private var masterFD: Int32 = -1
     private var childPID: pid_t = 0
@@ -592,7 +593,7 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
         SpitiTmuxServer.killSession(sessionName: sessionName, tmuxBinary: tmuxBinary)
     }
 
-    private func handleProcessEOF() {
+    func handleProcessEOF() {
         readSource = nil
         masterFD = -1
         if childPID > 0 {
@@ -601,7 +602,7 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
             childPID = 0
         }
         isRunning = false
-        exitMessage = "Terminal session exited."
+        onSessionExit?()
     }
 
     func syncWindowSize(cols: Int? = nil, rows: Int? = nil) {
@@ -956,11 +957,11 @@ struct TerminalPaneView: View {
 
             if let exitMessage = session.exitMessage, !session.isRunning {
                 ContentUnavailableView {
-                    Label("Session Ended", systemImage: "terminal")
+                    Label("Unable to Start Terminal", systemImage: "terminal")
                 } description: {
                     Text(exitMessage)
                 } actions: {
-                    Button("Restart Shell") {
+                    Button("Retry") {
                         session.startIfNeeded()
                     }
                     .buttonStyle(.borderedProminent)
