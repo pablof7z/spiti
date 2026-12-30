@@ -5,9 +5,14 @@ import SpitiPluginKit
 struct WorkspaceCommandRevision: Equatable, Sendable {
     let path: String
     let revision: String
+    var resolvedDocument: String? = nil
 
     func matches(_ notes: LocalNotes) -> Bool {
-        (try? notes.readCommandFile(path: path))?.revision == revision
+        if let resolvedDocument {
+            guard let file = try? notes.readResolvedCommandFile(path: path) else { return false }
+            return file.revision == revision && file.document == resolvedDocument
+        }
+        return (try? notes.readCommandFile(path: path))?.revision == revision
     }
 }
 
@@ -82,13 +87,17 @@ enum WorkspaceCommandFileBridge {
             steps[index].inputNumber ?? index
         }
         let encodedSteps = try steps.enumerated().map { index, step -> CommandValue in
-            let bindings = try step.arguments.mapValues { argument -> CommandValue in
+            let parameters = descriptor(step.commandID)?.parameters ?? []
+            var bindings: [String: CommandValue] = [:]
+            for (key, argument) in step.arguments {
                 switch argument {
                 case .literal(let value):
-                    return .object(["kind": .string("literal"), "value": value])
+                    bindings[key] = try encodedLiteral(value, parameter: parameters.first { $0.id == key }, in: notes)
                 case .output(let source, let field):
                     guard source >= 0, source < index else { throw FileError.needsRepair }
-                    return .object(["kind": .string("output"), "step": .int(Int64(numbers[source])), "field": .string(field)])
+                    bindings[key] = .object([
+                        "kind": .string("output"), "step": .int(Int64(numbers[source])), "field": .string(field),
+                    ])
                 }
             }
             return .object([
@@ -105,6 +114,39 @@ enum WorkspaceCommandFileBridge {
         return try notes.createCommandFile(
             operation: UUID().uuidString, body: String(decoding: data, as: UTF8.self)
         ).path
+    }
+
+    private static func encodedLiteral(
+        _ value: CommandValue, parameter: CommandParameter?, in notes: LocalNotes
+    ) throws -> CommandValue {
+        let literal = CommandValue.object(["kind": .string("literal"), "value": value])
+        guard let raw = value.nonEmptyTrimmedString else { return literal }
+        switch parameter?.semanticType {
+        case .path where raw.hasPrefix("/"):
+            guard let anchor = try notes.commandNoteAnchor(path: raw) else { return literal }
+            return .object(["kind": .string("note_path"), "note": .string(anchor)])
+        case .uri:
+            let path: String
+            let fragment: String?
+            switch WorkspaceURIAddress(raw).destination {
+            case .logicalPath where raw.hasPrefix("/"):
+                let parts = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+                path = String(parts[0])
+                fragment = parts.count == 2 ? String(parts[1]) : nil
+            case .workspace(.note(let link)) where link.workspaceAddress == .defaultLocal && link.disposition == nil:
+                path = link.path
+                fragment = link.itemID
+            default:
+                return literal
+            }
+            guard let anchor = try notes.commandNoteAnchor(path: path) else { return literal }
+            return .object([
+                "kind": .string("workspace_uri"), "note": .string(anchor),
+                "fragment": fragment.flatMap { $0.isEmpty ? nil : .string($0) } ?? .null,
+            ])
+        default:
+            return literal
+        }
     }
 
     static func rename(_ command: SavedCommand, to title: String, in notes: LocalNotes) throws {
@@ -129,20 +171,23 @@ enum WorkspaceCommandFileBridge {
         )
     }
 
-    static func read(_ path: String, from notes: LocalNotes) throws -> SavedCommand {
-        let file = try notes.readCommandFile(path: path)
+    static func read(_ path: String, from notes: LocalNotes, resolveBindings: Bool = false) throws -> SavedCommand {
+        let file = try resolveBindings ? notes.readResolvedCommandFile(path: path) : notes.readCommandFile(path: path)
         let document = try JSONDecoder().decode(Document.self, from: Data(file.document.utf8))
         guard document.version == 1 else { throw FileError.needsRepair }
         var indices: [Int: Int] = [:]
         let steps = try document.body.steps.enumerated().map { index, step in
-            let arguments = try step.bindings.mapValues { binding -> CommandStepArgument in
+            var arguments: [String: CommandStepArgument] = [:]
+            for (key, binding) in step.bindings {
                 switch binding.kind {
                 case "literal":
-                    return .literal(binding.value ?? .null)
+                    arguments[key] = .literal(binding.value ?? .null)
                 case "output":
                     guard let number = binding.step, let source = indices[number],
                           let field = binding.field else { throw FileError.needsRepair }
-                    return .output(stepIndex: source, field: field)
+                    arguments[key] = .output(stepIndex: source, field: field)
+                case "note_path" where !resolveBindings, "workspace_uri" where !resolveBindings:
+                    continue
                 default:
                     throw FileError.needsRepair
                 }
@@ -151,7 +196,9 @@ enum WorkspaceCommandFileBridge {
             return CommandPipelineStep(commandID: step.command, arguments: arguments, inputNumber: step.number)
         }
         return SavedCommand(
-            revision: WorkspaceCommandRevision(path: file.path, revision: file.revision),
+            revision: WorkspaceCommandRevision(
+                path: file.path, revision: file.revision, resolvedDocument: resolveBindings ? file.document : nil
+            ),
             title: document.body.title, icon: document.body.icon, steps: steps
         )
     }

@@ -255,7 +255,8 @@ extension WorkspacePool {
                     sourceRevision: revision,
                     destination: destinationNotes,
                     operation: operationID.uuidString,
-                    supportedLeaves: supportedLeaves
+                    supportedLeaves: supportedLeaves,
+                    reviewedNotePaths: request.reviewedNotePaths ?? [:]
                 )
             }.value
             destinationSession.store.pinnedCommandsRevisionTick += 1

@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 import SpitiPluginKit
 import SwiftUI
 
@@ -399,13 +400,15 @@ extension WorkspaceSceneCommandDispatcher {
             if WorkspaceCommandFileBridge.contains(id) {
                 guard store.groupID == nil else { return .staleTarget(label: "Saved command") }
                 do {
-                    let saved = try WorkspaceCommandFileBridge.read(id, from: store.notes)
+                    let saved = try WorkspaceCommandFileBridge.read(id, from: store.notes, resolveBindings: true)
                     var accepted = snapshot
                     accepted.savedCommandRevision = saved.revision
                     return await dispatchSavedSteps(
                         saved.steps, title: saved.title, target: target, input: input,
                         snapshot: accepted, canPrompt: canPrompt, canProceed: canProceed
                     )
+                } catch CommandFileError.Invalid(let detail) {
+                    return .unavailable(reason: detail)
                 } catch {
                     return .staleTarget(label: "Saved command")
                 }

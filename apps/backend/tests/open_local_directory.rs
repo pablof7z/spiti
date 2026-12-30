@@ -294,6 +294,15 @@ fn command_file_copy_routes_only_to_a_registered_local_destination() {
     let archive_record = spiti_host::local_workspaces::register_or_resolve_in(&base, &archive)
         .unwrap()
         .record;
+    let review = tmp.path().join("review.json");
+    fs::write(
+        &review,
+        serde_json::json!({
+            studio.to_str().unwrap(): {"0.uri": "/Projects/Trip"}
+        })
+        .to_string(),
+    )
+    .unwrap();
     let socket = tmp.path().join("mac-app.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let peer = thread::spawn(move || {
@@ -314,6 +323,14 @@ fn command_file_copy_routes_only_to_a_registered_local_destination() {
             assert_eq!(request["params"]["destination"], destination_id.as_str());
             assert_eq!(request["params"]["path"], "/.commands/focus-layout");
             assert_eq!(request["params"]["revision"], "approved");
+            if destination_id == &destination.id {
+                assert_eq!(
+                    request["params"]["reviewed_note_paths"],
+                    serde_json::json!({"0.uri": "/Projects/Trip"})
+                );
+            } else {
+                assert!(request["params"]["reviewed_note_paths"].is_null());
+            }
             assert_eq!(
                 request["params"]["operation_id"],
                 "59d7404b-fbbb-4aa3-8a4c-42d107cb227a"
@@ -345,6 +362,9 @@ fn command_file_copy_routes_only_to_a_registered_local_destination() {
             ]);
         for destination in destinations {
             command.arg("--to").arg(destination);
+        }
+        if destinations.contains(&&studio) {
+            command.arg("--binding-review").arg(&review);
         }
         command.output().unwrap()
     };

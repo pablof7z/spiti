@@ -1016,6 +1016,7 @@ fn command_copy_receipt_is_destination_scoped_and_survives_source_revision_chang
             archive.clone(),
             operation.clone(),
             vec!["notes.create".into()],
+            Default::default(),
         ),
         Err(CommandFileError::Invalid { .. })
     ));
@@ -1026,6 +1027,7 @@ fn command_copy_receipt_is_destination_scoped_and_survives_source_revision_chang
         studio,
         operation.clone(),
         leaves(),
+        Default::default(),
     )?;
     assert_ne!(committed, original.path);
     assert_ne!(committed, same_title.path);
@@ -1044,6 +1046,7 @@ fn command_copy_receipt_is_destination_scoped_and_survives_source_revision_chang
         studio.clone(),
         operation.clone(),
         Vec::new(),
+        Default::default(),
     )?;
     assert_eq!(receipt, committed);
     let copied: serde_json::Value =
@@ -1060,6 +1063,7 @@ fn command_copy_receipt_is_destination_scoped_and_survives_source_revision_chang
             archive.clone(),
             operation,
             leaves(),
+            Default::default(),
         ),
         Err(CommandFileError::Conflict)
     ));
@@ -1075,9 +1079,106 @@ fn command_copy_receipt_is_destination_scoped_and_survives_source_revision_chang
         archive.clone(),
         Uuid::new_v4().to_string(),
         leaves(),
+        Default::default(),
     );
     assert!(matches!(error, Err(CommandFileError::Invalid { detail }) if detail.contains("2.uri")));
     assert!(archive.list_command_files()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn command_copy_remaps_approved_destinations_and_anchors_follow_the_note() -> Result<()> {
+    use std::{collections::HashMap, sync::Arc};
+
+    use notes_peer::CommandFileError;
+    use serde_json::{Value, json};
+
+    let temp = tempfile::tempdir()?;
+    let database = |name| temp.path().join(name).to_string_lossy().into_owned();
+    let home = LocalNotes::open(database("home.sqlite"))?;
+    let studio = Arc::new(LocalNotes::open(database("studio.sqlite"))?);
+    home.save_note("home/trip.md".into(), "# Home trip".into())?;
+    studio.save_note("studio/trip.md".into(), "# Studio trip".into())?;
+    let original_anchor = home.command_note_anchor("/home/trip".into())?.unwrap();
+    let studio_anchor = studio.command_note_anchor("/studio/trip".into())?.unwrap();
+    let body = json!({
+        "title": "Open Trip",
+        "steps": [
+            {"number": 2, "command": "workspace.open-uri", "bindings": {
+                "uri": {"kind": "workspace_uri", "note": original_anchor, "fragment": "summary"}
+            }},
+            {"number": 4, "command": "workspace.jump", "bindings": {
+                "path": {"kind": "note_path", "note": original_anchor}
+            }}
+        ],
+        "next_input_number": 5,
+    });
+    let original = home.create_command_file(Uuid::new_v4().to_string(), body.to_string())?;
+    let operation = Uuid::new_v4().to_string();
+    let copy = |reviewed_note_paths| {
+        home.copy_local_command_file(
+            original.path.clone(),
+            original.revision.clone(),
+            studio.clone(),
+            operation.clone(),
+            vec!["workspace.open-uri".into(), "workspace.jump".into()],
+            reviewed_note_paths,
+        )
+    };
+    assert!(matches!(
+        copy(HashMap::new()),
+        Err(CommandFileError::Invalid { .. })
+    ));
+    assert!(studio.list_command_files()?.is_empty());
+    let destinations = HashMap::from([
+        ("2.uri".into(), "/studio/trip".into()),
+        ("4.path".into(), "/studio/trip".into()),
+    ]);
+    let copied_path = copy(destinations.clone())?;
+    assert_eq!(copy(destinations)?, copied_path);
+    assert!(matches!(
+        copy(HashMap::new()),
+        Err(CommandFileError::Conflict)
+    ));
+
+    let file = studio.read_command_file(copied_path.clone())?;
+    let copied: Value = serde_json::from_str(&file.document)?;
+    assert_eq!(
+        copied["body"]["steps"][0]["bindings"]["uri"]["note"],
+        studio_anchor
+    );
+    assert_eq!(
+        copied["body"]["steps"][0]["bindings"]["uri"]["fragment"],
+        "summary"
+    );
+    assert_eq!(
+        copied["body"]["steps"][1]["bindings"]["path"]["note"],
+        studio_anchor
+    );
+    assert!(
+        home.read_resolved_command_file(original.path)?
+            .document
+            .contains("spiti://local/home/trip?item=summary")
+    );
+
+    studio.move_note_tree("studio/trip.md".into(), None, false, "moved".into())?;
+    studio.save_note("studio/trip.md".into(), "# Replacement trip".into())?;
+    let moved = studio.read_resolved_command_file(copied_path.clone())?;
+    let moved_doc: Value = serde_json::from_str(&moved.document)?;
+    assert_eq!(moved.revision, file.revision);
+    assert_eq!(
+        moved_doc["body"]["steps"][0]["bindings"]["uri"]["value"],
+        "spiti://local/moved/trip?item=summary"
+    );
+    assert_eq!(
+        moved_doc["body"]["steps"][1]["bindings"]["path"]["value"],
+        "/moved/trip"
+    );
+    studio.delete_notes_with_assets(vec!["moved/trip.md".into()])?;
+    assert!(matches!(
+        studio.read_resolved_command_file(copied_path),
+        Err(CommandFileError::Invalid { detail }) if detail == "2.uri needs note binding repair"
+    ));
     Ok(())
 }
 

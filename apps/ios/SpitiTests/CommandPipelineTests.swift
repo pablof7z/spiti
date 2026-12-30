@@ -813,6 +813,27 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertFalse(workspace.launcherSession.isOpen)
     }
 
+    func testSavedOpenUsesTheAnchoredNoteAfterItsPathIsReused() throws {
+        let store = try makeCommandPipelineTestStore()
+        store.edit("projects/trip.md", text: "# Original Trip")
+        let pipeline = CommandPipeline(title: "Open Trip", steps: [
+            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .literal(.string("/projects/trip#summary"))]),
+        ])
+        let id = try WorkspaceCommandFileBridge.create(
+            pipeline, descriptor: BuiltInExecutableCommands.descriptor(for:), in: store.notes
+        )
+        let before = try WorkspaceCommandFileBridge.read(id, from: store.notes, resolveBindings: true)
+        XCTAssertEqual(before.steps.first?.arguments["uri"], .literal(.string("spiti://local/projects/trip?item=summary")))
+        _ = try store.notes.moveNoteTree(
+            sourceNotePath: "projects/trip.md", sourceDir: nil, isDirectory: false, destDir: "moved"
+        )
+        store.edit("projects/trip.md", text: "# Different Trip")
+        let after = try WorkspaceCommandFileBridge.read(id, from: store.notes, resolveBindings: true)
+        XCTAssertEqual(after.revision.revision, before.revision.revision)
+        XCTAssertFalse(before.revision.matches(store.notes))
+        XCTAssertEqual(after.steps.first?.arguments["uri"], .literal(.string("spiti://local/moved/trip?item=summary")))
+    }
+
     func testLocalCommandFilePinPromptsAndRejectsAnEditedDefinition() async throws {
         let store = try makeCommandPipelineTestStore()
         store.edit("projects/trip.md", text: "# Trip\n")

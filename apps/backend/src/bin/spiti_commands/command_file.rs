@@ -43,6 +43,10 @@ enum Action {
         /// Destination workspace directory. Repeat for multiple destinations.
         #[arg(long, required = true)]
         to: Vec<PathBuf>,
+        /// Approved JSON object mapping each --to argument to its public input keys
+        /// and destination note paths, e.g. {"./Studio":{"0.uri":"/Projects/Trip"}}.
+        #[arg(long)]
+        binding_review: Option<PathBuf>,
     },
     /// Delete a command using its read revision
     Delete {
@@ -96,7 +100,20 @@ pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
             revision,
             operation_id,
             to,
+            binding_review,
         } => {
+            let reviews: std::collections::BTreeMap<
+                PathBuf,
+                std::collections::BTreeMap<String, String>,
+            > = match binding_review {
+                None => Default::default(),
+                Some(file) => serde_json::from_str(&read_text(&file, MAX_STDIN_BYTES)?)
+                    .context("read approved destination bindings")?,
+            };
+            ensure!(
+                reviews.keys().all(|target| to.contains(target)),
+                "Binding review contains a destination missing from --to."
+            );
             let multiple = to.len() > 1;
             let mut outcomes = Vec::new();
             let mut all_copied = true;
@@ -115,6 +132,7 @@ pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
                         "revision": revision,
                         "operation_id": operation_id,
                         "destination": destination.id,
+                        "reviewed_note_paths": reviews.get(&target),
                     }))
                     .await
                 } else {

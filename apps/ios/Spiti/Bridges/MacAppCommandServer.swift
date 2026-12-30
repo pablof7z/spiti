@@ -58,10 +58,12 @@ struct MacCommandFileRequest: Decodable, Equatable, Sendable {
     let document: String?
     let operationID: UUID?
     let destination: String?
+    let reviewedNotePaths: [String: String]?
 
     private enum CodingKeys: String, CodingKey {
         case workspace, operation, path, revision, document, destination
         case operationID = "operation_id"
+        case reviewedNotePaths = "reviewed_note_paths"
     }
 }
 
