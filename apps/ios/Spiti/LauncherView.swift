@@ -78,6 +78,7 @@ struct LauncherView: View {
     @State private var cachedComposableCommandIDs: Set<String> = []
     private struct CommandsVersion: Equatable {
         let revision: Int
+        let pinnedCommandsRevision: Int
         let pipelines: [CommandPipeline]
         let scope: CanonicalLogicalPath?
         let showHiddenPaths: Bool
@@ -406,6 +407,11 @@ struct LauncherView: View {
                 refreshTabs(resetSelection: false)
             }
         }
+        .onChange(of: store.pinnedCommandsRevisionTick) { _, _ in
+            if presentation.commandSession == nil {
+                refreshTabs(resetSelection: false)
+            }
+        }
         .onChange(of: composites.all) { _, _ in
             if presentation.commandSession == nil {
                 refreshTabs(resetSelection: false)
@@ -440,6 +446,7 @@ struct LauncherView: View {
         let scope = activeScope
         let commandsVersion = CommandsVersion(
             revision: store.revisionTick,
+            pinnedCommandsRevision: store.pinnedCommandsRevisionTick,
             pipelines: composites.all,
             scope: scope?.logicalPath,
             showHiddenPaths: store.showHiddenPaths
