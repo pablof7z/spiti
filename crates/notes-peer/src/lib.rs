@@ -1,6 +1,6 @@
 pub mod blobs;
 pub mod checkpoint;
-pub use checkpoint::command_files::{CommandFile, CommandFileError};
+pub use checkpoint::command_files::{CommandFile, CommandFileError, is_command_file_path};
 pub use checkpoint::command_pins::{CommandPinCell, CommandPinValue, EffectiveCommandPin};
 pub use checkpoint::{RoomChangeLog, RoomDelta};
 mod ffi;

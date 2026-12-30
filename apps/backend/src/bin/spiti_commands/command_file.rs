@@ -1,0 +1,110 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{Args, Subcommand};
+use uuid::Uuid;
+
+#[derive(Debug, Args)]
+pub(crate) struct CommandFileArgs {
+    /// A registered local workspace directory or one of its descendants
+    #[arg(long)]
+    folder: PathBuf,
+    #[command(subcommand)]
+    action: Action,
+}
+
+#[derive(Debug, Subcommand)]
+enum Action {
+    /// List command file paths
+    List,
+    /// Read a command file and its revision
+    Read { path: String },
+    /// Create a command from a JSON body file
+    Create {
+        /// Reuse this operation ID when retrying the same creation
+        #[arg(long)]
+        operation_id: Uuid,
+        body: PathBuf,
+    },
+    /// Replace a command using its read revision and a JSON document file
+    Replace {
+        path: String,
+        #[arg(long)]
+        revision: String,
+        document: PathBuf,
+    },
+    /// Delete a command using its read revision
+    Delete {
+        path: String,
+        #[arg(long)]
+        revision: String,
+    },
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
+    use anyhow::{Context, ensure};
+    use serde_json::json;
+    use spiti_host::{local_workspaces, mac_ipc::MacUiCommandRequest};
+
+    use super::{MAX_STDIN_BYTES, mac_app, print_json, read_text};
+
+    let folder = args
+        .folder
+        .canonicalize()
+        .context("resolve workspace folder")?;
+    ensure!(folder.is_dir(), "workspace path is not a directory");
+    let base = local_workspaces::default_workspaces_base_dir()?;
+    let records = local_workspaces::load_registry(&base)?;
+    let (workspace, _) = local_workspaces::find_enclosing_workspace(&records, &folder)
+        .context("open this workspace in Spiti+ before editing command files")?;
+    ensure!(
+        workspace.group_id.is_none(),
+        "shared command files are unavailable"
+    );
+    let mut params = match args.action {
+        Action::List => json!({"operation": "list"}),
+        Action::Read { path } => json!({"operation": "read", "path": path}),
+        Action::Create { operation_id, body } => json!({
+            "operation": "create",
+            "operation_id": operation_id,
+            "document": read_text(&body, MAX_STDIN_BYTES)?,
+        }),
+        Action::Replace {
+            path,
+            revision,
+            document,
+        } => json!({
+            "operation": "replace",
+            "path": path,
+            "revision": revision,
+            "document": read_text(&document, MAX_STDIN_BYTES)?,
+        }),
+        Action::Delete { path, revision } => json!({
+            "operation": "delete",
+            "path": path,
+            "revision": revision,
+        }),
+    };
+    params["workspace"] = json!(workspace.id);
+    let response = mac_app::send_app_command(
+        &MacUiCommandRequest {
+            command: "command-file".into(),
+            params: Some(params),
+        },
+        true,
+        "command-file",
+        mac_app::ResponseWait::UntilComplete,
+    )
+    .await?;
+    print_json(
+        &response
+            .result
+            .context("Spiti+ returned no command file result")?,
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) async fn run(_args: CommandFileArgs) -> Result<()> {
+    anyhow::bail!("local command files require the Mac workspace host")
+}

@@ -209,6 +209,9 @@ impl From<HookForce> for ForceOption {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
+    /// Read and edit typed command files in a registered local workspace
+    CommandFile(crate::spiti_commands::command_file::CommandFileArgs),
+
     /// List note paths in a group
     #[command(
         display_order = 101,

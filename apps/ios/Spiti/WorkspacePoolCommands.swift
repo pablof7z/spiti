@@ -1,5 +1,6 @@
 #if targetEnvironment(macCatalyst)
 import Foundation
+import NotesPeer
 import SpitiPluginKit
 import UIKit
 
@@ -189,6 +190,62 @@ extension WorkspacePool {
             activate: activate || input.mode == .interactive,
             receivingWindowID: receivingWindowID
         )
+    }
+
+    func handleCommandFile(_ request: MacCommandFileRequest) async -> MacAppCommandResponse {
+        let location = WorkspaceLocation.localFolder(request.workspace)
+        guard let entry = groupRegistry.entry(forLocation: location), entry.isLocalOnly else {
+            return .unavailable("The requested local command workspace is unavailable.")
+        }
+        do {
+            let session = try await openSession(for: location, priority: .utility)
+            guard groupRegistry.entry(forLocation: location)?.isLocalOnly == true else {
+                return .unavailable("The requested local command workspace is unavailable.")
+            }
+            let notes = session.store.notes
+            let result = try await Task.detached(priority: .utility) {
+                try Self.applyCommandFileRequest(request, to: notes)
+            }.value
+            return .success(result: result)
+        } catch {
+            return .failure(String(describing: error))
+        }
+    }
+
+    private nonisolated static func applyCommandFileRequest(
+        _ request: MacCommandFileRequest, to notes: LocalNotes
+    ) throws -> CommandValue {
+        let file: CommandFile
+        switch request.operation {
+        case .list:
+            return .array(try notes.listCommandFiles().map(CommandValue.string))
+        case .read:
+            guard let path = request.path else {
+                throw MacAppCommandError.invalidParameter("A command file path is required.")
+            }
+            file = try notes.readCommandFile(path: path)
+        case .create:
+            guard let operationID = request.operationID, let document = request.document else {
+                throw MacAppCommandError.invalidParameter("An operation ID and command body are required.")
+            }
+            file = try notes.createCommandFile(operation: operationID.uuidString, body: document)
+        case .replace:
+            guard let path = request.path, let revision = request.revision, let document = request.document else {
+                throw MacAppCommandError.invalidParameter("A command path, read revision, and document are required.")
+            }
+            file = try notes.replaceCommandFile(path: path, revision: revision, document: document)
+        case .delete:
+            guard let path = request.path, let revision = request.revision else {
+                throw MacAppCommandError.invalidParameter("A command path and read revision are required.")
+            }
+            try notes.deleteCommandFile(path: path, revision: revision)
+            return .object(["path": .string(path), "deleted": .bool(true)])
+        }
+        return .object([
+            "path": .string(file.path),
+            "revision": .string(file.revision),
+            "document": .string(file.document),
+        ])
     }
 
     func handleRunCommand(_ command: MacAppRunCommand) async -> MacAppCommandResponse {

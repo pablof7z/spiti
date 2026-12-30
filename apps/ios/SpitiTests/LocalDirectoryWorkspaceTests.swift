@@ -159,6 +159,49 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
     }
 
     #if targetEnvironment(macCatalyst)
+    func testMacCommandFileIngressEditsTheRegisteredLocalWorkspace() async throws {
+        let temp = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let folder = temp.appendingPathComponent("Workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pool = WorkspacePool(
+            storageDirectory: temp.appendingPathComponent("State"),
+            sharingEnabled: false
+        )
+        let opened = try await pool.openLocalFolder(at: folder)
+        let workspace = try XCTUnwrap(opened.location.localFolderShortID)
+
+        func request(_ parameters: [String: String]) async throws -> MacAppCommandResponse {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "command": "command-file",
+                "params": parameters.merging(["workspace": workspace]) { supplied, _ in supplied },
+            ])
+            let command = try JSONDecoder().decode(MacAppCommand.self, from: data)
+            return await pool.handleCommand(command)
+        }
+        let created = try await request([
+            "operation": "create",
+            "operation_id": UUID().uuidString,
+            "document": #"{"title":"Focus Layout","steps":[{"number":0,"command":"layout.switch"}],"next_input_number":1}"#,
+        ])
+        XCTAssertTrue(created.ok, created.error ?? "")
+        let path = try XCTUnwrap(created.result?.field("path")?.stringValue)
+        let read = try await request(["operation": "read", "path": path])
+        let revision = try XCTUnwrap(read.result?.field("revision")?.stringValue)
+        let document = try XCTUnwrap(read.result?.field("document")?.stringValue)
+        let edit = [
+            "operation": "replace", "path": path, "revision": revision,
+            "document": document.replacingOccurrences(of: "Focus Layout", with: "Deep Focus"),
+        ]
+        let updated = try await request(edit)
+        XCTAssertTrue(updated.ok, updated.error ?? "")
+        XCTAssertEqual(updated.result?.field("path")?.stringValue, path)
+        let stale = try await request(edit)
+        XCTAssertFalse(stale.ok)
+        XCTAssertTrue(stale.error?.localizedCaseInsensitiveContains("conflict") == true)
+        XCTAssertTrue(try opened.session.store.notes.notes().isEmpty)
+    }
+
     func testMacAppCommandDecodesRun() throws {
         let runJSON = #"{"command":"run","params":{"id":"workspace.open-uri","arguments":{"uri":"spiti://local/projects/spiti","disposition":"split-right:33%"},"activate":false}}"#
         let decoded = try JSONDecoder().decode(MacAppCommand.self, from: Data(runJSON.utf8))

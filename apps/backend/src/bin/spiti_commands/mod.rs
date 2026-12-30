@@ -1,3 +1,4 @@
+pub(crate) mod command_file;
 mod mac_app;
 mod open;
 mod run;

@@ -46,9 +46,28 @@ enum MacAppCommandError: LocalizedError, Equatable, Sendable {
     }
 }
 
+struct MacCommandFileRequest: Decodable, Equatable, Sendable {
+    enum Operation: String, Decodable, Equatable, Sendable {
+        case list, read, create, replace, delete
+    }
+
+    let workspace: String
+    let operation: Operation
+    let path: String?
+    let revision: String?
+    let document: String?
+    let operationID: UUID?
+
+    private enum CodingKeys: String, CodingKey {
+        case workspace, operation, path, revision, document
+        case operationID = "operation_id"
+    }
+}
+
 enum MacAppCommand: Decodable, Equatable, Sendable {
     case ping
     case listCommands
+    case commandFile(MacCommandFileRequest)
     case run(MacAppRunCommand)
 
     private enum CodingKeys: String, CodingKey {
@@ -84,6 +103,8 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
             self = .ping
         case "list-commands":
             self = .listCommands
+        case "command-file":
+            self = .commandFile(try container.decode(MacCommandFileRequest.self, forKey: .params))
         case "run":
             let rawParams = try container.decodeIfPresent(RawRunParams.self, forKey: .params)
             let normalizedID = CommandID.normalize(rawParams?.id ?? "")

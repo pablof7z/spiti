@@ -13,6 +13,14 @@ use crate::{LocalNotes, workspace_path::slugify_label};
 const NAMESPACE_KEY: &str = "command-workspace-id";
 pub(super) const MOUNT: &str = "/.commands/";
 
+pub fn is_command_file_path(path: &str) -> bool {
+    path.trim()
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .is_some_and(|component| component.eq_ignore_ascii_case(".commands"))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CommandClaim {

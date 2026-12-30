@@ -205,3 +205,70 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         "unexpected --print-url output: {printed}"
     );
 }
+
+#[test]
+fn command_file_cli_routes_descendants_to_the_registered_workspace_and_passes_revisions() {
+    let tmp = TempDir::new().unwrap();
+    let workspace = tmp.path().join("Workspace");
+    let descendant = workspace.join("Projects");
+    fs::create_dir_all(&descendant).unwrap();
+    let ws_base = tmp.path().join("spiti");
+    let registered =
+        spiti_host::local_workspaces::register_or_resolve_in(&ws_base, &workspace).unwrap();
+    let socket = tmp.path().join("mac-app.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let peer = thread::spawn(move || {
+        for response in [
+            serde_json::json!({"ok": true, "result": {"revision": "new"}}),
+            serde_json::json!({"ok": false, "error": "Command file revision conflict"}),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["command"], "command-file");
+            assert_eq!(request["params"]["workspace"], registered.record.id);
+            assert_eq!(request["params"]["operation"], "replace");
+            assert_eq!(request["params"]["path"], "/.commands/focus-layout");
+            assert_eq!(request["params"]["revision"], "old");
+            assert_eq!(request["params"]["document"], "{}");
+            writeln!(stream, "{response}").unwrap();
+        }
+    });
+    let document = tmp.path().join("edited.json");
+    fs::write(&document, "{}").unwrap();
+    let replace = || {
+        Command::new(spiti_bin())
+            .env("SPITI_APP_SOCKET", &socket)
+            .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
+            .env("SPITI_NO_AUTOSTART", "1")
+            .args(["command-file", "--folder"])
+            .arg(&descendant)
+            .args(["replace", "/.commands/focus-layout", "--revision", "old"])
+            .arg(&document)
+            .output()
+            .unwrap()
+    };
+    let edited = replace();
+    assert!(
+        edited.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&edited.stdout).unwrap()["revision"],
+        "new"
+    );
+    let stale = replace();
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("revision conflict"));
+    peer.join().unwrap();
+
+    let moved = Command::new(spiti_bin())
+        .env("SPITI_NO_AUTOSTART", "1")
+        .args(["mv", "/.commands/focus-layout", "/.commands/new-title"])
+        .output()
+        .unwrap();
+    assert!(!moved.status.success());
+    assert!(String::from_utf8_lossy(&moved.stderr).contains("paths are immutable"));
+}
