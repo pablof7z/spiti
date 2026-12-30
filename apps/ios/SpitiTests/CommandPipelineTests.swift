@@ -868,6 +868,7 @@ final class CommandPipelineTests: XCTestCase {
         let stale = await workspace.executePipelineSteps(accepted, snapshot: try XCTUnwrap(session.snapshot))
         XCTAssertEqual(stale, .unavailable(reason: "The saved command changed. Run it again."))
         XCTAssertTrue(switched.isEmpty)
+        workspace.launcherSession.dismiss()
         let ready = await workspace.dispatchCommandTargetAsync(
             pin.target, input: .interactive(arguments: ["4.layout": .string(focus.rawValue)])
         )
