@@ -3364,8 +3364,7 @@ impl LocalNotes {
                     let local_path = if blobs.has_blob(&entry.blake3_hash) {
                         Some(
                             blobs
-                                .attachments_dir()
-                                .join(entry.path.as_str())
+                                .blob_path(&entry.blake3_hash)
                                 .to_string_lossy()
                                 .into_owned(),
                         )

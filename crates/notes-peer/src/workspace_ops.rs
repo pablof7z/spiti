@@ -419,7 +419,6 @@ pub fn relocate_assets(
     if moved_assets.is_empty() || !store.contains(ASSETS_ROOM)? {
         return Ok(());
     }
-    let blobs = store.blob_store().clone();
     let assets_doc = store.load(ASSETS_ROOM)?;
     let assets_catalog = AssetsCatalog::load(&assets_doc.document)?;
     let asset_claims = assets_catalog.claims();
@@ -439,7 +438,6 @@ pub fn relocate_assets(
         for entry in entries {
             assets_catalog.tombstone(&assets_doc.document, entry.document)?;
             removed_blob_paths.push((entry.path.clone(), entry.blake3_hash));
-            blobs.remove_materialized(&entry.path);
         }
         let new_id = Uuid::new_v4();
         AssetsCatalog::load(&assets_doc.document)?.insert(
@@ -845,12 +843,11 @@ pub(crate) struct DeletedNoteAssets {
 impl DeletedNoteAssets {
     pub(crate) fn remove_materialized(
         self,
-        store: &CheckpointStore,
+        _store: &CheckpointStore,
         folder: Option<&MarkdownRoot>,
     ) {
-        for (path, hash) in self.files {
-            store.blob_store().remove_materialized(&path);
-            if let Some(folder) = folder {
+        if let Some(folder) = folder {
+            for (path, hash) in self.files {
                 let _ = folder.remove_asset_if_unmodified(&path, blake3::Hash::from_bytes(hash));
             }
         }

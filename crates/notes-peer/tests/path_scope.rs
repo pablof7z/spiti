@@ -710,18 +710,12 @@ async fn blob_server_rejects_unauthorized_get_and_put() -> Result<()> {
         blobs::{
             BlobOp, LocalBlobStore, fetch_blob_from_peer, push_blob_to_peer, serve_blob_connection,
         },
-        transport::BLOB_ALPN,
+        transport::BLOB_ALPN_V2,
     };
 
     let temp = tempdir()?;
-    let server_blobs = LocalBlobStore::new(
-        temp.path().join("server/blobs"),
-        temp.path().join("server/attachments"),
-    );
-    let client_blobs = LocalBlobStore::new(
-        temp.path().join("client/blobs"),
-        temp.path().join("client/attachments"),
-    );
+    let server_blobs = LocalBlobStore::new(temp.path().join("server/blobs"));
+    let client_blobs = LocalBlobStore::new(temp.path().join("client/blobs"));
 
     let allowed_src = temp.path().join("allowed.bin");
     let denied_src = temp.path().join("denied.bin");
@@ -736,7 +730,7 @@ async fn blob_server_rejects_unauthorized_get_and_put() -> Result<()> {
 
     let server_ep = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()
-        .alpns(vec![BLOB_ALPN.to_vec()])
+        .alpns(vec![BLOB_ALPN_V2.to_vec()])
         .secret_key(SecretKey::generate())
         .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))?
         .relay_mode(RelayMode::Disabled)
@@ -744,7 +738,7 @@ async fn blob_server_rejects_unauthorized_get_and_put() -> Result<()> {
         .await?;
     let client_ep = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()
-        .alpns(vec![BLOB_ALPN.to_vec()])
+        .alpns(vec![BLOB_ALPN_V2.to_vec()])
         .secret_key(SecretKey::generate())
         .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))?
         .relay_mode(RelayMode::Disabled)
@@ -760,7 +754,7 @@ async fn blob_server_rejects_unauthorized_get_and_put() -> Result<()> {
         serve_blob_connection(conn, server_blobs_clone, authorize, Arc::new(|_| {})).await;
     });
 
-    let conn = client_ep.connect(server_addr, BLOB_ALPN).await?;
+    let conn = client_ep.connect(server_addr, BLOB_ALPN_V2).await?;
 
     // Allowed GET succeeds.
     assert!(fetch_blob_from_peer(&conn, &client_blobs, allowed_hash, allowed_len).await?);

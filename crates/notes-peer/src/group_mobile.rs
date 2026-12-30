@@ -39,7 +39,7 @@ use crate::{
         RoomAccess, RoomDeclined, accept_join, accept_next_join, acknowledge_document_wave,
         begin_document_wave, exchange, finish_document_wave, receive_document,
     },
-    transport::{ALPN, BLOB_ALPN, BLOB_ALPN_V2, PeerNetwork},
+    transport::{ALPN, BLOB_ALPN_V2, PeerNetwork},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
     },
@@ -2372,7 +2372,7 @@ async fn accept_peers(
                 let blob_permits = blob_permits.clone();
                 connections.spawn(async move {
                     let connection = timeout(Duration::from_secs(5), incoming).await??;
-                    if connection.alpn() == BLOB_ALPN || connection.alpn() == BLOB_ALPN_V2 {
+                    if connection.alpn() == BLOB_ALPN_V2 {
                         drop(handshake);
                         let _permit = blob_permits.try_acquire_owned()?;
                         let authorization = BlobAuthorization::new(

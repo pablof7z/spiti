@@ -494,11 +494,9 @@ fn apply_prune_orphans(
 
     let assets_doc = store.load(ASSETS_ROOM)?;
     let catalog = AssetsCatalog::load(&assets_doc.document)?;
-    let blobs = store.blob_store().clone();
 
     for entry in &orphans {
         catalog.tombstone(&assets_doc.document, entry.document)?;
-        blobs.remove_materialized(&entry.path);
         let _ = files
             .remove_asset_if_unmodified(&entry.path, blake3::Hash::from_bytes(entry.blake3_hash));
         fixed.push(DoctorFix {
