@@ -211,6 +211,11 @@ async fn daemon_run_reports_unavailable_owner_and_uncertain_reply_without_retry(
         assert_eq!(request["op"], "run_command");
         assert_eq!(request["id"], "plugin.mosaico.send-action");
         assert_eq!(request["path"], "/review");
+        connection
+            .get_mut()
+            .write_all(b"{\"ok\":true")
+            .await
+            .unwrap();
         drop(connection);
 
         listener

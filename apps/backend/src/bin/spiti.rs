@@ -1248,6 +1248,10 @@ pub(crate) async fn send_run_request(
     let line = exchange_rpc_on_stream(stream, request, Some(Duration::from_secs(60)))
         .await
         .context("lost the daemon response to run; execution outcome is unknown")?;
+    ensure!(
+        line.ends_with('\n'),
+        "incomplete daemon response to run; execution outcome is unknown"
+    );
     decode_rpc_reply(&line)
 }
 
