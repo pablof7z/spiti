@@ -102,7 +102,7 @@ final class MacAppLifecycleHost: PluginAppLifecycleHost {
             pid: ProcessInfo.processInfo.processIdentifier,
             startedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
             headless: headless,
-            socketPath: MacAppCommandServer.defaultSocketPath,
+            socketPath: MacControlHostBridge.defaultSocketPath,
             controlSocketPath: MacControlHostBridge.defaultSocketPath
         )
         let encoder = JSONEncoder()

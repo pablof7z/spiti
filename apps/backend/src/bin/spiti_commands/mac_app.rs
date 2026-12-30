@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::{Result, bail};
 use serde::Serialize;
 use spiti_host::mac_ipc::{MacUiCommandRequest, MacUiCommandResponse};
@@ -5,11 +7,9 @@ use spiti_host::mac_ipc::{MacUiCommandRequest, MacUiCommandResponse};
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 use anyhow::Context;
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
-use std::{
-    env,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use spiti_host::control_socket::ControlRequest;
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
+use std::{env, path::PathBuf, time::Duration};
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -23,34 +23,30 @@ pub(super) enum ResponseWait {
 }
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
-const MAC_APP_BUNDLE_ID: &str = "app.pfer.spiti";
-#[cfg(any(target_os = "macos", target_abi = "macabi"))]
 const IPC_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
-pub(super) fn resolve_app_socket_path() -> Result<PathBuf> {
+#[derive(serde::Deserialize)]
+struct WireControlUiResponse {
+    ok: bool,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    result: Option<serde_json::Value>,
+    #[serde(default)]
+    commands: Option<Vec<notes_peer::plugins::spiti_plugin_api::CommandDescriptor>>,
+    #[serde(default)]
+    unavailable: bool,
+}
+
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
+pub(super) fn resolve_app_socket_path(control_socket: &Path) -> PathBuf {
     if let Some(raw) = env::var_os("SPITI_APP_SOCKET").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(raw));
+        return PathBuf::from(raw);
     }
-    let home = env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .context("HOME is not set; cannot locate Spiti+ app socket")?;
-    let home_path = PathBuf::from(home);
-    if env::var("SPITI_DEV_ISOLATION").is_ok_and(|v| v == "1") {
-        return Ok(home_path.join(".spiti/dev/mac-app.sock"));
-    }
-    let canonical = home_path.join(".spiti/mac-app.sock");
-    if canonical.exists() {
-        return Ok(canonical);
-    }
-    let container_fallback = home_path
-        .join("Library/Containers")
-        .join(MAC_APP_BUNDLE_ID)
-        .join("Data/tmp/spiti.sock");
-    if container_fallback.exists() {
-        return Ok(container_fallback);
-    }
-    Ok(canonical)
+    control_socket.to_path_buf()
 }
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
@@ -66,7 +62,15 @@ async fn exchange_app_command<P: Serialize>(
     mut stream: UnixStream,
     request: &MacUiCommandRequest<P>,
 ) -> std::io::Result<MacUiCommandResponse> {
-    let mut payload = serde_json::to_vec(request)?;
+    let params = match &request.params {
+        Some(p) => Some(serde_json::to_value(p).map_err(std::io::Error::other)?),
+        None => None,
+    };
+    let control_req = ControlRequest::UiCommand {
+        command: request.command.clone(),
+        params,
+    };
+    let mut payload = serde_json::to_vec(&control_req)?;
     payload.push(b'\n');
     stream.write_all(&payload).await?;
     stream.flush().await?;
@@ -79,22 +83,45 @@ async fn exchange_app_command<P: Serialize>(
             "Spiti+ app closed the IPC socket without responding",
         ));
     }
-    serde_json::from_str(&line).map_err(|err| {
+    let wire: WireControlUiResponse = serde_json::from_str(&line).map_err(|err| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("invalid JSON response from Spiti+ app: {err}"),
         )
-    })
+    })?;
+    if wire.ok {
+        Ok(MacUiCommandResponse {
+            ok: true,
+            error: None,
+            result: wire.result,
+            commands: wire.commands,
+            unavailable: false,
+        })
+    } else {
+        let unavailable = wire.unavailable
+            || matches!(
+                wire.error.as_deref(),
+                Some("ui_unavailable" | "ui_command_unavailable")
+            );
+        Ok(MacUiCommandResponse {
+            ok: false,
+            error: wire.message.or(wire.error),
+            result: None,
+            commands: None,
+            unavailable,
+        })
+    }
 }
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 pub(super) async fn send_app_command<P: Serialize>(
+    control_socket: &Path,
     request: &MacUiCommandRequest<P>,
     background: bool,
     verb: &str,
     wait: ResponseWait,
 ) -> Result<MacUiCommandResponse> {
-    let sock_path = resolve_app_socket_path()?;
+    let sock_path = resolve_app_socket_path(control_socket);
     let connect = || async {
         timeout(IPC_IO_TIMEOUT, UnixStream::connect(&sock_path))
             .await
@@ -163,6 +190,7 @@ pub(super) async fn send_app_command<P: Serialize>(
 
 #[cfg(not(any(target_os = "macos", target_abi = "macabi")))]
 pub(super) async fn send_app_command<P: Serialize>(
+    _control_socket: &Path,
     _request: &MacUiCommandRequest<P>,
     _background: bool,
     verb: &str,

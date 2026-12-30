@@ -218,6 +218,13 @@ impl GroupManager {
         self
     }
 
+    pub fn ui_command_bridge(&self) -> Option<Arc<dyn crate::mac_ipc::MacUiCommandBridge>> {
+        self.ui_command_bridge
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
     pub fn is_embedded(&self) -> bool {
         self.groups_dir.is_none()
     }

@@ -21,23 +21,37 @@ impl MacUiCommandBridge for EchoBridge {
 }
 
 #[tokio::test]
-async fn mac_host_server_serves_ping_forwards_commands_and_cleans_up_socket_on_stop() {
+async fn mac_control_host_serves_ui_commands_over_single_socket_and_cleans_up_on_stop() {
     let dir = tempfile::TempDir::new().unwrap();
     let sock = dir.path().join("spiti.sock");
-    let server = MacHostServer::new();
-    assert!(server.start(sock.to_string_lossy().into_owned(), Arc::new(EchoBridge)));
+    let host = MacControlHostServer::new();
+    assert!(host.start(sock.to_string_lossy().into_owned(), None));
     assert!(sock.exists());
 
-    // 1. `ping` forwarded to bridge and answered without Rust JSON pre-parsing.
+    // 1. Without a registered UI bridge, `ui_command` returns `ui_unavailable`.
+    let mut s0 = UnixStream::connect(&sock).await.unwrap();
+    s0.write_all(b"{\"op\":\"ui_command\",\"command\":\"ping\"}\n")
+        .await
+        .unwrap();
+    let mut line0 = String::new();
+    BufReader::new(s0).read_line(&mut line0).await.unwrap();
+    let val0: serde_json::Value = serde_json::from_str(&line0).unwrap();
+    assert_eq!(val0["ok"], false);
+    assert_eq!(val0["error"], "ui_unavailable");
+
+    // 2. After registering the UI bridge, `ping` and other UI commands forward over `spiti.sock`.
+    host.set_ui_command_bridge(Some(Arc::new(EchoBridge)));
+
     let mut s1 = UnixStream::connect(&sock).await.unwrap();
-    s1.write_all(b"{\"command\":\"ping\"}\n").await.unwrap();
+    s1.write_all(b"{\"op\":\"ui_command\",\"command\":\"ping\"}\n")
+        .await
+        .unwrap();
     let mut line = String::new();
     BufReader::new(s1).read_line(&mut line).await.unwrap();
     assert_eq!(line.trim(), r#"{"ok":true}"#);
 
-    // 2. Other commands forwarded to bridge.
     let mut s2 = UnixStream::connect(&sock).await.unwrap();
-    s2.write_all(b"{\"command\":\"list-commands\"}\n")
+    s2.write_all(b"{\"op\":\"ui_command\",\"command\":\"list-commands\"}\n")
         .await
         .unwrap();
     let mut line2 = String::new();
@@ -47,7 +61,7 @@ async fn mac_host_server_serves_ping_forwards_commands_and_cleans_up_socket_on_s
     assert_eq!(val["result"], r#"{"command":"list-commands"}"#);
 
     // 3. `stop()` cleanly unlinks socket file (no stale socket left behind).
-    server.stop();
+    host.stop();
     assert!(!sock.exists());
 }
 

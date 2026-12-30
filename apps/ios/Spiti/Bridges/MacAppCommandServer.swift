@@ -126,6 +126,15 @@ struct MacAppCommandResponse: Codable, Equatable, Sendable {
         self.unavailable = unavailable
     }
 
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try container.decode(Bool.self, forKey: .ok)
+        self.error = try container.decodeIfPresent(String.self, forKey: .error)
+        self.result = try container.decodeIfPresent(CommandValue.self, forKey: .result)
+        self.commands = try container.decodeIfPresent([AppCommandDescriptor].self, forKey: .commands)
+        self.unavailable = try container.decodeIfPresent(Bool.self, forKey: .unavailable) ?? false
+    }
+
     static let success = MacAppCommandResponse(ok: true, error: nil, result: nil)
 
     static func success(result: CommandValue?) -> MacAppCommandResponse {
@@ -181,26 +190,12 @@ private final class SwiftMacUiCommandBridge: MacUiCommandBridge, @unchecked Send
     }
 }
 
-/// Local Unix-domain socket command server for the Mac Catalyst app, backed by
-/// the shared Rust `spiti-host` (`SpitiHost.MacHostServer`) Tokio Unix socket server.
+/// In-process Mac UI command handler bridge attached to `MacControlHostBridge.shared`
+/// (serving UI commands over the unified `spiti.sock` control socket).
 final class MacAppCommandServer: @unchecked Sendable {
     static let shared = MacAppCommandServer()
 
-    static var defaultSocketPath: String {
-        let env = ProcessInfo.processInfo.environment
-        if let override = env["SPITI_APP_SOCKET"], !override.isEmpty {
-            return (override as NSString).expandingTildeInPath
-        }
-        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-        if env["SPITI_DEV_ISOLATION"] == "1" {
-            return home.appendingPathComponent(".spiti/dev/mac-app.sock").path
-        }
-        return home.appendingPathComponent(".spiti/mac-app.sock").path
-    }
-
-    private let hostServer = MacHostServer()
     private let lock = NSLock()
-    private var activeSocketPath: String?
     private var activeBridge: MacUiCommandBridge?
 
     var uiCommandBridge: MacUiCommandBridge? {
@@ -215,35 +210,19 @@ final class MacAppCommandServer: @unchecked Sendable {
         stop()
     }
 
-    @discardableResult
-    func start(
-        socketPath: String = defaultSocketPath,
+    func register(
         handler: @escaping @MainActor (MacAppCommand) async -> MacAppCommandResponse
-    ) -> Bool {
-        lock.lock()
-        if activeSocketPath == socketPath {
-            lock.unlock()
-            return true
-        }
-        lock.unlock()
-
+    ) {
         let bridge = SwiftMacUiCommandBridge(handler: handler)
-        let started = hostServer.start(socketPath: socketPath, bridge: bridge)
-        if started {
-            lock.lock()
-            activeSocketPath = socketPath
-            activeBridge = bridge
-            lock.unlock()
-        }
-        return started
+        lock.lock()
+        activeBridge = bridge
+        lock.unlock()
     }
 
     func stop() {
         lock.lock()
-        activeSocketPath = nil
         activeBridge = nil
         lock.unlock()
-        hostServer.stop()
     }
 
     @MainActor

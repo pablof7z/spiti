@@ -13,6 +13,9 @@ final class MacControlHostBridge: @unchecked Sendable {
         if let override = env["SPITI_PEER_SOCKET"], !override.isEmpty {
             return (override as NSString).expandingTildeInPath
         }
+        if let override = env["SPITI_APP_SOCKET"], !override.isEmpty {
+            return (override as NSString).expandingTildeInPath
+        }
         let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         if env["SPITI_DEV_ISOLATION"] == "1" {
             return home.appendingPathComponent(".spiti/dev/spiti.sock").path

@@ -147,7 +147,14 @@ pub(crate) async fn open(
     }
 
     let request = build_open_run_request(&canonical_uri, disposition, !args.background);
-    let _ = send_app_command(&request, args.background, "open", ResponseWait::Deadline).await?;
+    let _ = send_app_command(
+        socket,
+        &request,
+        args.background,
+        "open",
+        ResponseWait::Deadline,
+    )
+    .await?;
     Ok(())
 }
 

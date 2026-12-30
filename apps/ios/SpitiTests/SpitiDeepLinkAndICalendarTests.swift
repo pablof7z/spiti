@@ -222,10 +222,14 @@ final class SpitiDeepLinkAndICalendarTests: XCTestCase {
         let sockPath = URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent("tmp/spiti-cmd-test-\(UUID().uuidString.prefix(8)).sock")
             .path
-        let server = MacAppCommandServer()
-        defer { server.stop() }
+        let commandServer = MacAppCommandServer()
+        let hostBridge = MacControlHostBridge()
+        defer {
+            hostBridge.stop()
+            commandServer.stop()
+        }
 
-        let started = server.start(socketPath: sockPath) { command in
+        commandServer.register { command in
             if case .run(let run) = command,
                run.id == CommandID.openURI,
                run.arguments["uri"] == .string("/views/todos"),
@@ -235,6 +239,8 @@ final class SpitiDeepLinkAndICalendarTests: XCTestCase {
             }
             return .failure("unexpected command: \(command)")
         }
+        hostBridge.attachCommandServer(commandServer)
+        let started = hostBridge.start(socketPath: sockPath, configPath: nil)
         XCTAssertTrue(started)
 
         let response: MacAppCommandResponse = try await Task.detached {
@@ -261,7 +267,7 @@ final class SpitiDeepLinkAndICalendarTests: XCTestCase {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
 
-            let payload = "{\"command\":\"run\",\"params\":{\"id\":\"workspace.open-uri\",\"arguments\":{\"uri\":\"/views/todos\",\"disposition\":\"new-tab\"},\"activate\":false}}\n"
+            let payload = "{\"op\":\"ui_command\",\"command\":\"run\",\"params\":{\"id\":\"workspace.open-uri\",\"arguments\":{\"uri\":\"/views/todos\",\"disposition\":\"new-tab\"},\"activate\":false}}\n"
             _ = payload.withCString { cstr in
                 Darwin.write(fd, cstr, strlen(cstr))
             }

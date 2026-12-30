@@ -1,5 +1,5 @@
-//! End-to-end tests for smart `spiti open` resolution over the real Mac app Unix socket
-//! with zero joined groups and the peer daemon stopped.
+//! End-to-end tests for smart `spiti open` resolution over the unified `spiti.sock`
+//! control socket with zero joined groups.
 
 use std::{
     fs,
@@ -23,42 +23,54 @@ fn spiti_bin() -> PathBuf {
     }
 }
 
-fn spawn_mock_mac_socket(sock_path: PathBuf) -> (mpsc::Receiver<Value>, thread::JoinHandle<()>) {
-    let listener = UnixListener::bind(&sock_path).expect("bind mock mac-app.sock");
+fn spawn_mock_control_socket(
+    sock_path: PathBuf,
+) -> (mpsc::Receiver<Value>, thread::JoinHandle<()>) {
+    let listener = UnixListener::bind(&sock_path).expect("bind mock spiti.sock");
     let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
-        for stream in listener.incoming().take(5) {
+        let mut ui_commands = 0usize;
+        for stream in listener.incoming() {
             let mut stream = stream.expect("accept client");
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             let val: Value = serde_json::from_str(&line).expect("valid JSON request");
+            if val["op"] == "list_groups" {
+                stream.write_all(b"{\"ok\":true,\"groups\":[]}\n").unwrap();
+                stream.flush().unwrap();
+                continue;
+            }
+            assert_eq!(val["op"], "ui_command", "unexpected op: {val}");
             tx.send(val).unwrap();
             stream.write_all(b"{\"ok\":true}\n").unwrap();
             stream.flush().unwrap();
+            ui_commands += 1;
+            if ui_commands >= 5 {
+                break;
+            }
         }
     });
     (rx, handle)
 }
 
 #[test]
-fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
+fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_over_unified_socket() {
     let tmp = TempDir::new().unwrap();
     let work = tmp.path().join("my-repo");
     fs::create_dir_all(&work).unwrap();
     fs::write(work.join("home.md"), "# Repo\n").unwrap();
     let canonical_work = fs::canonicalize(&work).unwrap();
 
-    let sock_path = tmp.path().join("mac-app.sock");
-    let daemon_sock = tmp.path().join("nonexistent-daemon.sock");
+    let sock_path = tmp.path().join("spiti.sock");
     let ws_base = tmp.path().join("spiti-home");
-    let (rx, handle) = spawn_mock_mac_socket(sock_path.clone());
+    let (rx, handle) = spawn_mock_control_socket(sock_path.clone());
 
-    // 1. `spiti open .` with daemon stopped routes through `"run"` (`workspace.open-uri`)
+    // 1. `spiti open .` routes through `ui_command` -> `"run"` (`workspace.open-uri`)
     let out = Command::new(spiti_bin())
         .current_dir(&work)
-        .env("SPITI_APP_SOCKET", &sock_path)
-        .env("SPITI_PEER_SOCKET", &daemon_sock)
+        .env_remove("SPITI_APP_SOCKET")
+        .env("SPITI_PEER_SOCKET", &sock_path)
         .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
         .env("SPITI_GROUP", "personal")
         .env("SPITI_NO_AUTOSTART", "1")
@@ -71,6 +83,7 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         String::from_utf8_lossy(&out.stderr)
     );
     let msg1 = rx.recv().unwrap();
+    assert_eq!(msg1["op"], "ui_command");
     assert_eq!(msg1["command"], "run");
     assert_eq!(msg1["params"]["id"], "workspace.open-uri");
     assert!(msg1["params"]["workspace_address"].is_null());
@@ -88,8 +101,8 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     // 2. `spiti open home.md` (existing file in cwd)
     let out = Command::new(spiti_bin())
         .current_dir(&work)
-        .env("SPITI_APP_SOCKET", &sock_path)
-        .env("SPITI_PEER_SOCKET", &daemon_sock)
+        .env_remove("SPITI_APP_SOCKET")
+        .env("SPITI_PEER_SOCKET", &sock_path)
         .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
         .env("SPITI_NO_AUTOSTART", "1")
         .args(["open", "home.md"])
@@ -101,6 +114,7 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         String::from_utf8_lossy(&out.stderr)
     );
     let msg2 = rx.recv().unwrap();
+    assert_eq!(msg2["op"], "ui_command");
     assert_eq!(msg2["command"], "run");
     assert_eq!(msg2["params"]["id"], "workspace.open-uri");
     let uri2 = msg2["params"]["arguments"]["uri"].as_str().unwrap();
@@ -117,8 +131,8 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     // 3. `spiti open ./draft.md --new-window`
     let out = Command::new(spiti_bin())
         .current_dir(&work)
-        .env("SPITI_APP_SOCKET", &sock_path)
-        .env("SPITI_PEER_SOCKET", &daemon_sock)
+        .env_remove("SPITI_APP_SOCKET")
+        .env("SPITI_PEER_SOCKET", &sock_path)
         .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
         .env("SPITI_NO_AUTOSTART", "1")
         .args(["open", "./draft.md", "--new-window"])
@@ -130,6 +144,7 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         String::from_utf8_lossy(&out.stderr)
     );
     let msg3 = rx.recv().unwrap();
+    assert_eq!(msg3["op"], "ui_command");
     assert_eq!(msg3["command"], "run");
     assert_eq!(msg3["params"]["id"], "workspace.open-uri");
     assert_eq!(msg3["params"]["arguments"]["disposition"], "new-window");
@@ -147,8 +162,8 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     // 4. `spiti open /` NEVER opens macOS `/` as a local folder; sends `spiti://local/`
     let out = Command::new(spiti_bin())
         .current_dir(&work)
-        .env("SPITI_APP_SOCKET", &sock_path)
-        .env("SPITI_PEER_SOCKET", &daemon_sock)
+        .env_remove("SPITI_APP_SOCKET")
+        .env("SPITI_PEER_SOCKET", &sock_path)
         .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
         .env("SPITI_NO_AUTOSTART", "1")
         .args(["open", "/"])
@@ -160,6 +175,7 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         String::from_utf8_lossy(&out.stderr)
     );
     let msg4 = rx.recv().unwrap();
+    assert_eq!(msg4["op"], "ui_command");
     assert_eq!(msg4["command"], "run");
     assert_eq!(msg4["params"]["id"], "workspace.open-uri");
     assert_eq!(msg4["params"]["arguments"]["uri"], "spiti://local/");
@@ -167,8 +183,8 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     // 5. `spiti open home.md --split=right:33%`
     let out = Command::new(spiti_bin())
         .current_dir(&work)
-        .env("SPITI_APP_SOCKET", &sock_path)
-        .env("SPITI_PEER_SOCKET", &daemon_sock)
+        .env_remove("SPITI_APP_SOCKET")
+        .env("SPITI_PEER_SOCKET", &sock_path)
         .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
         .env("SPITI_NO_AUTOSTART", "1")
         .args(["open", "home.md", "--split=right:33%"])
@@ -180,6 +196,7 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         String::from_utf8_lossy(&out.stderr)
     );
     let msg5 = rx.recv().unwrap();
+    assert_eq!(msg5["op"], "ui_command");
     assert_eq!(msg5["command"], "run");
     assert_eq!(msg5["params"]["id"], "workspace.open-uri");
     assert_eq!(
@@ -193,7 +210,8 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
     // 6. `--print-url` prints canonical `spiti://folder?path=...&file=home.md`
     let out = Command::new(spiti_bin())
         .current_dir(&work)
-        .env("SPITI_PEER_SOCKET", &daemon_sock)
+        .env_remove("SPITI_APP_SOCKET")
+        .env("SPITI_PEER_SOCKET", tmp.path().join("nonexistent.sock"))
         .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
         .args(["open", "home.md", "--print-url"])
         .output()

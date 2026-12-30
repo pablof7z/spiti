@@ -447,17 +447,8 @@ def launch_app(target: pathlib.Path, headless: bool = False) -> None:
         subprocess.run(["open", "-a", str(target)], check=False)
 
 
-def mac_app_socket_path() -> pathlib.Path:
-    override = os.environ.get("SPITI_APP_SOCKET")
-    if override:
-        return pathlib.Path(override).expanduser()
-    if os.environ.get("SPITI_DEV_ISOLATION") == "1":
-        return pathlib.Path.home() / ".spiti" / "dev" / "mac-app.sock"
-    return pathlib.Path.home() / ".spiti" / "mac-app.sock"
-
-
 def control_socket_path() -> pathlib.Path:
-    override = os.environ.get("SPITI_PEER_SOCKET")
+    override = os.environ.get("SPITI_PEER_SOCKET") or os.environ.get("SPITI_APP_SOCKET")
     if override:
         return pathlib.Path(override).expanduser()
     if os.environ.get("SPITI_DEV_ISOLATION") == "1":
@@ -653,13 +644,12 @@ class RelauncherCoordinator:
 
     def _run_restart_sequence(self, headless: bool = False) -> None:
         try:
-            sock_path = mac_app_socket_path()
             ctrl_sock_path = control_socket_path()
             marker = {
                 "relauncherPid": os.getpid(),
                 "startedAtMs": int(time.time() * 1000),
                 "headless": headless,
-                "socketPath": str(sock_path),
+                "socketPath": str(ctrl_sock_path),
                 "controlSocketPath": str(ctrl_sock_path),
             }
             try:
@@ -686,9 +676,7 @@ class RelauncherCoordinator:
 
             launch_app(self.target, headless=headless)
             wait_deadline = time.monotonic() + 8.0
-            while time.monotonic() < wait_deadline and not (
-                is_socket_connectable(sock_path) and is_socket_connectable(ctrl_sock_path)
-            ):
+            while time.monotonic() < wait_deadline and not is_socket_connectable(ctrl_sock_path):
                 time.sleep(0.05)
         finally:
             clear_restart_marker()

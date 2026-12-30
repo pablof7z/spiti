@@ -43,10 +43,11 @@ def resolve_nstempdir() -> Path:
 
 
 def send_mac_app_command(sock_path: Path, payload: dict, timeout: float = 5.0) -> dict:
+    wire_payload = payload if "op" in payload else {"op": "ui_command", **payload}
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
         s.connect(str(sock_path))
-        s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        s.sendall((json.dumps(wire_payload) + "\n").encode("utf-8"))
         chunks = []
         while True:
             data = s.recv(4096)
@@ -442,7 +443,7 @@ def run_sync_edit_workflow(args: argparse.Namespace) -> int:
         enroll_cfg = review.runtime_dir / "app-enroll-config.json"
         enroll_cfg.write_text(json.dumps({"hooks": []}), encoding="utf-8")
 
-        app_sock = review.runtime_dir / "mac-app.sock"
+        app_sock = review.runtime_dir / "spiti-app.sock"
         perf_out = review.out_dir / "editor-ready.json"
 
         base_cli_env = os.environ.copy()
@@ -559,7 +560,8 @@ def run_sync_edit_workflow(args: argparse.Namespace) -> int:
 
         app_env = os.environ.copy()
         app_env["SPITI_PEER_REVIEW"] = "1"
-        app_env["SPITI_APP_SOCKET"] = str(app_sock)
+        app_env["SPITI_PEER_SOCKET"] = str(app_sock)
+        app_env.pop("SPITI_APP_SOCKET", None)
         app_env["SPITI_PERF_METRICS_OUT"] = str(perf_out)
         app_env["SPITI_ALLOW_LOOPBACK"] = "1"
         app_env.pop("SPITI_BENCHMARK_ISOLATED", None)

@@ -167,6 +167,7 @@ pub(crate) async fn run_app_command(
     };
     // A submitted run may still be mutating the workspace after the normal IPC deadline.
     let response = send_app_command(
+        daemon_socket,
         &request,
         args.background,
         "run",
@@ -238,7 +239,7 @@ fn render_command_result(
 async fn discover_commands(daemon_socket: &Path, io_timeout: Duration) -> DiscoveryReport {
     let (daemon_res, mac_res) = tokio::join!(
         query_daemon_commands(daemon_socket, io_timeout),
-        query_mac_app_commands_connect_only(io_timeout),
+        query_mac_app_commands_connect_only(daemon_socket, io_timeout),
     );
     merge_discovery_results(daemon_res, mac_res)
 }
@@ -321,21 +322,10 @@ async fn query_daemon_commands(
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
 async fn query_mac_app_commands_connect_only(
+    daemon_socket: &Path,
     io_timeout: Duration,
 ) -> (Vec<CommandDescriptor>, EndpointDiscoveryStatus) {
-    let sock_path = match resolve_app_socket_path() {
-        Ok(p) => p,
-        Err(err) => {
-            return (
-                Vec::new(),
-                EndpointDiscoveryStatus {
-                    status: "unreachable".to_string(),
-                    detail: Some(err.to_string()),
-                    command_count: 0,
-                },
-            );
-        }
-    };
+    let sock_path = resolve_app_socket_path(daemon_socket);
     let req = MacUiCommandRequest {
         command: "list-commands".to_owned(),
         params: Some(serde_json::json!({ "include_dynamic_parameters": false })),
@@ -362,7 +352,10 @@ async fn query_mac_app_commands_connect_only(
             let msg = resp
                 .error
                 .unwrap_or_else(|| "list-commands rejected".to_string());
-            let status = if msg.to_ascii_lowercase().contains("unknown command") {
+            let lower = msg.to_ascii_lowercase();
+            let status = if resp.unavailable {
+                "unreachable"
+            } else if lower.contains("unknown command") || lower.contains("unknown variant") {
                 "unsupported"
             } else {
                 "error"
@@ -397,6 +390,7 @@ async fn query_mac_app_commands_connect_only(
 
 #[cfg(not(any(target_os = "macos", target_abi = "macabi")))]
 async fn query_mac_app_commands_connect_only(
+    _daemon_socket: &Path,
     _io_timeout: Duration,
 ) -> (Vec<CommandDescriptor>, EndpointDiscoveryStatus) {
     (

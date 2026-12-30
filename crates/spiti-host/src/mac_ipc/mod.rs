@@ -5,7 +5,6 @@
 
 mod bridge;
 mod control_host;
-mod ui_server;
 
 #[cfg(all(
     test,
@@ -19,7 +18,3 @@ pub use bridge::{
     merge_command_catalogs, merge_command_catalogs_json, new_ui_command_bridge_slot,
 };
 pub use control_host::{MacControlHostServer, MacHooksError};
-pub use ui_server::MacHostServer;
-
-/// Maximum encoded request size including the terminating newline.
-pub const MAX_MAC_UI_REQUEST_BYTES: usize = 64 * 1024;

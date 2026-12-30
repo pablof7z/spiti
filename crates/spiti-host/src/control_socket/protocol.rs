@@ -93,6 +93,11 @@ pub enum ControlRequest {
         #[serde(default)]
         role: String,
     },
+    UiCommand {
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<serde_json::Value>,
+    },
     PresenceSet {
         #[serde(default)]
         group: Option<String>,

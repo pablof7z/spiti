@@ -38,6 +38,7 @@ pub(super) async fn dispatch(
         | ControlRequest::Attach { .. }
         | ControlRequest::Move { .. } => handle_edits(request, manager).await,
         ControlRequest::RunCommand { .. }
+        | ControlRequest::UiCommand { .. }
         | ControlRequest::PresenceSet { .. }
         | ControlRequest::PresenceClear { .. }
         | ControlRequest::PresenceList { .. } => handle_runtime(request, manager).await,

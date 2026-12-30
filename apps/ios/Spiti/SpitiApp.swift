@@ -113,15 +113,7 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
             return
         }
         SpitiAppLifecycleRegistry.shared.current = MacAppLifecycleHost(pool: pool)
-        Task { @MainActor [weak pool] in
-            // Open and register all joined groups BEFORE binding the control socket so
-            // cold-start and post-restart CLI callers never observe an empty group list.
-            await pool?.prewarmAllJoinedGroupsForControlHost()
-            await Task.detached(priority: .utility) {
-                MacControlHostBridge.shared.start()
-            }.value
-        }
-        MacAppCommandServer.shared.start { [weak pool] command in
+        MacAppCommandServer.shared.register { [weak pool] command in
             guard let pool else {
                 return .failure("Workspace host is not ready.")
             }
@@ -136,6 +128,14 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
             return await pool.handleCommand(command)
         }
         MacControlHostBridge.shared.attachCommandServer(MacAppCommandServer.shared)
+        Task { @MainActor [weak pool] in
+            // Open and register all joined groups BEFORE binding the control socket so
+            // cold-start and post-restart CLI callers never observe an empty group list.
+            await pool?.prewarmAllJoinedGroupsForControlHost()
+            await Task.detached(priority: .utility) {
+                MacControlHostBridge.shared.start()
+            }.value
+        }
     }
 
     func application(

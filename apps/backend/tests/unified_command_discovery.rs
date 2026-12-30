@@ -75,11 +75,17 @@ async fn start_mock_mac_app(
                     return;
                 }
                 let req: Value = serde_json::from_str(&line).unwrap_or_default();
+                assert_eq!(
+                    req.get("op").and_then(Value::as_str),
+                    Some("ui_command"),
+                    "expected unified ControlRequest::UiCommand envelope: {req}"
+                );
                 let cmd = req.get("command").and_then(Value::as_str).unwrap_or("");
                 let resp = match (mode, cmd) {
                     ("older", "list-commands") => serde_json::json!({
                         "ok": false,
-                        "error": "Unknown command: list-commands"
+                        "error": "ui_command_failed",
+                        "message": "Unknown command: list-commands"
                     }),
                     ("collision", "list-commands") => serde_json::json!({
                         "ok": true,

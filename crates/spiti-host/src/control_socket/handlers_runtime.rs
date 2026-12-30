@@ -82,6 +82,75 @@ pub(super) async fn handle_runtime(
                 },
             }
         }
+        ControlRequest::UiCommand { command, params } => {
+            let Some(bridge) = manager.ui_command_bridge() else {
+                return ControlResponse::Error {
+                    ok: false,
+                    error: "ui_unavailable".into(),
+                    message: "Spiti+ UI is not attached to this control socket.".into(),
+                };
+            };
+            let request = crate::mac_ipc::MacUiCommandRequest { command, params };
+            let request_json = match serde_json::to_string(&request) {
+                Ok(json) => json,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "invalid_request".into(),
+                        message: format!("serialize UI command request: {err}"),
+                    };
+                }
+            };
+            let response_json = bridge.handle_command_json(request_json).await;
+            let response = match serde_json::from_str::<crate::mac_ipc::MacUiCommandResponse>(
+                &response_json,
+            ) {
+                Ok(resp) => resp,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "ui_command_failed".into(),
+                        message: format!("invalid UI command response JSON: {err}"),
+                    };
+                }
+            };
+            if response.ok {
+                let mut body = serde_json::Map::new();
+                if let Some(result) = response.result {
+                    body.insert("result".into(), result);
+                }
+                if let Some(commands) = response.commands {
+                    match serde_json::to_value(commands) {
+                        Ok(val) => {
+                            body.insert("commands".into(), val);
+                        }
+                        Err(err) => {
+                            return ControlResponse::Error {
+                                ok: false,
+                                error: "internal_error".into(),
+                                message: format!("serialize UI command catalog: {err}"),
+                            };
+                        }
+                    }
+                }
+                ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::Value::Object(body),
+                }
+            } else {
+                ControlResponse::Error {
+                    ok: false,
+                    error: if response.unavailable {
+                        "ui_command_unavailable".into()
+                    } else {
+                        "ui_command_failed".into()
+                    },
+                    message: response
+                        .error
+                        .unwrap_or_else(|| "The Mac app rejected the UI command.".into()),
+                }
+            }
+        }
         ControlRequest::PresenceSet {
             group,
             path,

@@ -40,9 +40,9 @@ unsafe extern "C" {
 /// Which host target should be launched when a socket is not yet listening.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoStartTarget {
-    /// The Mac Catalyst UI app (`Spiti+.app`), speaking the `mac-app.sock` protocol.
+    /// The Mac Catalyst UI app (`Spiti+.app`), speaking the unified `spiti.sock` protocol.
     MacApp { background: bool },
-    /// The headless/control socket host (`daemon.sock`), launched only via
+    /// The headless/control socket host (`spiti.sock`), launched only via
     /// `SPITI_AUTOSTART_CMD` or an explicit host launcher.
     ControlHost,
 }
