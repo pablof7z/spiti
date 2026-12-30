@@ -2106,7 +2106,12 @@ final class ObservableReactivityRegressionTests: XCTestCase {
         XCTAssertEqual(store.text(for: "external.md"), "# External\nInitial\n")
 
         let updatedMarkdown = "# External\nUpdated directly in LocalNotes\n"
-        _ = try store.notes.saveNote(path: "external.md", markdown: updatedMarkdown)
+        _ = try store.notes.saveNoteWithAgentSession(
+            path: "external.md",
+            markdown: updatedMarkdown,
+            sessionId: "external-test-session",
+            sessionTitle: nil
+        )
 
         let deadline = ContinuousClock.now + .seconds(3)
         while store.text(for: "external.md") != updatedMarkdown && ContinuousClock.now < deadline {

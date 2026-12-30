@@ -524,6 +524,7 @@ pub struct CheckpointStore {
     pub(crate) running_note_actions: std::collections::HashSet<String>,
     commit_tx: watch::Sender<StoreMeta>,
     blobs: crate::blobs::LocalBlobStore,
+    scoped_local_origin: Option<u64>,
     #[cfg(test)]
     plugin_registry: Option<Arc<crate::plugins::PluginRegistry>>,
 }
@@ -871,6 +872,7 @@ impl CheckpointStore {
             running_note_actions: Default::default(),
             commit_tx: watch::Sender::new(initial_meta),
             blobs,
+            scoped_local_origin: None,
             #[cfg(test)]
             plugin_registry: None,
         };
@@ -1166,6 +1168,37 @@ impl CheckpointStore {
         Ok((current_seq, notes))
     }
 
+    pub fn has_external_workspace_commit_since(
+        &self,
+        after_seq: u64,
+        exclude_origin: u64,
+    ) -> Result<bool> {
+        if self.commit_seq() <= after_seq {
+            return Ok(false);
+        }
+        let plugin_prefix_like = format!("{}%", crate::plugins::note_data::PLUGIN_DATA_ROOM_PREFIX);
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT EXISTS(
+                    SELECT 1 FROM room_commit_log
+                    WHERE seq > ?1
+                      AND room NOT LIKE ?2
+                      AND room != ?3
+                      AND (origin IS NULL OR origin != ?4)
+                 )",
+            )?
+            .query_row(
+                params![
+                    after_seq as i64,
+                    plugin_prefix_like,
+                    crate::plugins::note_data::PLUGIN_DATA_ROOM,
+                    exclude_origin as i64,
+                ],
+                |row| row.get(0),
+            )?)
+    }
+
     /// Returns `(changed_note_uuids, affected_path_lower_buckets)` for any `note/<uuid>`
     /// room written or deleted after `after_seq`.
     pub(crate) fn changed_note_rooms_and_buckets_since(
@@ -1347,6 +1380,28 @@ impl CheckpointStore {
 
     pub fn load(&self, room: &str) -> Result<RoomCheckpoint> {
         load_room_from_conn(&self.db, self.author, room)
+    }
+
+    pub(crate) fn with_local_origin<T>(
+        &mut self,
+        origin: Option<u64>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        struct Guard<'a> {
+            store: &'a mut CheckpointStore,
+            previous: Option<u64>,
+        }
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.store.scoped_local_origin = self.previous;
+            }
+        }
+        let previous = std::mem::replace(&mut self.scoped_local_origin, origin);
+        let guard = Guard {
+            store: self,
+            previous,
+        };
+        f(guard.store)
     }
 
     pub fn save(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()> {
@@ -1589,7 +1644,12 @@ impl CheckpointStore {
         let next_seq = current_seq.max(0) as u64 + 1;
         let next_seq_i64 = next_seq as i64;
         let source_peer = source.map(|s| s.to_string());
-        let origin_i64 = local_origin.map(|v| v as i64);
+        let effective_origin = if source.is_some() {
+            None
+        } else {
+            local_origin.or(self.scoped_local_origin)
+        };
+        let origin_i64 = effective_origin.map(|v| v as i64);
 
         if let Some(draft_path) = delete_draft {
             transaction
@@ -1713,12 +1773,12 @@ impl CheckpointStore {
                 transaction
                     .prepare_cached(
                         "INSERT INTO room_commit_log (seq, room, peer, origin)
-                         VALUES (?1, ?2, NULL, NULL)
+                         VALUES (?1, ?2, NULL, ?3)
                          ON CONFLICT(seq, room) DO UPDATE SET
                              peer = NULL,
-                             origin = NULL",
+                             origin = excluded.origin",
                     )?
-                    .execute(params![next_seq_i64, room])?;
+                    .execute(params![next_seq_i64, room, origin_i64])?;
                 if matches!(*room, CATALOG_ROOM | PEOPLE_ROOM) || room.starts_with("note/") {
                     catalog_seq_bump = true;
                 }
@@ -2687,5 +2747,96 @@ mod tests {
             .unwrap();
         assert_eq!(store.commit_seq(), 0);
         assert_eq!(store.changed_rooms_since(0, None).unwrap(), (0, vec![]));
+    }
+
+    #[test]
+    fn has_external_workspace_commit_since_filters_origin_and_plugin_rooms() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store =
+            CheckpointStore::open(&temp.path().join("external_workspace_commit.sqlite")).unwrap();
+        let ui_origin = 11u64;
+        let other_origin = 22u64;
+
+        let seq0 = store.commit_seq();
+        // 1. Plugin sidecar and plugin catalog writes never count as external workspace commits.
+        let note_id = uuid::Uuid::new_v4();
+        let plugin_room = crate::plugins::note_data::plugin_data_room(note_id);
+        let plugin_cp = store.load(&plugin_room).unwrap();
+        plugin_cp.document.get_map("p").insert("k", "v").unwrap();
+        plugin_cp.document.commit();
+        store.save(&plugin_room, &plugin_cp).unwrap();
+
+        let plugin_catalog_cp = store
+            .load(crate::plugins::note_data::PLUGIN_DATA_ROOM)
+            .unwrap();
+        plugin_catalog_cp
+            .document
+            .get_map("notes")
+            .insert(&note_id.to_string(), true)
+            .unwrap();
+        plugin_catalog_cp.document.commit();
+        store
+            .save(
+                crate::plugins::note_data::PLUGIN_DATA_ROOM,
+                &plugin_catalog_cp,
+            )
+            .unwrap();
+
+        assert!(
+            !store
+                .has_external_workspace_commit_since(seq0, ui_origin)
+                .unwrap()
+        );
+
+        // 2. Scoped write with the same origin does not count as external.
+        let seq1 = store.commit_seq();
+        let note_room = crate::workspace::note_room(note_id);
+        store
+            .with_local_origin(Some(ui_origin), |store| {
+                let cp = store.load(&note_room)?;
+                cp.document.get_text("content").insert(0, "# Local")?;
+                cp.document.commit();
+                store.save(&note_room, &cp)
+            })
+            .unwrap();
+        assert!(
+            !store
+                .has_external_workspace_commit_since(seq1, ui_origin)
+                .unwrap()
+        );
+        // Same write IS visible to a different origin.
+        assert!(
+            store
+                .has_external_workspace_commit_since(seq1, other_origin)
+                .unwrap()
+        );
+
+        // 3. Interleaved external (origin=None) write followed by local write still counts as external since seq2.
+        let seq2 = store.commit_seq();
+        let remote_cp = store.load(&note_room).unwrap();
+        remote_cp
+            .document
+            .get_text("content")
+            .insert(0, "Remote ")
+            .unwrap();
+        remote_cp.document.commit();
+        let peer = iroh::SecretKey::from_bytes(&[7u8; 32]).public();
+        store
+            .save_from_peer(&note_room, &remote_cp, peer, true)
+            .unwrap();
+
+        store
+            .with_local_origin(Some(ui_origin), |store| {
+                let cp = store.load(&note_room)?;
+                cp.document.get_text("content").insert(0, "Local ")?;
+                cp.document.commit();
+                store.save(&note_room, &cp)
+            })
+            .unwrap();
+        assert!(
+            store
+                .has_external_workspace_commit_since(seq2, ui_origin)
+                .unwrap()
+        );
     }
 }

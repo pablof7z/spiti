@@ -1013,8 +1013,10 @@ impl LocalNotes {
         if !people.is_active_peer(&self.peer.endpoint_id()) {
             return Err(WorkspaceError::ApprovalRequired);
         }
-        self.peer
-            .rename_group(&mut store, &name)
+        store
+            .with_local_origin(Some(self.origin_id), |store| {
+                self.peer.rename_group(store, &name)
+            })
             .map(|_| ())
             .map_err(|_| WorkspaceError::Save)
     }
@@ -1035,8 +1037,10 @@ impl LocalNotes {
         if !people.is_active_peer(&self.peer.endpoint_id()) {
             return Err(WorkspaceError::ApprovalRequired);
         }
-        self.peer
-            .set_auto_hide_properties(&mut store, &keys)
+        store
+            .with_local_origin(Some(self.origin_id), |store| {
+                self.peer.set_auto_hide_properties(store, &keys)
+            })
             .map(|_| ())
             .map_err(|_| WorkspaceError::Save)
     }
@@ -1090,7 +1094,11 @@ impl LocalNotes {
         crate::property_schema::set_property_type_in_doc(&checkpoint.document, &key, parsed_type)
             .map_err(|_| WorkspaceError::Save)?;
         store
-            .save(crate::property_schema::PROPERTY_SCHEMA_ROOM, &checkpoint)
+            .save_with_local_origin(
+                crate::property_schema::PROPERTY_SCHEMA_ROOM,
+                &checkpoint,
+                Some(self.origin_id),
+            )
             .map_err(|_| WorkspaceError::Save)?;
         drop(store);
         self.peer.nudge_sync();
@@ -1287,8 +1295,10 @@ impl LocalNotes {
         local_fixture: bool,
     ) -> Result<(), WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        self.peer
-            .create(&mut store, &name, &display_name, local_fixture)
+        store
+            .with_local_origin(Some(self.origin_id), |store| {
+                self.peer.create(store, &name, &display_name, local_fixture)
+            })
             .map(|_| ())
             .map_err(|_| WorkspaceError::Save)
     }
@@ -1321,15 +1331,19 @@ impl LocalNotes {
 
     pub fn set_display_name(&self, name: String) -> Result<(), WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        self.peer
-            .set_display_name(&mut store, &name)
+        store
+            .with_local_origin(Some(self.origin_id), |store| {
+                self.peer.set_display_name(store, &name)
+            })
             .map_err(|_| WorkspaceError::Save)
     }
 
     pub fn set_avatar(&self, bytes: Option<Vec<u8>>) -> Result<(), WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        self.peer
-            .set_avatar(&mut store, bytes.as_deref())
+        store
+            .with_local_origin(Some(self.origin_id), |store| {
+                self.peer.set_avatar(store, bytes.as_deref())
+            })
             .map_err(|_| WorkspaceError::Save)
     }
 
@@ -1338,18 +1352,23 @@ impl LocalNotes {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
             let caller_npub =
                 crate::group_mobile::load_store_nostr_keypair(&store).map(|k| k.npub());
-            return group::remove_member_npub(
-                &mut store,
-                Some(self.peer.endpoint_id()),
-                caller_npub.as_deref(),
-                &person_id,
-            )
-            .map_err(|_| WorkspaceError::Save);
+            return store
+                .with_local_origin(Some(self.origin_id), |store| {
+                    group::remove_member_npub(
+                        store,
+                        Some(self.peer.endpoint_id()),
+                        caller_npub.as_deref(),
+                        &person_id,
+                    )
+                })
+                .map_err(|_| WorkspaceError::Save);
         }
         let uuid = Uuid::parse_str(&person_id).map_err(|_| WorkspaceError::Save)?;
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        self.peer
-            .remove_member(&mut store, uuid)
+        store
+            .with_local_origin(Some(self.origin_id), |store| {
+                self.peer.remove_member(store, uuid)
+            })
             .map_err(|_| WorkspaceError::Save)?;
         self.peer.nudge_sync();
         Ok(())
@@ -1358,8 +1377,10 @@ impl LocalNotes {
     pub fn set_member_hidden(&self, person_id: String, hidden: bool) -> Result<(), WorkspaceError> {
         let uuid = Uuid::parse_str(&person_id).map_err(|_| WorkspaceError::Save)?;
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        self.peer
-            .set_member_hidden(&mut store, uuid, hidden)
+        store
+            .with_local_origin(Some(self.origin_id), |store| {
+                self.peer.set_member_hidden(store, uuid, hidden)
+            })
             .map_err(|_| WorkspaceError::Save)?;
         self.peer.nudge_sync();
         Ok(())
@@ -1372,9 +1393,11 @@ impl LocalNotes {
         detail: Option<String>,
     ) -> Result<PeerPerson, WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        let person = self
-            .peer
-            .upsert_virtual_member(&mut store, &stable_key, &name, detail.as_deref())
+        let person = store
+            .with_local_origin(Some(self.origin_id), |store| {
+                self.peer
+                    .upsert_virtual_member(store, &stable_key, &name, detail.as_deref())
+            })
             .map_err(|_| WorkspaceError::Save)?;
         self.peer.nudge_sync();
         Ok(PeerPerson {
@@ -1404,9 +1427,11 @@ impl LocalNotes {
     ) -> Result<(), WorkspaceError> {
         let uuid = Uuid::parse_str(&device_id).map_err(|_| WorkspaceError::Save)?;
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        let changed = self
-            .peer
-            .set_device_metadata(&mut store, uuid, &device_name, device_class.as_deref())
+        let changed = store
+            .with_local_origin(Some(self.origin_id), |store| {
+                self.peer
+                    .set_device_metadata(store, uuid, &device_name, device_class.as_deref())
+            })
             .map_err(|_| WorkspaceError::Save)?;
         if changed {
             self.peer.nudge_sync();
@@ -1435,9 +1460,10 @@ impl LocalNotes {
             .transpose()
             .map_err(|_| WorkspaceError::Save)?;
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        let removed = self
-            .peer
-            .remove_device(&mut store, parsed_id, parsed_ep)
+        let removed = store
+            .with_local_origin(Some(self.origin_id), |store| {
+                self.peer.remove_device(store, parsed_id, parsed_ep)
+            })
             .map_err(|_| WorkspaceError::Save)?;
         if removed {
             self.peer.nudge_sync();
@@ -1501,14 +1527,27 @@ impl LocalNotes {
         observer: Arc<dyn crate::subscription::RevisionObserver>,
     ) -> Arc<crate::subscription::StreamSubscription> {
         let mut rx = self.commit_rx.clone();
+        let store = Arc::clone(&self.store);
+        let origin_id = self.origin_id;
         let handle = tokio::spawn(async move {
-            let mut last_seq = rx.borrow_and_update().commit_seq;
-            observer.on_revision(last_seq);
+            let mut last_seq = rx.borrow().commit_seq;
             while rx.changed().await.is_ok() {
-                let seq = rx.borrow_and_update().commit_seq;
-                if seq > last_seq {
-                    last_seq = seq;
-                    observer.on_revision(seq);
+                let current_seq = rx.borrow_and_update().commit_seq;
+                if current_seq <= last_seq {
+                    continue;
+                }
+                let has_external = store
+                    .lock()
+                    .ok()
+                    .and_then(|guard| {
+                        guard
+                            .has_external_workspace_commit_since(last_seq, origin_id)
+                            .ok()
+                    })
+                    .unwrap_or(false);
+                last_seq = current_seq;
+                if has_external {
+                    observer.on_revision(current_seq);
                 }
             }
             observer.on_closed(crate::subscription::StreamCloseReason::Ended);
@@ -2055,42 +2094,49 @@ impl LocalNotes {
                 .update(&draft.markdown, Default::default())
                 .context("write published draft markdown")?;
             checkpoint.document.commit();
-            let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
-            let mut published_markdown = draft.markdown.clone();
-            if let Some(folder) = &self.folder {
-                FolderProjection::new(&mut store, folder).commit_editor_note_and_delete_draft(
-                    &room,
-                    &final_path,
-                    &checkpoint,
-                    &[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)],
-                    &draft_path,
-                )?;
-                if let Ok(projected) = store.load(&room) {
-                    let after = crate::workspace::read_note_content(&projected.document);
-                    if after != published_markdown {
-                        published_markdown = after.clone();
-                        extra_reconciled.push(PeerNoteWrite {
-                            path: final_path.as_str().to_owned(),
-                            markdown: after,
-                        });
+            let (published_markdown, extra_reconciled, applied) = store.with_local_origin(
+                Some(self.origin_id),
+                |store| -> Result<(String, Vec<PeerNoteWrite>, Vec<(WorkspacePath, String)>)> {
+                    let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
+                    let mut published_markdown = draft.markdown.clone();
+                    if let Some(folder) = &self.folder {
+                        FolderProjection::new(store, folder).commit_editor_note_and_delete_draft(
+                            &room,
+                            &final_path,
+                            &checkpoint,
+                            &[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)],
+                            &draft_path,
+                        )?;
+                        if let Ok(projected) = store.load(&room) {
+                            let after = crate::workspace::read_note_content(&projected.document);
+                            if after != published_markdown {
+                                published_markdown = after.clone();
+                                extra_reconciled.push(PeerNoteWrite {
+                                    path: final_path.as_str().to_owned(),
+                                    markdown: after,
+                                });
+                            }
+                        }
+                    } else {
+                        store.save_all_and_delete_draft(
+                            &[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)],
+                            &draft_path,
+                        )?;
                     }
-                }
-            } else {
-                store.save_all_and_delete_draft(
-                    &[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)],
-                    &draft_path,
-                )?;
-            }
-            let planned = crate::workspace_ops::plan_checked_sync_updates(
-                &mut store,
-                &[(final_path.clone(), None, published_markdown)],
-                &std::collections::BTreeMap::new(),
+                    let planned = crate::workspace_ops::plan_checked_sync_updates(
+                        store,
+                        &[(final_path.clone(), None, published_markdown.clone())],
+                        &std::collections::BTreeMap::new(),
+                    )?;
+                    let applied = crate::workspace_ops::apply_checked_sync_updates(
+                        store,
+                        self.folder.as_deref(),
+                        &planned,
+                    )?;
+                    Ok((published_markdown, extra_reconciled, applied))
+                },
             )?;
-            let applied = crate::workspace_ops::apply_checked_sync_updates(
-                &mut store,
-                self.folder.as_deref(),
-                &planned,
-            )?;
+            let _ = published_markdown;
             let mut updated_backlinks = extra_reconciled;
             for (p, md) in applied {
                 updated_backlinks.push(PeerNoteWrite {
@@ -2184,8 +2230,10 @@ impl LocalNotes {
         session_title: Option<String>,
     ) -> Result<Vec<PeerNoteWrite>, WorkspaceError> {
         let message = history::format_agent_session_message(&session_id, session_title.as_deref());
-        self.save_notes_with_message(&[(path, markdown)], &[], Some(&message))
-            .map_err(|_| WorkspaceError::Save)
+        let (_, updated_backlinks) = self
+            .save_note_write_plan(&[(path, markdown)], &[], Some(&message), &[], None)
+            .map_err(|_| WorkspaceError::Save)?;
+        Ok(updated_backlinks)
     }
 
     pub fn note_changes(&self, path: String) -> Result<Vec<PeerNoteChange>, WorkspaceError> {
@@ -2218,11 +2266,13 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)?;
         if !deletes.is_empty() {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-            let _ = workspace_ops::reconcile_deleted_layout_paths(
-                &mut store,
-                self.folder.as_deref(),
-                &deletes,
-            );
+            let _ = store.with_local_origin(Some(self.origin_id), |store| {
+                workspace_ops::reconcile_deleted_layout_paths(
+                    store,
+                    self.folder.as_deref(),
+                    &deletes,
+                )
+            });
         }
         Ok(backlinks)
     }
@@ -2253,15 +2303,18 @@ impl LocalNotes {
         dest_dir: String,
     ) -> Result<PeerWorkspaceMoveResult, WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        let outcome = workspace_ops::move_note_tree(
-            &mut store,
-            self.folder.as_deref(),
-            &source_note_path,
-            source_dir.as_deref(),
-            is_directory,
-            &dest_dir,
-        )
-        .map_err(|_| WorkspaceError::Save)?;
+        let outcome = store
+            .with_local_origin(Some(self.origin_id), |store| {
+                workspace_ops::move_note_tree(
+                    store,
+                    self.folder.as_deref(),
+                    &source_note_path,
+                    source_dir.as_deref(),
+                    is_directory,
+                    &dest_dir,
+                )
+            })
+            .map_err(|_| WorkspaceError::Save)?;
         Ok(PeerWorkspaceMoveResult {
             primary_new_path: outcome.primary_new_path,
             note_mapping: outcome.note_mapping.into_iter().collect(),
@@ -2271,7 +2324,10 @@ impl LocalNotes {
 
     pub fn delete_notes_with_assets(&self, paths: Vec<String>) -> Result<(), WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        workspace_ops::delete_notes_with_assets(&mut store, self.folder.as_deref(), &paths)
+        store
+            .with_local_origin(Some(self.origin_id), |store| {
+                workspace_ops::delete_notes_with_assets(store, self.folder.as_deref(), &paths)
+            })
             .map_err(|_| WorkspaceError::Save)
     }
 
@@ -2356,13 +2412,16 @@ impl LocalNotes {
             .collect();
 
         let map = update(store, &matching, people.as_ref())?;
-        crate::workspace_ops::write_settings_for_path(
-            store,
-            self.folder.as_deref(),
-            requested_path,
-            map,
-        )
-        .map_err(|_| WorkspaceError::Save)
+        store
+            .with_local_origin(Some(self.origin_id), |store| {
+                crate::workspace_ops::write_settings_for_path(
+                    store,
+                    self.folder.as_deref(),
+                    requested_path,
+                    map,
+                )
+            })
+            .map_err(|_| WorkspaceError::Save)
     }
 
     fn read_settings_claims(
@@ -3077,12 +3136,14 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not save asset"))?;
-        let (_, hash, byte_len) = workspace_ops::import_asset_from_file(
-            &mut store,
-            self.folder.as_deref(),
-            Path::new(src_file_path),
-            &target,
-        )?;
+        let (_, hash, byte_len) = store.with_local_origin(Some(self.origin_id), |store| {
+            workspace_ops::import_asset_from_file(
+                store,
+                self.folder.as_deref(),
+                Path::new(src_file_path),
+                &target,
+            )
+        })?;
         let local_path = store
             .blob_store()
             .materialize_for_asset(&target, &hash)?
@@ -3212,36 +3273,42 @@ impl LocalNotes {
                 updated_backlinks: Vec::new(),
             });
         }
-        let final_snapshot = if let Some(folder) = &self.folder {
-            folder.validate_writable_note(
-                &path,
-                &crate::workspace::read_note_content(&checkpoint.document),
-            )?;
-            FolderProjection::new(&mut store, folder).commit_editor_note(
-                &room,
-                &path,
-                &checkpoint,
-                &[(room.as_str(), &checkpoint)],
-            )?;
-            if let Ok(projected) = store.load(&room) {
-                editor_note_snapshot(entry.document, &projected.document)
-            } else {
-                editor_note_snapshot(entry.document, &checkpoint.document)
-            }
-        } else {
-            store.save_all(&[(&room, &checkpoint)])?;
-            editor_note_snapshot(entry.document, &checkpoint.document)
-        };
-        let after_markdown = final_snapshot.markdown.clone();
-        let planned = crate::workspace_ops::plan_checked_sync_updates(
-            &mut store,
-            &[(path.clone(), Some(before_markdown), after_markdown)],
-            &std::collections::BTreeMap::new(),
-        )?;
-        let applied = crate::workspace_ops::apply_checked_sync_updates(
-            &mut store,
-            self.folder.as_deref(),
-            &planned,
+        let (final_snapshot, applied) = store.with_local_origin(
+            Some(self.origin_id),
+            |store| -> Result<(PeerNoteEditSnapshot, Vec<(WorkspacePath, String)>)> {
+                let final_snapshot = if let Some(folder) = &self.folder {
+                    folder.validate_writable_note(
+                        &path,
+                        &crate::workspace::read_note_content(&checkpoint.document),
+                    )?;
+                    FolderProjection::new(store, folder).commit_editor_note(
+                        &room,
+                        &path,
+                        &checkpoint,
+                        &[(room.as_str(), &checkpoint)],
+                    )?;
+                    if let Ok(projected) = store.load(&room) {
+                        editor_note_snapshot(entry.document, &projected.document)
+                    } else {
+                        editor_note_snapshot(entry.document, &checkpoint.document)
+                    }
+                } else {
+                    store.save_all(&[(&room, &checkpoint)])?;
+                    editor_note_snapshot(entry.document, &checkpoint.document)
+                };
+                let after_markdown = final_snapshot.markdown.clone();
+                let planned = crate::workspace_ops::plan_checked_sync_updates(
+                    store,
+                    &[(path.clone(), Some(before_markdown), after_markdown)],
+                    &std::collections::BTreeMap::new(),
+                )?;
+                let applied = crate::workspace_ops::apply_checked_sync_updates(
+                    store,
+                    self.folder.as_deref(),
+                    &planned,
+                )?;
+                Ok((final_snapshot, applied))
+            },
         )?;
         let updated_backlinks = applied
             .into_iter()
@@ -3308,7 +3375,9 @@ impl LocalNotes {
                 None
             }
         });
-        store.save_with_projection(&[(room.as_str(), &checkpoint)], updated_projection.as_ref())?;
+        store.with_local_origin(Some(self.origin_id), |store| {
+            store.save_with_projection(&[(room.as_str(), &checkpoint)], updated_projection.as_ref())
+        })?;
         Ok(())
     }
 
@@ -3337,8 +3406,13 @@ impl LocalNotes {
         commit_message: Option<&str>,
         conditions: &[(&str, NoteWriteCondition<'_>)],
     ) -> Result<(bool, Vec<PeerNoteWrite>)> {
-        let (outcome, backlinks) =
-            self.save_note_write_plan(notes, deletes, commit_message, conditions)?;
+        let (outcome, backlinks) = self.save_note_write_plan(
+            notes,
+            deletes,
+            commit_message,
+            conditions,
+            Some(self.origin_id),
+        )?;
         Ok((!matches!(outcome, NoteWriteOutcome::Rejected), backlinks))
     }
 
@@ -3348,6 +3422,7 @@ impl LocalNotes {
         deletes: &[String],
         commit_message: Option<&str>,
         conditions: &[(&str, NoteWriteCondition<'_>)],
+        local_origin: Option<u64>,
     ) -> Result<(NoteWriteOutcome, Vec<PeerNoteWrite>)> {
         let parsed_deletes: Vec<WorkspacePath> = deletes
             .iter()
@@ -3368,373 +3443,379 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
-        let catalog_doc = store.load(CATALOG_ROOM)?;
-        let mut catalog = Catalog::load(&catalog_doc.document)?;
-        let people = GroupMobile::people(&store)?;
-        if !conditions.is_empty()
-            && let Some(people) = &people
-        {
-            ensure!(
-                people.is_active_peer(&self.peer.endpoint_id()),
-                "workspace approval is required"
-            );
-        }
-        let outcome = NoteWriteOutcome::Saved;
-        if parsed_deletes.is_empty() && !parsed_notes.is_empty() {
-            let published_claims = catalog.claims();
-            let all_local_drafts = parsed_notes.iter().all(|(path, _)| {
-                !published_claims.contains_key(&path.comparison_key())
-                    && store.read_draft(path).ok().flatten().is_some()
-            });
-            if all_local_drafts {
-                for (raw_path, condition) in conditions {
-                    let path = WorkspacePath::parse(raw_path)?;
-                    let draft = store.read_draft(&path)?;
-                    let allowed = match (condition, draft) {
-                        (NoteWriteCondition::Unchanged(expected), Some(draft)) => {
-                            draft.markdown == *expected
-                        }
-                        (NoteWriteCondition::EditorBase(snapshot), Some(draft))
-                            if snapshot.base.note_id.is_nil() =>
-                        {
-                            draft.markdown == snapshot.markdown
-                        }
-                        _ => false,
-                    };
-                    if !allowed {
-                        return Ok((NoteWriteOutcome::Rejected, Vec::new()));
-                    }
-                }
-                let now_ms = unix_timestamp_ms();
-                for (path, markdown) in parsed_notes {
-                    store.save_draft(&path, markdown, now_ms)?;
-                }
-                return Ok((outcome, Vec::new()));
+        store.with_local_origin(local_origin, |store| {
+            let catalog_doc = store.load(CATALOG_ROOM)?;
+            let mut catalog = Catalog::load(&catalog_doc.document)?;
+            let people = GroupMobile::people(store)?;
+            if !conditions.is_empty()
+                && let Some(people) = &people
+            {
+                ensure!(
+                    people.is_active_peer(&self.peer.endpoint_id()),
+                    "workspace approval is required"
+                );
             }
-        }
-        for (raw_path, condition) in conditions {
-            let path = WorkspacePath::parse(raw_path)?;
-            let key = path.comparison_key();
-            let matching: Vec<CatalogEntry> = catalog
-                .entries()
-                .filter(|entry| entry.path.comparison_key() == key)
-                .collect();
-            let first = matching.first();
-            let has_collision = matching.len() > 1;
-            let allowed = match (condition, first) {
-                (NoteWriteCondition::Missing, None) => true,
-                (NoteWriteCondition::Unchanged(expected), Some(entry))
-                    if entry.path == path && !has_collision =>
-                {
-                    let room = format!("note/{}", entry.document);
-                    store.contains(&room)?
-                        && store.load(&room)?.document.get_text("content").to_string() == *expected
+            let outcome = NoteWriteOutcome::Saved;
+            if parsed_deletes.is_empty() && !parsed_notes.is_empty() {
+                let published_claims = catalog.claims();
+                let all_local_drafts = parsed_notes.iter().all(|(path, _)| {
+                    !published_claims.contains_key(&path.comparison_key())
+                        && store.read_draft(path).ok().flatten().is_some()
+                });
+                if all_local_drafts {
+                    for (raw_path, condition) in conditions {
+                        let path = WorkspacePath::parse(raw_path)?;
+                        let draft = store.read_draft(&path)?;
+                        let allowed = match (condition, draft) {
+                            (NoteWriteCondition::Unchanged(expected), Some(draft)) => {
+                                draft.markdown == *expected
+                            }
+                            (NoteWriteCondition::EditorBase(snapshot), Some(draft))
+                                if snapshot.base.note_id.is_nil() =>
+                            {
+                                draft.markdown == snapshot.markdown
+                            }
+                            _ => false,
+                        };
+                        if !allowed {
+                            return Ok((NoteWriteOutcome::Rejected, Vec::new()));
+                        }
+                    }
+                    let now_ms = unix_timestamp_ms();
+                    for (path, markdown) in parsed_notes {
+                        store.save_draft(&path, markdown, now_ms)?;
+                    }
+                    return Ok((outcome, Vec::new()));
                 }
-                (NoteWriteCondition::EditorBase(snapshot), Some(entry))
-                    if entry.path == path
-                        && entry.document == snapshot.base.note_id
-                        && !has_collision =>
-                {
-                    let room = format!("note/{}", entry.document);
-                    store.contains(&room)?
-                        && store.load(&room)?.document.get_text("content").to_string()
-                            == snapshot.markdown
+            }
+            for (raw_path, condition) in conditions {
+                let path = WorkspacePath::parse(raw_path)?;
+                let key = path.comparison_key();
+                let matching: Vec<CatalogEntry> = catalog
+                    .entries()
+                    .filter(|entry| entry.path.comparison_key() == key)
+                    .collect();
+                let first = matching.first();
+                let has_collision = matching.len() > 1;
+                let allowed = match (condition, first) {
+                    (NoteWriteCondition::Missing, None) => true,
+                    (NoteWriteCondition::Unchanged(expected), Some(entry))
+                        if entry.path == path && !has_collision =>
+                    {
+                        let room = format!("note/{}", entry.document);
+                        store.contains(&room)?
+                            && store.load(&room)?.document.get_text("content").to_string()
+                                == *expected
+                    }
+                    (NoteWriteCondition::EditorBase(snapshot), Some(entry))
+                        if entry.path == path
+                            && entry.document == snapshot.base.note_id
+                            && !has_collision =>
+                    {
+                        let room = format!("note/{}", entry.document);
+                        store.contains(&room)?
+                            && store.load(&room)?.document.get_text("content").to_string()
+                                == snapshot.markdown
+                    }
+                    (
+                        NoteWriteCondition::ExclusiveLink {
+                            source,
+                            replacement,
+                        },
+                        _,
+                    ) => workspace_ops::solely_linked_notes(&*store, source, Some(replacement))?
+                        .contains(&path),
+                    _ => false,
+                };
+                if !allowed {
+                    return Ok((NoteWriteOutcome::Rejected, Vec::new()));
                 }
-                (
+            }
+            let linked_source = conditions
+                .iter()
+                .find_map(|(_, condition)| match condition {
                     NoteWriteCondition::ExclusiveLink {
                         source,
                         replacement,
-                    },
-                    _,
-                ) => workspace_ops::solely_linked_notes(&*store, source, Some(replacement))?
-                    .contains(&path),
-                _ => false,
-            };
-            if !allowed {
-                return Ok((NoteWriteOutcome::Rejected, Vec::new()));
-            }
-        }
-        let linked_source = conditions
-            .iter()
-            .find_map(|(_, condition)| match condition {
-                NoteWriteCondition::ExclusiveLink {
+                    } => Some((*source, *replacement)),
+                    _ => None,
+                });
+            let deleted_assets = if let Some((source, replacement)) = linked_source {
+                workspace_ops::plan_linked_deletion_assets(
+                    &store,
                     source,
                     replacement,
-                } => Some((*source, *replacement)),
-                _ => None,
-            });
-        let deleted_assets = if let Some((source, replacement)) = linked_source {
-            workspace_ops::plan_linked_deletion_assets(
-                &store,
-                source,
-                replacement,
-                &parsed_deletes,
-            )?
-        } else {
-            None
-        };
-        let _ = crate::workspace_ops::resolve_catalog_conflicts_in_doc(
-            &mut store,
-            &catalog_doc,
-            &mut catalog,
-        )?;
-        let catalog_version = catalog_doc.document.oplog_vv();
-        let mut claims = catalog.claims();
-        let mut deleted_entries = Vec::new();
-        let mut moved_disk_paths: Vec<(String, WorkspacePath)> = Vec::new();
-        let mut pending_delete_primaries: Vec<CatalogEntry> = Vec::new();
-        for path in &parsed_deletes {
-            let key = path.comparison_key();
-            if let Some(matches) = claims.remove(&key) {
-                let mut iter = matches.into_iter();
-                if let Some(primary) = iter.next() {
-                    pending_delete_primaries.push(primary);
-                }
-                for extra in iter {
-                    let old_room = format!("note/{}", extra.document);
-                    catalog.delete(&catalog_doc.document, extra.document)?;
-                    catalog.record_delete(extra.document);
-                    deleted_entries.push((old_room, extra.path));
-                }
-            }
-        }
-        // Pair deleted primary notes with newly created writes in the same batch so
-        // `Catalog::move_path` preserves UUID, prose history, `created_at_ms`, `created_by`,
-        // and sibling `plugin/<note_uuid>` sidecar data atomically in place.
-        let mut matched_moves: HashMap<String, workspace_ops::DeletedNoteMoveCandidate> =
-            HashMap::new();
-        if !pending_delete_primaries.is_empty() {
-            let mut seen_new_keys = HashSet::new();
-            let mut new_writes: Vec<(WorkspacePath, String)> = Vec::new();
-            for (path, markdown) in &parsed_notes {
-                let key = path.comparison_key();
-                if !claims.contains_key(&key) && seen_new_keys.insert(key) {
-                    let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
-                    new_writes.push((path.clone(), content_hash));
-                }
-            }
-            if !new_writes.is_empty() {
-                let candidates: Vec<workspace_ops::DeletedNoteMoveCandidate> =
-                    pending_delete_primaries
-                        .iter()
-                        .map(|entry| {
-                            let old_room = format!("note/{}", entry.document);
-                            let content_hash = store
-                                .load(&old_room)
-                                .ok()
-                                .map(|cp| {
-                                    let text = cp.document.get_text("content").to_string();
-                                    blake3::hash(text.as_bytes()).to_hex().to_string()
-                                })
-                                .unwrap_or_default();
-                            workspace_ops::DeletedNoteMoveCandidate {
-                                document: entry.document,
-                                path: entry.path.clone(),
-                                content_hash,
-                            }
-                        })
-                        .collect();
-                matched_moves = workspace_ops::match_implicit_note_moves(&candidates, &new_writes);
-            }
-        }
-        let matched_doc_ids: HashSet<Uuid> =
-            matched_moves.values().map(|cand| cand.document).collect();
-        for entry in pending_delete_primaries {
-            if !matched_doc_ids.contains(&entry.document) {
-                let old_room = format!("note/{}", entry.document);
-                catalog.delete(&catalog_doc.document, entry.document)?;
-                catalog.record_delete(entry.document);
-                deleted_entries.push((old_room, entry.path));
-            }
-        }
-        for (path, _) in &parsed_notes {
-            let key = path.comparison_key();
-            if let Some(cand) = matched_moves.remove(&key) {
-                if cand.path != *path {
-                    catalog.move_path(
-                        &catalog_doc.document,
-                        cand.document,
-                        path,
-                        commit_message,
-                    )?;
-                    catalog.record_move(cand.document, path.clone());
-                    moved_disk_paths.push((format!("note/{}", cand.document), cand.path));
-                }
-                claims.entry(key).or_default().push(CatalogEntry {
-                    document: cand.document,
-                    path: path.clone(),
-                });
-            }
-        }
-        let mut changed = Vec::with_capacity(parsed_notes.len());
-        let mut edited_for_checked_sync: Vec<(WorkspacePath, Option<String>, String)> =
-            Vec::with_capacity(parsed_notes.len());
-        let now_ms = unix_timestamp_ms();
-        for (path, markdown) in parsed_notes {
-            let key = path.comparison_key();
-            let existing = claims
-                .get(&key)
-                .and_then(|matches| matches.first())
-                .cloned();
-            let id = if let Some(entry) = existing {
-                if entry.path == path {
-                    entry.document
-                } else {
-                    // Case-only rename without an explicit delete entry: update path in place
-                    // so UUID, history, `created_by`, and `plugin/<note_uuid>` survive.
-                    catalog.move_path(
-                        &catalog_doc.document,
-                        entry.document,
-                        &path,
-                        commit_message,
-                    )?;
-                    catalog.record_move(entry.document, path.clone());
-                    if let Some(group) = claims.get_mut(&key) {
-                        for item in group.iter_mut() {
-                            if item.document == entry.document {
-                                item.path = path.clone();
-                            }
-                        }
-                    }
-                    moved_disk_paths.push((format!("note/{}", entry.document), entry.path));
-                    entry.document
-                }
+                    &parsed_deletes,
+                )?
             } else {
-                let id = Uuid::new_v4();
-                catalog.insert(&catalog_doc.document, id, &path)?;
-                catalog.record_insert(id, path.clone());
-                claims.entry(key).or_default().push(CatalogEntry {
-                    document: id,
-                    path: path.clone(),
-                });
-                id
+                None
             };
-            let room = format!("note/{id}");
-            let checkpoint = store.load(&room)?;
-            let before_markdown = (!checkpoint.document.oplog_vv().is_empty())
-                .then(|| checkpoint.document.get_text("content").to_string());
-            if checkpoint.document.oplog_vv().is_empty() {
-                // Even an empty note needs a CRDT operation to transfer its existence.
-                let note_map = checkpoint.document.get_map("note");
-                note_map.insert("created", true)?;
-                note_map.insert("created_at_ms", now_ms)?;
-                let creator_npub = crate::group_mobile::load_store_nostr_keypair(&store)
-                    .map(|k| k.npub())
-                    .or_else(|| {
-                        GroupMobile::people(&store).ok().flatten().and_then(|p| {
-                            p.npub_for_endpoint(&self.peer.endpoint_id())
-                                .map(str::to_owned)
-                        })
+            let _ = crate::workspace_ops::resolve_catalog_conflicts_in_doc(
+                store,
+                &catalog_doc,
+                &mut catalog,
+            )?;
+            let catalog_version = catalog_doc.document.oplog_vv();
+            let mut claims = catalog.claims();
+            let mut deleted_entries = Vec::new();
+            let mut moved_disk_paths: Vec<(String, WorkspacePath)> = Vec::new();
+            let mut pending_delete_primaries: Vec<CatalogEntry> = Vec::new();
+            for path in &parsed_deletes {
+                let key = path.comparison_key();
+                if let Some(matches) = claims.remove(&key) {
+                    let mut iter = matches.into_iter();
+                    if let Some(primary) = iter.next() {
+                        pending_delete_primaries.push(primary);
+                    }
+                    for extra in iter {
+                        let old_room = format!("note/{}", extra.document);
+                        catalog.delete(&catalog_doc.document, extra.document)?;
+                        catalog.record_delete(extra.document);
+                        deleted_entries.push((old_room, extra.path));
+                    }
+                }
+            }
+            // Pair deleted primary notes with newly created writes in the same batch so
+            // `Catalog::move_path` preserves UUID, prose history, `created_at_ms`, `created_by`,
+            // and sibling `plugin/<note_uuid>` sidecar data atomically in place.
+            let mut matched_moves: HashMap<String, workspace_ops::DeletedNoteMoveCandidate> =
+                HashMap::new();
+            if !pending_delete_primaries.is_empty() {
+                let mut seen_new_keys = HashSet::new();
+                let mut new_writes: Vec<(WorkspacePath, String)> = Vec::new();
+                for (path, markdown) in &parsed_notes {
+                    let key = path.comparison_key();
+                    if !claims.contains_key(&key) && seen_new_keys.insert(key) {
+                        let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
+                        new_writes.push((path.clone(), content_hash));
+                    }
+                }
+                if !new_writes.is_empty() {
+                    let candidates: Vec<workspace_ops::DeletedNoteMoveCandidate> =
+                        pending_delete_primaries
+                            .iter()
+                            .map(|entry| {
+                                let old_room = format!("note/{}", entry.document);
+                                let content_hash = store
+                                    .load(&old_room)
+                                    .ok()
+                                    .map(|cp| {
+                                        let text = cp.document.get_text("content").to_string();
+                                        blake3::hash(text.as_bytes()).to_hex().to_string()
+                                    })
+                                    .unwrap_or_default();
+                                workspace_ops::DeletedNoteMoveCandidate {
+                                    document: entry.document,
+                                    path: entry.path.clone(),
+                                    content_hash,
+                                }
+                            })
+                            .collect();
+                    matched_moves =
+                        workspace_ops::match_implicit_note_moves(&candidates, &new_writes);
+                }
+            }
+            let matched_doc_ids: HashSet<Uuid> =
+                matched_moves.values().map(|cand| cand.document).collect();
+            for entry in pending_delete_primaries {
+                if !matched_doc_ids.contains(&entry.document) {
+                    let old_room = format!("note/{}", entry.document);
+                    catalog.delete(&catalog_doc.document, entry.document)?;
+                    catalog.record_delete(entry.document);
+                    deleted_entries.push((old_room, entry.path));
+                }
+            }
+            for (path, _) in &parsed_notes {
+                let key = path.comparison_key();
+                if let Some(cand) = matched_moves.remove(&key) {
+                    if cand.path != *path {
+                        catalog.move_path(
+                            &catalog_doc.document,
+                            cand.document,
+                            path,
+                            commit_message,
+                        )?;
+                        catalog.record_move(cand.document, path.clone());
+                        moved_disk_paths.push((format!("note/{}", cand.document), cand.path));
+                    }
+                    claims.entry(key).or_default().push(CatalogEntry {
+                        document: cand.document,
+                        path: path.clone(),
                     });
-                if let Some(npub) = creator_npub {
-                    note_map.insert("created_by", npub)?;
                 }
             }
-            checkpoint
-                .document
-                .get_map("note")
-                .insert("updated_at_ms", now_ms)?;
-            checkpoint
-                .document
-                .get_text("content")
-                .update(markdown, Default::default())
-                .context("update Markdown")?;
-            if let Some(message) = commit_message {
-                checkpoint.document.set_next_commit_message(message);
-            }
-            checkpoint.document.commit();
-            edited_for_checked_sync.push((path.clone(), before_markdown, markdown.to_owned()));
-            changed.push((room, path, checkpoint));
-        }
-        let mut writes: Vec<_> = changed
-            .iter()
-            .map(|(room, _, checkpoint)| (room.as_str(), checkpoint))
-            .collect();
-        if catalog_doc.document.oplog_vv() != catalog_version {
-            writes.push((CATALOG_ROOM, &catalog_doc));
-        }
-        if let Some(assets) = &deleted_assets {
-            writes.push((ASSETS_ROOM, &assets.checkpoint));
-        }
-        if writes.is_empty() {
-            return Ok((outcome, Vec::new()));
-        }
-        let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
-        if linked_source.is_some()
-            && let Some(folder) = &self.folder
-        {
-            let (room, path, checkpoint) = changed.first().context("missing linked write")?;
-            FolderProjection::new(&mut store, folder)
-                .commit_editor_note(room, path, checkpoint, &writes)?;
-        } else {
-            store.save_all(&writes)?;
-            if let Some(folder) = &self.folder {
-                let mut projection = FolderProjection::new(&mut store, folder);
-                if !deleted_entries.is_empty() {
-                    for (room, entry_path) in &deleted_entries {
-                        if !claims.contains_key(&entry_path.comparison_key()) {
-                            projection.remove_deleted_note(room, entry_path)?;
+            let mut changed = Vec::with_capacity(parsed_notes.len());
+            let mut edited_for_checked_sync: Vec<(WorkspacePath, Option<String>, String)> =
+                Vec::with_capacity(parsed_notes.len());
+            let now_ms = unix_timestamp_ms();
+            for (path, markdown) in parsed_notes {
+                let key = path.comparison_key();
+                let existing = claims
+                    .get(&key)
+                    .and_then(|matches| matches.first())
+                    .cloned();
+                let id = if let Some(entry) = existing {
+                    if entry.path == path {
+                        entry.document
+                    } else {
+                        // Case-only rename without an explicit delete entry: update path in place
+                        // so UUID, history, `created_by`, and `plugin/<note_uuid>` survive.
+                        catalog.move_path(
+                            &catalog_doc.document,
+                            entry.document,
+                            &path,
+                            commit_message,
+                        )?;
+                        catalog.record_move(entry.document, path.clone());
+                        if let Some(group) = claims.get_mut(&key) {
+                            for item in group.iter_mut() {
+                                if item.document == entry.document {
+                                    item.path = path.clone();
+                                }
+                            }
                         }
+                        moved_disk_paths.push((format!("note/{}", entry.document), entry.path));
+                        entry.document
                     }
-                }
-                for (room, old_path) in &moved_disk_paths {
-                    projection.remove_deleted_note(room, old_path)?;
-                }
-                for (room, path, checkpoint) in &changed {
-                    let conflict_count = claims.get(&path.comparison_key()).map_or(0, Vec::len);
-                    ensure!(conflict_count == 1, "conflicting workspace paths");
-                    if let Some(reconciled) = projection
-                        .project_or_reconcile_room_at_path_no_checked_sync(room, path, checkpoint)?
-                    {
-                        if let Some(entry) = edited_for_checked_sync
-                            .iter_mut()
-                            .find(|(p, _, _)| p == path)
-                        {
-                            entry.2 = reconciled.clone();
-                        }
-                        extra_reconciled.push(PeerNoteWrite {
-                            path: path.as_str().to_owned(),
-                            markdown: reconciled,
+                } else {
+                    let id = Uuid::new_v4();
+                    catalog.insert(&catalog_doc.document, id, &path)?;
+                    catalog.record_insert(id, path.clone());
+                    claims.entry(key).or_default().push(CatalogEntry {
+                        document: id,
+                        path: path.clone(),
+                    });
+                    id
+                };
+                let room = format!("note/{id}");
+                let checkpoint = store.load(&room)?;
+                let before_markdown = (!checkpoint.document.oplog_vv().is_empty())
+                    .then(|| checkpoint.document.get_text("content").to_string());
+                if checkpoint.document.oplog_vv().is_empty() {
+                    // Even an empty note needs a CRDT operation to transfer its existence.
+                    let note_map = checkpoint.document.get_map("note");
+                    note_map.insert("created", true)?;
+                    note_map.insert("created_at_ms", now_ms)?;
+                    let creator_npub = crate::group_mobile::load_store_nostr_keypair(store)
+                        .map(|k| k.npub())
+                        .or_else(|| {
+                            GroupMobile::people(store).ok().flatten().and_then(|p| {
+                                p.npub_for_endpoint(&self.peer.endpoint_id())
+                                    .map(str::to_owned)
+                            })
                         });
+                    if let Some(npub) = creator_npub {
+                        note_map.insert("created_by", npub)?;
+                    }
+                }
+                checkpoint
+                    .document
+                    .get_map("note")
+                    .insert("updated_at_ms", now_ms)?;
+                checkpoint
+                    .document
+                    .get_text("content")
+                    .update(markdown, Default::default())
+                    .context("update Markdown")?;
+                if let Some(message) = commit_message {
+                    checkpoint.document.set_next_commit_message(message);
+                }
+                checkpoint.document.commit();
+                edited_for_checked_sync.push((path.clone(), before_markdown, markdown.to_owned()));
+                changed.push((room, path, checkpoint));
+            }
+            let mut writes: Vec<_> = changed
+                .iter()
+                .map(|(room, _, checkpoint)| (room.as_str(), checkpoint))
+                .collect();
+            if catalog_doc.document.oplog_vv() != catalog_version {
+                writes.push((CATALOG_ROOM, &catalog_doc));
+            }
+            if let Some(assets) = &deleted_assets {
+                writes.push((ASSETS_ROOM, &assets.checkpoint));
+            }
+            if writes.is_empty() {
+                return Ok((outcome, Vec::new()));
+            }
+            let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
+            if linked_source.is_some()
+                && let Some(folder) = &self.folder
+            {
+                let (room, path, checkpoint) = changed.first().context("missing linked write")?;
+                FolderProjection::new(store, folder)
+                    .commit_editor_note(room, path, checkpoint, &writes)?;
+            } else {
+                store.save_all(&writes)?;
+                if let Some(folder) = &self.folder {
+                    let mut projection = FolderProjection::new(store, folder);
+                    if !deleted_entries.is_empty() {
+                        for (room, entry_path) in &deleted_entries {
+                            if !claims.contains_key(&entry_path.comparison_key()) {
+                                projection.remove_deleted_note(room, entry_path)?;
+                            }
+                        }
+                    }
+                    for (room, old_path) in &moved_disk_paths {
+                        projection.remove_deleted_note(room, old_path)?;
+                    }
+                    for (room, path, checkpoint) in &changed {
+                        let conflict_count = claims.get(&path.comparison_key()).map_or(0, Vec::len);
+                        ensure!(conflict_count == 1, "conflicting workspace paths");
+                        if let Some(reconciled) = projection
+                            .project_or_reconcile_room_at_path_no_checked_sync(
+                                room, path, checkpoint,
+                            )?
+                        {
+                            if let Some(entry) = edited_for_checked_sync
+                                .iter_mut()
+                                .find(|(p, _, _)| p == path)
+                            {
+                                entry.2 = reconciled.clone();
+                            }
+                            extra_reconciled.push(PeerNoteWrite {
+                                path: path.as_str().to_owned(),
+                                markdown: reconciled,
+                            });
+                        }
                     }
                 }
             }
-        }
-        if linked_source.is_some() {
-            if let Some(assets) = deleted_assets {
-                assets.remove_materialized(&store, self.folder.as_deref());
-            }
-            if let Some(folder) = &self.folder {
-                let mut projection = FolderProjection::new(&mut store, folder);
-                for (room, path) in deleted_entries {
-                    let _ = projection.remove_deleted_note(&room, &path);
+            if linked_source.is_some() {
+                if let Some(assets) = deleted_assets {
+                    assets.remove_materialized(store, self.folder.as_deref());
                 }
+                if let Some(folder) = &self.folder {
+                    let mut projection = FolderProjection::new(store, folder);
+                    for (room, path) in deleted_entries {
+                        let _ = projection.remove_deleted_note(&room, &path);
+                    }
+                }
+                let _ = workspace_ops::reconcile_deleted_layout_paths(
+                    store,
+                    self.folder.as_deref(),
+                    deletes,
+                );
+                return Ok((outcome, Vec::new()));
             }
-            let _ = workspace_ops::reconcile_deleted_layout_paths(
-                &mut store,
+            let planned = crate::workspace_ops::plan_checked_sync_updates(
+                store,
+                &edited_for_checked_sync,
+                &std::collections::BTreeMap::new(),
+            )?;
+            let applied = crate::workspace_ops::apply_checked_sync_updates(
+                store,
                 self.folder.as_deref(),
-                deletes,
-            );
-            return Ok((outcome, Vec::new()));
-        }
-        let planned = crate::workspace_ops::plan_checked_sync_updates(
-            &mut store,
-            &edited_for_checked_sync,
-            &std::collections::BTreeMap::new(),
-        )?;
-        let applied = crate::workspace_ops::apply_checked_sync_updates(
-            &mut store,
-            self.folder.as_deref(),
-            &planned,
-        )?;
-        let mut updated_backlinks = extra_reconciled;
-        for (p, md) in applied {
-            updated_backlinks.push(PeerNoteWrite {
-                path: p.as_str().to_owned(),
-                markdown: md,
-            });
-        }
-        Ok((outcome, updated_backlinks))
+                &planned,
+            )?;
+            let mut updated_backlinks = extra_reconciled;
+            for (p, md) in applied {
+                updated_backlinks.push(PeerNoteWrite {
+                    path: p.as_str().to_owned(),
+                    markdown: md,
+                });
+            }
+            Ok((outcome, updated_backlinks))
+        })
     }
     pub(crate) fn pairing_group_preview(&self) -> Result<Option<group::Group>> {
         let store = self
@@ -4000,12 +4081,14 @@ mod presence_lock_free_tests {
     }
 
     #[tokio::test]
-    async fn commit_seq_is_lock_free_and_subscribe_commit_revisions_emits_on_save() -> Result<()> {
+    async fn subscribe_commit_revisions_filters_self_and_plugin_commits_and_emits_external()
+    -> Result<()> {
         let temp = tempfile::tempdir()?;
         let state = temp.path().join("workspace.sqlite");
         let notes = Arc::new(LocalNotes::open(state.to_string_lossy().into_owned())?);
         let initial_seq = notes.commit_seq();
 
+        // commit_seq() must be lock-free.
         {
             let _guard = notes.store.lock().unwrap();
             assert_eq!(notes.commit_seq(), initial_seq);
@@ -4025,22 +4108,69 @@ mod presence_lock_free_tests {
         let subscription = notes
             .subscribe_commit_revisions(Arc::new(TestObserver { tx }))
             .await;
+        // Let the spawned subscriber task settle on `rx.changed().await`.
+        tokio::task::yield_now().await;
 
-        let first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-            .await
-            .context("timed out waiting for initial commit_seq")?
-            .context("channel closed before initial commit_seq")?;
-        assert_eq!(first, initial_seq);
-
+        // 1. Local UI writes on `self` (save_note, mark_note_saved) must NOT emit.
         notes.save_note("hello.md".into(), "# Hello\n".into())?;
-        let after_save = notes.commit_seq();
-        assert!(after_save > initial_seq);
+        notes.mark_note_saved("hello.md".into())?;
 
-        let next = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        // 2. Plugin sidecar and plugin catalog writes must NOT emit.
+        {
+            let mut store = notes.store.lock().unwrap();
+            let plugin_room = crate::plugins::note_data::plugin_data_room(Uuid::new_v4());
+            let plugin_cp = store.load(&plugin_room)?;
+            plugin_cp.document.get_map("p").insert("k", "v")?;
+            plugin_cp.document.commit();
+            store.save(&plugin_room, &plugin_cp)?;
+
+            let catalog_cp = store.load(crate::plugins::note_data::PLUGIN_DATA_ROOM)?;
+            catalog_cp.document.get_map("notes").insert("k", true)?;
+            catalog_cp.document.commit();
+            store.save(crate::plugins::note_data::PLUGIN_DATA_ROOM, &catalog_cp)?;
+        }
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), rx.recv())
+                .await
+                .is_err(),
+            "self writes and plugin sidecar writes must not emit on subscribe_commit_revisions"
+        );
+
+        // 3. A write from a second LocalNotes handle (different origin_id, e.g. spiti-host) MUST emit.
+        let (_, second_handle) = LocalNotes::attach_live_peer(&state, None)
+            .context("attach second live LocalNotes handle")?;
+        assert_ne!(second_handle.origin_id(), notes.origin_id());
+        second_handle.save_note("hello.md".into(), "# From second handle\n".into())?;
+        let after_second = notes.commit_seq();
+
+        let emitted = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await
-            .context("timed out waiting for commit revision after save_note")?
-            .context("channel closed before commit revision")?;
-        assert_eq!(next, after_save);
+            .context("timed out waiting for commit revision from second handle")?
+            .context("channel closed before second handle commit revision")?;
+        assert_eq!(emitted, after_second);
+
+        // 4. An external (origin=None) write interleaved with a local write on `self` MUST still emit.
+        notes.save_note_with_agent_session(
+            "hello.md".into(),
+            "# From agent\n".into(),
+            "session-1".into(),
+            None,
+        )?;
+        notes.save_note("local-after-agent.md".into(), "# Local\n".into())?;
+        let after_interleaved = notes.commit_seq();
+
+        let mut saw_interleaved = false;
+        while let Ok(Some(rev)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
+        {
+            if rev >= after_second + 1 && rev <= after_interleaved {
+                saw_interleaved = true;
+            }
+        }
+        assert!(
+            saw_interleaved,
+            "external commit interleaved with local write must emit on subscribe_commit_revisions"
+        );
 
         subscription.cancel();
         Ok(())

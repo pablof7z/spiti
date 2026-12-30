@@ -24,7 +24,6 @@ extension WorkspaceStore {
             fallbackSlug: slug,
             initialMarkdown: initialMarkdown
         )
-        recordObservedCommitSeq()
         let path = created.path
         draftPaths.insert(path)
         markdown[path] = created.markdown
@@ -99,7 +98,6 @@ extension WorkspaceStore {
             do {
                 let discardedLogicalPath = pathCatalog.logicalPath(forStorage: resolved)
                 try notes.discardDraft(rawPath: resolved)
-                recordObservedCommitSeq()
                 draftPaths.remove(resolved)
                 markdown.removeValue(forKey: resolved)
                 editorSnapshots.removeValue(forKey: resolved)
