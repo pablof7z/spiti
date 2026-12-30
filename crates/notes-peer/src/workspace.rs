@@ -927,7 +927,7 @@ impl SettingsCatalog {
             let LoroValue::String(path) = value else {
                 bail!("invalid settings catalog entry");
             };
-            // Legacy saved command files remain in CRDT history after removal; ignore them.
+            // Ignore historical `.commands/` entries that remain in CRDT history after removal.
             if path.starts_with(".commands/") {
                 continue;
             }

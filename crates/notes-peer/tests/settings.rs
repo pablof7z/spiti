@@ -524,14 +524,14 @@ fn compact_external_settings_json_does_not_rewrite_on_second_reconcile() {
 }
 
 #[test]
-fn settings_catalog_skips_legacy_command_file_entries() {
+fn settings_catalog_skips_historical_command_file_entries() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("workspace.sqlite");
     let mut store = CheckpointStore::open(&db).unwrap();
     let cat_doc = store.load(SETTINGS_ROOM).unwrap();
     let valid_id = Uuid::from_u128(10);
-    let legacy_tombstoned_id = Uuid::from_u128(11);
-    let legacy_live_id = Uuid::from_u128(12);
+    let historical_tombstoned_id = Uuid::from_u128(11);
+    let historical_live_id = Uuid::from_u128(12);
 
     cat_doc
         .document
@@ -541,17 +541,20 @@ fn settings_catalog_skips_legacy_command_file_entries() {
     cat_doc
         .document
         .get_map("paths")
-        .insert(&legacy_tombstoned_id.to_string(), ".commands/focus.json")
+        .insert(
+            &historical_tombstoned_id.to_string(),
+            ".commands/focus.json",
+        )
         .unwrap();
     cat_doc
         .document
         .get_map("tombstones")
-        .insert(&legacy_tombstoned_id.to_string(), true)
+        .insert(&historical_tombstoned_id.to_string(), true)
         .unwrap();
     cat_doc
         .document
         .get_map("paths")
-        .insert(&legacy_live_id.to_string(), ".commands/daily.json")
+        .insert(&historical_live_id.to_string(), ".commands/daily.json")
         .unwrap();
     cat_doc.document.commit();
 
@@ -571,7 +574,7 @@ fn settings_catalog_skips_legacy_command_file_entries() {
         .unwrap();
 
     assert!(
-        SettingsCatalog::active_path(&cat_doc.document, legacy_live_id)
+        SettingsCatalog::active_path(&cat_doc.document, historical_live_id)
             .unwrap()
             .is_none()
     );

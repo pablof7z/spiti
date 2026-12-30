@@ -13,6 +13,7 @@ pub use notes_peer::link_rewrite;
 pub mod local_workspaces;
 pub mod mac_ipc;
 pub mod node_launch;
+pub(crate) mod note_attach;
 pub mod note_edit;
 pub mod open_resolver;
 pub(crate) mod plugin_prop_delta;
