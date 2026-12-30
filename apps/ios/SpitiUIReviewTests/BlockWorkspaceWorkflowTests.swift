@@ -275,6 +275,43 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testPadOptionFocusLossOffersMarkedWordingRecovery() throws {
+        let app = try launchPadPhoneReview(markedWording: true)
+        openPadReviewNote("Review the plan", in: app)
+        let choice = app.buttons["Keep Tuesday"].firstMatch
+        XCTAssertTrue(scrollToFind(choice, in: app), app.debugDescription)
+        let wording = openPadOptionEditor(choice, in: app)
+        XCTAssertEqual(wording.value as? String, "Keep Tuesday 午前")
+
+        let context = app.textViews["Add context…"].firstMatch
+        XCTAssertTrue(context.isHittable)
+        context.tap()
+        XCTAssertTrue(wording.waitForNonExistence(timeout: 5))
+        let restore = app.buttons["Restore previous text"].firstMatch
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        XCTAssertTrue(choice.isSelected)
+        capture("Pad offers wording recovery after focus loss", in: app)
+        restore.tap()
+        XCTAssertTrue(restore.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(choice.isSelected)
+
+        _ = openPadOptionEditor(choice, in: app)
+        XCTAssertEqual(wording.value as? String, "Keep Tuesday 午前")
+        context.tap()
+        let accept = app.buttons["Use recovered text"].firstMatch
+        XCTAssertTrue(accept.waitForExistence(timeout: 5))
+        accept.tap()
+        let recovered = app.buttons["Keep Tuesday 午前"].firstMatch
+        XCTAssertTrue(recovered.waitForExistence(timeout: 5))
+        XCTAssertTrue(recovered.isSelected)
+        XCTAssertFalse(wording.exists)
+        let send = app.buttons["Send replies"].firstMatch
+        XCTAssertTrue(send.isHittable)
+        send.tap()
+        XCTAssertTrue(app.buttons["Saved answer: Keep Tuesday 午前"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testPadTallQuestionRevealsActiveOptionAboveKeyboard() throws {
         let app = try launchPadPhoneReview(tallQuestion: true)
         openPadReviewNote("Review the plan", in: app)
@@ -297,7 +334,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func launchPadPhoneReview(failFirstSend: Bool = false, tallQuestion: Bool = false) throws -> XCUIApplication {
+    private func launchPadPhoneReview(
+        failFirstSend: Bool = false, tallQuestion: Bool = false, markedWording: Bool = false
+    ) throws -> XCUIApplication {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires an iPhone software keyboard")
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -305,6 +344,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pad-showcase"
         app.launchEnvironment["SPITI_UI_REVIEW_PAD_KEYBOARD"] = "1"
+        if markedWording {
+            app.launchEnvironment["SPITI_UI_REVIEW_PAD_MARKED_WORDING"] = "1"
+        }
         if tallQuestion {
             app.launchEnvironment["SPITI_UI_REVIEW_PAD_TALL_QUESTION"] = "1"
         }

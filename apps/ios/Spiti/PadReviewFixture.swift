@@ -3,12 +3,16 @@ import Foundation
 import NotesPeer
 import SpitiPluginKit
 import SpitiPadPlugin
+import UIKit
 
 @MainActor
 enum PadReviewFixture {
     static func seed(in store: WorkspaceStore) async {
         let padID = PadUIPlugin.id
         let keyboardReview = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_PAD_KEYBOARD"] == "1"
+        if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_PAD_MARKED_WORDING"] == "1" {
+            installMarkedWordingFixture()
+        }
         let homeMarkdown = """
         # Home
 
@@ -110,6 +114,21 @@ enum PadReviewFixture {
                 guard path == reviewPath, pluginID == padID, actionID == "commit-review" else { return }
                 bridge?.beforeAction = nil
                 throw PluginNoteActionRejection(detail: "The workspace couldn’t save replies. Try again.")
+            }
+        }
+    }
+
+    private static func installMarkedWordingFixture() {
+        // Use the native input pipeline without relying on the simulator's installed input methods.
+        NotificationCenter.default.addObserver(
+            forName: UITextView.textDidBeginEditingNotification, object: nil, queue: .main
+        ) { notification in
+            MainActor.assumeIsolated {
+                guard let editor = notification.object as? UITextView,
+                      editor.accessibilityLabel == "Option wording" else { return }
+                editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+                let markedText = " 午前"
+                editor.setMarkedText(markedText, selectedRange: NSRange(location: markedText.utf16.count, length: 0))
             }
         }
     }

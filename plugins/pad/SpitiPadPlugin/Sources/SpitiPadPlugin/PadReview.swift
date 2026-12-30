@@ -260,7 +260,7 @@ final class PadReview {
             !draft.bodySession.settleIfMounted() || !draft.wordingSession.settleIfMounted()
         {
             error = draft.hasRecovery
-                ? "Review the recovered input in Annotations before sending."
+                ? "Review the recovered input before sending."
                 : "Finish editing the reply or answer before sending."
             return
         }
@@ -468,18 +468,8 @@ struct PadReviewField: View {
 
     var body: some View {
         if let recovery = session.recovery {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Recovered input").font(.caption.weight(.semibold))
-                PadMessageBody(text: recovery.source)
-                Button("Use recovered text") {
-                    if let recovered = session.resolveRecovery(accept: true) { text = recovered }
-                }
-                Button("Restore previous text") {
-                    _ = session.resolveRecovery(accept: false)
-                }
-            }
-            .buttonStyle(.borderless)
-            .disabled(isInputDisabled)
+            PadRecoveredInput(text: $text, session: session, recovery: recovery)
+                .disabled(isInputDisabled)
         } else {
             context.editor.markdownComposer(
                 text: $text,
@@ -492,5 +482,25 @@ struct PadReviewField: View {
             )
             .disabled(isInputDisabled)
         }
+    }
+}
+
+struct PadRecoveredInput: View {
+    @Binding var text: String
+    let session: PluginMarkdownComposerSession
+    let recovery: PluginMarkdownComposerSession.Recovery
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Recovered input").font(.caption.weight(.semibold))
+            PadMessageBody(text: recovery.source)
+            Button("Use recovered text") {
+                if let recovered = session.resolveRecovery(accept: true) { text = recovered }
+            }
+            Button("Restore previous text") {
+                _ = session.resolveRecovery(accept: false)
+            }
+        }
+        .buttonStyle(.borderless)
     }
 }

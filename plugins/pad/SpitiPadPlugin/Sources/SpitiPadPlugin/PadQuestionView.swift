@@ -203,6 +203,11 @@ struct PadQuestionView: View {
             .simultaneousGesture(TapGesture(count: 2).onEnded { choose(option, editing: true) })
             #endif
             .disabled(!mayEdit)
+
+            if let draft, draft.owner == presentation, selected, let recovery = draft.wordingSession.recovery {
+                PadRecoveredInput(text: fieldBinding(draft, \.wording), session: draft.wordingSession, recovery: recovery)
+                    .disabled(!mayEdit)
+            }
         }
     }
 
