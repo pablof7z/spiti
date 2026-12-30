@@ -929,7 +929,7 @@ pub(crate) async fn request_group(
     connection: &Connection,
     proof: &[u8],
     presence: &Presence,
-    access_changed: watch::Receiver<u64>,
+    access_changed: watch::Receiver<crate::checkpoint::StoreMeta>,
     allowed: impl Fn() -> bool,
 ) -> Result<()> {
     let (send, recv) = connection.open_bi().await?;
@@ -957,7 +957,7 @@ pub(crate) async fn receive_group(
     incoming: IncomingRoom,
     peer: EndpointId,
     presence: &Presence,
-    access_changed: watch::Receiver<u64>,
+    access_changed: watch::Receiver<crate::checkpoint::StoreMeta>,
     allowed: impl Fn() -> bool,
 ) -> Result<()> {
     let IncomingRoom {
@@ -996,7 +996,7 @@ async fn exchange_group(
     stream: &mut PeerStream,
     requester: bool,
     subscription: &GroupSubscription<'_>,
-    mut access_changed: watch::Receiver<u64>,
+    mut access_changed: watch::Receiver<crate::checkpoint::StoreMeta>,
     allowed: impl Fn() -> bool,
 ) -> Result<()> {
     let mut local_changes = subscription.presence.local_group_changes();
@@ -1007,6 +1007,7 @@ async fn exchange_group(
     let mut sent: Option<GroupFrame> = None;
     let mut refresh = true;
     let mut next_send = Instant::now();
+    let mut last_metadata_seq = access_changed.borrow_and_update().metadata_seq;
     let mut is_allowed = allowed();
     ensure!(is_allowed, "presence approval required");
     loop {
@@ -1037,8 +1038,8 @@ async fn exchange_group(
                 subscription.presence.reap_expired_local();
             }
             result = local_changes.changed() => result?,
-            result = access_changed.changed() => {
-                result?;
+            ok = crate::checkpoint::wait_for_metadata_change(&mut access_changed, &mut last_metadata_seq) => {
+                ensure!(ok, "presence store closed");
                 is_allowed = allowed();
                 ensure!(is_allowed, "presence approval required");
             }

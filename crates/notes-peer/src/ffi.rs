@@ -1960,10 +1960,19 @@ impl LocalNotes {
             ensure!(draft_path == path, "draft note path changed");
             let catalog_doc = store.load(CATALOG_ROOM)?;
             let catalog = Catalog::load(&catalog_doc.document)?;
-            let existing_keys: HashSet<String> = catalog
+            let mut existing_keys: HashSet<String> = catalog
                 .entries()
                 .map(|item| item.path.comparison_key())
                 .collect();
+            let publishing_key = draft_path.comparison_key();
+            for other in store.list_drafts()? {
+                if let Ok(other_wp) = WorkspacePath::parse(&other.path) {
+                    let key = other_wp.comparison_key();
+                    if key != publishing_key {
+                        existing_keys.insert(key);
+                    }
+                }
+            }
             let final_path = if let Some(slug) = preferred_slug
                 .as_deref()
                 .map(str::trim)
@@ -2022,11 +2031,12 @@ impl LocalNotes {
             let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
             let mut published_markdown = draft.markdown.clone();
             if let Some(folder) = &self.folder {
-                FolderProjection::new(&mut store, folder).commit_editor_note(
+                FolderProjection::new(&mut store, folder).commit_editor_note_and_delete_draft(
                     &room,
                     &final_path,
                     &checkpoint,
                     &[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)],
+                    &draft_path,
                 )?;
                 if let Ok(projected) = store.load(&room) {
                     let after = crate::workspace::read_note_content(&projected.document);
@@ -2039,9 +2049,11 @@ impl LocalNotes {
                     }
                 }
             } else {
-                store.save_all(&[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)])?;
+                store.save_all_and_delete_draft(
+                    &[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)],
+                    &draft_path,
+                )?;
             }
-            store.discard_draft(&draft_path)?;
             let planned = crate::workspace_ops::plan_checked_sync_updates(
                 &mut store,
                 &[(final_path.clone(), None, published_markdown)],
@@ -3345,24 +3357,18 @@ impl LocalNotes {
             let published_claims = catalog.claims();
             let all_local_drafts = parsed_notes.iter().all(|(path, _)| {
                 !published_claims.contains_key(&path.comparison_key())
-                    && store
-                        .read_draft(path)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|d| d.path == path.as_str())
+                    && store.read_draft(path).ok().flatten().is_some()
             });
             if all_local_drafts {
                 for (raw_path, condition) in conditions {
                     let path = WorkspacePath::parse(raw_path)?;
                     let draft = store.read_draft(&path)?;
                     let allowed = match (condition, draft) {
-                        (NoteWriteCondition::Unchanged(expected), Some(draft))
-                            if draft.path == path.as_str() =>
-                        {
+                        (NoteWriteCondition::Unchanged(expected), Some(draft)) => {
                             draft.markdown == *expected
                         }
                         (NoteWriteCondition::EditorBase(snapshot), Some(draft))
-                            if draft.path == path.as_str() && snapshot.base.note_id.is_nil() =>
+                            if snapshot.base.note_id.is_nil() =>
                         {
                             draft.markdown == snapshot.markdown
                         }

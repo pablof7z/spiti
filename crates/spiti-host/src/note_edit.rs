@@ -567,12 +567,6 @@ pub(crate) fn commit_staged_notes(
     let ts = now_epoch_ms();
     let catalog_doc = store.load(CATALOG_ROOM)?;
     let catalog = Catalog::load(&catalog_doc.document)?;
-    let claimed_keys: HashSet<String> = staged
-        .iter()
-        .filter(|s| s.next.is_some())
-        .map(|s| s.path.comparison_key())
-        .collect();
-    let _ = store.evict_colliding_local_drafts(&claimed_keys)?;
     let claims = catalog.claims();
 
     let mut checkpoints: Vec<(String, RoomCheckpoint)> = Vec::new();

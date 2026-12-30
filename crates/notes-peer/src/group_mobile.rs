@@ -1501,6 +1501,7 @@ async fn maintain_sync(
     let mut connections = JoinSet::new();
     let mut active = BTreeMap::<EndpointId, (EndpointAddr, tokio::task::AbortHandle)>::new();
     loop {
+        let mut last_metadata_seq = changed.borrow_and_update().metadata_seq;
         let routes = lock(&store).and_then(|store| routes(&store, own));
         let addresses: BTreeMap<_, _> = match routes {
             Ok((current, _, addresses)) if current.id == group_id => addresses
@@ -1532,7 +1533,9 @@ async fn maintain_sync(
             });
         }
         tokio::select! {
-            result = changed.changed() => { if result.is_err() { break; } }
+            ok = crate::checkpoint::wait_for_metadata_change(&mut changed, &mut last_metadata_seq) => {
+                if !ok { break; }
+            }
             _ = connections.join_next(), if !connections.is_empty() => {}
         }
     }
@@ -1589,7 +1592,9 @@ async fn sync_with_peer(
             eprintln!("[notes-peer] connected to {}", remote.fmt_short());
         }
         sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
-        let mut last_seq = *commit_rx.borrow_and_update();
+        let initial_meta = *commit_rx.borrow_and_update();
+        let mut last_seq = initial_meta.commit_seq;
+        let mut last_metadata_seq = initial_meta.metadata_seq;
         let mut last_blob_seq = sync.current_blob_seq();
         let _ = blob_rx.borrow_and_update();
         if let Err(err) = catch_up(
@@ -1617,7 +1622,9 @@ async fn sync_with_peer(
             if is_approval_required(&err) {
                 sync.set_peer_state(remote, PeerLinkState::ApprovalRequired, &store);
                 tokio::select! {
-                    result = commit_rx.changed() => { if result.is_err() { return; } }
+                    ok = crate::checkpoint::wait_for_metadata_change(&mut commit_rx, &mut last_metadata_seq) => {
+                        if !ok { return; }
+                    }
                     result = nudge_rx.changed() => { if result.is_err() { return; } }
                     _ = sleep(MAX_SYNC_BACKOFF) => {}
                 }
@@ -1730,7 +1737,7 @@ async fn sync_with_peer(
                 }
                 result = nudge_rx.changed() => {
                     if result.is_err() { return; }
-                    let seq_before = *commit_rx.borrow_and_update();
+                    let seq_before = commit_rx.borrow_and_update().commit_seq;
                     let blob_seq_before = sync.current_blob_seq();
                     match catch_up(
                         &conn,
@@ -1760,8 +1767,11 @@ async fn sync_with_peer(
 
         if approval_required {
             sync.set_peer_state(remote, PeerLinkState::ApprovalRequired, &store);
+            let mut approval_metadata_seq = commit_rx.borrow_and_update().metadata_seq;
             tokio::select! {
-                result = commit_rx.changed() => { if result.is_err() { return; } }
+                ok = crate::checkpoint::wait_for_metadata_change(&mut commit_rx, &mut approval_metadata_seq) => {
+                    if !ok { return; }
+                }
                 result = nudge_rx.changed() => { if result.is_err() { return; } }
                 _ = sleep(MAX_SYNC_BACKOFF) => {}
             }
@@ -1933,6 +1943,7 @@ async fn publish_presence(
     let mut connections = JoinSet::new();
     let mut active = BTreeMap::<EndpointId, (EndpointAddr, tokio::task::AbortHandle)>::new();
     loop {
+        let mut last_metadata_seq = changed.borrow_and_update().metadata_seq;
         let routes = lock(&store).and_then(|store| routes(&store, own));
         let addresses: BTreeMap<_, _> = match routes {
             Ok((current, network, addresses)) if current.id == group_id => addresses
@@ -1964,7 +1975,9 @@ async fn publish_presence(
         }
         let next_expiry = presence.next_local_expiry();
         tokio::select! {
-            result = changed.changed() => { if result.is_err() { break; } }
+            ok = crate::checkpoint::wait_for_metadata_change(&mut changed, &mut last_metadata_seq) => {
+                if !ok { break; }
+            }
             _ = async {
                 if let Some(deadline) = next_expiry {
                     tokio::time::sleep_until(deadline).await;
@@ -1996,7 +2009,8 @@ async fn wait_for_peer_online(
 async fn wait_for_presence_retry(
     delay: &mut Duration,
     target: EndpointId,
-    access_rx: &mut watch::Receiver<u64>,
+    access_rx: &mut watch::Receiver<crate::checkpoint::StoreMeta>,
+    last_metadata_seq: &mut u64,
     peer_online_rx: &mut watch::Receiver<(u64, Option<EndpointId>)>,
 ) -> bool {
     tokio::select! {
@@ -2004,8 +2018,8 @@ async fn wait_for_presence_retry(
             *delay = next_presence_backoff(*delay);
             true
         }
-        result = access_rx.changed() => {
-            if result.is_err() {
+        ok = crate::checkpoint::wait_for_metadata_change(access_rx, last_metadata_seq) => {
+            if !ok {
                 return false;
             }
             *delay = INITIAL_PRESENCE_BACKOFF;
@@ -2040,7 +2054,7 @@ async fn presence_with(
             .take()
             .filter(|connection| connection.close_reason().is_none());
         let reused = cached.is_some();
-        let _ = access_rx.borrow_and_update();
+        let mut last_metadata_seq = access_rx.borrow_and_update().metadata_seq;
         let _ = peer_online_rx.borrow_and_update();
         let result = async {
             let connection = match cached {
@@ -2069,6 +2083,7 @@ async fn presence_with(
             &mut delay,
             address.id,
             &mut access_rx,
+            &mut last_metadata_seq,
             &mut peer_online_rx,
         )
         .await
@@ -2355,10 +2370,9 @@ async fn serve_documents(
                 return Ok(RoomAccess::Denied);
             }
             if commit_rx.has_changed().unwrap_or(true) {
-                let storage = lock(rooms.store)?;
-                let _ = commit_rx.borrow_and_update();
-                let current_metadata_seq = storage.store_meta()?.metadata_seq;
+                let current_metadata_seq = commit_rx.borrow_and_update().metadata_seq;
                 if cached_metadata_seq != Some(current_metadata_seq) {
+                    let storage = lock(rooms.store)?;
                     cached_access =
                         Some(RoomAccessSnapshot::load(&storage, group_id, own, remote)?);
                     cached_metadata_seq = Some(current_metadata_seq);
@@ -4234,16 +4248,35 @@ mod tests {
         let sync = SyncHub::default();
         let target = SecretKey::generate().public();
         let other = SecretKey::generate().public();
-        let (_access_tx, mut access_rx) = watch::channel(0u64);
+        let (access_tx, mut access_rx) = watch::channel(crate::checkpoint::StoreMeta {
+            commit_seq: 0,
+            catalog_seq: 0,
+            metadata_seq: 0,
+        });
+        let mut last_metadata_seq = 0u64;
         let mut peer_online_rx = sync.subscribe_peer_online();
 
         let mut backoff = Duration::from_secs(30);
         let waiter = tokio::spawn(async move {
-            let cont =
-                wait_for_presence_retry(&mut backoff, target, &mut access_rx, &mut peer_online_rx)
-                    .await;
+            let cont = wait_for_presence_retry(
+                &mut backoff,
+                target,
+                &mut access_rx,
+                &mut last_metadata_seq,
+                &mut peer_online_rx,
+            )
+            .await;
             (cont, backoff)
         });
+
+        // Unrelated prose/plugin commit (commit_seq bumps, metadata_seq unchanged) must not wake backoff.
+        access_tx.send_replace(crate::checkpoint::StoreMeta {
+            commit_seq: 1,
+            catalog_seq: 1,
+            metadata_seq: 0,
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
 
         // Unrelated peer coming online must not wake the backoff waiter for `target`.
         sync.peer_inbound_connected(other);

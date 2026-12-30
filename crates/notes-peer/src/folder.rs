@@ -2053,7 +2053,29 @@ impl<'a> FolderProjection<'a> {
         checkpoint: &RoomCheckpoint,
         writes: &[(&str, &RoomCheckpoint)],
     ) -> Result<()> {
-        let job = self.stage_note_projection(room, path, writes)?;
+        self.commit_editor_note_inner(room, path, checkpoint, writes, None)
+    }
+
+    pub(crate) fn commit_editor_note_and_delete_draft(
+        &mut self,
+        room: &str,
+        path: &WorkspacePath,
+        checkpoint: &RoomCheckpoint,
+        writes: &[(&str, &RoomCheckpoint)],
+        draft_path: &WorkspacePath,
+    ) -> Result<()> {
+        self.commit_editor_note_inner(room, path, checkpoint, writes, Some(draft_path))
+    }
+
+    fn commit_editor_note_inner(
+        &mut self,
+        room: &str,
+        path: &WorkspacePath,
+        checkpoint: &RoomCheckpoint,
+        writes: &[(&str, &RoomCheckpoint)],
+        delete_draft: Option<&WorkspacePath>,
+    ) -> Result<()> {
+        let job = self.stage_note_projection_inner(room, path, writes, delete_draft)?;
         // The journal and note are durable. Keep the pending job if the file
         // changes or becomes unavailable during this handoff.
         if self.finish_projection(job, checkpoint).is_err()
@@ -2069,6 +2091,16 @@ impl<'a> FolderProjection<'a> {
         room: &str,
         path: &WorkspacePath,
         writes: &[(&str, &RoomCheckpoint)],
+    ) -> Result<FileProjection> {
+        self.stage_note_projection_inner(room, path, writes, None)
+    }
+
+    fn stage_note_projection_inner(
+        &mut self,
+        room: &str,
+        path: &WorkspacePath,
+        writes: &[(&str, &RoomCheckpoint)],
+        delete_draft: Option<&WorkspacePath>,
     ) -> Result<FileProjection> {
         let previous = self.store.projection(room)?;
         ensure!(
@@ -2086,7 +2118,12 @@ impl<'a> FolderProjection<'a> {
             expected: previous.and_then(|job| job.expected),
             pending: true,
         };
-        self.store.save_with_projection(writes, Some(&job))?;
+        if let Some(draft_path) = delete_draft {
+            self.store
+                .save_with_projection_and_delete_draft(writes, Some(&job), draft_path)?;
+        } else {
+            self.store.save_with_projection(writes, Some(&job))?;
+        }
         Ok(job)
     }
 }

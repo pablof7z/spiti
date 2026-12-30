@@ -28,6 +28,29 @@ pub struct StoreMeta {
     pub metadata_seq: u64,
 }
 
+/// Waits on `commit_tx` without acquiring the store mutex until `metadata_seq`
+/// advances past `*last_metadata_seq`. Returns `false` if the store closed.
+pub async fn wait_for_metadata_change(
+    rx: &mut watch::Receiver<StoreMeta>,
+    last_metadata_seq: &mut u64,
+) -> bool {
+    let current = rx.borrow_and_update().metadata_seq;
+    if current != *last_metadata_seq {
+        *last_metadata_seq = current;
+        return true;
+    }
+    loop {
+        if rx.changed().await.is_err() {
+            return false;
+        }
+        let current = rx.borrow_and_update().metadata_seq;
+        if current != *last_metadata_seq {
+            *last_metadata_seq = current;
+            return true;
+        }
+    }
+}
+
 fn room_sync_order(room: &str) -> u8 {
     match room {
         PEOPLE_ROOM => 0,
@@ -499,7 +522,7 @@ pub struct CheckpointStore {
     author: u64,
     incarnation: uuid::Uuid,
     pub(crate) running_note_actions: std::collections::HashSet<String>,
-    commit_tx: watch::Sender<u64>,
+    commit_tx: watch::Sender<StoreMeta>,
     blobs: crate::blobs::LocalBlobStore,
     #[cfg(test)]
     plugin_registry: Option<Arc<crate::plugins::PluginRegistry>>,
@@ -781,6 +804,15 @@ impl CheckpointStore {
                  deleted_seq INTEGER NOT NULL
              ) STRICT;
              CREATE INDEX IF NOT EXISTS idx_room_deleted_seq ON room_deleted (deleted_seq);
+             CREATE TABLE IF NOT EXISTS room_commit_log (
+                 seq INTEGER NOT NULL,
+                 room TEXT NOT NULL,
+                 peer TEXT,
+                 origin INTEGER,
+                 PRIMARY KEY (seq, room)
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS idx_room_commit_log_room_seq
+                 ON room_commit_log (room, seq);
              CREATE TABLE IF NOT EXISTS file_projection (
                  room TEXT PRIMARY KEY NOT NULL,
                  path TEXT NOT NULL,
@@ -820,18 +852,24 @@ impl CheckpointStore {
                 .ok()
                 .context("invalid local Loro peer ID")?,
         ) & i64::MAX as u64;
-        let initial_commit_seq: i64 = db.query_row(
-            "SELECT commit_seq FROM store_meta WHERE singleton = 1",
+        let (initial_commit_seq, initial_catalog_seq, initial_metadata_seq): (i64, i64, i64) = db
+            .query_row(
+            "SELECT commit_seq, catalog_seq, metadata_seq FROM store_meta WHERE singleton = 1",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
+        let initial_meta = StoreMeta {
+            commit_seq: initial_commit_seq.max(0) as u64,
+            catalog_seq: initial_catalog_seq.max(0) as u64,
+            metadata_seq: initial_metadata_seq.max(0) as u64,
+        };
         let blobs = crate::blobs::LocalBlobStore::for_state_path(path);
         let store = Self {
             db,
             author,
             incarnation: uuid::Uuid::new_v4(),
             running_note_actions: Default::default(),
-            commit_tx: watch::Sender::new(initial_commit_seq.max(0) as u64),
+            commit_tx: watch::Sender::new(initial_meta),
             blobs,
             #[cfg(test)]
             plugin_registry: None,
@@ -1043,12 +1081,12 @@ impl CheckpointStore {
         Ok(cp)
     }
 
-    pub fn subscribe_commits(&self) -> watch::Receiver<u64> {
+    pub fn subscribe_commits(&self) -> watch::Receiver<StoreMeta> {
         self.commit_tx.subscribe()
     }
 
     pub fn commit_seq(&self) -> u64 {
-        *self.commit_tx.borrow()
+        self.commit_tx.borrow().commit_seq
     }
 
     pub fn store_meta(&self) -> Result<StoreMeta> {
@@ -1076,9 +1114,9 @@ impl CheckpointStore {
         }
         let exclude = exclude_peer.map(|peer| peer.to_string());
         let mut stmt = self.db.prepare_cached(
-            "SELECT room FROM room_checkpoint
-             WHERE updated_seq > ?1
-               AND (?2 IS NULL OR last_peer IS NULL OR last_peer != ?2)",
+            "SELECT DISTINCT room FROM room_commit_log
+             WHERE seq > ?1
+               AND (?2 IS NULL OR peer IS NULL OR peer != ?2)",
         )?;
         let rows = stmt.query_map(params![after_seq as i64, exclude.as_deref()], |row| {
             row.get::<_, String>(0)
@@ -1110,14 +1148,10 @@ impl CheckpointStore {
         }
         let origin_i64 = exclude_origin.map(|v| v as i64);
         let mut stmt = self.db.prepare_cached(
-            "SELECT room FROM room_checkpoint
-             WHERE room LIKE 'plugin/%'
-               AND updated_seq > ?1
-               AND (?2 IS NULL OR last_origin IS NULL OR last_origin != ?2)
-             UNION
-             SELECT room FROM room_deleted
-             WHERE room LIKE 'plugin/%'
-               AND deleted_seq > ?1",
+            "SELECT DISTINCT room FROM room_commit_log
+             WHERE seq > ?1
+               AND room LIKE 'plugin/%'
+               AND (?2 IS NULL OR origin IS NULL OR origin != ?2)",
         )?;
         let rows = stmt.query_map(params![after_seq as i64, origin_i64], |row| {
             row.get::<_, String>(0)
@@ -1169,23 +1203,36 @@ impl CheckpointStore {
     pub(crate) fn record_unsuppressed_plugin_change(&mut self, note_id: uuid::Uuid) -> Result<()> {
         let room = crate::plugins::note_data::plugin_data_room(note_id);
         let tx = self.db.transaction()?;
-        let current_seq: i64 = tx.query_row(
-            "SELECT commit_seq FROM store_meta WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )?;
+        let (current_seq, current_catalog_seq, current_metadata_seq): (i64, i64, i64) = tx
+            .query_row(
+                "SELECT commit_seq, catalog_seq, metadata_seq FROM store_meta WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
         let next_seq = current_seq.max(0) as u64 + 1;
         let next_seq_i64 = next_seq as i64;
         tx.execute(
             "UPDATE room_checkpoint SET updated_seq = ?1, last_origin = NULL WHERE room = ?2",
-            params![next_seq_i64, room],
+            params![next_seq_i64, &room],
+        )?;
+        tx.execute(
+            "INSERT INTO room_commit_log (seq, room, peer, origin)
+             VALUES (?1, ?2, NULL, NULL)
+             ON CONFLICT(seq, room) DO UPDATE SET
+                 peer = NULL,
+                 origin = NULL",
+            params![next_seq_i64, &room],
         )?;
         tx.execute(
             "UPDATE store_meta SET commit_seq = ?1 WHERE singleton = 1",
             [next_seq_i64],
         )?;
         tx.commit()?;
-        self.commit_tx.send_replace(next_seq);
+        self.commit_tx.send_replace(StoreMeta {
+            commit_seq: next_seq,
+            catalog_seq: current_catalog_seq.max(0) as u64,
+            metadata_seq: current_metadata_seq.max(0) as u64,
+        });
         Ok(())
     }
 
@@ -1320,7 +1367,7 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         local_origin: Option<u64>,
     ) -> Result<()> {
-        self.commit_with_source(checkpoints, &[], &[], &[], None, local_origin, true)
+        self.commit_with_source(checkpoints, &[], &[], &[], None, None, local_origin, true)
     }
 
     pub fn save_from_peer(
@@ -1335,6 +1382,7 @@ impl CheckpointStore {
             &[],
             &[],
             &[],
+            None,
             Some(source),
             None,
             broadcast_change,
@@ -1345,13 +1393,23 @@ impl CheckpointStore {
         self.save_with_projection(checkpoints, None)
     }
 
+    /// Atomically saves `checkpoints` and deletes the local draft at `draft_path`
+    /// in a single SQLite transaction.
+    pub fn save_all_and_delete_draft(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        draft_path: &WorkspacePath,
+    ) -> Result<()> {
+        self.save_with_projection_and_delete_draft(checkpoints, None, draft_path)
+    }
+
     /// Atomically saves `checkpoints` and deletes `deleted_rooms` in a single SQLite transaction.
     pub fn save_and_delete_rooms(
         &mut self,
         checkpoints: &[(&str, &RoomCheckpoint)],
         deleted_rooms: &[&str],
     ) -> Result<()> {
-        self.commit_with_source(checkpoints, &[], &[], deleted_rooms, None, None, true)
+        self.commit_with_source(checkpoints, &[], &[], deleted_rooms, None, None, None, true)
     }
 
     pub fn projection(&self, room: &str) -> Result<Option<FileProjection>> {
@@ -1387,7 +1445,28 @@ impl CheckpointStore {
         projection: Option<&FileProjection>,
     ) -> Result<()> {
         let slice = projection.map(std::slice::from_ref).unwrap_or(&[]);
-        self.commit_with_source(checkpoints, slice, &[], &[], None, None, true)
+        self.commit_with_source(checkpoints, slice, &[], &[], None, None, None, true)
+    }
+
+    /// Atomically saves `checkpoints`, updates `projection`, and deletes the local
+    /// draft at `draft_path` in a single SQLite transaction.
+    pub fn save_with_projection_and_delete_draft(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        projection: Option<&FileProjection>,
+        draft_path: &WorkspacePath,
+    ) -> Result<()> {
+        let slice = projection.map(std::slice::from_ref).unwrap_or(&[]);
+        self.commit_with_source(
+            checkpoints,
+            slice,
+            &[],
+            &[],
+            Some(draft_path),
+            None,
+            None,
+            true,
+        )
     }
 
     pub fn save_with_projections(
@@ -1395,7 +1474,7 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         projections: &[FileProjection],
     ) -> Result<()> {
-        self.commit_with_source(checkpoints, projections, &[], &[], None, None, true)
+        self.commit_with_source(checkpoints, projections, &[], &[], None, None, None, true)
     }
 
     pub fn reset_folder_projections(&mut self, folder_id: &[u8]) -> Result<()> {
@@ -1415,7 +1494,7 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         settings: &[(&str, &[u8])],
     ) -> Result<()> {
-        self.commit_with_source(checkpoints, &[], settings, &[], None, None, true)
+        self.commit_with_source(checkpoints, &[], settings, &[], None, None, None, true)
     }
 
     pub(crate) fn incarnation(&self) -> uuid::Uuid {
@@ -1441,7 +1520,17 @@ impl CheckpointStore {
         checkpoints: &[(&str, &RoomCheckpoint)],
         receipt: NoteActionReceiptWrite<'_>,
     ) -> Result<()> {
-        self.commit_transaction(checkpoints, &[], &[], &[], None, None, true, Some(receipt))
+        self.commit_transaction(
+            checkpoints,
+            &[],
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            true,
+            Some(receipt),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1451,6 +1540,7 @@ impl CheckpointStore {
         projections: &[FileProjection],
         settings: &[(&str, &[u8])],
         deleted_rooms: &[&str],
+        delete_draft: Option<&WorkspacePath>,
         source: Option<EndpointId>,
         local_origin: Option<u64>,
         broadcast_change: bool,
@@ -1460,6 +1550,7 @@ impl CheckpointStore {
             projections,
             settings,
             deleted_rooms,
+            delete_draft,
             source,
             local_origin,
             broadcast_change,
@@ -1474,6 +1565,7 @@ impl CheckpointStore {
         projections: &[FileProjection],
         settings: &[(&str, &[u8])],
         deleted_rooms: &[&str],
+        delete_draft: Option<&WorkspacePath>,
         source: Option<EndpointId>,
         local_origin: Option<u64>,
         broadcast_change: bool,
@@ -1488,16 +1580,22 @@ impl CheckpointStore {
         #[cfg(not(test))]
         let registry = crate::plugins::PluginRegistry::compiled();
         let transaction = self.db.transaction()?;
-        let current_seq: i64 = transaction.query_row(
-            "SELECT commit_seq FROM store_meta WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )?;
+        let (current_seq, current_catalog_seq, current_metadata_seq): (i64, i64, i64) = transaction
+            .query_row(
+                "SELECT commit_seq, catalog_seq, metadata_seq FROM store_meta WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
         let next_seq = current_seq.max(0) as u64 + 1;
         let next_seq_i64 = next_seq as i64;
         let source_peer = source.map(|s| s.to_string());
         let origin_i64 = local_origin.map(|v| v as i64);
 
+        if let Some(draft_path) = delete_draft {
+            transaction
+                .prepare_cached("DELETE FROM local_drafts WHERE path_lower = ?1")?
+                .execute([draft_path.comparison_key()])?;
+        }
         for (name, value) in settings {
             transaction.execute(
                 "INSERT INTO peer_setting VALUES (?1, ?2)
@@ -1535,7 +1633,7 @@ impl CheckpointStore {
             if version_changed && *room == CATALOG_ROOM {
                 catalog_written = true;
             }
-            let stamp_seq = broadcast_change || version_changed;
+            let stamp_seq = broadcast_change || (version_changed && !applied.is_empty());
             if stamp_seq {
                 any_commit_change = true;
                 if matches!(*room, CATALOG_ROOM | PEOPLE_ROOM) || room.starts_with("note/") {
@@ -1547,6 +1645,20 @@ impl CheckpointStore {
                 ) {
                     metadata_seq_bump = true;
                 }
+                transaction
+                    .prepare_cached(
+                        "INSERT INTO room_commit_log (seq, room, peer, origin)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(seq, room) DO UPDATE SET
+                             peer = excluded.peer,
+                             origin = excluded.origin",
+                    )?
+                    .execute(params![
+                        next_seq_i64,
+                        room,
+                        source_peer.as_deref(),
+                        origin_i64,
+                    ])?;
             }
             let row_updated_seq = if stamp_seq { next_seq_i64 } else { 0 };
             let row_remote_seq = if stamp_seq && source.is_some() {
@@ -1598,6 +1710,15 @@ impl CheckpointStore {
                          ON CONFLICT(room) DO UPDATE SET deleted_seq = excluded.deleted_seq",
                     )?
                     .execute(params![room, next_seq_i64])?;
+                transaction
+                    .prepare_cached(
+                        "INSERT INTO room_commit_log (seq, room, peer, origin)
+                         VALUES (?1, ?2, NULL, NULL)
+                         ON CONFLICT(seq, room) DO UPDATE SET
+                             peer = NULL,
+                             origin = NULL",
+                    )?
+                    .execute(params![next_seq_i64, room])?;
                 if matches!(*room, CATALOG_ROOM | PEOPLE_ROOM) || room.starts_with("note/") {
                     catalog_seq_bump = true;
                 }
@@ -1626,6 +1747,7 @@ impl CheckpointStore {
             for (room, checkpoint) in checkpoints {
                 if *room == CATALOG_ROOM {
                     search_index::sync_catalog_in_tx(&transaction, &checkpoint.document)?;
+                    evict_colliding_local_drafts_in_tx(&transaction)?;
                     if prune_tombstoned_plugin_data_in_tx(
                         &transaction,
                         self.author,
@@ -1740,7 +1862,17 @@ impl CheckpointStore {
                 ],
             )?;
         }
-        if any_commit_change {
+        let next_meta = if any_commit_change {
+            let next_catalog_seq = if catalog_seq_bump {
+                next_seq
+            } else {
+                current_catalog_seq.max(0) as u64
+            };
+            let next_metadata_seq = if metadata_seq_bump {
+                next_seq
+            } else {
+                current_metadata_seq.max(0) as u64
+            };
             transaction.execute(
                 "UPDATE store_meta
                  SET commit_seq = ?1,
@@ -1749,10 +1881,17 @@ impl CheckpointStore {
                  WHERE singleton = 1",
                 params![next_seq_i64, catalog_seq_bump, metadata_seq_bump],
             )?;
-        }
+            Some(StoreMeta {
+                commit_seq: next_seq,
+                catalog_seq: next_catalog_seq,
+                metadata_seq: next_metadata_seq,
+            })
+        } else {
+            None
+        };
         transaction.commit()?;
-        if any_commit_change {
-            self.commit_tx.send_replace(next_seq);
+        if let Some(meta) = next_meta {
+            self.commit_tx.send_replace(meta);
         }
         Ok(())
     }
@@ -2099,6 +2238,14 @@ fn prune_tombstoned_plugin_data_in_tx(
                 )?;
                 tx.prepare_cached("DELETE FROM room_deleted WHERE room = ?1")?
                     .execute([PLUGIN_DATA_ROOM])?;
+                tx.prepare_cached(
+                    "INSERT INTO room_commit_log (seq, room, peer, origin)
+                     VALUES (?1, ?2, ?3, NULL)
+                     ON CONFLICT(seq, room) DO UPDATE SET
+                         peer = excluded.peer,
+                         origin = NULL",
+                )?
+                .execute(params![next_seq_i64, PLUGIN_DATA_ROOM, source_peer])?;
             }
         }
     }
@@ -2111,6 +2258,13 @@ fn prune_tombstoned_plugin_data_in_tx(
              VALUES (?1, ?2)
              ON CONFLICT(room) DO UPDATE SET deleted_seq = excluded.deleted_seq",
         )?;
+        let mut record_commit_log = tx.prepare_cached(
+            "INSERT INTO room_commit_log (seq, room, peer, origin)
+             VALUES (?1, ?2, NULL, NULL)
+             ON CONFLICT(seq, room) DO UPDATE SET
+                 peer = NULL,
+                 origin = NULL",
+        )?;
         let mut del_prop = tx.prepare_cached(
             "DELETE FROM search_property WHERE room = ?1 AND source != 'frontmatter'",
         )?;
@@ -2122,6 +2276,7 @@ fn prune_tombstoned_plugin_data_in_tx(
             if del_room.execute([&plugin_room])? != 0 {
                 any_deleted = true;
                 record_deleted.execute(params![&plugin_room, next_seq_i64])?;
+                record_commit_log.execute(params![next_seq_i64, &plugin_room])?;
             }
             tx.prepare_cached("DELETE FROM note_action_receipt WHERE document = ?1")?
                 .execute([note_id.to_string()])?;
@@ -2131,6 +2286,61 @@ fn prune_tombstoned_plugin_data_in_tx(
     }
 
     Ok(plugin_catalog_changed || any_deleted)
+}
+
+/// Atomically renames any `local_drafts` row whose `path_lower` now collides
+/// with an active `search_catalog` entry inside the same SQLite transaction.
+fn evict_colliding_local_drafts_in_tx(tx: &Transaction<'_>) -> Result<bool> {
+    let drafts: Vec<(String, String)> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT path, path_lower
+             FROM local_drafts
+             ORDER BY path_lower ASC, path ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    if drafts.is_empty() {
+        return Ok(false);
+    }
+    let claimed_keys: HashSet<String> = {
+        let mut stmt = tx.prepare_cached("SELECT path_lower FROM search_catalog")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<std::result::Result<HashSet<_>, _>>()?
+    };
+    let colliding: Vec<String> = drafts
+        .iter()
+        .filter(|(_, path_lower)| claimed_keys.contains(path_lower))
+        .map(|(path, _)| path.clone())
+        .collect();
+    if colliding.is_empty() {
+        return Ok(false);
+    }
+    let mut used = claimed_keys;
+    for (_, path_lower) in &drafts {
+        used.insert(path_lower.clone());
+    }
+    let mut update_stmt =
+        tx.prepare_cached("UPDATE local_drafts SET path = ?1, path_lower = ?2 WHERE path = ?3")?;
+    for old_path in colliding {
+        let old_wp = WorkspacePath::parse(&old_path)?;
+        let dir = old_wp.parent_dir();
+        let stem = old_wp
+            .as_str()
+            .rsplit('/')
+            .next()
+            .unwrap_or("note")
+            .strip_suffix(".md")
+            .unwrap_or("note");
+        let moved = WorkspacePath::parse_normalized(
+            &crate::workspace_path::select_note_storage_path(dir, stem, &used),
+        )?;
+        used.insert(moved.comparison_key());
+        update_stmt.execute(params![moved.as_str(), moved.comparison_key(), &old_path])?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -2235,7 +2445,7 @@ mod tests {
         crate::workspace::write_note_content(&note_cp.document, "Hello").unwrap();
         store.save(&note_room, &note_cp).unwrap();
         assert!(rx.has_changed().unwrap());
-        assert_eq!(*rx.borrow_and_update(), 1);
+        assert_eq!(rx.borrow_and_update().commit_seq, 1);
         assert_eq!(
             store.store_meta().unwrap(),
             StoreMeta {
@@ -2353,5 +2563,129 @@ mod tests {
         crate::workspace::write_note_content(&cp.document, "Migrated").unwrap();
         store.save(&room, &cp).unwrap();
         assert_eq!(store.changed_rooms_since(0, None).unwrap(), (1, vec![room]));
+    }
+
+    #[test]
+    fn commit_log_preserves_foreign_plugin_update_across_subsequent_local_origin_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = CheckpointStore::open(&temp.path().join("bug4.sqlite")).unwrap();
+        let peer_remote = iroh::SecretKey::from_bytes(&[7u8; 32]).public();
+        let note_id = uuid::Uuid::new_v4();
+        let plugin_room = crate::plugins::note_data::plugin_data_room(note_id);
+        let local_origin = 42u64;
+
+        // Seq N: remote/foreign plugin update arrives (origin = None).
+        let cp1 = store.load(&plugin_room).unwrap();
+        cp1.document
+            .get_map("plugin:pad")
+            .insert("remote", "1")
+            .unwrap();
+        cp1.document.commit();
+        store
+            .save_from_peer(&plugin_room, &cp1, peer_remote, true)
+            .unwrap();
+        let seq_before_remote = store.commit_seq() - 1;
+
+        // Seq N+1: local-origin UI write lands on the same plugin room.
+        let cp2 = store.load(&plugin_room).unwrap();
+        cp2.document
+            .get_map("plugin:pad")
+            .insert("local", "2")
+            .unwrap();
+        cp2.document.commit();
+        store
+            .save_with_local_origin(&plugin_room, &cp2, Some(local_origin))
+            .unwrap();
+
+        // Observer excluding `local_origin` since `seq_before_remote` MUST still see `note_id`
+        // from the earlier foreign commit at seq N.
+        let (_, notes) = store
+            .changed_plugin_notes_since(seq_before_remote, Some(local_origin))
+            .unwrap();
+        assert_eq!(notes, vec![note_id]);
+    }
+
+    #[test]
+    fn commit_log_preserves_local_or_peer_c_write_across_subsequent_peer_b_save() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = CheckpointStore::open(&temp.path().join("bug5.sqlite")).unwrap();
+        let peer_b = iroh::SecretKey::from_bytes(&[8u8; 32]).public();
+        let peer_c = iroh::SecretKey::from_bytes(&[9u8; 32]).public();
+        let note_room = crate::workspace::note_room(uuid::Uuid::new_v4());
+
+        // Seq N: peer_c (or local) writes note_room.
+        let cp1 = store.load(&note_room).unwrap();
+        crate::workspace::write_note_content(&cp1.document, "From C").unwrap();
+        store
+            .save_from_peer(&note_room, &cp1, peer_c, true)
+            .unwrap();
+        let seq_before_c = store.commit_seq() - 1;
+
+        // Seq N+1: peer_b writes the same room.
+        let cp2 = store.load(&note_room).unwrap();
+        crate::workspace::write_note_content(&cp2.document, "From B").unwrap();
+        store
+            .save_from_peer(&note_room, &cp2, peer_b, true)
+            .unwrap();
+
+        // Sync loop for peer_b querying since `seq_before_c` with exclude_peer = Some(peer_b)
+        // MUST still see `note_room` because seq N came from peer_c.
+        let (_, rooms) = store
+            .changed_rooms_since(seq_before_c, Some(peer_b))
+            .unwrap();
+        assert_eq!(rooms, vec![note_room]);
+    }
+
+    #[test]
+    fn catalog_commit_atomically_deletes_published_draft_and_evicts_colliding_draft() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = CheckpointStore::open(&temp.path().join("atomic_drafts.sqlite")).unwrap();
+
+        let published_draft_path = WorkspacePath::parse("inbox/publish-me.md").unwrap();
+        let colliding_draft_path = WorkspacePath::parse("inbox/collide.md").unwrap();
+        store
+            .save_draft(&published_draft_path, "# Publish\n", 100)
+            .unwrap();
+        store
+            .save_draft(&colliding_draft_path, "# Collide\n", 200)
+            .unwrap();
+
+        let catalog_doc = store.load(CATALOG_ROOM).unwrap();
+        let catalog = crate::workspace::Catalog::load(&catalog_doc.document).unwrap();
+        let id1 = uuid::Uuid::new_v4();
+        let id2 = uuid::Uuid::new_v4();
+        catalog
+            .insert(&catalog_doc.document, id1, &published_draft_path)
+            .unwrap();
+        catalog
+            .insert(&catalog_doc.document, id2, &colliding_draft_path)
+            .unwrap();
+
+        store
+            .save_all_and_delete_draft(&[(CATALOG_ROOM, &catalog_doc)], &published_draft_path)
+            .unwrap();
+
+        // Published draft was deleted atomically; colliding draft was evicted to a non-colliding path.
+        assert!(store.read_draft(&published_draft_path).unwrap().is_none());
+        assert!(store.read_draft(&colliding_draft_path).unwrap().is_none());
+        let remaining = store.list_drafts().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_ne!(remaining[0].path, "inbox/collide.md");
+        assert_eq!(remaining[0].markdown, "# Collide\n");
+    }
+
+    #[test]
+    fn save_from_peer_with_broadcast_false_does_not_stamp_commit_log() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = CheckpointStore::open(&temp.path().join("no_broadcast.sqlite")).unwrap();
+        let peer_a = iroh::SecretKey::from_bytes(&[10u8; 32]).public();
+        let empty_room = crate::workspace::note_room(uuid::Uuid::new_v4());
+        let empty_cp = store.load(&empty_room).unwrap();
+
+        store
+            .save_from_peer(&empty_room, &empty_cp, peer_a, false)
+            .unwrap();
+        assert_eq!(store.commit_seq(), 0);
+        assert_eq!(store.changed_rooms_since(0, None).unwrap(), (0, vec![]));
     }
 }

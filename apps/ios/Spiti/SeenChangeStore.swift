@@ -47,12 +47,13 @@ final class SeenChangeStore {
                 return []
             }
             updated.seenByNoteID = Dictionary(
-                uniqueKeysWithValues: notes.map { note in
+                notes.filter { !$0.noteID.isEmpty }.map { note in
                     (
                         note.noteID,
                         SeenEntry(remoteVersion: note.remoteVersion, contentHash: note.contentHash)
                     )
-                }
+                },
+                uniquingKeysWith: { _, latest in latest }
             )
             updated.carriedUnseenNoteIDs = []
             updated.bootstrapped = true

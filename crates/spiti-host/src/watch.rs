@@ -116,7 +116,7 @@ impl WatcherState {
         local_endpoint: EndpointId,
         watch_path: LogicalPath,
         ignore_agent_edits: bool,
-    ) -> Result<(Self, watch::Receiver<u64>, u64)> {
+    ) -> Result<(Self, watch::Receiver<notes_peer::StoreMeta>, u64)> {
         let change_rx = store.subscribe_commits();
         let cursor = store.commit_seq();
 
@@ -699,7 +699,7 @@ pub async fn watch_path(
         }
 
         // Drain any changes recorded since `cursor` before waiting.
-        let latest_seq = *change_rx.borrow_and_update();
+        let latest_seq = change_rx.borrow_and_update().commit_seq;
         if latest_seq != cursor {
             let prev_cursor = cursor;
             let workspace = entry.workspace.clone();

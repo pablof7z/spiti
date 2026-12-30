@@ -19,7 +19,7 @@ use super::ffi::{
 use super::note_data::plugin_data_room;
 
 pub(crate) struct NoteObservation {
-    commits: watch::Receiver<u64>,
+    commits: watch::Receiver<crate::checkpoint::StoreMeta>,
 }
 
 impl NoteObservation {
@@ -30,7 +30,7 @@ impl NoteObservation {
     }
 
     fn watermark(&self) -> FfiNoteObservationWatermark {
-        let seq = *self.commits.borrow();
+        let seq = self.commits.borrow().commit_seq;
         FfiNoteObservationWatermark {
             text: seq,
             access: seq,

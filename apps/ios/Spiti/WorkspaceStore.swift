@@ -1480,14 +1480,16 @@ final class WorkspaceStore {
                 assetRevisionTick += 1
             }
         }
-        let fingerprints = saved.map {
-            SeenNoteFingerprint(
-                noteID: $0.noteId,
-                path: $0.path,
-                remoteVersion: $0.remoteVersion,
-                contentHash: $0.contentHash
-            )
-        }
+        let fingerprints = saved
+            .filter { !$0.isDraft && !$0.noteId.isEmpty }
+            .map {
+                SeenNoteFingerprint(
+                    noteID: $0.noteId,
+                    path: $0.path,
+                    remoteVersion: $0.remoteVersion,
+                    contentHash: $0.contentHash
+                )
+            }
         latestNoteFingerprints = Dictionary(
             fingerprints.map { ($0.path.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
@@ -3495,14 +3497,16 @@ final class WorkspaceStore {
         localWriteGeneration &+= 1
         try? reload()
         if let savedAfter = try? notes.localEditorSnapshot().notes {
-            let fingerprintsAfter = savedAfter.map {
-                SeenNoteFingerprint(
-                    noteID: $0.noteId,
-                    path: $0.path,
-                    remoteVersion: $0.remoteVersion,
-                    contentHash: $0.contentHash
-                )
-            }
+            let fingerprintsAfter = savedAfter
+                .filter { !$0.isDraft && !$0.noteId.isEmpty }
+                .map {
+                    SeenNoteFingerprint(
+                        noteID: $0.noteId,
+                        path: $0.path,
+                        remoteVersion: $0.remoteVersion,
+                        contentHash: $0.contentHash
+                    )
+                }
             let byLowerAfter = Dictionary(
                 fingerprintsAfter.map { ($0.path.lowercased(), $0) },
                 uniquingKeysWith: { first, _ in first }

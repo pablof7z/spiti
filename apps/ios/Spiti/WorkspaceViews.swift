@@ -1631,8 +1631,8 @@ struct WorkspaceDocumentScreen: View {
         if published != path {
             movedDocumentFrom = path; activePath = published
             editorFlushHandle.promoteDraftPath?(published)
-            sync.showNote(published, editing: isEditorFocused)
         }
+        sync.showNote(published, editing: isEditorFocused)
         if notifyRoute { onDraftCommitted?(published) }
         activeDraft = nil
     }

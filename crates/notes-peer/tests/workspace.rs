@@ -385,7 +385,18 @@ fn adv_repro_2b_publish_draft_hijacks_colliding_published_note() -> Result<()> {
         guard.save_all(&[(CATALOG_ROOM, &cat_doc), (pub_room.as_str(), &pub_cp)])?;
     }
 
-    let published = notes.publish_draft("inbox/meeting.md".into(), Some("my-draft".into()))?;
+    // Atomic catalog eviction moves the colliding local draft off `inbox/meeting.md`
+    // inside the same transaction so it never shadows or collides with the published note.
+    let evicted_draft = notes
+        .local_editor_snapshot()?
+        .notes
+        .into_iter()
+        .find(|n| n.is_draft)
+        .expect("colliding draft must survive atomic eviction");
+    assert_ne!(evicted_draft.path, "inbox/meeting.md");
+    assert_eq!(evicted_draft.markdown, "# My Draft\n");
+
+    let published = notes.publish_draft(evicted_draft.path, Some("my-draft".into()))?;
     assert_ne!(
         published.note.note_id,
         pub_id.to_string(),

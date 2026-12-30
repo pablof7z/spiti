@@ -730,11 +730,6 @@ fn move_note_tree_inner(
         None => store.load(CATALOG_ROOM)?,
     };
     let catalog = Catalog::load(&catalog_doc.document)?;
-    let claimed_dest_keys: HashSet<String> = note_mapping
-        .values()
-        .filter_map(|p| WorkspacePath::parse(p).ok().map(|wp| wp.comparison_key()))
-        .collect();
-    let _ = store.evict_colliding_local_drafts(&claimed_dest_keys)?;
     let claims = catalog.claims();
     let mut deleted_note_rooms = Vec::new();
     for (old_p, new_p) in &note_mapping {
