@@ -580,6 +580,45 @@ def run_spec(
     return results
 
 
+def publish_results_to_spiti(
+    results: list[CheckResult],
+    note_path: str,
+    group: str = "personal",
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> list[str]:
+    """Attach verified screenshots from passing checks to a Spiti+ note via `spiti attach`."""
+    attached: list[str] = []
+    seen: set[str] = set()
+    for res in results:
+        if not res.passed:
+            continue
+        for media_str in res.media_paths:
+            if media_str in seen:
+                continue
+            path = Path(media_str)
+            if not path.is_file() or path.suffix.lower() not in IMAGE_MIME_TYPES:
+                continue
+            seen.add(media_str)
+            cmd = [
+                "spiti",
+                "attach",
+                note_path,
+                str(path),
+                "--alt",
+                res.name,
+                "-g",
+                group,
+            ]
+            proc = runner(cmd, capture_output=True, text=True, check=False)
+            if proc.returncode != 0:
+                raise VisualAssertConfigError(
+                    f"`spiti attach` failed for {path.name} (exit {proc.returncode}): "
+                    f"{(proc.stderr or proc.stdout).strip()[:400]}"
+                )
+            attached.append(str(path))
+    return attached
+
+
 def format_human_report(results: list[CheckResult]) -> str:
     lines: list[str] = []
     for res in results:
@@ -632,6 +671,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Vision provider (default: auto-detect from API keys, falling back to `codex`).",
     )
     parser.add_argument("--model", help="Override default model for the chosen provider.")
+    parser.add_argument(
+        "--publish-spiti",
+        metavar="NOTE_PATH",
+        help="When all visual checks pass, attach verified PNGs to this Spiti+ note (opt-in for UI deliveries).",
+    )
+    parser.add_argument(
+        "--spiti-group",
+        default="personal",
+        help="Spiti+ group for --publish-spiti (default: personal).",
+    )
     parser.add_argument("--json", dest="json_output", action="store_true", help="Print structured JSON output.")
     return parser
 
@@ -644,6 +693,7 @@ def main(argv: list[str] | None = None) -> int:
         model = args.model or default_model_for(provider)
 
         results: list[CheckResult]
+        published_files: list[str] = []
         if args.spec:
             if args.xcresult:
                 with tempfile.TemporaryDirectory(prefix="spiti-xcresult-attachments-") as tmpdir:
@@ -654,6 +704,12 @@ def main(argv: list[str] | None = None) -> int:
                         provider=provider,
                         model=model,
                     )
+                    if args.publish_spiti and all(r.passed for r in results):
+                        published_files = publish_results_to_spiti(
+                            results,
+                            note_path=args.publish_spiti,
+                            group=args.spiti_group,
+                        )
             elif args.attachments_dir:
                 results = run_spec(
                     spec_path=args.spec,
@@ -661,6 +717,12 @@ def main(argv: list[str] | None = None) -> int:
                     provider=provider,
                     model=model,
                 )
+                if args.publish_spiti and all(r.passed for r in results):
+                    published_files = publish_results_to_spiti(
+                        results,
+                        note_path=args.publish_spiti,
+                        group=args.spiti_group,
+                    )
             else:
                 raise VisualAssertConfigError("--spec requires --xcresult or --attachments-dir.")
         else:
@@ -691,22 +753,29 @@ def main(argv: list[str] | None = None) -> int:
                     is_comparison=is_comparison,
                 )
             ]
+            if args.publish_spiti and all(r.passed for r in results):
+                published_files = publish_results_to_spiti(
+                    results,
+                    note_path=args.publish_spiti,
+                    group=args.spiti_group,
+                )
 
         all_passed = all(r.passed for r in results)
         if args.json_output:
-            print(
-                json.dumps(
-                    {
-                        "pass": all_passed,
-                        "provider": provider,
-                        "model": model,
-                        "checks": [r.to_dict() for r in results],
-                    },
-                    indent=2,
-                )
-            )
+            payload: dict[str, Any] = {
+                "pass": all_passed,
+                "provider": provider,
+                "model": model,
+                "checks": [r.to_dict() for r in results],
+            }
+            if args.publish_spiti:
+                payload["published_spiti_note"] = args.publish_spiti
+                payload["published_attachments"] = published_files
+            print(json.dumps(payload, indent=2))
         else:
             print(format_human_report(results))
+            if published_files:
+                print(f"Published {len(published_files)} screenshot(s) to Spiti+ note: {args.publish_spiti}")
         return 0 if all_passed else 1
     except VisualAssertConfigError as exc:
         print(f"visual_assert.py: {exc}", file=sys.stderr)

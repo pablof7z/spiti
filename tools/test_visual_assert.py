@@ -136,6 +136,64 @@ class VisualAssertTests(unittest.TestCase):
             self.assertFalse(results[2].passed)
             self.assertIn("No attachment matching", results[2].error or "")
 
+    def test_publish_results_to_spiti_deduplicates_and_skips_failed_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            img1 = root / "shot1.png"
+            img2 = root / "shot2.png"
+            img1.write_bytes(b"\x89PNG\r\n\x1a\n")
+            img2.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+            results = [
+                visual_assert.CheckResult(
+                    name="Check A",
+                    media_paths=[str(img1)],
+                    provider="codex",
+                    model="codex-default",
+                    passed=True,
+                    statements=[],
+                ),
+                visual_assert.CheckResult(
+                    name="Check B",
+                    media_paths=[str(img1), str(img2)],
+                    provider="codex",
+                    model="codex-default",
+                    passed=True,
+                    statements=[],
+                ),
+                visual_assert.CheckResult(
+                    name="Check Failed",
+                    media_paths=[str(img2)],
+                    provider="codex",
+                    model="codex-default",
+                    passed=False,
+                    statements=[],
+                ),
+            ]
+            calls: list[list[str]] = []
+
+            class FakeProc:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> FakeProc:
+                calls.append(cmd)
+                return FakeProc()
+
+            attached = visual_assert.publish_results_to_spiti(
+                results,
+                note_path="projects/spiti/work/navigation/test",
+                group="personal",
+                runner=fake_runner,  # type: ignore[arg-type]
+            )
+            self.assertEqual(attached, [str(img1), str(img2)])
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(
+                calls[0],
+                ["spiti", "attach", "projects/spiti/work/navigation/test", str(img1), "--alt", "Check A", "-g", "personal"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
