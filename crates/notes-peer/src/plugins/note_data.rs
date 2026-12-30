@@ -1157,7 +1157,7 @@ mod tests {
                 value_json: r#"{"options":[]}"#.into(),
             },
         ];
-        let before = store.lock().unwrap().plugin_change_log().current_seq();
+        let before = store.lock().unwrap().commit_seq();
         assert!(
             note.upsert_entries("pad", &entries)
                 .unwrap_err()
@@ -1170,17 +1170,14 @@ mod tests {
             let store = store.lock().unwrap();
             let catalog = store.load(PLUGIN_DATA_ROOM).unwrap();
             assert!(!PluginDataCatalog::contains(&catalog.document, note_id));
-            assert_eq!(store.plugin_change_log().current_seq(), before);
+            assert_eq!(store.commit_seq(), before);
         }
         faults
             .execute_batch("DROP TRIGGER reject_plugin_checkpoint;")
             .unwrap();
         note.upsert_entries("pad", &entries).unwrap();
         assert_eq!(note.read_entries("pad").unwrap(), entries);
-        assert_eq!(
-            store.lock().unwrap().plugin_change_log().current_seq(),
-            before + 1
-        );
+        assert_eq!(store.lock().unwrap().commit_seq(), before + 1);
     }
 
     #[test]
@@ -1230,7 +1227,7 @@ mod tests {
                 .applied_version_and_pending(&plugin_room)
                 .unwrap()
                 .expect("plugin room checkpoint must exist");
-            (ver, guard.change_log().current_seq())
+            (ver, guard.commit_seq())
         };
 
         // Identical write must be a strict no-op: no Loro commit, no save, no did_mutate.
@@ -1244,7 +1241,7 @@ mod tests {
                 .applied_version_and_pending(&plugin_room)
                 .unwrap()
                 .expect("plugin room checkpoint must exist");
-            (ver, guard.change_log().current_seq())
+            (ver, guard.commit_seq())
         };
         assert_eq!(version_after_noop, version_after_first);
         assert_eq!(seq_after_noop, seq_after_first);
@@ -1260,7 +1257,7 @@ mod tests {
                 .applied_version_and_pending(&plugin_room)
                 .unwrap()
                 .expect("plugin room checkpoint must exist");
-            (ver, guard.change_log().current_seq())
+            (ver, guard.commit_seq())
         };
         assert_ne!(version_after_change, version_after_first);
         assert!(seq_after_change > seq_after_first);

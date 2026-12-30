@@ -9,7 +9,7 @@ use iroh::EndpointId;
 use loro::{LoroDoc, VersionVector};
 use notes_peer::{
     LocalNotes,
-    checkpoint::{CheckpointStore, FileCatalog, RoomChangeLog, RoomDelta},
+    checkpoint::{CheckpointStore, FileCatalog},
     group::People,
     history::{extract_note_changes_with_limit, latest_commit_attribution},
     logical_path::LogicalPath,
@@ -116,10 +116,9 @@ impl WatcherState {
         local_endpoint: EndpointId,
         watch_path: LogicalPath,
         ignore_agent_edits: bool,
-    ) -> Result<(Self, Arc<RoomChangeLog>, watch::Receiver<u64>, u64)> {
-        let change_log = store.change_log();
-        let change_rx = change_log.subscribe();
-        let cursor = change_log.current_seq();
+    ) -> Result<(Self, watch::Receiver<u64>, u64)> {
+        let change_rx = store.subscribe_commits();
+        let cursor = store.commit_seq();
 
         let files = store.file_catalog()?;
         let visible = visible_documents(&files, &watch_path);
@@ -170,68 +169,51 @@ impl WatcherState {
             known_notes,
             catalog_version: catalog.version,
         };
-        Ok((state, change_log, change_rx, cursor))
+        Ok((state, change_rx, cursor))
     }
 
     fn classify_delta(
         &mut self,
         store: &mut CheckpointStore,
-        change_log: &RoomChangeLog,
         prev_cursor: u64,
-        delta: RoomDelta,
+        rooms: Vec<String>,
     ) -> Result<ClassifiedDelta> {
-        match delta {
-            RoomDelta::Rooms { rooms, .. } => {
-                let mut batch = ClassifiedDelta::default();
-                for room in rooms {
-                    if room == CATALOG_ROOM {
-                        batch.catalog_changed = true;
-                        batch.catalog_remote |=
-                            change_log.has_remote_change_since(prev_cursor, CATALOG_ROOM);
-                    } else if room == SETTINGS_ROOM {
-                        batch.settings_changed = true;
-                        batch.settings_remote |=
-                            change_log.has_remote_change_since(prev_cursor, SETTINGS_ROOM);
-                    } else if let Some(uuid) = parse_note_room_uuid(&room) {
-                        let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
-                        batch
-                            .changed_notes
-                            .entry(uuid)
-                            .and_modify(|r| *r |= saw_remote)
-                            .or_insert(saw_remote);
-                    } else if let Some(uuid) = parse_plugin_data_room(&room) {
-                        if let Some(watched) = self.known_notes.get_mut(&uuid) {
-                            if !diff_indexed_plugin_props(
-                                store,
-                                uuid,
-                                &mut watched.plugin_properties,
-                            )? {
-                                watched.last_plugin_version =
-                                    resolve_current_plugin_version(store, &room)?;
-                                continue;
-                            }
-                        } else if !self.known_visible.contains(&uuid) {
-                            let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
-                            batch.hidden_plugin_notes.push((uuid, saw_remote));
-                            continue;
-                        }
-                        let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
-                        batch
-                            .changed_notes
-                            .entry(uuid)
-                            .and_modify(|r| *r |= saw_remote)
-                            .or_insert(saw_remote);
+        let mut batch = ClassifiedDelta::default();
+        for room in rooms {
+            if room == CATALOG_ROOM {
+                batch.catalog_changed = true;
+                batch.catalog_remote |= store.has_remote_change_since(prev_cursor, CATALOG_ROOM)?;
+            } else if room == SETTINGS_ROOM {
+                batch.settings_changed = true;
+                batch.settings_remote |=
+                    store.has_remote_change_since(prev_cursor, SETTINGS_ROOM)?;
+            } else if let Some(uuid) = parse_note_room_uuid(&room) {
+                let saw_remote = store.has_remote_change_since(prev_cursor, &room)?;
+                batch
+                    .changed_notes
+                    .entry(uuid)
+                    .and_modify(|r| *r |= saw_remote)
+                    .or_insert(saw_remote);
+            } else if let Some(uuid) = parse_plugin_data_room(&room) {
+                if let Some(watched) = self.known_notes.get_mut(&uuid) {
+                    if !diff_indexed_plugin_props(store, uuid, &mut watched.plugin_properties)? {
+                        watched.last_plugin_version = resolve_current_plugin_version(store, &room)?;
+                        continue;
                     }
+                } else if !self.known_visible.contains(&uuid) {
+                    let saw_remote = store.has_remote_change_since(prev_cursor, &room)?;
+                    batch.hidden_plugin_notes.push((uuid, saw_remote));
+                    continue;
                 }
-                Ok(batch)
+                let saw_remote = store.has_remote_change_since(prev_cursor, &room)?;
+                batch
+                    .changed_notes
+                    .entry(uuid)
+                    .and_modify(|r| *r |= saw_remote)
+                    .or_insert(saw_remote);
             }
-            RoomDelta::FullSync { .. } => Ok(ClassifiedDelta {
-                catalog_changed: true,
-                catalog_remote: true,
-                is_full_sync: true,
-                ..Default::default()
-            }),
         }
+        Ok(batch)
     }
 
     fn diff_catalog_and_visibility(
@@ -289,7 +271,7 @@ impl WatcherState {
                             deleted_candidates.push((*uuid, old_path.clone()));
                         }
                     }
-                    Some(_) if batch.is_full_sync || batch.settings_changed => {
+                    Some(_) if batch.settings_changed => {
                         if new_path.is_at_or_below(&self.watch_path) {
                             let entry_remote = batch.catalog_remote | batch.settings_remote;
                             candidate_notes
@@ -333,7 +315,6 @@ impl WatcherState {
             deleted_candidates,
             catalog_agent,
             catalog_remote: batch.catalog_remote,
-            is_full_sync: batch.is_full_sync,
         })
     }
 
@@ -469,11 +450,10 @@ impl WatcherState {
     fn process_delta(
         &mut self,
         store: &mut CheckpointStore,
-        change_log: &RoomChangeLog,
         prev_cursor: u64,
-        delta: RoomDelta,
+        rooms: Vec<String>,
     ) -> Result<Option<WatchEvent>> {
-        let batch = self.classify_delta(store, change_log, prev_cursor, delta)?;
+        let batch = self.classify_delta(store, prev_cursor, rooms)?;
         if !batch.catalog_changed && !batch.settings_changed && batch.changed_notes.is_empty() {
             return Ok(None);
         }
@@ -558,7 +538,6 @@ impl WatcherState {
                 None
             };
             let catalog_only_move_in = kind == WatchEventKind::Created
-                && !diff.is_full_sync
                 && diff.moved_into_watch.contains(uuid)
                 && !diff.direct_room_ids.contains(uuid);
 
@@ -645,7 +624,6 @@ struct ClassifiedDelta {
     settings_changed: bool,
     catalog_remote: bool,
     settings_remote: bool,
-    is_full_sync: bool,
     changed_notes: HashMap<Uuid, bool>,
     hidden_plugin_notes: Vec<(Uuid, bool)>,
 }
@@ -658,7 +636,6 @@ struct CatalogDiffResult {
     deleted_candidates: Vec<(Uuid, LogicalPath)>,
     catalog_agent: CatalogAgentAttribution,
     catalog_remote: bool,
-    is_full_sync: bool,
 }
 
 struct NoteAttribution {
@@ -688,7 +665,7 @@ pub async fn watch_path(
         .map_err(|err| anyhow::anyhow!("invalid local endpoint id: {err}"))?;
     let group_id = entry.group_id.to_string();
 
-    let (mut state, change_log, mut change_rx, mut cursor) = {
+    let (mut state, mut change_rx, mut cursor) = {
         let workspace = entry.workspace.clone();
         let peer = Arc::clone(&entry.peer);
         let group_id = group_id.clone();
@@ -722,23 +699,21 @@ pub async fn watch_path(
         }
 
         // Drain any changes recorded since `cursor` before waiting.
-        let latest_seq = change_log.current_seq();
+        let latest_seq = *change_rx.borrow_and_update();
         if latest_seq != cursor {
             let prev_cursor = cursor;
-            let delta = change_log.since(prev_cursor, None);
-            cursor = match &delta {
-                RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
-            };
             let workspace = entry.workspace.clone();
-            let cl = change_log.clone();
-            let (next_state, maybe_event) = tokio::task::spawn_blocking(move || {
-                let event = workspace.with_checkpoint(|store, _| {
-                    state.process_delta(store, &cl, prev_cursor, delta)
+            let (next_state, next_cursor, maybe_event) = tokio::task::spawn_blocking(move || {
+                let (next_cursor, event) = workspace.with_checkpoint(|store, _| {
+                    let (next_seq, rooms) = store.changed_rooms_since(prev_cursor, None)?;
+                    let event = state.process_delta(store, prev_cursor, rooms)?;
+                    Ok((next_seq, event))
                 })?;
-                Ok::<_, anyhow::Error>((state, event))
+                Ok::<_, anyhow::Error>((state, next_cursor, event))
             })
             .await??;
             state = next_state;
+            cursor = next_cursor;
             if let Some(event) = maybe_event {
                 return Ok(WatchOutcome::Changed(event));
             }
@@ -893,7 +868,7 @@ mod tests {
             None,
         );
         let child = create_note_in_store(&mut store, "project/child.md", "# Child\n", None);
-        let (mut broad, change_log, _rx, cursor) = WatcherState::snapshot_initial(
+        let (mut broad, _rx, cursor) = WatcherState::snapshot_initial(
             &mut store,
             test_peer(tmp.path()),
             "g1".into(),
@@ -903,7 +878,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let (mut exact, _, _rx, _) = WatcherState::snapshot_initial(
+        let (mut exact, _rx, _) = WatcherState::snapshot_initial(
             &mut store,
             test_peer(tmp.path()),
             "g1".into(),
@@ -924,20 +899,15 @@ mod tests {
         checkpoint.document.commit();
         store.save(&room, &checkpoint).unwrap();
 
-        let delta = change_log.since(cursor, None);
+        let (_, rooms) = store.changed_rooms_since(cursor, None).unwrap();
         assert!(
             broad
-                .process_delta(&mut store, &change_log, cursor, delta)
+                .process_delta(&mut store, cursor, rooms.clone())
                 .unwrap()
                 .is_none()
         );
         let event = exact
-            .process_delta(
-                &mut store,
-                &change_log,
-                cursor,
-                change_log.since(cursor, None),
-            )
+            .process_delta(&mut store, cursor, rooms)
             .unwrap()
             .expect("exact archived note watch should report the update");
         assert_eq!(event.event, WatchEventKind::Updated);
@@ -945,13 +915,13 @@ mod tests {
     }
 
     #[test]
-    fn full_sync_detects_in_place_edit_on_existing_watched_note() {
+    fn burst_of_unrelated_saves_never_drops_in_place_edit_on_watched_note() {
         let tmp = tempfile::TempDir::new().unwrap();
         let mut store = CheckpointStore::open(&tmp.path().join("state.db")).unwrap();
         let watched_id = create_note_in_store(&mut store, "projects/plan.md", "# Plan\n", None);
         let noise_id = create_note_in_store(&mut store, "other/noise.md", "# Noise\n", None);
 
-        let (mut state, change_log, _rx, prev_cursor) = WatcherState::snapshot_initial(
+        let (mut state, _rx, prev_cursor) = WatcherState::snapshot_initial(
             &mut store,
             test_peer(tmp.path()),
             "g1".into(),
@@ -973,7 +943,7 @@ mod tests {
         watched_cp.document.commit();
         store.save(&watched_room, &watched_cp).unwrap();
 
-        // Overflow RoomChangeLog (>256 saves) on an unrelated room so `since` returns FullSync.
+        // >256 saves on an unrelated room must not drop the earlier edit on the watched note.
         let noise_room = format!("note/{noise_id}");
         for i in 0..270 {
             let noise_cp = store.load(&noise_room).unwrap();
@@ -986,16 +956,13 @@ mod tests {
             store.save(&noise_room, &noise_cp).unwrap();
         }
 
-        let delta = change_log.since(prev_cursor, None);
-        assert!(
-            matches!(delta, RoomDelta::FullSync { .. }),
-            "expected FullSync after >256 changes, got {delta:?}"
-        );
+        let (_, rooms) = store.changed_rooms_since(prev_cursor, None).unwrap();
+        assert!(rooms.contains(&watched_room));
 
         let event = state
-            .process_delta(&mut store, &change_log, prev_cursor, delta)
+            .process_delta(&mut store, prev_cursor, rooms)
             .unwrap()
-            .expect("FullSync must detect in-place edit on existing watched note");
+            .expect("burst of unrelated saves must not drop in-place edit on watched note");
         assert_eq!(event.event, WatchEventKind::Updated);
         assert_eq!(event.path, "/projects/plan");
         assert!(event.agent_session_id.is_none());
@@ -1012,7 +979,7 @@ mod tests {
             Some("agent-session: agent-writer-1"),
         );
 
-        let (mut state, change_log, _rx, prev_cursor) = WatcherState::snapshot_initial(
+        let (mut state, _rx, prev_cursor) = WatcherState::snapshot_initial(
             &mut store,
             test_peer(tmp.path()),
             "g1".into(),
@@ -1026,9 +993,9 @@ mod tests {
         // Human renames the agent-edited note in catalog only (no note-doc commit).
         catalog_only_rename(&mut store, id, "projects/plan/final.md", None);
 
-        let delta = change_log.since(prev_cursor, None);
+        let (_, rooms) = store.changed_rooms_since(prev_cursor, None).unwrap();
         let event = state
-            .process_delta(&mut store, &change_log, prev_cursor, delta)
+            .process_delta(&mut store, prev_cursor, rooms)
             .unwrap()
             .expect("human catalog-only rename of agent-edited note must wake");
         assert_eq!(event.event, WatchEventKind::Updated);
@@ -1037,7 +1004,7 @@ mod tests {
     }
 
     #[test]
-    fn plugin_property_change_emits_updated_noop_ignored_and_full_sync_detects_clear() {
+    fn plugin_property_change_emits_updated_noop_ignored_and_burst_detects_clear() {
         use notes_peer::plugins::note_data::LoroPluginNoteStore;
         use notes_peer::spiti_plugin_api::PluginNoteStore;
         use std::sync::Mutex;
@@ -1053,7 +1020,7 @@ mod tests {
             (id, noise_id, sha256_hex(body))
         };
 
-        let (mut state, change_log, _rx, mut cursor) = {
+        let (mut state, _rx, mut cursor) = {
             let mut guard = store.lock().unwrap();
             WatcherState::snapshot_initial(
                 &mut guard,
@@ -1073,16 +1040,14 @@ mod tests {
             .upsert_entry("mosaico", "enabled", "true")
             .unwrap();
 
-        let delta = change_log.since(cursor, None);
-        let next_cursor = match &delta {
-            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
-        };
-        let event = {
+        let (next_cursor, event) = {
             let mut guard = store.lock().unwrap();
-            state
-                .process_delta(&mut guard, &change_log, cursor, delta)
+            let (next_seq, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
+            let event = state
+                .process_delta(&mut guard, cursor, rooms)
                 .unwrap()
-                .expect("plugin-owned property change must emit Updated")
+                .expect("plugin-owned property change must emit Updated");
+            (next_seq, event)
         };
         cursor = next_cursor;
         assert_eq!(event.event, WatchEventKind::Updated);
@@ -1094,15 +1059,11 @@ mod tests {
         plugin_store
             .upsert_entry("pad", "thread-1", r#"{"status":"open"}"#)
             .unwrap();
-        let delta = change_log.since(cursor, None);
-        let next_cursor = match &delta {
-            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
-        };
-        let noop_event = {
+        let (next_cursor, noop_event) = {
             let mut guard = store.lock().unwrap();
-            state
-                .process_delta(&mut guard, &change_log, cursor, delta)
-                .unwrap()
+            let (next_seq, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
+            let event = state.process_delta(&mut guard, cursor, rooms).unwrap();
+            (next_seq, event)
         };
         cursor = next_cursor;
         assert!(
@@ -1120,15 +1081,11 @@ mod tests {
         agent_plugin_store
             .upsert_entry("mosaico", "agent", r#""lumen-815-agy""#)
             .unwrap();
-        let delta = change_log.since(cursor, None);
-        let next_cursor = match &delta {
-            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
-        };
-        let agent_event = {
+        let (next_cursor, agent_event) = {
             let mut guard = store.lock().unwrap();
-            state
-                .process_delta(&mut guard, &change_log, cursor, delta)
-                .unwrap()
+            let (next_seq, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
+            let event = state.process_delta(&mut guard, cursor, rooms).unwrap();
+            (next_seq, event)
         };
         cursor = next_cursor;
         assert!(
@@ -1136,7 +1093,7 @@ mod tests {
             "agent-attributed plugin property write must be ignored when ignore_agent_edits=true"
         );
 
-        // 4. Clear the plugin-owned property and force FullSync to be the first path that sees it.
+        // 4. Clear the plugin-owned property followed by >256 unrelated saves.
         plugin_store.delete_entry("mosaico", "enabled").unwrap();
         {
             let mut guard = store.lock().unwrap();
@@ -1152,17 +1109,13 @@ mod tests {
                 guard.save(&noise_room, &noise_cp).unwrap();
             }
         }
-        let delta = change_log.since(cursor, None);
-        assert!(
-            matches!(delta, RoomDelta::FullSync { .. }),
-            "expected FullSync after >256 changes, got {delta:?}"
-        );
         let clear_event = {
             let mut guard = store.lock().unwrap();
+            let (_, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
             state
-                .process_delta(&mut guard, &change_log, cursor, delta)
+                .process_delta(&mut guard, cursor, rooms)
                 .unwrap()
-                .expect("FullSync must detect cleared plugin-owned property")
+                .expect("cleared plugin-owned property must be detected after unrelated burst")
         };
         assert_eq!(clear_event.event, WatchEventKind::Updated);
         assert_eq!(clear_event.path, "/projects/plan/trigger");
@@ -1183,7 +1136,7 @@ mod tests {
             create_note_in_store(&mut guard, "projects/plan/mixed.md", "# Mixed\n", None)
         };
 
-        let (mut state, change_log, _rx, cursor) = {
+        let (mut state, _rx, cursor) = {
             let mut guard = store.lock().unwrap();
             WatcherState::snapshot_initial(
                 &mut guard,
@@ -1216,11 +1169,11 @@ mod tests {
             guard.save(&note_room, &cp).unwrap();
         }
 
-        let delta = change_log.since(cursor, None);
         let event = {
             let mut guard = store.lock().unwrap();
+            let (_, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
             state
-                .process_delta(&mut guard, &change_log, cursor, delta)
+                .process_delta(&mut guard, cursor, rooms)
                 .unwrap()
                 .expect("human property edit must not be suppressed by trailing agent body edit")
         };
@@ -1234,7 +1187,7 @@ mod tests {
         let mut store = CheckpointStore::open(&tmp.path().join("state.db")).unwrap();
         let id = create_note_in_store(&mut store, "projects/plan/draft.md", "# Draft\n", None);
 
-        let (mut state, change_log, _rx, prev_cursor) = WatcherState::snapshot_initial(
+        let (mut state, _rx, prev_cursor) = WatcherState::snapshot_initial(
             &mut store,
             test_peer(tmp.path()),
             "g1".into(),
@@ -1253,10 +1206,8 @@ mod tests {
             Some("agent-session: agent-renamer-1"),
         );
 
-        let delta = change_log.since(prev_cursor, None);
-        let event = state
-            .process_delta(&mut store, &change_log, prev_cursor, delta)
-            .unwrap();
+        let (_, rooms) = store.changed_rooms_since(prev_cursor, None).unwrap();
+        let event = state.process_delta(&mut store, prev_cursor, rooms).unwrap();
         assert!(
             event.is_none(),
             "agent catalog-only rename must be ignored by default, got {event:?}"
@@ -1276,7 +1227,7 @@ mod tests {
         let human_note_id =
             create_note_in_store(&mut store, "outside/human-note.md", "# Human Note\n", None);
 
-        let (mut state, change_log, _rx, mut cursor) = WatcherState::snapshot_initial(
+        let (mut state, _rx, mut cursor) = WatcherState::snapshot_initial(
             &mut store,
             test_peer(tmp.path()),
             "g1".into(),
@@ -1294,13 +1245,8 @@ mod tests {
             "projects/plan/agent-moved.md",
             Some("agent-session: agent-mover-2"),
         );
-        let delta = change_log.since(cursor, None);
-        let next_cursor = match &delta {
-            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
-        };
-        let event = state
-            .process_delta(&mut store, &change_log, cursor, delta)
-            .unwrap();
+        let (next_cursor, rooms) = store.changed_rooms_since(cursor, None).unwrap();
+        let event = state.process_delta(&mut store, cursor, rooms).unwrap();
         assert!(
             event.is_none(),
             "agent catalog-only move into watch must be ignored, got {event:?}"
@@ -1314,9 +1260,9 @@ mod tests {
             "projects/plan/human-moved.md",
             None,
         );
-        let delta = change_log.since(cursor, None);
+        let (_, rooms) = store.changed_rooms_since(cursor, None).unwrap();
         let event = state
-            .process_delta(&mut store, &change_log, cursor, delta)
+            .process_delta(&mut store, cursor, rooms)
             .unwrap()
             .expect("human catalog-only move into watch must wake");
         assert_eq!(event.event, WatchEventKind::Created);
@@ -1342,7 +1288,7 @@ mod tests {
             (watched, outside)
         };
 
-        let (mut state, change_log, _rx, mut cursor) = {
+        let (mut state, _rx, mut cursor) = {
             let mut guard = store.lock().unwrap();
             WatcherState::snapshot_initial(
                 &mut guard,
@@ -1366,15 +1312,11 @@ mod tests {
         outside_plugin
             .upsert_entry("mosaico", "enabled", "true")
             .unwrap();
-        let delta = change_log.since(cursor, None);
-        let next_cursor = match &delta {
-            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
-        };
-        let out_event = {
+        let (next_cursor, out_event) = {
             let mut guard = store.lock().unwrap();
-            state
-                .process_delta(&mut guard, &change_log, cursor, delta)
-                .unwrap()
+            let (next_seq, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
+            let event = state.process_delta(&mut guard, cursor, rooms).unwrap();
+            (next_seq, event)
         };
         cursor = next_cursor;
         assert!(
@@ -1405,15 +1347,11 @@ mod tests {
         watched_plugin
             .upsert_entry("pad", "thread-1", r#"{"status":"open"}"#)
             .unwrap();
-        let delta = change_log.since(cursor, None);
-        let next_cursor = match &delta {
-            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
-        };
-        let pad_event = {
+        let (next_cursor, pad_event) = {
             let mut guard = store.lock().unwrap();
-            state
-                .process_delta(&mut guard, &change_log, cursor, delta)
-                .unwrap()
+            let (next_seq, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
+            let event = state.process_delta(&mut guard, cursor, rooms).unwrap();
+            (next_seq, event)
         };
         cursor = next_cursor;
         assert!(
@@ -1452,15 +1390,11 @@ mod tests {
         agent_plugin
             .upsert_entry("mosaico", "agent", r#""lumen-815-agy""#)
             .unwrap();
-        let delta = change_log.since(cursor, None);
-        let next_cursor = match &delta {
-            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
-        };
-        let agent_event = {
+        let (next_cursor, agent_event) = {
             let mut guard = store.lock().unwrap();
-            state
-                .process_delta(&mut guard, &change_log, cursor, delta)
-                .unwrap()
+            let (next_seq, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
+            let event = state.process_delta(&mut guard, cursor, rooms).unwrap();
+            (next_seq, event)
         };
         cursor = next_cursor;
         assert!(
@@ -1488,11 +1422,11 @@ mod tests {
             cp.document.commit();
             guard.save(&note_room, &cp).unwrap();
         }
-        let delta = change_log.since(cursor, None);
         let prose_event = {
             let mut guard = store.lock().unwrap();
+            let (_, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
             state
-                .process_delta(&mut guard, &change_log, cursor, delta)
+                .process_delta(&mut guard, cursor, rooms)
                 .unwrap()
                 .expect("human prose edit followed by trailing agent edit must wake watch")
         };
@@ -1524,7 +1458,7 @@ mod tests {
                 (parent, task)
             };
 
-            let (mut state, change_log, _rx, mut cursor) = {
+            let (mut state, _rx, mut cursor) = {
                 let mut guard = store.lock().unwrap();
                 WatcherState::snapshot_initial(
                     &mut guard,
@@ -1552,19 +1486,17 @@ mod tests {
                 cp.document.commit();
                 guard.save(&room, &cp).unwrap();
             }
-            let delta = change_log.since(cursor, None);
-            let next_cursor = match &delta {
-                RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
-            };
-            {
+            let next_cursor = {
                 let mut guard = store.lock().unwrap();
+                let (next_seq, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
                 assert!(
                     state
-                        .process_delta(&mut guard, &change_log, cursor, delta)
+                        .process_delta(&mut guard, cursor, rooms)
                         .unwrap()
                         .is_none()
                 );
-            }
+                next_seq
+            };
             cursor = next_cursor;
             assert!(
                 state.known_visible.contains(&task_id),
@@ -1578,11 +1510,11 @@ mod tests {
             plugin_store
                 .upsert_entry("mosaico", "enabled", "true")
                 .unwrap();
-            let delta = change_log.since(cursor, None);
             let event = {
                 let mut guard = store.lock().unwrap();
+                let (_, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
                 state
-                    .process_delta(&mut guard, &change_log, cursor, delta)
+                    .process_delta(&mut guard, cursor, rooms)
                     .unwrap()
                     .expect("plugin property update after ancestor unarchive must wake watch")
             };
@@ -1608,7 +1540,7 @@ mod tests {
                 (parent, task)
             };
 
-            let (mut state, change_log, _rx, cursor) = {
+            let (mut state, _rx, cursor) = {
                 let mut guard = store.lock().unwrap();
                 WatcherState::snapshot_initial(
                     &mut guard,
@@ -1639,11 +1571,11 @@ mod tests {
                 .upsert_entry("mosaico", "enabled", "true")
                 .unwrap();
 
-            let delta = change_log.since(cursor, None);
             let event = {
                 let mut guard = store.lock().unwrap();
+                let (_, rooms) = guard.changed_rooms_since(cursor, None).unwrap();
                 state
-                    .process_delta(&mut guard, &change_log, cursor, delta)
+                    .process_delta(&mut guard, cursor, rooms)
                     .unwrap()
                     .expect("same-batch ancestor unarchive + plugin property must wake watch")
             };

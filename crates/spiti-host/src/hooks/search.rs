@@ -55,7 +55,7 @@ pub struct HookSearchCatalog {
 impl HookSearchCatalog {
     pub fn load(store: &mut CheckpointStore) -> Result<Self> {
         Ok(Self {
-            generation: store.change_log().current_seq(),
+            generation: store.commit_seq(),
             files: store.file_catalog()?,
         })
     }
@@ -64,7 +64,7 @@ impl HookSearchCatalog {
         cache: &'a mut Option<Self>,
         store: &mut CheckpointStore,
     ) -> Result<&'a Self> {
-        let generation = store.change_log().current_seq();
+        let generation = store.commit_seq();
         if cache
             .as_ref()
             .is_none_or(|catalog| catalog.generation != generation)

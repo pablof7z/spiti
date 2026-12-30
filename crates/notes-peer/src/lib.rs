@@ -1,6 +1,6 @@
 pub mod blobs;
 pub mod checkpoint;
-pub use checkpoint::{RoomChangeLog, RoomDelta};
+pub use checkpoint::StoreMeta;
 mod ffi;
 pub mod folder;
 pub mod frontmatter;

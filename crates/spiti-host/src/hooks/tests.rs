@@ -3507,8 +3507,8 @@ async fn full_sync_and_active_reload_preserve_plugin_subscribers_and_surviving_h
         "removed hook must not fire after active_rx reload"
     );
 
-    // 2. Overflow RoomChangeLog (>256 saves) together with a plugin property update on
-    //    existing note /notes/target so RoomDelta::FullSync detects and enqueues it.
+    // 2. >256 saves on an unrelated note together with a plugin property update on
+    //    existing note /notes/target must still detect and enqueue it.
     sub_events.lock().unwrap().clear();
     peer.invoke_plugin_note_action(
         "/notes/target".into(),
@@ -3552,7 +3552,7 @@ async fn full_sync_and_active_reload_preserve_plugin_subscribers_and_surviving_h
     let target_event = full_sync_events
         .iter()
         .find(|(p, _)| p == "/notes/target")
-        .expect("RoomDelta::FullSync must enqueue existing note with changed plugin properties");
+        .expect("270 unrelated saves must not drop plugin property update on /notes/target");
     let props: Value = serde_json::from_str(&target_event.1)?;
     assert_eq!(props["mosaico"], "true");
 

@@ -1059,27 +1059,26 @@ impl LocalNotes {
                 .map_err(|_| FfiPluginError::ProviderFailure {
                     detail: "plugin change sequence lock poisoned".to_string(),
                 })?;
-        let (next_seq, documents, full) = match self.plugin_changes().since(*last_seq) {
-            crate::checkpoint::RingDelta::Entries { next_seq, entries } => {
-                let origin = Some(self.origin_id());
-                let mut seen = std::collections::HashSet::new();
-                let documents = entries
-                    .into_iter()
-                    .filter(|entry| entry.local_origin != origin && seen.insert(entry.note_id))
-                    .map(|entry| entry.note_id.to_string())
-                    .collect();
-                (next_seq, documents, false)
-            }
-            crate::checkpoint::RingDelta::Overflow { next_seq } => (next_seq, Vec::new(), true),
+        let (next_seq, documents) = {
+            let store = self
+                .store_lock()
+                .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
+            let (next_seq, note_ids) = store
+                .changed_plugin_notes_since(*last_seq, Some(self.origin_id()))
+                .map_err(|err| FfiPluginError::ProviderFailure {
+                    detail: err.to_string(),
+                })?;
+            let documents: Vec<String> = note_ids.into_iter().map(|id| id.to_string()).collect();
+            (next_seq, documents)
         };
-        let delta = if documents.is_empty() && !full {
+        let delta = if documents.is_empty() {
             FfiPluginSyncDelta {
                 full_refresh: false,
                 changed_notes: Vec::new(),
                 updated_properties: Vec::new(),
             }
         } else {
-            self.read_note_observation_properties(documents, full)?
+            self.read_note_observation_properties(documents, false)?
         };
         *last_seq = next_seq;
         Ok(delta)
@@ -1514,9 +1513,9 @@ impl LocalNotes {
         })();
         if did_mutate && !journaled {
             if response.is_err()
-                && let Ok(store) = self.store_lock()
+                && let Ok(mut store) = self.store_lock()
             {
-                store.record_unsuppressed_plugin_change(note_id);
+                let _ = store.record_unsuppressed_plugin_change(note_id);
             }
             self.notify_local_plugin_data_changed();
             self.nudge_sync();
@@ -2772,7 +2771,7 @@ mod tests {
         assert_eq!(panic_recovery.updated_properties[0].value, "carol");
         let _ = cli_peer.drain_plugin_data_changes().unwrap();
 
-        // 4. 300 prose autosaves overflow RoomChangeLog (> 256) without overflowing plugin_changes.
+        // 4. 300 prose autosaves never drop plugin changes.
         let cli_write = cli_peer
             .invoke_plugin_note_action(
                 "/note".into(),
@@ -2793,7 +2792,7 @@ mod tests {
         let after_autosaves = ui_peer.drain_plugin_data_changes().unwrap();
         assert!(
             !after_autosaves.full_refresh,
-            "300 prose autosaves must not overflow dedicated plugin_changes ring"
+            "300 prose autosaves must not drop plugin changes"
         );
         assert_eq!(
             after_autosaves.changed_notes,
@@ -2914,12 +2913,27 @@ mod tests {
             ])
         );
 
-        // 2. Full refresh (overflow > 256 foreign plugin writes) keeps winners and drafts.
+        // 2. Burst (> 256 foreign plugin writes) stays incremental without dropping changes.
         for i in 0..270 {
             let target = if i % 2 == 0 { allowed_id } else { other_id };
             write_foreign_plugin(target, &format!(r#""rev-{i}""#));
         }
-        let full = notes.drain_plugin_data_changes().unwrap();
+        let burst = notes.drain_plugin_data_changes().unwrap();
+        assert!(!burst.full_refresh);
+        let burst_paths: BTreeSet<&str> = burst
+            .changed_notes
+            .iter()
+            .map(|n| n.storage_path.as_str())
+            .collect();
+        assert_eq!(
+            burst_paths,
+            BTreeSet::from(["allowed/in-scope.md", "other/note.md"])
+        );
+
+        // 3. Explicit full_refresh readback keeps winners and drafts and excludes losers.
+        let full = notes
+            .read_note_observation_properties(Vec::new(), true)
+            .unwrap();
         assert!(full.full_refresh);
         assert!(full.changed_notes.is_empty());
         assert!(
@@ -2939,6 +2953,12 @@ mod tests {
                 .iter()
                 .any(|p| p.storage_path == "allowed/draft.md"),
             "full_refresh must include active draft"
+        );
+        assert!(
+            full.updated_properties
+                .iter()
+                .all(|p| p.value != "loser-owner"),
+            "full_refresh must exclude loser claim"
         );
     }
 

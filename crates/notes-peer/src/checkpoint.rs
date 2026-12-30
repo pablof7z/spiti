@@ -1,7 +1,8 @@
+#[cfg(test)]
+use std::sync::Arc;
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     path::Path,
-    sync::{Arc, Mutex},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -20,179 +21,11 @@ use crate::{
     workspace_path::WorkspacePath,
 };
 
-const MAX_CHANGE_LOG: usize = 256;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RingDelta<T> {
-    Entries { next_seq: u64, entries: Vec<T> },
-    Overflow { next_seq: u64 },
-}
-
-struct RingBuffer<T> {
-    seq: u64,
-    entries: VecDeque<(u64, T)>,
-}
-
-impl<T> Default for RingBuffer<T> {
-    fn default() -> Self {
-        Self {
-            seq: 0,
-            entries: VecDeque::new(),
-        }
-    }
-}
-
-pub struct BoundedRing<T> {
-    capacity: usize,
-    state: Mutex<RingBuffer<T>>,
-    notify: watch::Sender<u64>,
-}
-
-impl<T> Default for BoundedRing<T> {
-    fn default() -> Self {
-        Self::new(MAX_CHANGE_LOG)
-    }
-}
-
-impl<T> BoundedRing<T> {
-    pub fn new(capacity: usize) -> Self {
-        Self {
-            capacity: capacity.max(1),
-            state: Mutex::default(),
-            notify: watch::Sender::new(0),
-        }
-    }
-
-    pub fn current_seq(&self) -> u64 {
-        self.state.lock().map(|state| state.seq).unwrap_or(0)
-    }
-
-    pub fn record(&self, item: T) -> Option<u64> {
-        let Ok(mut state) = self.state.lock() else {
-            return None;
-        };
-        state.seq = state.seq.wrapping_add(1);
-        let seq = state.seq;
-        if state.entries.len() == self.capacity {
-            state.entries.pop_front();
-        }
-        state.entries.push_back((seq, item));
-        self.notify.send_replace(seq);
-        Some(seq)
-    }
-
-    pub fn subscribe(&self) -> watch::Receiver<u64> {
-        self.notify.subscribe()
-    }
-
-    pub fn since(&self, after_seq: u64) -> RingDelta<T>
-    where
-        T: Clone,
-    {
-        let Ok(state) = self.state.lock() else {
-            return RingDelta::Overflow {
-                next_seq: after_seq,
-            };
-        };
-        let next_seq = state.seq;
-        let delta = next_seq.wrapping_sub(after_seq);
-        if delta == 0 {
-            return RingDelta::Entries {
-                next_seq,
-                entries: Vec::new(),
-            };
-        }
-        if delta > state.entries.len() as u64 {
-            return RingDelta::Overflow { next_seq };
-        }
-        let skip = state.entries.len() - delta as usize;
-        let entries = state
-            .entries
-            .iter()
-            .skip(skip)
-            .map(|(_, item)| item.clone())
-            .collect();
-        RingDelta::Entries { next_seq, entries }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_seq_for_test(&self, seq: u64) {
-        if let Ok(mut state) = self.state.lock() {
-            state.seq = seq;
-            state.entries.clear();
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PluginChange {
-    pub note_id: uuid::Uuid,
-    pub local_origin: Option<u64>,
-}
-
-#[derive(Clone, Debug)]
-struct RoomChange {
-    rooms: Vec<String>,
-    source: Option<EndpointId>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RoomDelta {
-    Rooms { next_seq: u64, rooms: Vec<String> },
-    FullSync { next_seq: u64 },
-}
-
-#[derive(Default)]
-pub struct RoomChangeLog {
-    ring: BoundedRing<RoomChange>,
-}
-
-impl RoomChangeLog {
-    pub fn current_seq(&self) -> u64 {
-        self.ring.current_seq()
-    }
-
-    pub fn subscribe(&self) -> watch::Receiver<u64> {
-        self.ring.subscribe()
-    }
-
-    pub(crate) fn record(&self, rooms: Vec<String>, source: Option<EndpointId>) {
-        if !rooms.is_empty() {
-            self.ring.record(RoomChange { rooms, source });
-        }
-    }
-
-    pub fn since(&self, after_seq: u64, exclude_source: Option<EndpointId>) -> RoomDelta {
-        match self.ring.since(after_seq) {
-            RingDelta::Overflow { next_seq } => RoomDelta::FullSync { next_seq },
-            RingDelta::Entries { next_seq, entries } => {
-                let mut unique = BTreeSet::new();
-                for entry in entries {
-                    if exclude_source.is_some() && entry.source == exclude_source {
-                        continue;
-                    }
-                    for room in entry.rooms {
-                        unique.insert(room);
-                    }
-                }
-                let mut rooms: Vec<String> = unique.into_iter().collect();
-                rooms.sort_by_key(|room| (room_sync_order(room), room.clone()));
-                RoomDelta::Rooms { next_seq, rooms }
-            }
-        }
-    }
-
-    /// Returns true if any recorded change after `after_seq` touching `room`
-    /// originated from a remote peer (`source.is_some()`), or if the change log
-    /// wrapped around so provenance is unknown.
-    pub fn has_remote_change_since(&self, after_seq: u64, room: &str) -> bool {
-        match self.ring.since(after_seq) {
-            RingDelta::Overflow { .. } => true,
-            RingDelta::Entries { entries, .. } => entries
-                .iter()
-                .any(|entry| entry.source.is_some() && entry.rooms.iter().any(|r| r == room)),
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreMeta {
+    pub commit_seq: u64,
+    pub catalog_seq: u64,
+    pub metadata_seq: u64,
 }
 
 fn room_sync_order(room: &str) -> u8 {
@@ -659,11 +492,7 @@ pub struct CheckpointStore {
     author: u64,
     incarnation: uuid::Uuid,
     pub(crate) running_note_actions: std::collections::HashSet<String>,
-    access: watch::Sender<()>,
-    review_access: watch::Sender<u64>,
-    review_changes: Arc<RoomChangeLog>,
-    changes: Arc<RoomChangeLog>,
-    plugin_changes: Arc<BoundedRing<PluginChange>>,
+    commit_tx: watch::Sender<u64>,
     blobs: crate::blobs::LocalBlobStore,
     #[cfg(test)]
     plugin_registry: Option<Arc<crate::plugins::PluginRegistry>>,
@@ -842,7 +671,15 @@ impl CheckpointStore {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = FULL;
+             PRAGMA synchronous = NORMAL;
+             CREATE TABLE IF NOT EXISTS store_meta (
+                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                 commit_seq INTEGER NOT NULL DEFAULT 0,
+                 catalog_seq INTEGER NOT NULL DEFAULT 0,
+                 metadata_seq INTEGER NOT NULL DEFAULT 0
+             ) STRICT;
+             INSERT OR IGNORE INTO store_meta (singleton, commit_seq, catalog_seq, metadata_seq)
+                 VALUES (1, 0, 0, 0);
              CREATE TABLE IF NOT EXISTS local_author (
                  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                  peer_id BLOB NOT NULL CHECK (length(peer_id) = 8)
@@ -867,8 +704,17 @@ impl CheckpointStore {
                  snapshot BLOB NOT NULL,
                  pending BLOB,
                  applied_version BLOB NOT NULL,
-                 confirmed_coverage BLOB
+                 confirmed_coverage BLOB,
+                 updated_seq INTEGER NOT NULL DEFAULT 0,
+                 last_remote_seq INTEGER NOT NULL DEFAULT 0,
+                 last_peer TEXT,
+                 last_origin INTEGER
              ) STRICT;
+             CREATE TABLE IF NOT EXISTS room_deleted (
+                 room TEXT PRIMARY KEY NOT NULL,
+                 deleted_seq INTEGER NOT NULL
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS idx_room_deleted_seq ON room_deleted (deleted_seq);
              CREATE TABLE IF NOT EXISTS file_projection (
                  room TEXT PRIMARY KEY NOT NULL,
                  path TEXT NOT NULL,
@@ -877,6 +723,11 @@ impl CheckpointStore {
                  expected_version BLOB NOT NULL,
                  pending INTEGER NOT NULL CHECK (pending IN (0, 1))
              ) STRICT;",
+        )?;
+        migrate_room_checkpoint_columns(&db)?;
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_room_checkpoint_updated_seq
+                 ON room_checkpoint (updated_seq);",
         )?;
         search_index::create_tables(&db)?;
         db.execute(
@@ -895,17 +746,18 @@ impl CheckpointStore {
                 .ok()
                 .context("invalid local Loro peer ID")?,
         ) & i64::MAX as u64;
+        let initial_commit_seq: i64 = db.query_row(
+            "SELECT commit_seq FROM store_meta WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )?;
         let blobs = crate::blobs::LocalBlobStore::for_state_path(path);
         let store = Self {
             db,
             author,
             incarnation: uuid::Uuid::new_v4(),
             running_note_actions: Default::default(),
-            access: watch::Sender::new(()),
-            review_access: watch::Sender::new(0),
-            review_changes: Arc::new(RoomChangeLog::default()),
-            changes: Arc::new(RoomChangeLog::default()),
-            plugin_changes: Arc::new(BoundedRing::default()),
+            commit_tx: watch::Sender::new(initial_commit_seq.max(0) as u64),
             blobs,
             #[cfg(test)]
             plugin_registry: None,
@@ -992,31 +844,150 @@ impl CheckpointStore {
         Ok(cp)
     }
 
-    pub(crate) fn access_changes(&self) -> watch::Receiver<()> {
-        self.access.subscribe()
+    pub fn subscribe_commits(&self) -> watch::Receiver<u64> {
+        self.commit_tx.subscribe()
     }
 
-    pub(crate) fn review_access_changes(&self) -> watch::Receiver<u64> {
-        self.review_access.subscribe()
+    pub fn commit_seq(&self) -> u64 {
+        *self.commit_tx.borrow()
     }
 
-    pub fn change_log(&self) -> Arc<RoomChangeLog> {
-        self.changes.clone()
+    pub fn store_meta(&self) -> Result<StoreMeta> {
+        let (commit_seq, catalog_seq, metadata_seq): (i64, i64, i64) = self
+            .db
+            .prepare_cached(
+                "SELECT commit_seq, catalog_seq, metadata_seq FROM store_meta WHERE singleton = 1",
+            )?
+            .query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(StoreMeta {
+            commit_seq: commit_seq.max(0) as u64,
+            catalog_seq: catalog_seq.max(0) as u64,
+            metadata_seq: metadata_seq.max(0) as u64,
+        })
     }
 
-    pub(crate) fn review_change_log(&self) -> Arc<RoomChangeLog> {
-        self.review_changes.clone()
+    pub fn changed_rooms_since(
+        &self,
+        after_seq: u64,
+        exclude_peer: Option<EndpointId>,
+    ) -> Result<(u64, Vec<String>)> {
+        let current_seq = self.commit_seq();
+        if current_seq <= after_seq {
+            return Ok((current_seq, Vec::new()));
+        }
+        let exclude = exclude_peer.map(|peer| peer.to_string());
+        let mut stmt = self.db.prepare_cached(
+            "SELECT room FROM room_checkpoint
+             WHERE updated_seq > ?1
+               AND (?2 IS NULL OR last_peer IS NULL OR last_peer != ?2)",
+        )?;
+        let rows = stmt.query_map(params![after_seq as i64, exclude.as_deref()], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut rooms: Vec<String> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        rooms.sort_by_key(|room| (room_sync_order(room), room.clone()));
+        Ok((current_seq, rooms))
     }
 
-    pub fn plugin_change_log(&self) -> Arc<BoundedRing<PluginChange>> {
-        self.plugin_changes.clone()
+    pub fn has_remote_change_since(&self, after_seq: u64, room: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT EXISTS(
+                    SELECT 1 FROM room_checkpoint WHERE room = ?1 AND last_remote_seq > ?2
+                 )",
+            )?
+            .query_row(params![room, after_seq as i64], |row| row.get(0))?)
     }
 
-    pub(crate) fn record_unsuppressed_plugin_change(&self, note_id: uuid::Uuid) {
-        self.plugin_changes.record(PluginChange {
-            note_id,
-            local_origin: None,
-        });
+    pub fn changed_plugin_notes_since(
+        &self,
+        after_seq: u64,
+        exclude_origin: Option<u64>,
+    ) -> Result<(u64, Vec<uuid::Uuid>)> {
+        let current_seq = self.commit_seq();
+        if current_seq <= after_seq {
+            return Ok((current_seq, Vec::new()));
+        }
+        let origin_i64 = exclude_origin.map(|v| v as i64);
+        let mut stmt = self.db.prepare_cached(
+            "SELECT room FROM room_checkpoint
+             WHERE room LIKE 'plugin/%'
+               AND updated_seq > ?1
+               AND (?2 IS NULL OR last_origin IS NULL OR last_origin != ?2)
+             UNION
+             SELECT room FROM room_deleted
+             WHERE room LIKE 'plugin/%'
+               AND deleted_seq > ?1",
+        )?;
+        let rows = stmt.query_map(params![after_seq as i64, origin_i64], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut notes = Vec::new();
+        for row in rows {
+            let room = row?;
+            if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(&room) {
+                notes.push(note_id);
+            }
+        }
+        Ok((current_seq, notes))
+    }
+
+    /// Returns `(changed_note_uuids, affected_path_lower_buckets)` for any `note/<uuid>`
+    /// room written or deleted after `after_seq`.
+    pub(crate) fn changed_note_rooms_and_buckets_since(
+        &self,
+        after_seq: u64,
+    ) -> Result<(HashSet<uuid::Uuid>, HashSet<String>)> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT r.room, sc.path_lower
+             FROM (
+                 SELECT room FROM room_checkpoint
+                 WHERE room LIKE 'note/%' AND updated_seq > ?1
+                 UNION
+                 SELECT room FROM room_deleted
+                 WHERE room LIKE 'note/%' AND deleted_seq > ?1
+             ) r
+             LEFT JOIN search_catalog sc ON sc.room = r.room",
+        )?;
+        let rows = stmt.query_map([after_seq as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        let mut changed = HashSet::new();
+        let mut buckets = HashSet::new();
+        for row in rows {
+            let (room, bucket) = row?;
+            if let Some(id) = crate::workspace::parse_note_room_uuid(&room) {
+                changed.insert(id);
+            }
+            if let Some(bucket) = bucket {
+                buckets.insert(bucket);
+            }
+        }
+        Ok((changed, buckets))
+    }
+
+    pub(crate) fn record_unsuppressed_plugin_change(&mut self, note_id: uuid::Uuid) -> Result<()> {
+        let room = crate::plugins::note_data::plugin_data_room(note_id);
+        let tx = self.db.transaction()?;
+        let current_seq: i64 = tx.query_row(
+            "SELECT commit_seq FROM store_meta WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let next_seq = current_seq.max(0) as u64 + 1;
+        let next_seq_i64 = next_seq as i64;
+        tx.execute(
+            "UPDATE room_checkpoint SET updated_seq = ?1, last_origin = NULL WHERE room = ?2",
+            params![next_seq_i64, room],
+        )?;
+        tx.execute(
+            "UPDATE store_meta SET commit_seq = ?1 WHERE singleton = 1",
+            [next_seq_i64],
+        )?;
+        tx.commit()?;
+        self.commit_tx.send_replace(next_seq);
+        Ok(())
     }
 
     pub fn contains(&self, room: &str) -> Result<bool> {
@@ -1319,6 +1290,16 @@ impl CheckpointStore {
         #[cfg(not(test))]
         let registry = crate::plugins::PluginRegistry::compiled();
         let transaction = self.db.transaction()?;
+        let current_seq: i64 = transaction.query_row(
+            "SELECT commit_seq FROM store_meta WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let next_seq = current_seq.max(0) as u64 + 1;
+        let next_seq_i64 = next_seq as i64;
+        let source_peer = source.map(|s| s.to_string());
+        let origin_i64 = local_origin.map(|v| v as i64);
+
         for (name, value) in settings {
             transaction.execute(
                 "INSERT INTO peer_setting VALUES (?1, ?2)
@@ -1333,10 +1314,9 @@ impl CheckpointStore {
             )?;
         }
         let mut catalog_written = false;
-        let mut review_rooms = Vec::new();
-        let mut presence_changes = Vec::new();
-        let mut changed_sidecars = BTreeSet::new();
-        let mut admission_changed = settings.iter().any(|(name, _)| *name == "has-group-roster");
+        let mut metadata_seq_bump = settings.iter().any(|(name, _)| *name == "has-group-roster");
+        let mut catalog_seq_bump = false;
+        let mut any_commit_change = metadata_seq_bump;
         for (room, checkpoint) in checkpoints {
             let document = &checkpoint.document;
             let snapshot = document.export(ExportMode::Snapshot)?;
@@ -1349,55 +1329,88 @@ impl CheckpointStore {
                     [],
                 )?;
             }
-            let sidecar = crate::plugins::note_data::parse_plugin_data_room(room);
-            if matches!(*room, PEOPLE_ROOM | CATALOG_ROOM)
-                || room.starts_with("note/")
-                || sidecar.is_some()
-            {
-                let previous = transaction
-                    .prepare_cached("SELECT applied_version FROM room_checkpoint WHERE room = ?1")?
-                    .query_row([room], |row| row.get::<_, Vec<u8>>(0))
-                    .optional()?;
-                if previous.as_deref() != Some(applied_bytes.as_slice()) {
-                    if room.starts_with("note/") {
-                        review_rooms.push((*room).to_owned());
-                        if previous.is_none() {
-                            presence_changes.push(*room);
-                        }
-                    } else if let Some(note_id) = sidecar {
-                        changed_sidecars.insert(note_id);
-                    } else {
-                        catalog_written |= *room == CATALOG_ROOM;
-                        admission_changed = true;
-                    }
+            let previous = transaction
+                .prepare_cached("SELECT applied_version FROM room_checkpoint WHERE room = ?1")?
+                .query_row([room], |row| row.get::<_, Vec<u8>>(0))
+                .optional()?;
+            let version_changed = previous.as_deref() != Some(applied_bytes.as_slice());
+            if version_changed && *room == CATALOG_ROOM {
+                catalog_written = true;
+            }
+            let stamp_seq = broadcast_change || version_changed;
+            if stamp_seq {
+                any_commit_change = true;
+                if matches!(*room, CATALOG_ROOM | PEOPLE_ROOM) || room.starts_with("note/") {
+                    catalog_seq_bump = true;
+                }
+                if matches!(
+                    *room,
+                    SETTINGS_ROOM | PEOPLE_ROOM | CATALOG_ROOM | crate::workspace::ASSETS_ROOM
+                ) {
+                    metadata_seq_bump = true;
                 }
             }
+            let row_updated_seq = if stamp_seq { next_seq_i64 } else { 0 };
+            let row_remote_seq = if stamp_seq && source.is_some() {
+                next_seq_i64
+            } else {
+                0
+            };
             transaction.execute(
-                "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO room_checkpoint (
+                     room, snapshot, pending, applied_version,
+                     updated_seq, last_remote_seq, last_peer, last_origin
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(room) DO UPDATE SET
                      snapshot = excluded.snapshot,
                      pending = excluded.pending,
-                     applied_version = excluded.applied_version",
-                params![room, snapshot, pending, applied_bytes],
+                     applied_version = excluded.applied_version,
+                     updated_seq = CASE WHEN ?9 THEN excluded.updated_seq ELSE room_checkpoint.updated_seq END,
+                     last_remote_seq = CASE WHEN ?9 AND ?10 THEN excluded.last_remote_seq ELSE room_checkpoint.last_remote_seq END,
+                     last_peer = CASE WHEN ?9 THEN excluded.last_peer ELSE room_checkpoint.last_peer END,
+                     last_origin = CASE WHEN ?9 THEN excluded.last_origin ELSE room_checkpoint.last_origin END",
+                params![
+                    room,
+                    snapshot,
+                    pending,
+                    applied_bytes,
+                    row_updated_seq,
+                    row_remote_seq,
+                    source_peer.as_deref(),
+                    origin_i64,
+                    stamp_seq,
+                    source.is_some(),
+                ],
             )?;
+            transaction
+                .prepare_cached("DELETE FROM room_deleted WHERE room = ?1")?
+                .execute([room])?;
         }
         for room in deleted_rooms {
             let removed = transaction
                 .prepare_cached("DELETE FROM room_checkpoint WHERE room = ?1")?
                 .execute([room])?;
             if removed != 0 {
-                if room.starts_with("note/") {
-                    review_rooms.push((*room).to_owned());
-                    presence_changes.push(room);
-                } else if matches!(*room, PEOPLE_ROOM | CATALOG_ROOM) {
-                    admission_changed = true;
+                any_commit_change = true;
+                transaction
+                    .prepare_cached(
+                        "INSERT INTO room_deleted (room, deleted_seq)
+                         VALUES (?1, ?2)
+                         ON CONFLICT(room) DO UPDATE SET deleted_seq = excluded.deleted_seq",
+                    )?
+                    .execute(params![room, next_seq_i64])?;
+                if matches!(*room, CATALOG_ROOM | PEOPLE_ROOM) || room.starts_with("note/") {
+                    catalog_seq_bump = true;
+                }
+                if matches!(
+                    *room,
+                    SETTINGS_ROOM | PEOPLE_ROOM | CATALOG_ROOM | crate::workspace::ASSETS_ROOM
+                ) {
+                    metadata_seq_bump = true;
                 }
             }
             if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
-                if removed != 0 {
-                    changed_sidecars.insert(note_id);
-                }
                 let note_room = crate::workspace::note_room(note_id);
                 transaction
                     .prepare_cached(
@@ -1411,17 +1424,20 @@ impl CheckpointStore {
         }
         // Keep search index and plugin sidecar storage atomically in sync:
         // process CATALOG_ROOM before note/<uuid> and plugin/<uuid> rooms.
-        let mut plugin_data_catalog_pruned = false;
         if catalog_written {
             for (room, checkpoint) in checkpoints {
                 if *room == CATALOG_ROOM {
                     search_index::sync_catalog_in_tx(&transaction, &checkpoint.document)?;
-                    plugin_data_catalog_pruned |= prune_tombstoned_plugin_data_in_tx(
+                    if prune_tombstoned_plugin_data_in_tx(
                         &transaction,
                         self.author,
                         &checkpoint.document,
                         source.is_none(),
-                    )?;
+                        next_seq_i64,
+                        source_peer.as_deref(),
+                    )? {
+                        any_commit_change = true;
+                    }
                 }
             }
             // Backfill `search_note` for any `note/<uuid>` checkpoints that arrived before
@@ -1526,47 +1542,20 @@ impl CheckpointStore {
                 ],
             )?;
         }
-        for room in presence_changes {
-            let bucket = transaction
-                .prepare_cached("SELECT path_lower FROM search_catalog WHERE room = ?1")?
-                .query_row([room], |row| row.get::<_, String>(0))
-                .optional()?;
-            if let Some(bucket) = bucket {
-                review_rooms.push(format!("claim/{bucket}"));
-            }
+        if any_commit_change {
+            transaction.execute(
+                "UPDATE store_meta
+                 SET commit_seq = ?1,
+                     catalog_seq = CASE WHEN ?2 THEN ?1 ELSE catalog_seq END,
+                     metadata_seq = CASE WHEN ?3 THEN ?1 ELSE metadata_seq END
+                 WHERE singleton = 1",
+                params![next_seq_i64, catalog_seq_bump, metadata_seq_bump],
+            )?;
         }
         transaction.commit()?;
-        if broadcast_change && (!checkpoints.is_empty() || plugin_data_catalog_pruned) {
-            let mut recorded: Vec<String> = checkpoints
-                .iter()
-                .map(|(room, _)| (*room).to_owned())
-                .collect();
-            if plugin_data_catalog_pruned
-                && !recorded
-                    .iter()
-                    .any(|room| room == crate::plugins::note_data::PLUGIN_DATA_ROOM)
-            {
-                recorded.push(crate::plugins::note_data::PLUGIN_DATA_ROOM.to_owned());
-            }
-            self.changes.record(recorded, source);
+        if any_commit_change {
+            self.commit_tx.send_replace(next_seq);
         }
-        for note_id in changed_sidecars {
-            self.plugin_changes.record(PluginChange {
-                note_id,
-                local_origin,
-            });
-        }
-        if checkpoints
-            .iter()
-            .any(|(room, _)| matches!(*room, PEOPLE_ROOM | CATALOG_ROOM | SETTINGS_ROOM))
-        {
-            self.access.send_replace(());
-        }
-        if admission_changed {
-            self.review_access
-                .send_modify(|generation| *generation = generation.wrapping_add(1));
-        }
-        self.review_changes.record(review_rooms, source);
         Ok(())
     }
 
@@ -1749,14 +1738,48 @@ impl CheckpointStore {
     }
 }
 
+fn migrate_room_checkpoint_columns(db: &Connection) -> Result<()> {
+    let existing: HashSet<String> = {
+        let mut stmt = db.prepare("PRAGMA table_info(room_checkpoint)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        rows.collect::<std::result::Result<HashSet<_>, _>>()?
+    };
+    let migrations = [
+        (
+            "updated_seq",
+            "ALTER TABLE room_checkpoint ADD COLUMN updated_seq INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "last_remote_seq",
+            "ALTER TABLE room_checkpoint ADD COLUMN last_remote_seq INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "last_peer",
+            "ALTER TABLE room_checkpoint ADD COLUMN last_peer TEXT",
+        ),
+        (
+            "last_origin",
+            "ALTER TABLE room_checkpoint ADD COLUMN last_origin INTEGER",
+        ),
+    ];
+    for (column, ddl) in migrations {
+        if !existing.contains(column) {
+            db.execute_batch(ddl)?;
+        }
+    }
+    Ok(())
+}
+
 /// Removes `plugin/<note_id>` checkpoints and (for local catalog writes) `PLUGIN_DATA_ROOM`
 /// entries belonging to permanently tombstoned notes inside the same SQLite transaction.
-/// Returns `true` if `PLUGIN_DATA_ROOM` was modified and should be pushed to peers.
+/// Returns `true` if `PLUGIN_DATA_ROOM` was modified or any `plugin/<note_id>` row was deleted.
 fn prune_tombstoned_plugin_data_in_tx(
     tx: &Transaction<'_>,
     author: u64,
     catalog_doc: &LoroDoc,
     prune_plugin_catalog: bool,
+    next_seq_i64: i64,
+    source_peer: Option<&str>,
 ) -> Result<bool> {
     use crate::plugins::note_data::{
         PLUGIN_DATA_ROOM, PluginDataCatalog, parse_plugin_data_room, plugin_data_room,
@@ -1825,21 +1848,50 @@ fn prune_tombstoned_plugin_data_in_tx(
                 let pending = plugin_catalog.document.export_pending_updates()?;
                 let applied = plugin_catalog.document.oplog_vv();
                 let applied_bytes = applied.encode();
+                let remote_seq = if source_peer.is_some() {
+                    next_seq_i64
+                } else {
+                    0
+                };
                 tx.execute(
-                    "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version)
-                     VALUES (?1, ?2, ?3, ?4)
+                    "INSERT INTO room_checkpoint (
+                         room, snapshot, pending, applied_version,
+                         updated_seq, last_remote_seq, last_peer, last_origin
+                     )
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
                      ON CONFLICT(room) DO UPDATE SET
                          snapshot = excluded.snapshot,
                          pending = excluded.pending,
-                         applied_version = excluded.applied_version",
-                    params![PLUGIN_DATA_ROOM, snapshot, pending, applied_bytes],
+                         applied_version = excluded.applied_version,
+                         updated_seq = excluded.updated_seq,
+                         last_remote_seq = CASE WHEN ?8 THEN excluded.last_remote_seq ELSE room_checkpoint.last_remote_seq END,
+                         last_peer = excluded.last_peer,
+                         last_origin = NULL",
+                    params![
+                        PLUGIN_DATA_ROOM,
+                        snapshot,
+                        pending,
+                        applied_bytes,
+                        next_seq_i64,
+                        remote_seq,
+                        source_peer,
+                        source_peer.is_some(),
+                    ],
                 )?;
+                tx.prepare_cached("DELETE FROM room_deleted WHERE room = ?1")?
+                    .execute([PLUGIN_DATA_ROOM])?;
             }
         }
     }
 
+    let mut any_deleted = false;
     if !dead_ids.is_empty() {
         let mut del_room = tx.prepare_cached("DELETE FROM room_checkpoint WHERE room = ?1")?;
+        let mut record_deleted = tx.prepare_cached(
+            "INSERT INTO room_deleted (room, deleted_seq)
+             VALUES (?1, ?2)
+             ON CONFLICT(room) DO UPDATE SET deleted_seq = excluded.deleted_seq",
+        )?;
         let mut del_prop = tx.prepare_cached(
             "DELETE FROM search_property WHERE room = ?1 AND source != 'frontmatter'",
         )?;
@@ -1847,7 +1899,11 @@ fn prune_tombstoned_plugin_data_in_tx(
             tx.prepare_cached("DELETE FROM search_plugin_indexed WHERE room = ?1")?;
         for note_id in dead_ids {
             let note_room = crate::workspace::note_room(note_id);
-            del_room.execute([plugin_data_room(note_id)])?;
+            let plugin_room = plugin_data_room(note_id);
+            if del_room.execute([&plugin_room])? != 0 {
+                any_deleted = true;
+                record_deleted.execute(params![&plugin_room, next_seq_i64])?;
+            }
             tx.prepare_cached("DELETE FROM note_action_receipt WHERE document = ?1")?
                 .execute([note_id.to_string()])?;
             del_prop.execute([&note_room])?;
@@ -1855,7 +1911,7 @@ fn prune_tombstoned_plugin_data_in_tx(
         }
     }
 
-    Ok(plugin_catalog_changed)
+    Ok(plugin_catalog_changed || any_deleted)
 }
 
 #[cfg(test)]
@@ -1945,92 +2001,150 @@ mod tests {
     }
 
     #[test]
-    fn bounded_ring_handles_u64_max_wraparound_and_after_seq_ahead_of_next_seq() {
-        let ring = BoundedRing::new(4);
+    fn sqlite_commit_seq_tracks_rooms_remote_provenance_plugin_origins_and_persists_across_reopen()
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("seq.sqlite");
+        let peer_a = iroh::SecretKey::from_bytes(&[3u8; 32]).public();
+        let peer_b = iroh::SecretKey::from_bytes(&[4u8; 32]).public();
+        let note_id = uuid::Uuid::new_v4();
+        let plugin_room = crate::plugins::note_data::plugin_data_room(note_id);
+        let note_room = crate::workspace::note_room(note_id);
 
-        // Empty ring: after_seq == 0 is empty, after_seq > next_seq overflows.
+        let mut store = CheckpointStore::open(&db_path).unwrap();
+        let mut rx = store.subscribe_commits();
+        assert_eq!(store.commit_seq(), 0);
         assert_eq!(
-            ring.since(0),
-            RingDelta::Entries {
-                next_seq: 0,
-                entries: vec![],
+            store.store_meta().unwrap(),
+            StoreMeta {
+                commit_seq: 0,
+                catalog_seq: 0,
+                metadata_seq: 0,
             }
         );
-        assert_eq!(ring.since(5), RingDelta::Overflow { next_seq: 0 });
 
-        // Normal recording + after_seq ahead of next_seq -> Overflow.
-        ring.record("a");
-        ring.record("b");
+        // Local save on a note bumps commit_seq and catalog_seq, not metadata_seq.
+        let note_cp = store.load(&note_room).unwrap();
+        crate::workspace::write_note_content(&note_cp.document, "Hello").unwrap();
+        store.save(&note_room, &note_cp).unwrap();
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(*rx.borrow_and_update(), 1);
         assert_eq!(
-            ring.since(0),
-            RingDelta::Entries {
-                next_seq: 2,
-                entries: vec!["a", "b"],
+            store.store_meta().unwrap(),
+            StoreMeta {
+                commit_seq: 1,
+                catalog_seq: 1,
+                metadata_seq: 0,
             }
         );
-        assert_eq!(ring.since(3), RingDelta::Overflow { next_seq: 2 });
+        assert!(!store.has_remote_change_since(0, &note_room).unwrap());
 
-        // Wraparound across u64::MAX -> 0 -> 1.
-        ring.set_seq_for_test(u64::MAX - 1);
-        assert_eq!(ring.record("x"), Some(u64::MAX));
-        assert_eq!(ring.record("y"), Some(0));
-        assert_eq!(ring.record("z"), Some(1));
+        // Remote save from peer_a stamps last_remote_seq and excludes peer_a.
+        let remote_cp = store.load(SETTINGS_ROOM).unwrap();
+        remote_cp
+            .document
+            .get_map("paths")
+            .insert("k", "v")
+            .unwrap();
+        remote_cp.document.commit();
+        store
+            .save_from_peer(SETTINGS_ROOM, &remote_cp, peer_a, true)
+            .unwrap();
+        assert_eq!(store.store_meta().unwrap().metadata_seq, 2);
+        assert!(store.has_remote_change_since(1, SETTINGS_ROOM).unwrap());
         assert_eq!(
-            ring.since(u64::MAX - 1),
-            RingDelta::Entries {
-                next_seq: 1,
-                entries: vec!["x", "y", "z"],
-            }
+            store.changed_rooms_since(1, Some(peer_a)).unwrap(),
+            (2, vec![])
         );
         assert_eq!(
-            ring.since(u64::MAX),
-            RingDelta::Entries {
-                next_seq: 1,
-                entries: vec!["y", "z"],
-            }
+            store.changed_rooms_since(1, Some(peer_b)).unwrap(),
+            (2, vec![SETTINGS_ROOM.to_string()])
+        );
+
+        // Plugin write with origin 42 is excluded for origin 42, visible to origin 99,
+        // and unsuppressed after record_unsuppressed_plugin_change.
+        let plugin_cp = store.load(&plugin_room).unwrap();
+        plugin_cp
+            .document
+            .get_map("plugin:pad")
+            .insert("k", "1")
+            .unwrap();
+        plugin_cp.document.commit();
+        store
+            .save_with_local_origin(&plugin_room, &plugin_cp, Some(42))
+            .unwrap();
+        let seq_after_plugin = store.commit_seq();
+        assert_eq!(
+            store.changed_plugin_notes_since(2, Some(42)).unwrap(),
+            (seq_after_plugin, vec![])
         );
         assert_eq!(
-            ring.since(0),
-            RingDelta::Entries {
-                next_seq: 1,
-                entries: vec!["z"],
-            }
+            store.changed_plugin_notes_since(2, Some(99)).unwrap(),
+            (seq_after_plugin, vec![note_id])
         );
+        store.record_unsuppressed_plugin_change(note_id).unwrap();
         assert_eq!(
-            ring.since(1),
-            RingDelta::Entries {
-                next_seq: 1,
-                entries: vec![],
-            }
+            store
+                .changed_plugin_notes_since(seq_after_plugin, Some(42))
+                .unwrap()
+                .1,
+            vec![note_id]
         );
-        // Too old across wraparound boundary -> Overflow.
+
+        // >256 unrelated saves never drop earlier room changes.
+        let cursor_before_burst = store.commit_seq();
+        let burst_room = crate::workspace::note_room(uuid::Uuid::new_v4());
+        for i in 0..270 {
+            let cp = store.load(&burst_room).unwrap();
+            crate::workspace::write_note_content(&cp.document, &format!("Burst {i}")).unwrap();
+            store.save(&burst_room, &cp).unwrap();
+        }
+        let (after_burst, rooms) = store.changed_rooms_since(0, None).unwrap();
+        assert!(after_burst >= cursor_before_burst + 270);
+        assert!(rooms.contains(&note_room));
+        assert!(rooms.contains(&SETTINGS_ROOM.to_string()));
+        assert!(rooms.contains(&plugin_room));
+        assert!(rooms.contains(&burst_room));
+
+        // Deleting a plugin room records it in room_deleted so changed_plugin_notes_since sees it.
+        store.save_and_delete_rooms(&[], &[&plugin_room]).unwrap();
         assert_eq!(
-            ring.since(u64::MAX - 2),
-            RingDelta::Overflow { next_seq: 1 }
+            store
+                .changed_plugin_notes_since(after_burst, Some(42))
+                .unwrap()
+                .1,
+            vec![note_id]
         );
-        // Ahead of next_seq after wraparound -> Overflow.
-        assert_eq!(ring.since(2), RingDelta::Overflow { next_seq: 1 });
+
+        // Reopening restores commit_seq from store_meta.
+        let expected_seq = store.commit_seq();
+        drop(store);
+        let reopened = CheckpointStore::open(&db_path).unwrap();
+        assert_eq!(reopened.commit_seq(), expected_seq);
     }
 
     #[test]
-    fn room_change_log_has_remote_change_since_treats_after_seq_ahead_and_wraparound_safely() {
-        let log = RoomChangeLog::default();
-        let peer = iroh::SecretKey::from_bytes(&[3u8; 32]).public();
-
-        // after_seq > next_seq must report overflow (true), never false.
-        assert!(!log.has_remote_change_since(0, "note/a"));
-        assert!(log.has_remote_change_since(99, "note/a"));
-
-        // Wraparound across u64::MAX -> 0 -> 1.
-        log.ring.set_seq_for_test(u64::MAX - 1);
-        log.record(vec!["note/local".to_string()], None);
-        log.record(vec!["note/remote".to_string()], Some(peer));
-        assert!(!log.has_remote_change_since(u64::MAX - 1, "note/local"));
-        assert!(log.has_remote_change_since(u64::MAX - 1, "note/remote"));
-        assert!(log.has_remote_change_since(u64::MAX, "note/remote"));
-        assert!(!log.has_remote_change_since(0, "note/remote"));
-        // Too old or ahead across wraparound -> true (unknown provenance / overflow).
-        assert!(log.has_remote_change_since(u64::MAX - 2, "note/local"));
-        assert!(log.has_remote_change_since(1, "note/local"));
+    fn open_migrates_existing_room_checkpoint_table_without_seq_columns() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("prior_schema.sqlite");
+        {
+            let db = Connection::open(&db_path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE room_checkpoint (
+                     room TEXT PRIMARY KEY NOT NULL,
+                     snapshot BLOB NOT NULL,
+                     pending BLOB,
+                     applied_version BLOB NOT NULL,
+                     confirmed_coverage BLOB
+                 ) STRICT;",
+            )
+            .unwrap();
+        }
+        let mut store = CheckpointStore::open(&db_path).unwrap();
+        let room = crate::workspace::note_room(uuid::Uuid::new_v4());
+        let cp = store.load(&room).unwrap();
+        crate::workspace::write_note_content(&cp.document, "Migrated").unwrap();
+        store.save(&room, &cp).unwrap();
+        assert_eq!(store.changed_rooms_since(0, None).unwrap(), (1, vec![room]));
     }
 }

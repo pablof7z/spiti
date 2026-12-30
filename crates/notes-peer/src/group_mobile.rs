@@ -23,9 +23,7 @@ use crate::{
         BlobOp, LocalBlobStore, connect_blob, fetch_blob_from_peer, push_blob_to_peer,
         serve_blob_connection,
     },
-    checkpoint::{
-        CheckpointRead, CheckpointReader, CheckpointStore, RoomCheckpoint, RoomDelta, RoomStore,
-    },
+    checkpoint::{CheckpointRead, CheckpointReader, CheckpointStore, RoomCheckpoint, RoomStore},
     ffi::{PeerNoteDownload, WorkspaceError},
     group::{self, Group, GroupInvite, PEOPLE_ROOM, People},
     plugins::note_data::{
@@ -1497,7 +1495,7 @@ async fn maintain_sync(
     blobs: LocalBlobStore,
 ) {
     let own = endpoint.id();
-    let Ok(mut changed) = lock(&store).map(|store| store.access_changes()) else {
+    let Ok(mut changed) = lock(&store).map(|store| store.subscribe_commits()) else {
         return;
     };
     let mut connections = JoinSet::new();
@@ -1550,12 +1548,9 @@ async fn sync_with_peer(
 ) {
     let own = endpoint.id();
     let remote = address.id;
-    let Ok((change_log, mut access_rx)) =
-        lock(&store).map(|s| (s.change_log(), s.access_changes()))
-    else {
+    let Ok(mut commit_rx) = lock(&store).map(|s| s.subscribe_commits()) else {
         return;
     };
-    let mut changes_rx = change_log.subscribe();
     let mut nudge_rx = sync.subscribe_nudge();
     let mut blob_rx = sync.subscribe_blobs();
     let mut backoff = INITIAL_SYNC_BACKOFF;
@@ -1576,15 +1571,11 @@ async fn sync_with_peer(
                     _ = sleep(backoff) => {
                         backoff = (backoff * 2).min(MAX_SYNC_BACKOFF);
                     }
-                    result = changes_rx.changed() => {
+                    result = commit_rx.changed() => {
                         if result.is_err() { return; }
                         backoff = INITIAL_SYNC_BACKOFF;
                     }
                     result = nudge_rx.changed() => {
-                        if result.is_err() { return; }
-                        backoff = INITIAL_SYNC_BACKOFF;
-                    }
-                    result = access_rx.changed() => {
                         if result.is_err() { return; }
                         backoff = INITIAL_SYNC_BACKOFF;
                     }
@@ -1598,8 +1589,7 @@ async fn sync_with_peer(
             eprintln!("[notes-peer] connected to {}", remote.fmt_short());
         }
         sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
-        let _ = access_rx.borrow_and_update();
-        let mut last_seq = change_log.current_seq();
+        let mut last_seq = *commit_rx.borrow_and_update();
         let mut last_blob_seq = sync.current_blob_seq();
         let _ = blob_rx.borrow_and_update();
         if let Err(err) = catch_up(
@@ -1627,7 +1617,7 @@ async fn sync_with_peer(
             if is_approval_required(&err) {
                 sync.set_peer_state(remote, PeerLinkState::ApprovalRequired, &store);
                 tokio::select! {
-                    result = access_rx.changed() => { if result.is_err() { return; } }
+                    result = commit_rx.changed() => { if result.is_err() { return; } }
                     result = nudge_rx.changed() => { if result.is_err() { return; } }
                     _ = sleep(MAX_SYNC_BACKOFF) => {}
                 }
@@ -1643,84 +1633,62 @@ async fn sync_with_peer(
         // Event-driven push loop over the persistent QUIC connection.
         let mut approval_required = false;
         loop {
-            let remote_assets_changed = change_log.has_remote_change_since(last_seq, ASSETS_ROOM);
-            match change_log.since(last_seq, Some(remote)) {
-                RoomDelta::Rooms { next_seq, rooms } if !rooms.is_empty() => {
-                    last_seq = next_seq;
-                    let local_assets_changed = rooms.iter().any(|r| r == ASSETS_ROOM);
-                    sync.set_peer_pushing(remote, true, &store);
-                    if let Err(err) =
-                        push_rooms(&conn, own, &store, group_id, Some(sync.clone()), &rooms).await
-                    {
-                        sync.set_peer_pushing(remote, false, &store);
-                        approval_required = is_approval_required(&err);
-                        break;
-                    }
-                    if local_assets_changed || remote_assets_changed {
-                        spawn_blob_sync(
-                            &endpoint,
-                            address.clone(),
-                            &store,
-                            &blobs,
-                            Some(sync.clone()),
-                            group_id,
-                            own,
-                            remote,
-                            local_assets_changed,
-                        );
-                    }
-                    continue;
+            let (remote_assets_changed, next_seq, rooms) = {
+                let Ok(guard) = lock(&store) else {
+                    return;
+                };
+                let remote_assets = guard
+                    .has_remote_change_since(last_seq, ASSETS_ROOM)
+                    .unwrap_or(false);
+                let (next_seq, rooms) = guard
+                    .changed_rooms_since(last_seq, Some(remote))
+                    .unwrap_or((last_seq, Vec::new()));
+                (remote_assets, next_seq, rooms)
+            };
+            if !rooms.is_empty() {
+                last_seq = next_seq;
+                let local_assets_changed = rooms.iter().any(|r| r == ASSETS_ROOM);
+                sync.set_peer_pushing(remote, true, &store);
+                if let Err(err) =
+                    push_rooms(&conn, own, &store, group_id, Some(sync.clone()), &rooms).await
+                {
+                    sync.set_peer_pushing(remote, false, &store);
+                    approval_required = is_approval_required(&err);
+                    break;
                 }
-                RoomDelta::FullSync { next_seq } => {
-                    last_seq = next_seq;
-                    let blob_seq_before = sync.current_blob_seq();
-                    let _ = access_rx.borrow_and_update();
-                    sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
-                    match catch_up(
-                        &conn,
+                if local_assets_changed || remote_assets_changed {
+                    spawn_blob_sync(
                         &endpoint,
                         address.clone(),
-                        own,
                         &store,
-                        group_id,
+                        &blobs,
                         Some(sync.clone()),
-                        blobs.clone(),
-                        false,
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            last_blob_seq = blob_seq_before;
-                            sync.set_peer_state(remote, PeerLinkState::Idle, &store);
-                        }
-                        Err(err) => {
-                            approval_required = is_approval_required(&err);
-                            break;
-                        }
-                    }
-                    continue;
+                        group_id,
+                        own,
+                        remote,
+                        local_assets_changed,
+                    );
                 }
-                RoomDelta::Rooms { next_seq, .. } => {
-                    last_seq = next_seq;
-                    sync.set_peer_pushing(remote, false, &store);
-                    if remote_assets_changed {
-                        spawn_blob_sync(
-                            &endpoint,
-                            address.clone(),
-                            &store,
-                            &blobs,
-                            Some(sync.clone()),
-                            group_id,
-                            own,
-                            remote,
-                            false,
-                        );
-                    }
-                }
+                continue;
+            }
+            last_seq = next_seq;
+            sync.set_peer_pushing(remote, false, &store);
+            if remote_assets_changed {
+                spawn_blob_sync(
+                    &endpoint,
+                    address.clone(),
+                    &store,
+                    &blobs,
+                    Some(sync.clone()),
+                    group_id,
+                    own,
+                    remote,
+                    false,
+                );
             }
 
             tokio::select! {
-                result = changes_rx.changed() => {
+                result = commit_rx.changed() => {
                     if result.is_err() { return; }
                 }
                 result = blob_rx.changed() => {
@@ -1762,8 +1730,7 @@ async fn sync_with_peer(
                 }
                 result = nudge_rx.changed() => {
                     if result.is_err() { return; }
-                    let _ = access_rx.borrow_and_update();
-                    let seq_before = change_log.current_seq();
+                    let seq_before = *commit_rx.borrow_and_update();
                     let blob_seq_before = sync.current_blob_seq();
                     match catch_up(
                         &conn,
@@ -1794,7 +1761,7 @@ async fn sync_with_peer(
         if approval_required {
             sync.set_peer_state(remote, PeerLinkState::ApprovalRequired, &store);
             tokio::select! {
-                result = access_rx.changed() => { if result.is_err() { return; } }
+                result = commit_rx.changed() => { if result.is_err() { return; } }
                 result = nudge_rx.changed() => { if result.is_err() { return; } }
                 _ = sleep(MAX_SYNC_BACKOFF) => {}
             }
@@ -1805,7 +1772,7 @@ async fn sync_with_peer(
             _ = sleep(backoff) => {
                 backoff = (backoff * 2).min(MAX_SYNC_BACKOFF);
             }
-            result = changes_rx.changed() => {
+            result = commit_rx.changed() => {
                 if result.is_err() { return; }
                 backoff = INITIAL_SYNC_BACKOFF;
             }
@@ -1960,7 +1927,7 @@ async fn publish_presence(
     sync: Arc<SyncHub>,
 ) {
     let own = endpoint.id();
-    let Ok(mut changed) = lock(&store).map(|store| store.access_changes()) else {
+    let Ok(mut changed) = lock(&store).map(|store| store.subscribe_commits()) else {
         return;
     };
     let mut connections = JoinSet::new();
@@ -2029,7 +1996,7 @@ async fn wait_for_peer_online(
 async fn wait_for_presence_retry(
     delay: &mut Duration,
     target: EndpointId,
-    access_rx: &mut watch::Receiver<()>,
+    access_rx: &mut watch::Receiver<u64>,
     peer_online_rx: &mut watch::Receiver<(u64, Option<EndpointId>)>,
 ) -> bool {
     tokio::select! {
@@ -2062,7 +2029,7 @@ async fn presence_with(
     presence: Arc<Presence>,
     sync: Arc<SyncHub>,
 ) {
-    let Ok(mut access_rx) = lock(&store).map(|store| store.access_changes()) else {
+    let Ok(mut access_rx) = lock(&store).map(|store| store.subscribe_commits()) else {
         return;
     };
     let mut peer_online_rx = sync.subscribe_peer_online();
@@ -2081,7 +2048,7 @@ async fn presence_with(
                 None => dial(&endpoint, address.clone()).await?,
             };
             let allowed = || group_presence_allowed(&store, group_id, endpoint.id(), address.id);
-            let access_changed = lock(&store)?.access_changes();
+            let access_changed = lock(&store)?.subscribe_commits();
             presence::request_group(
                 &connection,
                 group_id.as_bytes(),
@@ -2236,7 +2203,7 @@ async fn serve_presence(
         );
         let room = join.room_id.clone();
         let version = join.version.clone();
-        let access_changed = lock(store)?.access_changes();
+        let access_changed = lock(store)?.subscribe_commits();
         let group_matches = join.auth == group_id.as_bytes();
         ensure!(
             room == presence::GROUP_PRESENCE_ROOM && version == presence::PUSH_V2,
@@ -2347,9 +2314,10 @@ async fn serve_documents(
     sync: Arc<SyncHub>,
 ) -> Result<()> {
     let remote = connection.remote_id();
-    let mut access_rx = lock(store)?.access_changes();
-    let _ = access_rx.borrow_and_update();
+    let mut commit_rx = lock(store)?.subscribe_commits();
+    let _ = commit_rx.borrow_and_update();
     let mut cached_access: Option<Option<RoomAccessSnapshot>> = None;
+    let mut cached_metadata_seq: Option<u64> = None;
     let mut rooms = SharedRooms {
         store,
         group_id,
@@ -2386,12 +2354,20 @@ async fn serve_documents(
             if !authorized_auth {
                 return Ok(RoomAccess::Denied);
             }
-            if access_rx.has_changed().unwrap_or(true) {
-                cached_access = None;
+            if commit_rx.has_changed().unwrap_or(true) {
+                let storage = lock(rooms.store)?;
+                let _ = commit_rx.borrow_and_update();
+                let current_metadata_seq = storage.store_meta()?.metadata_seq;
+                if cached_metadata_seq != Some(current_metadata_seq) {
+                    cached_access =
+                        Some(RoomAccessSnapshot::load(&storage, group_id, own, remote)?);
+                    cached_metadata_seq = Some(current_metadata_seq);
+                }
             }
             if cached_access.is_none() {
                 let storage = lock(rooms.store)?;
-                let _ = access_rx.borrow_and_update();
+                let _ = commit_rx.borrow_and_update();
+                cached_metadata_seq = Some(storage.store_meta()?.metadata_seq);
                 cached_access = Some(RoomAccessSnapshot::load(&storage, group_id, own, remote)?);
             }
             Ok(match cached_access.as_ref().and_then(Option::as_ref) {
@@ -2801,8 +2777,9 @@ mod tests {
             RoomAccess::NotFound
         ));
 
-        let mut access_rx = store.access_changes();
-        let _ = access_rx.borrow_and_update();
+        let mut commit_rx = store.subscribe_commits();
+        let _ = commit_rx.borrow_and_update();
+        let metadata_seq_before = store.store_meta()?.metadata_seq;
         let new_settings_id = Uuid::new_v4();
         let settings_cp = store.load(SETTINGS_ROOM)?;
         {
@@ -2815,8 +2792,9 @@ mod tests {
         }
         store.save(SETTINGS_ROOM, &settings_cp)?;
         assert!(
-            access_rx.has_changed().unwrap_or(false),
-            "saving SETTINGS_ROOM must invalidate cached RoomAccessSnapshots via access_changes"
+            commit_rx.has_changed().unwrap_or(false)
+                && store.store_meta()?.metadata_seq > metadata_seq_before,
+            "saving SETTINGS_ROOM must invalidate cached RoomAccessSnapshots via commit_rx and metadata_seq"
         );
         let refreshed = RoomAccessSnapshot::load(&store, group_id, own, remote)?
             .context("refreshed RoomAccessSnapshot should load")?;
@@ -3495,7 +3473,7 @@ mod tests {
         sender.edit(Some(room.clone()), "Editor", true, Some(0), Some(0));
         let a_store = Mutex::new(a_store);
         let send = async {
-            let access_changed = lock(&a_store)?.access_changes();
+            let access_changed = lock(&a_store)?.subscribe_commits();
             presence::request_group(
                 &connection,
                 invite.group.id.as_bytes(),
@@ -4115,9 +4093,6 @@ mod tests {
         let note_id = Uuid::new_v4();
         let plugin_room = plugin_data_room(note_id);
 
-        // Seed SyncHub with initial snapshot so we track exact revision deltas.
-        let plugin_changes = store.lock().unwrap().plugin_change_log();
-
         let make_plugin_cp = |peer_id: u64, key: &str, val: &str| -> Result<RoomCheckpoint> {
             let doc = loro::LoroDoc::new();
             doc.set_peer_id(peer_id)?;
@@ -4129,7 +4104,7 @@ mod tests {
         // 1. Non-wave persist_room on PLUGIN_DATA_ROOM: bumps NOTHING, enqueues NOTHING.
         {
             let before = sync.snapshot();
-            let seq_before = plugin_changes.current_seq();
+            let seq_before = store.lock().unwrap().commit_seq();
             let doc = loro::LoroDoc::new();
             doc.set_peer_id(101)?;
             PluginDataCatalog::mark_active(&doc, note_id)?;
@@ -4146,13 +4121,20 @@ mod tests {
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision);
             assert_eq!(after.data_revision, before.data_revision);
-            assert_eq!(plugin_changes.current_seq(), seq_before);
+            assert!(
+                store
+                    .lock()
+                    .unwrap()
+                    .changed_plugin_notes_since(seq_before, None)?
+                    .1
+                    .is_empty()
+            );
         }
 
         // 2. Wave persist_room on PLUGIN_DATA_ROOM: bumps NOTHING, enqueues NOTHING.
         {
             let before = sync.snapshot();
-            let seq_before = plugin_changes.current_seq();
+            let seq_before = store.lock().unwrap().commit_seq();
             let doc = loro::LoroDoc::new();
             doc.set_peer_id(102)?;
             PluginDataCatalog::mark_active(&doc, Uuid::new_v4())?;
@@ -4171,13 +4153,20 @@ mod tests {
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision);
             assert_eq!(after.data_revision, before.data_revision);
-            assert_eq!(plugin_changes.current_seq(), seq_before);
+            assert!(
+                store
+                    .lock()
+                    .unwrap()
+                    .changed_plugin_notes_since(seq_before, None)?
+                    .1
+                    .is_empty()
+            );
         }
 
         // 3. Non-wave persist_room on plugin/<uuid> with content change: bumps ONLY plugin_data_revision.
         {
             let before = sync.snapshot();
-            let seq_before = plugin_changes.current_seq();
+            let seq_before = store.lock().unwrap().commit_seq();
             let candidate = make_plugin_cp(201, "k1", r#"{"v":1}"#)?;
             let mut rooms = SharedRooms {
                 store: &store,
@@ -4191,13 +4180,20 @@ mod tests {
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision + 1);
             assert_eq!(after.data_revision, before.data_revision);
-            assert_eq!(plugin_changes.current_seq(), seq_before + 1);
+            assert_eq!(
+                store
+                    .lock()
+                    .unwrap()
+                    .changed_plugin_notes_since(seq_before, None)?
+                    .1,
+                vec![note_id]
+            );
         }
 
         // 4. Wave persist_room on plugin/<uuid> with content change: bumps ONLY plugin_data_revision.
         {
             let before = sync.snapshot();
-            let seq_before = plugin_changes.current_seq();
+            let seq_before = store.lock().unwrap().commit_seq();
             let candidate = make_plugin_cp(202, "k2", r#"{"v":2}"#)?;
             let mut rooms = SharedRooms {
                 store: &store,
@@ -4213,7 +4209,14 @@ mod tests {
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision + 1);
             assert_eq!(after.data_revision, before.data_revision);
-            assert_eq!(plugin_changes.current_seq(), seq_before + 1);
+            assert_eq!(
+                store
+                    .lock()
+                    .unwrap()
+                    .changed_plugin_notes_since(seq_before, None)?
+                    .1,
+                vec![note_id]
+            );
         }
 
         Ok(())
@@ -4231,7 +4234,7 @@ mod tests {
         let sync = SyncHub::default();
         let target = SecretKey::generate().public();
         let other = SecretKey::generate().public();
-        let (_access_tx, mut access_rx) = watch::channel(());
+        let (_access_tx, mut access_rx) = watch::channel(0u64);
         let mut peer_online_rx = sync.subscribe_peer_online();
 
         let mut backoff = Duration::from_secs(30);

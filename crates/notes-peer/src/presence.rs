@@ -929,7 +929,7 @@ pub(crate) async fn request_group(
     connection: &Connection,
     proof: &[u8],
     presence: &Presence,
-    access_changed: watch::Receiver<()>,
+    access_changed: watch::Receiver<u64>,
     allowed: impl Fn() -> bool,
 ) -> Result<()> {
     let (send, recv) = connection.open_bi().await?;
@@ -957,7 +957,7 @@ pub(crate) async fn receive_group(
     incoming: IncomingRoom,
     peer: EndpointId,
     presence: &Presence,
-    access_changed: watch::Receiver<()>,
+    access_changed: watch::Receiver<u64>,
     allowed: impl Fn() -> bool,
 ) -> Result<()> {
     let IncomingRoom {
@@ -996,7 +996,7 @@ async fn exchange_group(
     stream: &mut PeerStream,
     requester: bool,
     subscription: &GroupSubscription<'_>,
-    mut access_changed: watch::Receiver<()>,
+    mut access_changed: watch::Receiver<u64>,
     allowed: impl Fn() -> bool,
 ) -> Result<()> {
     let mut local_changes = subscription.presence.local_group_changes();

@@ -8,7 +8,6 @@ use std::{
 use iroh::EndpointId;
 use notes_peer::{
     LocalNotes,
-    checkpoint::RoomDelta,
     history::{latest_commit_attribution, note_last_saved_ms},
     workspace::{CATALOG_ROOM, SETTINGS_ROOM, parse_note_room_uuid},
 };
@@ -46,7 +45,7 @@ use super::{
 };
 
 /// Spawns a background watcher for one `RunningGroup` that listens to
-/// `CheckpointStore::change_log()`, debounces bursts per `(note, hook)`, suppresses loops
+/// `CheckpointStore::subscribe_commits()`, debounces bursts per `(note, hook)`, suppresses loops
 /// and duplicate content hashes, and runs matching hooks with bounded concurrency.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_group_hook_watcher(
@@ -210,13 +209,13 @@ pub(super) fn spawn_group_hook_watcher_inner(
             .iter()
             .any(|h| h.enabled && !h.attachment_kinds.is_empty());
         let init = workspace.with_checkpoint(|store, _| {
-            let change_log = store.change_log();
-            let cursor = change_log.current_seq();
+            let change_rx = store.subscribe_commits();
+            let cursor = store.commit_seq();
             let known = snapshot_known_notes(&peer, store, initial_needs_attachment_kinds)?;
             let known_plugin_props = read_all_indexed_plugin_props_by_uuid(store)?;
-            Ok((change_log, cursor, known, known_plugin_props))
+            Ok((change_rx, cursor, known, known_plugin_props))
         });
-        let (change_log, mut cursor, initial_known, mut known_plugin_props) = match init {
+        let (mut change_rx, mut cursor, initial_known, mut known_plugin_props) = match init {
             Ok(v) => v,
             Err(err) => {
                 eprintln!("Hook watcher init failed for group {group_id}: {err:#}");
@@ -231,7 +230,6 @@ pub(super) fn spawn_group_hook_watcher_inner(
         let plugin_subscribers = plugin_subscribers_override.unwrap_or_else(|| {
             notes_peer::plugins::PluginRegistry::from_compiled().hook_subscribers()
         });
-        let mut change_rx = change_log.subscribe();
         let mut pending: HashMap<(Uuid, usize), PendingNote> = HashMap::new();
         let mut pending_plugin_subscribers: HashMap<Uuid, PendingPluginSubscriber> = HashMap::new();
 
@@ -335,117 +333,257 @@ pub(super) fn spawn_group_hook_watcher_inner(
                         break;
                     }
                     let prev_cursor = cursor;
-                    let delta = change_log.since(prev_cursor, None);
                     let now = tokio::time::Instant::now();
-                    match delta {
-                        RoomDelta::Rooms { next_seq, rooms } => {
-                            cursor = next_seq;
-                            let mut catalog_changed = false;
-                            let mut settings_changed = false;
-                            let mut assets_changed = false;
-                            let mut catalog_remote = false;
-                            let mut settings_remote = false;
-                            let mut assets_remote = false;
-                            let mut note_rooms: Vec<(Uuid, String, bool)> = Vec::new();
-                            let mut plugin_rooms: Vec<(Uuid, String, bool)> = Vec::new();
-                            for room in rooms {
-                                if room == CATALOG_ROOM {
-                                    catalog_changed = true;
-                                    if change_log.has_remote_change_since(prev_cursor, CATALOG_ROOM) {
-                                        catalog_remote = true;
-                                    }
-                                } else if room == SETTINGS_ROOM {
-                                    settings_changed = true;
-                                    if change_log.has_remote_change_since(prev_cursor, SETTINGS_ROOM)
-                                    {
-                                        settings_remote = true;
-                                    }
-                                } else if room == notes_peer::workspace::ASSETS_ROOM {
-                                    assets_changed = true;
-                                    if change_log.has_remote_change_since(
-                                        prev_cursor,
-                                        notes_peer::workspace::ASSETS_ROOM,
-                                    ) {
-                                        assets_remote = true;
-                                    }
-                                } else if let Some(uuid) = parse_note_room_uuid(&room) {
-                                    let saw_remote =
-                                        change_log.has_remote_change_since(prev_cursor, &room);
-                                    note_rooms.push((uuid, room, saw_remote));
-                                } else if let Some(uuid) =
-                                    notes_peer::plugins::note_data::parse_plugin_data_room(&room)
-                                {
-                                    let saw_remote =
-                                        change_log.has_remote_change_since(prev_cursor, &room);
-                                    plugin_rooms.push((uuid, room, saw_remote));
+                    let classified = workspace.with_checkpoint(|store, _| {
+                        let (next_seq, rooms) = store.changed_rooms_since(prev_cursor, None)?;
+                        let mut catalog_changed = false;
+                        let mut settings_changed = false;
+                        let mut assets_changed = false;
+                        let mut catalog_remote = false;
+                        let mut settings_remote = false;
+                        let mut assets_remote = false;
+                        let mut note_rooms: Vec<(Uuid, String, bool)> = Vec::new();
+                        let mut plugin_rooms: Vec<(Uuid, String, bool)> = Vec::new();
+                        for room in rooms {
+                            if room == CATALOG_ROOM {
+                                catalog_changed = true;
+                                if store.has_remote_change_since(prev_cursor, CATALOG_ROOM)? {
+                                    catalog_remote = true;
                                 }
+                            } else if room == SETTINGS_ROOM {
+                                settings_changed = true;
+                                if store.has_remote_change_since(prev_cursor, SETTINGS_ROOM)? {
+                                    settings_remote = true;
+                                }
+                            } else if room == notes_peer::workspace::ASSETS_ROOM {
+                                assets_changed = true;
+                                if store.has_remote_change_since(
+                                    prev_cursor,
+                                    notes_peer::workspace::ASSETS_ROOM,
+                                )? {
+                                    assets_remote = true;
+                                }
+                            } else if let Some(uuid) = parse_note_room_uuid(&room) {
+                                let saw_remote =
+                                    store.has_remote_change_since(prev_cursor, &room)?;
+                                note_rooms.push((uuid, room, saw_remote));
+                            } else if let Some(uuid) =
+                                notes_peer::plugins::note_data::parse_plugin_data_room(&room)
+                            {
+                                let saw_remote =
+                                    store.has_remote_change_since(prev_cursor, &room)?;
+                                plugin_rooms.push((uuid, room, saw_remote));
                             }
-                            if catalog_changed {
-                                dispatch_newly_published_plugin_subscribers(
-                                    &workspace,
-                                    &mut known_published_uuids,
-                                    &mut known_plugin_props,
-                                    &mut pending_plugin_subscribers,
-                                    !plugin_subscribers.is_empty(),
-                                    now,
-                                    catalog_remote,
-                                );
+                        }
+                        Ok((
+                            next_seq,
+                            catalog_changed,
+                            settings_changed,
+                            assets_changed,
+                            catalog_remote,
+                            settings_remote,
+                            assets_remote,
+                            note_rooms,
+                            plugin_rooms,
+                        ))
+                    });
+                    let Ok((
+                        next_seq,
+                        catalog_changed,
+                        settings_changed,
+                        assets_changed,
+                        catalog_remote,
+                        settings_remote,
+                        assets_remote,
+                        note_rooms,
+                        plugin_rooms,
+                    )) = classified
+                    else {
+                        continue;
+                    };
+                    cursor = next_seq;
+                    if catalog_changed {
+                        dispatch_newly_published_plugin_subscribers(
+                            &workspace,
+                            &mut known_published_uuids,
+                            &mut known_plugin_props,
+                            &mut pending_plugin_subscribers,
+                            !plugin_subscribers.is_empty(),
+                            now,
+                            catalog_remote,
+                        );
+                    }
+                    if catalog_changed || settings_changed {
+                        schedule_catalog_diff(
+                            &workspace,
+                            &hooks,
+                            &hook_known,
+                            &mut pending,
+                            now,
+                            catalog_remote,
+                            settings_remote,
+                            settings_changed,
+                        );
+                    }
+                    for (uuid, room, saw_remote) in note_rooms {
+                        let current_last_saved_ms = workspace
+                            .with_checkpoint(|store, _| {
+                                if !store.contains(&room)? {
+                                    return Ok(None);
+                                }
+                                Ok(note_last_saved_ms(&store.load(&room)?.document))
+                            })
+                            .ok()
+                            .flatten();
+                        for (hook_idx, hook) in hooks.iter().enumerate() {
+                            if !hook.enabled {
+                                continue;
                             }
-                            if catalog_changed || settings_changed {
-                                schedule_catalog_diff(
-                                    &workspace,
-                                    &hooks,
-                                    &hook_known,
-                                    &mut pending,
-                                    now,
-                                    catalog_remote,
-                                    settings_remote,
-                                    settings_changed,
-                                );
-                            }
-                            for (uuid, room, saw_remote) in note_rooms {
-                                let current_last_saved_ms = workspace
-                                    .with_checkpoint(|store, _| {
-                                        if !store.contains(&room)? {
-                                            return Ok(None);
-                                        }
-                                        Ok(note_last_saved_ms(&store.load(&room)?.document))
-                                    })
-                                    .ok()
-                                    .flatten();
-                                for (hook_idx, hook) in hooks.iter().enumerate() {
-                                    if !hook.enabled {
-                                        continue;
+                            let prev_last_saved_ms = hook_known[hook_idx]
+                                .get(&uuid)
+                                .and_then(|k| k.last_saved_ms);
+                            let fire_saved_immediately =
+                                last_saved_advanced(current_last_saved_ms, prev_last_saved_ms)
+                                    && hook.events.contains(&HookEvent::NoteSaved);
+                            let deadline = if fire_saved_immediately {
+                                now
+                            } else {
+                                now + Duration::from_secs(hook.debounce_secs)
+                            };
+                            pending
+                                .entry((uuid, hook_idx))
+                                .and_modify(|p| {
+                                    if fire_saved_immediately {
+                                        p.deadline = now;
+                                        p.is_explicit_save = true;
+                                    } else if !p.is_explicit_save {
+                                        p.deadline = deadline;
                                     }
-                                    let prev_last_saved_ms = hook_known[hook_idx]
-                                        .get(&uuid)
-                                        .and_then(|k| k.last_saved_ms);
-                                    let fire_saved_immediately =
-                                        last_saved_advanced(current_last_saved_ms, prev_last_saved_ms)
-                                            && hook.events.contains(&HookEvent::NoteSaved);
-                                    let deadline = if fire_saved_immediately {
-                                        now
-                                    } else {
-                                        now + Duration::from_secs(hook.debounce_secs)
-                                    };
-                                    pending
-                                        .entry((uuid, hook_idx))
-                                        .and_modify(|p| {
-                                            if fire_saved_immediately {
-                                                p.deadline = now;
-                                                p.is_explicit_save = true;
-                                            } else if !p.is_explicit_save {
-                                                p.deadline = deadline;
+                                    p.saw_remote |= saw_remote;
+                                })
+                                .or_insert_with(|| {
+                                    PendingNote::new(
+                                        deadline,
+                                        saw_remote,
+                                        fire_saved_immediately,
+                                    )
+                                });
+                        }
+                        if !plugin_subscribers.is_empty() {
+                            enqueue_plugin_subscriber(
+                                &mut pending_plugin_subscribers,
+                                uuid,
+                                now,
+                                saw_remote,
+                            );
+                        }
+                    }
+                    if !plugin_rooms.is_empty() {
+                        let _ = workspace.with_checkpoint(|store, _| {
+                            let mut cached_projection = None;
+                            for (uuid, room, saw_remote) in plugin_rooms {
+                                let changed = match diff_known_plugin_props_for_uuid(
+                                    store,
+                                    uuid,
+                                    &mut known_plugin_props,
+                                ) {
+                                    Ok(changed) => changed,
+                                    Err(_) => continue,
+                                };
+                                if !changed {
+                                    let any_known = hook_known
+                                        .iter()
+                                        .any(|known_map| known_map.contains_key(&uuid));
+                                    if any_known
+                                        && let Ok(current_plugin_version) =
+                                            resolve_current_plugin_version(store, &room)
+                                    {
+                                        for known_map in &mut hook_known {
+                                            if let Some(known) = known_map.get_mut(&uuid) {
+                                                known.last_plugin_version =
+                                                    current_plugin_version.clone();
                                             }
-                                            p.saw_remote |= saw_remote;
-                                        })
-                                        .or_insert_with(|| {
-                                            PendingNote::new(
+                                        }
+                                    }
+                                    continue;
+                                }
+                                if hooks.iter().any(|h| h.enabled) {
+                                    let current_plugin_version =
+                                        resolve_current_plugin_version(store, &room)
+                                            .ok()
+                                            .flatten();
+                                    let plugin_doc =
+                                        load_plugin_room_doc(store, uuid).ok().flatten();
+                                    let projection = cached_projection
+                                        .get_or_insert_with(|| {
+                                            peer.property_read_context(store).ok()
+                                        });
+                                    let people =
+                                        projection.as_ref().and_then(|p| p.people());
+                                    let attr = plugin_doc.as_ref().and_then(|doc| {
+                                        latest_commit_attribution(
+                                            doc,
+                                            store.author(),
+                                            local_endpoint,
+                                            people,
+                                        )
+                                    });
+                                    let is_agent_author = people
+                                        .zip(
+                                            attr.as_ref()
+                                                .and_then(|a| a.author_id.as_deref()),
+                                        )
+                                        .is_some_and(|(roster, id)| {
+                                            roster.is_agent_npub(id)
+                                        });
+                                    for (hook_idx, hook) in hooks.iter().enumerate() {
+                                        if !hook.enabled {
+                                            continue;
+                                        }
+                                        let prev_plugin_version = hook_known[hook_idx]
+                                            .get(&uuid)
+                                            .and_then(|k| k.last_plugin_version.as_ref());
+                                        let has_non_agent =
+                                            plugin_doc.as_ref().is_some_and(|doc| {
+                                                has_non_agent_change_since(
+                                                    doc,
+                                                    prev_plugin_version,
+                                                    people,
+                                                )
+                                            });
+                                        if let Some(known) =
+                                            hook_known[hook_idx].get_mut(&uuid)
+                                        {
+                                            known.last_plugin_version =
+                                                current_plugin_version.clone();
+                                        }
+                                        let deadline =
+                                            now + Duration::from_secs(hook.debounce_secs);
+                                        pending
+                                            .entry((uuid, hook_idx))
+                                            .and_modify(|p| {
+                                                if !p.is_explicit_save {
+                                                    p.deadline = deadline;
+                                                }
+                                                p.saw_remote |= saw_remote;
+                                                p.plugin_props_changed = true;
+                                                p.plugin_props_has_non_agent |=
+                                                    has_non_agent;
+                                                p.plugin_props_is_agent_author =
+                                                    is_agent_author;
+                                                p.plugin_props_attribution = attr.clone();
+                                            })
+                                            .or_insert_with(|| PendingNote {
                                                 deadline,
                                                 saw_remote,
-                                                fire_saved_immediately,
-                                            )
-                                        });
+                                                is_explicit_save: false,
+                                                plugin_props_changed: true,
+                                                plugin_props_has_non_agent: has_non_agent,
+                                                plugin_props_is_agent_author:
+                                                    is_agent_author,
+                                                plugin_props_attribution: attr.clone(),
+                                            });
+                                    }
                                 }
                                 if !plugin_subscribers.is_empty() {
                                     enqueue_plugin_subscriber(
@@ -456,194 +594,18 @@ pub(super) fn spawn_group_hook_watcher_inner(
                                     );
                                 }
                             }
-                            if !plugin_rooms.is_empty() {
-                                let _ = workspace.with_checkpoint(|store, _| {
-                                    let mut cached_projection = None;
-                                    for (uuid, room, saw_remote) in plugin_rooms {
-                                        let changed = match diff_known_plugin_props_for_uuid(
-                                            store,
-                                            uuid,
-                                            &mut known_plugin_props,
-                                        ) {
-                                            Ok(changed) => changed,
-                                            Err(_) => continue,
-                                        };
-                                        if !changed {
-                                            let any_known = hook_known
-                                                .iter()
-                                                .any(|known_map| known_map.contains_key(&uuid));
-                                            if any_known
-                                                && let Ok(current_plugin_version) =
-                                                    resolve_current_plugin_version(store, &room)
-                                            {
-                                                for known_map in &mut hook_known {
-                                                    if let Some(known) = known_map.get_mut(&uuid) {
-                                                        known.last_plugin_version =
-                                                            current_plugin_version.clone();
-                                                    }
-                                                }
-                                            }
-                                            continue;
-                                        }
-                                        if hooks.iter().any(|h| h.enabled) {
-                                            let current_plugin_version =
-                                                resolve_current_plugin_version(store, &room)
-                                                    .ok()
-                                                    .flatten();
-                                            let plugin_doc =
-                                                load_plugin_room_doc(store, uuid).ok().flatten();
-                                            let projection = cached_projection
-                                                .get_or_insert_with(|| {
-                                                    peer.property_read_context(store).ok()
-                                                });
-                                            let people =
-                                                projection.as_ref().and_then(|p| p.people());
-                                            let attr = plugin_doc.as_ref().and_then(|doc| {
-                                                latest_commit_attribution(
-                                                    doc,
-                                                    store.author(),
-                                                    local_endpoint,
-                                                    people,
-                                                )
-                                            });
-                                            let is_agent_author = people
-                                                .zip(
-                                                    attr.as_ref()
-                                                        .and_then(|a| a.author_id.as_deref()),
-                                                )
-                                                .is_some_and(|(roster, id)| {
-                                                    roster.is_agent_npub(id)
-                                                });
-                                            for (hook_idx, hook) in hooks.iter().enumerate() {
-                                                if !hook.enabled {
-                                                    continue;
-                                                }
-                                                let prev_plugin_version = hook_known[hook_idx]
-                                                    .get(&uuid)
-                                                    .and_then(|k| k.last_plugin_version.as_ref());
-                                                let has_non_agent =
-                                                    plugin_doc.as_ref().is_some_and(|doc| {
-                                                        has_non_agent_change_since(
-                                                            doc,
-                                                            prev_plugin_version,
-                                                            people,
-                                                        )
-                                                    });
-                                                if let Some(known) =
-                                                    hook_known[hook_idx].get_mut(&uuid)
-                                                {
-                                                    known.last_plugin_version =
-                                                        current_plugin_version.clone();
-                                                }
-                                                let deadline =
-                                                    now + Duration::from_secs(hook.debounce_secs);
-                                                pending
-                                                    .entry((uuid, hook_idx))
-                                                    .and_modify(|p| {
-                                                        if !p.is_explicit_save {
-                                                            p.deadline = deadline;
-                                                        }
-                                                        p.saw_remote |= saw_remote;
-                                                        p.plugin_props_changed = true;
-                                                        p.plugin_props_has_non_agent |=
-                                                            has_non_agent;
-                                                        p.plugin_props_is_agent_author =
-                                                            is_agent_author;
-                                                        p.plugin_props_attribution = attr.clone();
-                                                    })
-                                                    .or_insert_with(|| PendingNote {
-                                                        deadline,
-                                                        saw_remote,
-                                                        is_explicit_save: false,
-                                                        plugin_props_changed: true,
-                                                        plugin_props_has_non_agent: has_non_agent,
-                                                        plugin_props_is_agent_author:
-                                                            is_agent_author,
-                                                        plugin_props_attribution: attr.clone(),
-                                                    });
-                                            }
-                                        }
-                                        if !plugin_subscribers.is_empty() {
-                                            enqueue_plugin_subscriber(
-                                                &mut pending_plugin_subscribers,
-                                                uuid,
-                                                now,
-                                                saw_remote,
-                                            );
-                                        }
-                                    }
-                                    Ok(())
-                                });
-                            }
-                            if assets_changed {
-                                schedule_attachment_diff(
-                                    &workspace,
-                                    &hooks,
-                                    &hook_known,
-                                    &mut pending,
-                                    now,
-                                    assets_remote,
-                                );
-                            }
-                        }
-                        RoomDelta::FullSync { next_seq } => {
-                            cursor = next_seq;
-                            schedule_catalog_diff(
-                                &workspace,
-                                &hooks,
-                                &hook_known,
-                                &mut pending,
-                                now,
-                                true,
-                                true,
-                                true,
-                            );
-                            if let Ok((current_published, new_plugin_props)) =
-                                workspace.with_checkpoint(|store, _| {
-                                    let current_published: HashSet<Uuid> = store
-                                        .file_catalog()?
-                                        .winning_claims()
-                                        .map(|entry| entry.document)
-                                        .collect();
-                                    let new_plugin_props =
-                                        read_all_indexed_plugin_props_by_uuid(store)?;
-                                    Ok((current_published, new_plugin_props))
-                                })
-                            {
-                                if !plugin_subscribers.is_empty() {
-                                    for &uuid in &current_published {
-                                        if !known_published_uuids.contains(&uuid) {
-                                            enqueue_plugin_subscriber(
-                                                &mut pending_plugin_subscribers,
-                                                uuid,
-                                                now,
-                                                true,
-                                            );
-                                            continue;
-                                        }
-                                        let changed = match (
-                                            known_plugin_props.get(&uuid),
-                                            new_plugin_props.get(&uuid),
-                                        ) {
-                                            (None, None) => false,
-                                            (Some(a), Some(b)) => a != b,
-                                            (Some(a), None) => !a.is_empty(),
-                                            (None, Some(b)) => !b.is_empty(),
-                                        };
-                                        if changed {
-                                            enqueue_plugin_subscriber(
-                                                &mut pending_plugin_subscribers,
-                                                uuid,
-                                                now,
-                                                true,
-                                            );
-                                        }
-                                    }
-                                }
-                                known_published_uuids = current_published;
-                                known_plugin_props = new_plugin_props;
-                            }
-                        }
+                            Ok(())
+                        });
+                    }
+                    if assets_changed {
+                        schedule_attachment_diff(
+                            &workspace,
+                            &hooks,
+                            &hook_known,
+                            &mut pending,
+                            now,
+                            assets_remote,
+                        );
                     }
                 }
                 _ = async {

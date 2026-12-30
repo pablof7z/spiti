@@ -354,7 +354,6 @@ pub struct LocalNotes {
     plugins: Arc<crate::plugins::PluginRegistry>,
     local_settings: Arc<crate::local_settings::LocalSettingsIndex>,
     origin_id: u64,
-    plugin_changes: Arc<crate::checkpoint::BoundedRing<crate::checkpoint::PluginChange>>,
     last_drained_plugin_seq: Mutex<u64>,
     pub(crate) note_observation: crate::plugins::note_observation::NoteObservation,
 }
@@ -399,14 +398,16 @@ impl LocalNotes {
         store: Arc<Mutex<CheckpointStore>>,
         peer: Arc<GroupMobile>,
         folder: Option<Arc<MarkdownRoot>>,
-        plugin_changes: Arc<crate::checkpoint::BoundedRing<crate::checkpoint::PluginChange>>,
         plugins: Arc<crate::plugins::PluginRegistry>,
         local_settings: Arc<crate::local_settings::LocalSettingsIndex>,
     ) -> Self {
-        let initial_plugin_seq = plugin_changes.current_seq();
-        let note_observation = crate::plugins::note_observation::NoteObservation::new(
-            &store.lock().expect("checkpoint store lock poisoned"),
-        );
+        let (initial_plugin_seq, note_observation) = {
+            let guard = store.lock().expect("checkpoint store lock poisoned");
+            (
+                guard.commit_seq(),
+                crate::plugins::note_observation::NoteObservation::new(&guard),
+            )
+        };
         Self {
             store,
             note_observation,
@@ -417,7 +418,6 @@ impl LocalNotes {
             local_settings,
             origin_id: NEXT_LOCAL_NOTES_ORIGIN_ID
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            plugin_changes,
             last_drained_plugin_seq: Mutex::new(initial_plugin_seq),
         }
     }
@@ -444,26 +444,12 @@ impl LocalNotes {
                     .unwrap_or_else(|| Arc::new(crate::local_settings::LocalSettingsIndex::new())),
             )
         };
-        let plugin_changes = store.lock().ok()?.plugin_change_log();
-        let local = Self::build_local_notes(
-            store.clone(),
-            peer,
-            folder,
-            plugin_changes,
-            plugins,
-            local_settings,
-        );
+        let local = Self::build_local_notes(store.clone(), peer, folder, plugins, local_settings);
         Some((store, local))
     }
 
     pub(crate) fn origin_id(&self) -> u64 {
         self.origin_id
-    }
-
-    pub(crate) fn plugin_changes(
-        &self,
-    ) -> &crate::checkpoint::BoundedRing<crate::checkpoint::PluginChange> {
-        self.plugin_changes.as_ref()
     }
 
     pub(crate) fn last_drained_plugin_seq(&self) -> &Mutex<u64> {
@@ -2552,7 +2538,7 @@ impl LocalNotes {
         store: Arc<Mutex<CheckpointStore>>,
         folder: Option<Arc<MarkdownRoot>>,
     ) -> Result<Self> {
-        let (peer, plugin_changes) = {
+        let peer = {
             let mut checkpoint = store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("could not open notes"))?;
@@ -2560,14 +2546,12 @@ impl LocalNotes {
             let blobs = checkpoint.blob_store().clone();
             let peer = GroupMobile::new(&checkpoint, blobs)?;
             let _ = group::register_peer_author(&mut checkpoint, peer.endpoint_id());
-            let plugin_changes = checkpoint.plugin_change_log();
-            (peer, plugin_changes)
+            peer
         };
         Ok(Self::build_local_notes(
             store,
             Arc::new(peer),
             folder,
-            plugin_changes,
             Arc::new(crate::plugins::PluginRegistry::from_compiled()),
             Arc::new(crate::local_settings::LocalSettingsIndex::new()),
         ))

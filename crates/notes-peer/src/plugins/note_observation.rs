@@ -6,13 +6,11 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::checkpoint::{
-    BoundedRing, CheckpointStore, PluginChange, RingDelta, RoomChangeLog, RoomDelta,
-};
+use crate::checkpoint::CheckpointStore;
 use crate::ffi::LocalNotes;
 use crate::logical_path::{LogicalPath, PathResolver};
 use crate::subscription::{RevisionObserver, StreamCloseReason, StreamSubscription};
-use crate::workspace::{note_room, parse_note_room_uuid};
+use crate::workspace::note_room;
 
 use super::ffi::{
     FfiPluginError, FfiPluginNoteProperty, FfiPluginSyncDelta, FfiPluginSyncNote,
@@ -21,25 +19,22 @@ use super::ffi::{
 use super::note_data::plugin_data_room;
 
 pub(crate) struct NoteObservation {
-    text: Arc<RoomChangeLog>,
-    access: watch::Receiver<u64>,
-    sidecar: Arc<BoundedRing<PluginChange>>,
+    commits: watch::Receiver<u64>,
 }
 
 impl NoteObservation {
     pub(crate) fn new(store: &CheckpointStore) -> Self {
         Self {
-            text: store.review_change_log(),
-            access: store.review_access_changes(),
-            sidecar: store.plugin_change_log(),
+            commits: store.subscribe_commits(),
         }
     }
 
     fn watermark(&self) -> FfiNoteObservationWatermark {
+        let seq = *self.commits.borrow();
         FfiNoteObservationWatermark {
-            text: self.text.current_seq(),
-            access: *self.access.borrow(),
-            sidecar: self.sidecar.current_seq(),
+            text: seq,
+            access: seq,
+            sidecar: seq,
         }
     }
 }
@@ -87,20 +82,12 @@ impl LocalNotes {
         &self,
         observer: Arc<dyn RevisionObserver>,
     ) -> Arc<StreamSubscription> {
-        let clock = &self.note_observation;
-        let mut text = clock.text.subscribe();
-        let mut access = clock.access.clone();
-        let mut sidecar = clock.sidecar.subscribe();
+        let mut commits = self.note_observation.commits.clone();
         let handle = tokio::spawn(async move {
             let mut wake: u64 = 0;
             loop {
                 observer.on_revision(wake);
-                let changed = tokio::select! {
-                    value = text.changed() => value,
-                    value = access.changed() => value,
-                    value = sidecar.changed() => value,
-                };
-                if changed.is_err() {
+                if commits.changed().await.is_err() {
                     break;
                 }
                 wake = wake.wrapping_add(1);
@@ -125,41 +112,28 @@ impl LocalNotes {
         observed: Vec<FfiObservedNote>,
     ) -> Result<FfiNoteObservationDelta, FfiPluginError> {
         let store = self.store_lock().map_err(provider_failure)?;
-        let clock = &self.note_observation;
-        let watermark = clock.watermark();
+        let meta = store.store_meta().map_err(provider_failure)?;
+        let watermark = FfiNoteObservationWatermark {
+            text: meta.commit_seq,
+            access: meta.commit_seq,
+            sidecar: meta.commit_seq,
+        };
         let (topology, changed, buckets, dirty_documents, full_index) = if let Some(since) = since {
-            let (mut topology, mut changed, buckets) = match clock.text.since(since.text, None) {
-                RoomDelta::Rooms { rooms, .. } => (
-                    since.access != watermark.access,
-                    rooms
-                        .iter()
-                        .filter_map(|room| parse_note_room_uuid(room))
-                        .collect::<HashSet<_>>(),
-                    rooms
-                        .iter()
-                        .filter_map(|room| room.strip_prefix("claim/").map(str::to_owned))
-                        .collect::<HashSet<_>>(),
-                ),
-                RoomDelta::FullSync { .. } => (true, HashSet::new(), HashSet::new()),
-            };
-            let (dirty, full_index): (Vec<String>, bool) = match clock.sidecar.since(since.sidecar)
-            {
-                RingDelta::Entries { entries, .. } => {
-                    let mut dirty = HashSet::new();
-                    for entry in entries {
-                        changed.insert(entry.note_id);
-                        if entry.local_origin != Some(self.origin_id()) {
-                            dirty.insert(entry.note_id.to_string());
-                        }
-                    }
-                    (dirty.into_iter().collect(), false)
-                }
-                RingDelta::Overflow { .. } => {
-                    topology = true;
-                    (Vec::new(), true)
-                }
-            };
-            (topology, changed, buckets, dirty, full_index)
+            let topology = meta.metadata_seq > since.text;
+            let (mut changed, buckets) = store
+                .changed_note_rooms_and_buckets_since(since.text)
+                .map_err(provider_failure)?;
+            let (_, sidecar_all) = store
+                .changed_plugin_notes_since(since.text, None)
+                .map_err(provider_failure)?;
+            for note_id in sidecar_all {
+                changed.insert(note_id);
+            }
+            let (_, sidecar_dirty) = store
+                .changed_plugin_notes_since(since.text, Some(self.origin_id()))
+                .map_err(provider_failure)?;
+            let dirty: Vec<String> = sidecar_dirty.into_iter().map(|id| id.to_string()).collect();
+            (topology, changed, buckets, dirty, false)
         } else {
             (true, HashSet::new(), HashSet::new(), Vec::new(), true)
         };
@@ -638,18 +612,6 @@ mod tests {
         assert!(!receipt.did_mutate);
         assert_eq!(notes.note_observation_watermark(), delta.watermark);
 
-        notes
-            .plugin_changes()
-            .set_seq_for_test(delta.watermark.sidecar.wrapping_add(10000));
-        let overflow = notes
-            .read_note_observations(Some(delta.watermark), observed())
-            .unwrap();
-        assert!(overflow.full_index);
-        assert!(
-            notes
-                .read_note_observation_properties(delta.dirty_documents.clone(), true)
-                .is_err()
-        );
         faults
             .execute_batch("ALTER TABLE withheld_index RENAME TO search_property;")
             .unwrap();
