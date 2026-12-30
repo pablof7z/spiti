@@ -178,6 +178,7 @@ extension WorkspaceRootView {
             store.pluginHost.unregisterScene(sceneID: previous, token: commandBridge.pluginToken)
         }
         commandBridge.registeredSceneID = sceneID
+        commandBridge.commandPluginHost = store.pluginHost
         WorkspaceCommandRouter.shared.register(
             sceneID: sceneID,
             dispatcher: commandBridge,

@@ -636,19 +636,34 @@ final class WorkspaceCommandRouter: ObservableObject {
         return ids
     }
 
+    private func pipelineScene(preferred: String?, input: CommandInvocationInput) -> String? {
+        guard let execution = input.pipelineExecution, let session = execution.workspaceSession else {
+            return preferred
+        }
+        @MainActor func belongsToSession(_ id: String) -> Bool {
+            guard let entry = sceneRegistry.entry(for: id), entry.groupID == execution.workspaceGroupID,
+                  let host = entry.catalog?.commandPluginHost else { return false }
+            return ObjectIdentifier(host) == session
+        }
+        if let preferred, belongsToSession(preferred) { return preferred }
+        guard (input.pipelineStepIndex ?? 0) > 0 else { return nil }
+        for id in sceneRegistry.registeredSceneIDs where belongsToSession(id) {
+            return id
+        }
+        return nil
+    }
+
     @discardableResult
     func dispatch(
         _ target: CommandTarget,
         input: CommandInvocationInput = .interactive(),
-        sceneID: String? = nil,
+        sceneID invokingSceneID: String? = nil,
         activate: Bool = false
     ) async -> CommandDispatchResult {
-        if let execution = input.pipelineExecution, let token = execution.workspaceToken {
-            guard let sceneID, let entry = sceneRegistry.entry(for: sceneID),
-                  sceneRegistry.token(for: sceneID) == token,
-                  entry.groupID == execution.workspaceGroupID else {
-                return .unavailable(reason: "The workspace changed while the saved command was running.")
-            }
+        let sceneID = pipelineScene(preferred: invokingSceneID, input: input)
+        if sceneID == nil, invokingSceneID != nil, input.pipelineExecution?.workspaceSession != nil,
+           (input.pipelineStepIndex ?? 0) == 0 {
+            return .unavailable(reason: "The workspace changed while the saved command was running.")
         }
         var (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
         if case .command(let id) = normalizedTarget,
@@ -669,7 +684,7 @@ final class WorkspaceCommandRouter: ObservableObject {
         }
 
         switch dispatchDestination(
-            for: normalizedTarget, allowUnmanagedWindow: sceneID == nil && effectiveInput.workspaceGroupID == nil
+            for: normalizedTarget, allowUnmanagedWindow: sceneID == nil && effectiveInput.workspaceGroupID == nil && input.pipelineExecution == nil
         ) {
         #if targetEnvironment(macCatalyst)
         case .unmanagedWindow(let action, let sceneID):
@@ -707,7 +722,7 @@ final class WorkspaceCommandRouter: ObservableObject {
             }
             return await dispatcher.dispatch(normalizedTarget, input: effectiveInput)
         }
-        if let dispatcher = activeSceneEntry?.dispatcher {
+        if input.pipelineExecution?.workspaceSession == nil, let dispatcher = activeSceneEntry?.dispatcher {
             return await dispatcher.dispatch(normalizedTarget, input: effectiveInput)
         }
 

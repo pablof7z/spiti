@@ -251,6 +251,7 @@ public struct PluginEditorDecoration: Identifiable, Equatable, Sendable {
     public let style: PluginEditorDecorationStyle
     public let accessibilityLabel: String
     public let showsPreview: Bool
+    public let sourceBasis: PluginEditorSourceBasis?
 
     public init(
         id: String,
@@ -258,7 +259,8 @@ public struct PluginEditorDecoration: Identifiable, Equatable, Sendable {
         utf16SourceRange: Range<Int>,
         style: PluginEditorDecorationStyle,
         accessibilityLabel: String,
-        showsPreview: Bool = true
+        showsPreview: Bool = true,
+        sourceBasis: PluginEditorSourceBasis? = nil
     ) {
         self.id = id
         self.pluginID = pluginID
@@ -266,6 +268,16 @@ public struct PluginEditorDecoration: Identifiable, Equatable, Sendable {
         self.style = style
         self.accessibilityLabel = accessibilityLabel
         self.showsPreview = showsPreview
+        self.sourceBasis = sourceBasis
+    }
+}
+
+/// Capability for one live editor registration, retired with its mount.
+public struct PluginEditorOrigin: Equatable, Hashable, Sendable {
+    private let registrationID: UUID
+
+    public init(registrationID: UUID) {
+        self.registrationID = registrationID
     }
 }
 
@@ -274,13 +286,26 @@ public struct PluginEditorSelection: Equatable, Sendable {
     public let logicalPath: String
     public let utf16SourceRange: Range<Int>
     public let selectedText: String
+    public let origin: PluginEditorOrigin?
+    public let displayedBody: String?
+    public let bodyOffsetUTF16: Int
 
     public var isCollapsed: Bool { utf16SourceRange.isEmpty }
 
-    public init(logicalPath: String, utf16SourceRange: Range<Int>, selectedText: String) {
+    public init(
+        logicalPath: String,
+        utf16SourceRange: Range<Int>,
+        selectedText: String,
+        origin: PluginEditorOrigin? = nil,
+        displayedBody: String? = nil,
+        bodyOffsetUTF16: Int = 0
+    ) {
         self.logicalPath = logicalPath
         self.utf16SourceRange = utf16SourceRange
         self.selectedText = selectedText
+        self.origin = origin
+        self.displayedBody = displayedBody
+        self.bodyOffsetUTF16 = bodyOffsetUTF16
     }
 }
 
@@ -423,6 +448,7 @@ public struct PluginEditorOverlay: Identifiable, Equatable, Sendable {
     public let logicalPath: String
     public let anchorRange: Range<Int>
     public let invocationID: UUID
+    public let passagePreview: String?
 
     public var scopedID: PluginScopedID {
         PluginScopedID(pluginID: pluginID, id: id)
@@ -433,13 +459,105 @@ public struct PluginEditorOverlay: Identifiable, Equatable, Sendable {
         pluginID: String,
         logicalPath: String,
         anchorRange: Range<Int>,
-        invocationID: UUID = UUID()
+        invocationID: UUID = UUID(),
+        passagePreview: String? = nil
     ) {
         self.id = id
         self.pluginID = pluginID
         self.logicalPath = logicalPath
         self.anchorRange = anchorRange
         self.invocationID = invocationID
+        self.passagePreview = passagePreview
+    }
+}
+
+public enum PluginEditorAccessorySurface {
+    case editor
+    case annotation
+}
+
+/// Supplies a note-level accessory for the current editor registration.
+@MainActor
+public protocol PluginEditorAccessoryProviding: SpitiUIPlugin {
+    func editorAccessory(
+        logicalPath: String,
+        origin: PluginEditorOrigin,
+        surface: PluginEditorAccessorySurface,
+        context: any PluginHostContext
+    ) -> AnyView
+}
+
+/// A live connection to native input and its unapplied composition on forced teardown.
+@MainActor
+@Observable
+public final class PluginMarkdownComposerSession {
+    public struct Recovery: Equatable, Sendable {
+        public let source: String
+        public let selection: NSRange
+
+        public init(source: String, selection: NSRange) {
+            self.source = source
+            self.selection = selection
+        }
+    }
+
+    private struct Registration {
+        let id: UUID
+        let settle: () -> Bool
+        let capture: () -> Recovery?
+    }
+
+    @ObservationIgnored private var registration: Registration?
+    public private(set) var recovery: Recovery?
+    public private(set) var restoredSelection: NSRange?
+
+    public init() {}
+
+    public func settle() -> Bool {
+        recovery == nil && registration?.settle() == true
+    }
+
+    public func settleIfMounted() -> Bool {
+        recovery == nil && (registration?.settle() ?? true)
+    }
+
+    public func attach(
+        id: UUID,
+        capture: @escaping () -> Recovery? = { nil },
+        settle: @escaping () -> Bool
+    ) {
+        if registration?.id == id { return }
+        retire()
+        registration = Registration(id: id, settle: settle, capture: capture)
+    }
+
+    public func isCurrent(id: UUID) -> Bool {
+        registration?.id == id
+    }
+
+    public func detach(id: UUID) {
+        guard isCurrent(id: id) else { return }
+        retire()
+    }
+
+    /// Retire the native field before the draft can grant editing to another presentation.
+    public func retire() {
+        guard let registration else { return }
+        if recovery == nil {
+            if let provisional = registration.capture() {
+                recovery = provisional
+            } else {
+                _ = registration.settle()
+            }
+        }
+        self.registration = nil
+    }
+
+    public func resolveRecovery(accept: Bool) -> String? {
+        guard let recovery else { return nil }
+        self.recovery = nil
+        restoredSelection = accept ? recovery.selection : nil
+        return accept ? recovery.source : nil
     }
 }
 
@@ -447,15 +565,40 @@ public struct PluginEditorOverlay: Identifiable, Equatable, Sendable {
 @MainActor
 public protocol PluginEditorHost: AnyObject {
     var currentSelection: PluginEditorSelection? { get }
+    func markdownComposer(
+        text: Binding<String>,
+        placeholder: String,
+        logicalPath: String,
+        session: PluginMarkdownComposerSession,
+        autoFocus: Bool
+    ) -> AnyView
     var currentUserName: String { get }
     func editorToolbarMode(for logicalPath: String) -> PluginScopedID?
     func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool)
     func invalidateDecorations(for logicalPath: String)
     @discardableResult
-    func presentEditorOverlay(_ overlay: PluginEditorOverlay, onDismiss: (@MainActor () -> Void)?) -> Bool
-    func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String)
+    func presentEditorOverlay(
+        _ overlay: PluginEditorOverlay,
+        from selection: PluginEditorSelection,
+        onDismiss: (@MainActor () -> Void)?
+    ) -> Bool
+    func selection(in origin: PluginEditorOrigin, logicalPath: String) -> PluginEditorSelection?
+    func revealDecoration(_ key: PluginScopedID, range: Range<Int>, in origin: PluginEditorOrigin, logicalPath: String) -> Bool
+    func focusEditorDecoration(_ key: PluginScopedID, in origin: PluginEditorOrigin, logicalPath: String)
     func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String)
     func invalidateEditorToolbar()
+}
+
+public extension PluginEditorHost {
+    func markdownComposer(
+        text: Binding<String>,
+        placeholder: String,
+        logicalPath: String,
+        session: PluginMarkdownComposerSession,
+        autoFocus: Bool
+    ) -> AnyView {
+        AnyView(EmptyView())
+    }
 }
 
 /// No-op default implementations so test doubles and non-editor hosts stay lightweight.
@@ -468,11 +611,17 @@ public final class NoopPluginEditorHost: PluginEditorHost {
     public func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {}
     public func invalidateDecorations(for logicalPath: String) {}
     @discardableResult
-    public func presentEditorOverlay(_ overlay: PluginEditorOverlay, onDismiss: (@MainActor () -> Void)?) -> Bool {
+    public func selection(in origin: PluginEditorOrigin, logicalPath: String) -> PluginEditorSelection? { nil }
+    public func revealDecoration(_ key: PluginScopedID, range: Range<Int>, in origin: PluginEditorOrigin, logicalPath: String) -> Bool { false }
+    public func presentEditorOverlay(
+        _ overlay: PluginEditorOverlay,
+        from selection: PluginEditorSelection,
+        onDismiss: (@MainActor () -> Void)?
+    ) -> Bool {
         onDismiss?()
         return false
     }
-    public func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {}
+    public func focusEditorDecoration(_ key: PluginScopedID, in origin: PluginEditorOrigin, logicalPath: String) {}
     public func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String) {}
     public func invalidateEditorToolbar() {}
 }
@@ -1015,6 +1164,7 @@ public protocol PluginEditorToolbarProviding: SpitiUIPlugin {
         for modeID: String,
         logicalPath: String,
         hasSelection: Bool,
+        origin: PluginEditorOrigin,
         context: any PluginHostContext
     ) -> PluginEditorToolbarDescriptor?
 
@@ -1057,6 +1207,7 @@ public protocol PluginEditorDecorationProviding: SpitiUIPlugin {
     func onEditorDecorationTapped(
         decorationID: String,
         logicalPath: String,
+        origin: PluginEditorOrigin,
         context: any PluginHostContext
     )
 
@@ -1073,6 +1224,7 @@ public extension PluginEditorDecorationProviding {
     func onEditorDecorationTapped(
         decorationID: String,
         logicalPath: String,
+        origin: PluginEditorOrigin,
         context: any PluginHostContext
     ) {}
 

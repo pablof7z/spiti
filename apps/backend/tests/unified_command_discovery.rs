@@ -296,6 +296,15 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
     assert_eq!(pad_list["execution_mode"], "headless");
     assert!(pad_list["input_schema"].is_object());
     assert_eq!(pad_list["available"], true);
+    let pad_create = cmds
+        .iter()
+        .find(|c| c["id"] == "plugin.pad.create")
+        .unwrap();
+    assert_eq!(
+        pad_create["input_schema"]["properties"]["question"]["properties"]["options"]["items"]["properties"]
+            ["wording"]["type"],
+        "string"
+    );
 
     let new_note = cmds
         .iter()
@@ -369,6 +378,42 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
     );
     assert_eq!(listed["result"]["threads"].as_array().unwrap().len(), 1);
     assert_eq!(listed["result"]["threads"][0]["id"], id);
+    let question = pad(
+        "plugin.pad.create",
+        &[
+            "body=Which rollout?".to_string(),
+            r#"question:={"options":[{"wording":"Gradual"},{"wording":"Immediate"}]}"#.to_string(),
+            "utf16_end:=8".to_string(),
+        ],
+    );
+    let created_options = &question["result"]["thread"]["question"]["options"];
+    assert_eq!(created_options[0]["wording"], "Gradual");
+    assert_eq!(created_options[1]["wording"], "Immediate");
+    assert!(
+        created_options[0]["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
+    assert!(
+        created_options[1]["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
+    assert_ne!(created_options[0]["id"], created_options[1]["id"]);
+    let questions = pad(
+        "plugin.pad.list",
+        &[r#"metadata:={"kind":"question"}"#.to_string()],
+    );
+    assert_eq!(questions["result"]["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        questions["result"]["threads"][0]["id"],
+        question["result"]["thread_id"]
+    );
+    assert_eq!(
+        questions["result"]["threads"][0]["question"]["options"],
+        *created_options
+    );
+
     assert_eq!(
         run_hits.load(Ordering::SeqCst),
         0,

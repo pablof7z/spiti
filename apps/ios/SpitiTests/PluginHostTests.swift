@@ -2,7 +2,7 @@ import Combine
 import NotesPeer
 import SpitiMosaicoPlugin
 import SpitiPadPlugin
-import SpitiPluginKit
+@_spi(SpitiHostTransport) import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -434,7 +434,9 @@ final class PluginHostTests: XCTestCase {
             role: "human"
         )
 
-        // Initial editorDecorations call schedules async pad/list without blocking @MainActor or bumping dataRevision
+        // Let the committed create publish before measuring the read-only projection.
+        let observation = store.pluginHost.noteData.observeReview(for: logicalPath)
+        await observation.settle()
         let revBeforeList = store.pluginHost.noteData.dataRevision(for: logicalPath)
         var decorations = store.pluginHost.editorDecorations(for: logicalPath)
         for _ in 0..<50 where decorations.isEmpty {
@@ -476,7 +478,8 @@ final class PluginHostTests: XCTestCase {
                 PluginEditorSelection(
                     logicalPath: logicalPath,
                     utf16SourceRange: targetRange.location..<NSMaxRange(targetRange),
-                    selectedText: "Launch plan"
+                    selectedText: "Launch plan",
+                    origin: PluginEditorOrigin(registrationID: activePaneID)
                 )
             },
             toolbarModeProvider: { nil },
@@ -496,7 +499,8 @@ final class PluginHostTests: XCTestCase {
         store.pluginHost.handleEditorDecorationTap(
             pluginID: decorations[0].pluginID,
             decorationID: decorations[0].id,
-            logicalPath: logicalPath
+            logicalPath: logicalPath,
+            origin: PluginEditorOrigin(registrationID: activePaneID)
         )
         XCTAssertTrue(inactiveCommands.isEmpty, "Commands must route to the active pane when present")
         XCTAssertEqual(focusedDecoration, PluginScopedID(pluginID: "pad", id: decorations[0].id))
@@ -506,7 +510,8 @@ final class PluginHostTests: XCTestCase {
             for: PluginEditorSelection(
                 logicalPath: logicalPath,
                 utf16SourceRange: targetRange.location..<NSMaxRange(targetRange),
-                selectedText: "Launch plan"
+                selectedText: "Launch plan",
+                origin: PluginEditorOrigin(registrationID: activePaneID)
             )
         )
         let commentSelectionAction = try XCTUnwrap(rangeActions.first { $0.title == "Comment on Selection" })
@@ -516,6 +521,31 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(overlay.pluginID, "pad")
         XCTAssertEqual(overlay.logicalPath, logicalPath)
         XCTAssertEqual(overlay.anchorRange, targetRange.location..<NSMaxRange(targetRange))
+
+        presentedOverlay = nil
+        let otherWindowID = UUID()
+        var otherWindowPresentations = 0
+        store.pluginHost.registerEditorPane(
+            id: otherWindowID,
+            binding: SpitiPluginHost.EditorPaneBinding(
+                sceneID: "other-window",
+                logicalPath: logicalPath,
+                isActivePane: true,
+                selectionProvider: { nil },
+                toolbarModeProvider: { nil },
+                handleCommand: { _ in
+                    otherWindowPresentations += 1
+                    return true
+                }
+            )
+        )
+        let firstBinding = try XCTUnwrap(store.pluginHost.editorPanes[activePaneID])
+        store.pluginHost.unregisterEditorPane(id: activePaneID)
+        commentSelectionAction.perform()
+        XCTAssertNil(presentedOverlay)
+        XCTAssertEqual(otherWindowPresentations, 0)
+        store.pluginHost.unregisterEditorPane(id: otherWindowID)
+        store.pluginHost.registerEditorPane(id: activePaneID, binding: firstBinding)
 
         let caretActions = store.pluginHost.editorSelectionActions(
             for: PluginEditorSelection(
@@ -617,7 +647,8 @@ final class PluginHostTests: XCTestCase {
             store.pluginHost.editorToolbarDescriptor(
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
-                hasSelection: false
+                hasSelection: false,
+                origin: PluginEditorOrigin(registrationID: toolbarPaneID)
             )
         )
         XCTAssertEqual(descriptor.items.map(\.id), [
@@ -636,7 +667,8 @@ final class PluginHostTests: XCTestCase {
             store.pluginHost.editorToolbarDescriptor(
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
-                hasSelection: false
+                hasSelection: false,
+                origin: PluginEditorOrigin(registrationID: toolbarPaneID)
             )
         )
         XCTAssertTrue(lockedDescriptor.items[0].isSelected, "Tapping Highlight without a selection locks sticky highlight mode")
@@ -666,7 +698,8 @@ final class PluginHostTests: XCTestCase {
             store.pluginHost.editorToolbarDescriptor(
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
-                hasSelection: true
+                hasSelection: true,
+                origin: PluginEditorOrigin(registrationID: selectionPaneID)
             )
         )
         XCTAssertFalse(unlockedDescriptor.items[0].isSelected, "Clicking locked Highlight with text selected must unlock it")
@@ -706,7 +739,8 @@ final class PluginHostTests: XCTestCase {
             store.pluginHost.editorToolbarDescriptor(
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
-                hasSelection: false
+                hasSelection: false,
+                origin: PluginEditorOrigin(registrationID: toolbarPaneID)
             )
         )
         XCTAssertFalse(reopenedDescriptor.items[0].isSelected, "Dismissing toolbar mode must reset sticky highlight lock")
@@ -722,17 +756,7 @@ final class PluginHostTests: XCTestCase {
                 onDismiss: {}
             )
         )
-        XCTAssertNotNil(
-            store.pluginHost.editorOverlayView(
-                for: PluginEditorOverlay(
-                    id: "pad.new",
-                    pluginID: "pad",
-                    logicalPath: logicalPath,
-                    anchorRange: targetRange.location..<NSMaxRange(targetRange)
-                ),
-                onDismiss: {}
-            )
-        )
+        XCTAssertNotNil(store.pluginHost.editorOverlayView(for: overlay, onDismiss: {}))
 
         // Launcher commands expose Comment Here and Annotations
         let commands = store.pluginHost.launcherCommands()
@@ -742,6 +766,69 @@ final class PluginHostTests: XCTestCase {
             store.pluginHost.appSettingsEntries().first(where: { $0.id == "pad" }),
             "Zero-config Pad plugin must not expose a Settings entry"
         )
+    }
+
+    func testPadPendingCommentAnchorFollowsAnEditedPassage() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-pad-staged-root-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try WorkspaceStore(rootDirectory: directory)
+        store.pluginHost.attach(store: store)
+
+        let storagePath = "review.md"
+        let logicalPath = "/review"
+        let heading = "# Review\n\n"
+        let body = "🚀 Launch plan needs review.\n"
+        let markdown = heading + body
+        try store.notes.saveNote(path: storagePath, markdown: markdown)
+        try store.reload()
+
+        func action(_ id: String, _ payload: CommandValue = .null) async throws -> CommandValue {
+            try await store.pluginHost.noteData.invokeNoteAction(
+                for: logicalPath, pluginID: "pad", actionID: id, payload: payload,
+                author: "Reviewer", role: "human", returning: CommandValue.self
+            )
+        }
+
+        let original = (markdown as NSString).range(of: "Launch plan")
+        let selection: CommandValue = .object([
+            "utf16_start": .int(Int64(original.location)),
+            "utf16_end": .int(Int64(NSMaxRange(original))),
+            "body_offset": .int(Int64(heading.utf16.count)),
+            "displayed_body": .string(body),
+        ])
+        let capture = try await action("capture-comment", selection)
+        let beforeSend = try await action("list")
+        XCTAssertEqual(beforeSend.objectValue?["threads"]?.arrayValue, [])
+
+        let changed = heading + "An inserted sentence.\n\n" + body
+        try store.notes.saveNote(path: storagePath, markdown: changed)
+        try store.reload()
+        do {
+            _ = try await action("capture-comment", selection)
+            XCTFail("An outdated selection cannot capture against different Markdown")
+        } catch is PluginNoteActionRejection {
+        }
+
+        let result = try await action("send-review", .object([
+            "entries": .array([]),
+            "comments": .array([.object([
+                "draft_id": .string("draft"),
+                "body": .string("A **staged** root"),
+                "capture": capture,
+            ])]),
+        ]))
+        let threadID = try XCTUnwrap(result.objectValue?["created"]?.objectValue?["draft"]?.stringValue)
+        let listed = try await action("list")
+        let threads = try XCTUnwrap(listed.objectValue?["threads"]?.arrayValue)
+        XCTAssertEqual(threads.count, 1)
+        let thread = try XCTUnwrap(threads.first?.objectValue)
+        XCTAssertEqual(thread["id"]?.stringValue, threadID)
+        XCTAssertEqual(thread["messages"]?.arrayValue?.first?.objectValue?["body"]?.stringValue, "A **staged** root")
+        let shifted = (changed as NSString).range(of: "Launch plan")
+        XCTAssertEqual(thread["resolved_anchor"]?.objectValue?["utf16_start"]?.intValue, Int64(shifted.location))
+        XCTAssertEqual(store.markdown[storagePath], changed)
     }
 
     func testEditorMarginLayoutPresentationModeThreshold() {
@@ -1490,6 +1577,20 @@ final class PluginHostTests: XCTestCase {
             role: "human"
         )
 
+        let question: CommandValue = .object([
+            "body": .string("When should we start the rollout?"),
+            "question": .object(["options": .array([
+                .object(["wording": .string("Start Tuesday")]),
+                .object(["wording": .string("Start Wednesday")]),
+            ])]),
+            "utf16_start": .int(Int64(range1.location)),
+            "utf16_end": .int(Int64(NSMaxRange(range1))),
+        ])
+        try await store.pluginHost.noteData.invokeNoteAction(
+            for: logicalPath, pluginID: "pad", actionID: "create",
+            payload: question, author: "Reviewer", role: "agent"
+        )
+
         func makeEditor() -> some View {
             SegmentedNoteEditor(
                 store: store,
@@ -1548,7 +1649,7 @@ final class PluginHostTests: XCTestCase {
         wideWindow.makeKeyAndVisible()
         defer { wideWindow.isHidden = true }
 
-        // Pump runloop for async pad/list load + glyph rect projection
+        // Pump runloop for async Pad projection load + glyph rect projection
         for _ in 0..<25 {
             wideController.view.layoutIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
@@ -1561,8 +1662,12 @@ final class PluginHostTests: XCTestCase {
         let highlight = try XCTUnwrap(decorations.first(where: { !$0.showsPreview }))
 
         // Focus first thread so it expands its reply composer and pins to its anchor Y
+        let firstOrigin = try XCTUnwrap(store.pluginHost.editorPanes.first {
+            $0.value.logicalPath == logicalPath
+        }?.key)
         store.pluginHost.editor.focusEditorDecoration(
             PluginScopedID(pluginID: "pad", id: first.id),
+            in: PluginEditorOrigin(registrationID: firstOrigin),
             logicalPath: logicalPath
         )
         for _ in 0..<15 {
@@ -1571,9 +1676,12 @@ final class PluginHostTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(20))
         }
 
-        let wideViews = collectSubviews(in: wideController.view)
-        let hasReplyTextField = wideViews.contains { $0 is UITextView || $0 is UITextField }
-        XCTAssertTrue(hasReplyTextField, "Wide editor must mount prose and focused Pad reply input")
+        let replyComposer = try XCTUnwrap(
+            collectSubviews(in: wideController.view)
+                .compactMap { $0 as? MarkdownInputTextView }
+                .first { $0.accessibilityLabel == "Reply…" }
+        )
+        XCTAssertTrue(replyComposer.isEditable)
 
         func capture(_ window: UIWindow, named name: String) {
             window.layoutIfNeeded()
@@ -1588,10 +1696,55 @@ final class PluginHostTests: XCTestCase {
 
         wideWindow.overrideUserInterfaceStyle = .light
         try await Task.sleep(for: .milliseconds(100))
-        capture(wideWindow, named: "Pad margin light")
+        capture(wideWindow, named: "Pad open question and margin light")
         wideWindow.overrideUserInterfaceStyle = .dark
         try await Task.sleep(for: .milliseconds(100))
-        capture(wideWindow, named: "Pad margin dark")
+        capture(wideWindow, named: "Pad open question and margin dark")
+
+        let initialBlock = try XCTUnwrap(store.pluginHost.anchoredBlocks(for: logicalPath).first)
+        let answer: CommandValue = .object(["entries": .array([.object([
+            "thread_id": .string(initialBlock.block.id),
+            "body": .string("Start Tuesday\n\n- **Checklist** is ready."),
+            "answer": .object(["wording": .string("Start Tuesday")]),
+        ])])])
+        try await store.pluginHost.noteData.invokeNoteAction(
+            for: logicalPath, pluginID: "pad", actionID: "send-review",
+            payload: answer, author: "Reviewer", role: "human"
+        )
+        func hasSavedDecision() -> Bool {
+            var visited = Set<ObjectIdentifier>()
+            func containsDecision(_ object: NSObject) -> Bool {
+                guard visited.insert(ObjectIdentifier(object)).inserted else { return false }
+                if object.accessibilityLabel == "Saved answer: Start Tuesday" { return true }
+                if object.accessibilityElements?.contains(where: {
+                    ($0 as? NSObject).map(containsDecision) ?? false
+                }) == true { return true }
+                let count = object.accessibilityElementCount()
+                if count != NSNotFound, count > 0 {
+                    for index in 0..<count {
+                        if let child = object.accessibilityElement(at: index) as? NSObject,
+                           containsDecision(child) { return true }
+                    }
+                }
+                return (object as? UIView)?.subviews.contains(where: containsDecision) ?? false
+            }
+            return containsDecision(wideController.view)
+        }
+        for _ in 0..<50 {
+            wideController.view.layoutIfNeeded()
+            if hasSavedDecision() { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(hasSavedDecision(), "Saved decision should render in the existing inline block")
+        let savedBlock = try XCTUnwrap(store.pluginHost.anchoredBlocks(for: logicalPath).first)
+        XCTAssertEqual(savedBlock.block, initialBlock.block)
+        XCTAssertEqual(savedBlock.block.utf16SourceRange, initialBlock.block.utf16SourceRange)
+        XCTAssertEqual(store.markdown[notePath], markdown)
+
+        capture(wideWindow, named: "Pad saved decision dark")
+        wideWindow.overrideUserInterfaceStyle = .light
+        try await Task.sleep(for: .milliseconds(100))
+        capture(wideWindow, named: "Pad saved decision light")
 
         // 2. Narrow viewport (700x800 on iPad) -> anchored popover
         wideWindow.rootViewController = nil
@@ -1609,8 +1762,12 @@ final class PluginHostTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             try? await Task.sleep(for: .milliseconds(20))
         }
+        let highlightOrigin = try XCTUnwrap(store.pluginHost.editorPanes.first {
+            $0.value.logicalPath == logicalPath
+        }?.key)
         store.pluginHost.editor.focusEditorDecoration(
             PluginScopedID(pluginID: "pad", id: highlight.id),
+            in: PluginEditorOrigin(registrationID: highlightOrigin),
             logicalPath: logicalPath
         )
         for _ in 0..<20 {
@@ -1623,18 +1780,24 @@ final class PluginHostTests: XCTestCase {
             "Narrow editor must present an anchored popover when focusing a decoration"
         )
 
-        capture(narrowWindow, named: "Pad highlight and properties")
+        capture(narrowWindow, named: "Pad narrow highlight")
     }
 
     func testPadEditorDecorationsStayNonBlockingWhileLoadInFlightAndDiscardStaleResults() async throws {
         @MainActor
         final class GatedPadNoteDataHost: PluginNoteDataHost {
             var currentDataRevision: Int = 1
-            var currentDocumentRevision: Int = 1
+            let observation = PluginNoteReviewObservation()
+            func update(_ revision: UInt64) {
+                guard let document = UUID(uuidString: "414D4DAB-3962-4F25-8220-8AD3707F78F4") else { return }
+                observation.publish(.admitted(.init(document: document, generation: revision)))
+            }
+
+            func observeReview(for logicalPath: String) -> PluginNoteReviewObservation { observation }
+            func documentRevision(for logicalPath: String) -> Int { Int(observation.revision?.generation ?? 0) }
             private var pendingContinuations: [(String, CheckedContinuation<String, Error>)] = []
 
             func dataRevision(for logicalPath: String) -> Int { currentDataRevision }
-            func documentRevision(for logicalPath: String) -> Int { currentDocumentRevision }
             func changes(for logicalPath: String, pluginID: String?) -> AnyPublisher<PluginNoteDataChange, Never> {
                 Empty(completeImmediately: false).eraseToAnyPublisher()
             }
@@ -1677,12 +1840,17 @@ final class PluginHostTests: XCTestCase {
             func invalidateDecorations(for logicalPath: String) {
                 invalidatedPaths.append(logicalPath)
             }
-            @discardableResult
-            func presentEditorOverlay(_ overlay: PluginEditorOverlay, onDismiss: (@MainActor () -> Void)?) -> Bool {
+            func selection(in origin: PluginEditorOrigin, logicalPath: String) -> PluginEditorSelection? { nil }
+            func revealDecoration(_ key: PluginScopedID, range: Range<Int>, in origin: PluginEditorOrigin, logicalPath: String) -> Bool { false }
+            func presentEditorOverlay(
+                _ overlay: PluginEditorOverlay,
+                from selection: PluginEditorSelection,
+                onDismiss: (@MainActor () -> Void)?
+            ) -> Bool {
                 onDismiss?()
                 return false
             }
-            func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {}
+            func focusEditorDecoration(_ key: PluginScopedID, in origin: PluginEditorOrigin, logicalPath: String) {}
             func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String) {}
             func invalidateEditorToolbar() {}
         }
@@ -1711,6 +1879,7 @@ final class PluginHostTests: XCTestCase {
 
         let plugin = PadUIPlugin()
         let ctx = ControlledPadContext()
+        ctx.gatedNoteData.update(1)
 
         // 1. Cold cache returns immediately (< 10ms) with [] while async load is held open.
         let t0 = ContinuousClock.now
@@ -1736,9 +1905,32 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1, "Pad load is still suspended while typing/saving finished")
 
         // 3. Bumping documentRevision while rev-1 load is in flight: releasing rev-1 must discard stale results and trigger rev-2.
-        ctx.gatedNoteData.currentDocumentRevision = 2
-        let stalePayload = #"{"threads":[{"id":"t-stale","metadata":{},"created_at_ms":1,"resolved_anchor":{"status":"resolved","utf16_start":0,"utf16_end":4,"exact":"Note"},"messages":[{"id":"m1","role":"human","author":"A","body":"stale","at_ms":1}]}]}"#
-        let freshPayload = #"{"threads":[{"id":"t-fresh","metadata":{},"created_at_ms":2,"resolved_anchor":{"status":"resolved","utf16_start":2,"utf16_end":8,"exact":"Fresh"},"messages":[{"id":"m2","role":"human","author":"A","body":"fresh","at_ms":2}]}]}"#
+        ctx.gatedNoteData.update(2)
+        func projectionJSON(id: String, start: Int, end: Int, quote: String) throws -> String {
+            let value: [String: Any] = [
+                "binding": ["workspace": "test", "endpoint": "test", "document": "414D4DAB-3962-4F25-8220-8AD3707F78F4"],
+                "incarnation": "EFB9280F-A225-4BD3-AE06-71FA4C151712",
+                "path": "/note-a",
+                "result": [
+                    "threads": [[
+                        "id": id, "created_at_ms": 1,
+                        "anchor": ["start_cursor": [], "end_cursor": [], "exact": quote,
+                                   "prefix": "", "suffix": "", "hint_utf16_start": start],
+                        "messages": [["id": "m1", "role": "human", "author": "A", "body": quote, "at_ms": 1]]
+                    ]],
+                    "placements": [id: ["status": "resolved", "utf16_start": start, "utf16_end": end, "exact": quote]],
+                    "text_revision": [1], "markdown": "Note Fresh"
+                ]
+            ]
+            return String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+        }
+        let stalePayload = try projectionJSON(id: "t-stale", start: 0, end: 4, quote: "Note")
+        let freshPayload = try projectionJSON(id: "t-fresh", start: 2, end: 8, quote: "Fresh")
+
+        plugin.onHostAttached(context: ctx)
+        _ = plugin.editorDecorations(for: "/note-a", context: ctx)
+        await Task.yield()
+        XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1, "Reattachment must keep the original native slot occupied")
 
         // Release stale rev-1 -> must be discarded and loop to request rev-2.
         ctx.gatedNoteData.resumeFirst(with: stalePayload)
@@ -2937,8 +3129,7 @@ final class PluginHostTests: XCTestCase {
             "scout-agy"
         )
 
-        // 3. Direct peer pad/create sidecar write (no .plugin property change, no markdown change) + reload
-        //    must advance revisions, evict cachedEditorDecorations, and refresh PadUIPlugin decorations.
+        // A direct sidecar write refreshes an open Pad projection without a folder reload.
         let alphaDataRev1 = store.pluginHost.noteData.dataRevision(for: "/alpha")
         let alphaDocRev1 = store.pluginHost.noteData.documentRevision(for: "/alpha")
         let alphaDecoRev1 = store.pluginHost.editorDecorationRevision(for: "/alpha")
@@ -2954,20 +3145,50 @@ final class PluginHostTests: XCTestCase {
             invocationContextJson: nil
         )
         XCTAssertTrue(padRes.didMutate)
-        try store.reload()
-
-        XCTAssertGreaterThan(store.pluginHost.noteData.dataRevision(for: "/alpha"), alphaDataRev1)
-        XCTAssertGreaterThan(store.pluginHost.noteData.documentRevision(for: "/alpha"), alphaDocRev1)
-        XCTAssertGreaterThan(store.pluginHost.editorDecorationRevision(for: "/alpha"), alphaDecoRev1)
 
         var decorations = store.pluginHost.editorDecorations(for: "/alpha")
         for _ in 0..<50 where decorations.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
             decorations = store.pluginHost.editorDecorations(for: "/alpha")
         }
-        XCTAssertEqual(decorations.count, 1, "PadUIPlugin must refresh decorations after direct peer pad/create + store.reload()")
-        XCTAssertEqual(decorations[0].pluginID, "pad")
-        XCTAssertEqual(decorations[0].utf16SourceRange, range.location..<NSMaxRange(range))
+        XCTAssertGreaterThan(store.pluginHost.noteData.dataRevision(for: "/alpha"), alphaDataRev1)
+        XCTAssertGreaterThan(store.pluginHost.noteData.documentRevision(for: "/alpha"), alphaDocRev1)
+        XCTAssertGreaterThan(store.pluginHost.editorDecorationRevision(for: "/alpha"), alphaDecoRev1)
+        XCTAssertEqual(store.pluginHost.noteData.dataRevision(for: "/beta"), betaDataRev0)
+        XCTAssertEqual(decorations.count, 1)
+        let decoration = try XCTUnwrap(decorations.first)
+        XCTAssertEqual(decoration.pluginID, "pad")
+        XCTAssertEqual(decoration.utf16SourceRange, range.location..<NSMaxRange(range))
+    }
+
+    func testReviewRemountAtRecycledPathAdmitsOnlyTheReplacement() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-review-observation-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = try WorkspaceStore(rootDirectory: directory)
+        try store.notes.saveNote(path: "review.md", markdown: "# Original")
+        try store.reload()
+        let noteData = store.pluginHost.noteData
+        let oldMount = noteData.observeReview(for: "/review")
+        await oldMount.settle()
+        let original = try XCTUnwrap(oldMount.revision?.document)
+        _ = try store.notes.moveNoteTree(
+            sourceNotePath: "review.md", sourceDir: nil, isDirectory: false, destDir: "archive"
+        )
+        try store.notes.saveNote(path: "review.md", markdown: "# Replacement")
+        XCTAssertFalse(oldMount.isCurrent)
+        await oldMount.settle()
+        XCTAssertEqual(oldMount.status, .unavailable)
+        oldMount.end()
+
+        let replacement = noteData.observeReview(for: "/review")
+        let renamed = noteData.observeReview(for: "/archive/review")
+        await replacement.settle()
+        XCTAssertNotEqual(try XCTUnwrap(replacement.revision?.document), original)
+        XCTAssertEqual(renamed.revision?.document, original)
+        XCTAssertFalse(oldMount.isCurrent)
     }
 
     func testNotesPeerRevisionStreamCancellationAbortsAndReleasesLocalNotes() async throws {

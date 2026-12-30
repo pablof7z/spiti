@@ -418,6 +418,43 @@ pub struct PluginNoteEntry {
     pub value_json: String,
 }
 
+/// Changes to entries in one plugin namespace, prepared against a note snapshot.
+#[derive(Debug, Default)]
+pub struct PluginNotePatch {
+    pub upserts: Vec<PluginNoteEntry>,
+    pub deletes: Vec<String>,
+}
+
+/// Read-only note state used to prepare a conditional mutation.
+pub trait PluginNoteSnapshot {
+    /// Identity of the admitted document, independent of its route.
+    fn document_id(&self) -> Option<String> {
+        None
+    }
+
+    /// The persisted Markdown used by this snapshot's UTF-16 offsets.
+    fn markdown(&self) -> Option<String> {
+        None
+    }
+
+    /// Opaque version of the persisted text and its CRDT coordinates.
+    fn text_revision(&self) -> Option<&[u8]> {
+        None
+    }
+
+    fn entries(&self) -> &[PluginNoteEntry];
+
+    fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, PluginError>;
+
+    fn resolve_text_anchors(
+        &self,
+        anchors: &[TextAnchor],
+    ) -> Result<Vec<ResolvedTextAnchor>, PluginError>;
+}
+
+pub type PrepareNotePatch<'a> = dyn Fn(&dyn PluginNoteSnapshot) -> Result<(PluginNotePatch, serde_json::Value), PluginError>
+    + 'a;
+
 /// Narrow, Loro-free storage and text-anchor interface for per-note plugin state.
 ///
 /// Implemented by `notes-peer` over a sibling `plugin/<note_uuid>` CRDT room so
@@ -429,8 +466,39 @@ pub trait PluginNoteStore: Send + Sync {
 
     fn read_entry(&self, plugin_id: &str, key: &str) -> Result<Option<String>, PluginError>;
 
-    fn upsert_entry(&self, plugin_id: &str, key: &str, value_json: &str)
-    -> Result<(), PluginError>;
+    fn upsert_entry(
+        &self,
+        plugin_id: &str,
+        key: &str,
+        value_json: &str,
+    ) -> Result<(), PluginError> {
+        self.upsert_entries(
+            plugin_id,
+            &[PluginNoteEntry {
+                key: key.to_owned(),
+                value_json: value_json.to_owned(),
+            }],
+        )
+    }
+
+    /// Persists all entries in one checkpoint, or leaves the sidecar unchanged.
+    fn upsert_entries(
+        &self,
+        plugin_id: &str,
+        entries: &[PluginNoteEntry],
+    ) -> Result<(), PluginError>;
+
+    /// Revalidates the snapshot before accepting a patch or a validation error.
+    /// The preparer can run again and must have no externally visible effects.
+    fn apply_conditional_patch(
+        &self,
+        _plugin_id: &str,
+        _prepare: &PrepareNotePatch<'_>,
+    ) -> Result<serde_json::Value, PluginError> {
+        Err(PluginError::CapabilityDenied(
+            "conditional note writes are unavailable".into(),
+        ))
+    }
 
     fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, PluginError>;
 
@@ -584,6 +652,11 @@ pub trait SpitiRustPlugin: Send + Sync {
     /// View evaluation, and Inspector display.
     fn extract_note_properties(&self, _entries: &[PluginNoteEntry]) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    /// Publishes committed actions through the workspace sidecar journal.
+    fn uses_note_action_journal(&self) -> bool {
+        false
     }
 
     /// Declares the note-scoped actions this plugin supports for live command discovery.

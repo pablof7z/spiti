@@ -334,12 +334,16 @@ final class AnchoredPluginBlocksTests: XCTestCase {
                 }
             )
         )
-        hostA.focus(blockID: "q1", logicalPath: "/notes/a")
-        hostB.focus(blockID: "q1", logicalPath: "/notes/a")
+        let origin = PluginEditorOrigin(registrationID: paneID)
+        XCTAssertTrue(hostA.focus(blockID: "q1", in: origin, logicalPath: "/notes/a"))
+        XCTAssertTrue(hostB.focus(blockID: "q1", in: origin, logicalPath: "/notes/a"))
         XCTAssertEqual(receivedCommands, [
             PluginScopedID(pluginID: "alpha", id: "q1"),
             PluginScopedID(pluginID: "beta", id: "q1"),
         ])
+        host.unregisterEditorPane(id: paneID)
+        XCTAssertFalse(hostA.focus(blockID: "q1", in: origin, logicalPath: "/notes/a"))
+        XCTAssertEqual(receivedCommands.count, 2)
     }
 
     // MARK: - Regressions (Cauce Architecture Audit)

@@ -67,7 +67,7 @@ import kotlinx.coroutines.withContext
 import uniffi.notes_peer.FfiArtifactPayload
 import uniffi.notes_peer.FfiMountBinding
 import uniffi.notes_peer.FfiPluginDescriptor
-import uniffi.notes_peer.FfiPluginError
+import uniffi.notes_peer.FfiPluginException
 import uniffi.notes_peer.FfiPluginNoteProperty
 import uniffi.notes_peer.FfiResolvedPath
 import uniffi.notes_peer.FfiStatusTone
@@ -245,7 +245,7 @@ class SpitiPluginHost(
                     throw mapPluginTransportError(error)
                 }
             }
-            if (result.didMutate && adapter?.activePeer === peer) {
+            if (result.didMutate && !result.journaled && adapter?.activePeer === peer) {
                 adapter?.applyPersistedPluginPropertyDelta(peer, logicalPath, result.updatedProperties)
                 notifyScopedNoteDataMutation(logicalPath, pluginId)
             }
@@ -811,12 +811,12 @@ class SpitiPluginHost(
 
     private fun mapPluginTransportError(error: Throwable): Throwable = when (error) {
         is PluginTransportException, is CancellationException -> error
-        is FfiPluginError.NotFound -> PluginTransportException.Unavailable(error.detail, error)
-        is FfiPluginError.Conflict -> PluginTransportException.ProviderFailure(error.detail, error)
-        is FfiPluginError.CapabilityDenied -> PluginTransportException.ProviderFailure(error.detail, error)
-        is FfiPluginError.InvalidConfig -> PluginTransportException.ProviderFailure(error.detail, error)
-        is FfiPluginError.InvalidAction -> PluginTransportException.ProviderFailure(error.detail, error)
-        is FfiPluginError.ProviderFailure -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginException.NotFound -> PluginTransportException.Unavailable(error.detail, error)
+        is FfiPluginException.Conflict -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginException.CapabilityDenied -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginException.InvalidConfig -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginException.InvalidAction -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginException.ProviderFailure -> PluginTransportException.ProviderFailure(error.detail, error)
         else -> error
     }
 

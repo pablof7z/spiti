@@ -86,14 +86,17 @@ final class SpitiPluginHost: ObservableObject {
 
     struct EditorPaneBinding {
         let sceneID: String
+        var paneID: UUID? = nil
         let logicalPath: String
         let isActivePane: Bool
+        var canUseSourceOffsets: () -> Bool = { true }
+        var canFocusDecoration: (PluginScopedID) -> Bool = { _ in true }
         let selectionProvider: () -> PluginEditorSelection?
         let toolbarModeProvider: () -> PluginScopedID?
         let handleCommand: (EditorPaneCommand) -> Bool
     }
 
-    private let uiPlugins: [any SpitiUIPlugin]
+    let uiPlugins: [any SpitiUIPlugin]
     private let sidebarAccessoriesEnabled: Bool
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
@@ -177,6 +180,7 @@ final class SpitiPluginHost: ObservableObject {
     func shutdown() {
         guard !isShutDown else { return }
         isShutDown = true
+        noteDataBridge.stopObserving()
         noteIndexCancellable?.cancel()
         noteIndexCancellable = nil
         if let observer = localConfigObserver {
@@ -274,6 +278,7 @@ final class SpitiPluginHost: ObservableObject {
         editorDecorationsCache.clearEntries()
         anchoredBlocksCache.clearEntries()
         let peer = store.notes
+        noteDataBridge.observe(peer)
         let peerID = ObjectIdentifier(peer)
         if lastSyncedPeerID != peerID {
             applyHostSnapshot(
@@ -328,6 +333,10 @@ final class SpitiPluginHost: ObservableObject {
         contexts[ObjectIdentifier(self)] = CommandContext(logicalPath: path, selection: selection)
         return contexts
     }
+
+    var hasCommandEditorContext: Bool { commandContext != nil }
+    var commandEditorSelection: PluginEditorSelection? { commandContext?.selection }
+    var commandEditorSceneID: String? { commandSceneBinding?.id }
 
     private var commandContext: CommandContext? {
         Self.commandContexts[ObjectIdentifier(self)]
@@ -406,6 +415,7 @@ final class SpitiPluginHost: ObservableObject {
         let peerID = ObjectIdentifier(peer)
         let peerChanged = (lastSyncedPeerID != peerID)
         let needsAttach = (store != nil && lastAttachedPeerID != peerID)
+        if store?.notes === peer { noteDataBridge.observe(peer) }
         lastSyncedPeerID = peerID
         transportState.replaceGroupSettings(snapshot.groupSettingsByPlugin)
         if compiledDescriptors != snapshot.compiledDescriptors {
@@ -1009,10 +1019,14 @@ final class SpitiPluginHost: ObservableObject {
         )
     }
 
-    func handleEditorDecorationTap(pluginID: String, decorationID: String, logicalPath: String) {
+    func handleEditorDecorationTap(
+        pluginID: String, decorationID: String, logicalPath: String, origin: PluginEditorOrigin
+    ) {
         guard let plugin = uiPlugins.first(where: { $0.pluginID == pluginID }),
               let provider = plugin as? any PluginEditorDecorationProviding else { return }
-        provider.onEditorDecorationTapped(decorationID: decorationID, logicalPath: logicalPath, context: self)
+        provider.onEditorDecorationTapped(
+            decorationID: decorationID, logicalPath: logicalPath, origin: origin, context: self
+        )
     }
 
     func editorSelectionActions(for selection: PluginEditorSelection) -> [PluginEditorSelectionAction] {
@@ -1054,130 +1068,6 @@ final class SpitiPluginHost: ObservableObject {
         )
     }
 
-    var currentEditorSelection: PluginEditorSelection? {
-        if let commandContext { return commandContext.selection }
-        return liveEditorSelection
-    }
-
-    var liveEditorSelection: PluginEditorSelection? {
-        if let activePath = activeSceneRouter?.selectedLogicalPath(),
-           let binding = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == activePath }) {
-            return binding.selectionProvider()
-        }
-        if let active = editorPanes.values.first(where: { $0.isActivePane }) {
-            return active.selectionProvider()
-        }
-        return nil
-    }
-
-    func editorToolbarMode(for logicalPath: String) -> PluginScopedID? {
-        if let active = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == logicalPath }) {
-            return active.toolbarModeProvider()
-        }
-        if let fallback = editorPanes.values.first(where: { $0.logicalPath == logicalPath }) {
-            return fallback.toolbarModeProvider()
-        }
-        return nil
-    }
-
-    func editorToolbarDescriptor(
-        for mode: PluginScopedID,
-        logicalPath: String,
-        hasSelection: Bool
-    ) -> PluginEditorToolbarDescriptor? {
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
-              let provider = plugin as? any PluginEditorToolbarProviding else { return nil }
-        return provider.editorToolbar(
-            for: mode.id,
-            logicalPath: logicalPath,
-            hasSelection: hasSelection,
-            context: self
-        )
-    }
-
-    func notifyEditorSelectionSettled(
-        _ selection: PluginEditorSelection,
-        mode: PluginScopedID
-    ) {
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
-              let provider = plugin as? any PluginEditorToolbarProviding else { return }
-        provider.onEditorSelectionSettled(selection, modeID: mode.id, context: self)
-    }
-
-    func notifyEditorToolbarModeDismissed(
-        _ mode: PluginScopedID,
-        logicalPath: String
-    ) {
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
-              let provider = plugin as? any PluginEditorToolbarProviding else { return }
-        provider.onEditorToolbarModeDismissed(
-            modeID: mode.id,
-            logicalPath: logicalPath,
-            context: self
-        )
-    }
-
-    func invalidateActiveEditorToolbars() {
-        for binding in editorPanes.values where binding.toolbarModeProvider() != nil {
-            _ = binding.handleCommand(.invalidateToolbar)
-        }
-    }
-
-    func invalidateEditorToolbar(for canonicalPath: CanonicalLogicalPath) {
-        for binding in editorPanes.values
-        where binding.toolbarModeProvider() != nil
-            && CanonicalLogicalPath(binding.logicalPath) == canonicalPath {
-            _ = binding.handleCommand(.invalidateToolbar)
-        }
-    }
-
-    private func dismissInvalidEditorToolbarModes(clearAll: Bool) {
-        guard clearAll else { return }
-        for binding in editorPanes.values {
-            guard binding.toolbarModeProvider() != nil else { continue }
-            _ = binding.handleCommand(.setToolbarMode(nil))
-        }
-    }
-
-    func registerEditorPane(id: UUID, binding: EditorPaneBinding) {
-        editorPanes[id] = binding
-        editorPaneWaiter.notify()
-    }
-
-    func unregisterEditorPane(id: UUID) {
-        editorPanes.removeValue(forKey: id)
-        editorPaneWaiter.notify()
-    }
-
-    func waitForMountedEditor(
-        logicalPath: String?,
-        sceneID: String?,
-        timeout: Duration = .milliseconds(1500)
-    ) async -> Bool {
-        await editorPaneWaiter.waitUntil(timeout: timeout) { [weak self] in
-            guard let self else { return false }
-            let targetScene = sceneID ?? self.commandSceneBinding?.id
-            return self.editorPanes.values.contains { pane in
-                if let targetScene, pane.sceneID != targetScene { return false }
-                if let logicalPath, !logicalPath.isEmpty { return pane.logicalPath == logicalPath }
-                return pane.isActivePane && !pane.logicalPath.isEmpty
-            }
-        }
-    }
-
-    @discardableResult
-    func dispatchEditorCommand(_ command: EditorPaneCommand, forLogicalPath logicalPath: String) -> Bool {
-        let sceneFilter = commandSceneBinding?.id
-        let candidates = sceneFilter.map { id in editorPanes.values.filter { $0.sceneID == id } } ?? Array(editorPanes.values)
-        if let active = candidates.first(where: { $0.isActivePane && $0.logicalPath == logicalPath }) {
-            return active.handleCommand(command)
-        }
-        if let fallback = candidates.first(where: { $0.logicalPath == logicalPath }) {
-            return fallback.handleCommand(command)
-        }
-        return false
-    }
-
     func bumpBlockHostRevision() {
         blockHostRevision &+= 1
         blockHostInvalidatedSubject.send()
@@ -1196,6 +1086,13 @@ final class SpitiPluginHost: ObservableObject {
 
     func notifyScopedNoteDataMutation(logicalPath: String, pluginID: String?) {
         let canonical = CanonicalLogicalPath(logicalPath)
+        recordScopedNoteDataChange(logicalPath: canonical.rawValue, pluginID: pluginID)
+        editorDecorationsCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
+        invalidateEditorToolbar(for: canonical)
+    }
+
+    func recordScopedNoteDataChange(logicalPath: String, pluginID: String?) {
+        let canonical = CanonicalLogicalPath(logicalPath)
         let dataRev = allocateRevision()
         noteDataRevisionsByLogicalPath[canonical] = dataRev
         noteDataChangeSubject.send(PluginNoteDataChange(
@@ -1203,9 +1100,6 @@ final class SpitiPluginHost: ObservableObject {
             pluginID: pluginID,
             revision: dataRev
         ))
-        editorDecorationsCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
-        anchoredBlocksCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
-        invalidateEditorToolbar(for: canonical)
     }
 
     func emitWildcardNoteDataChange(pluginID: String? = nil) {
@@ -1218,7 +1112,7 @@ final class SpitiPluginHost: ObservableObject {
             revision: dataRev
         ))
         editorDecorationsCache.invalidate(for: nil) { self.allocateRevision() }
-        anchoredBlocksCache.invalidate(for: nil) { self.allocateRevision() }
+        invalidateAnchoredBlocks(for: nil)
         invalidateActiveEditorToolbars()
     }
 
@@ -1231,7 +1125,7 @@ final class SpitiPluginHost: ObservableObject {
             noteContentChangeSubject.send(canonical.rawValue)
             if invalidateEditorPresentations {
                 editorDecorationsCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
-                anchoredBlocksCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
+                invalidateAnchoredBlocks(for: canonical.rawValue)
                 invalidateEditorToolbar(for: canonical)
             } else {
                 editorDecorationsCache.clearEntry(for: canonical)
@@ -1246,7 +1140,7 @@ final class SpitiPluginHost: ObservableObject {
         noteContentChangeSubject.send(nil)
         if invalidateEditorPresentations {
             editorDecorationsCache.invalidate(for: nil) { self.allocateRevision() }
-            anchoredBlocksCache.invalidate(for: nil) { self.allocateRevision() }
+            invalidateAnchoredBlocks(for: nil)
             invalidateActiveEditorToolbars()
         } else {
             editorDecorationsCache.clearEntries()

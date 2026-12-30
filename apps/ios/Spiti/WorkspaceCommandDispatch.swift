@@ -85,9 +85,6 @@ extension WorkspaceSceneCommandDispatcher {
             let value = try await ActiveCommandDisposition.$current.withValue(disposition) {
                 try await hostCmd.command.perform(invocation)
             }
-            guard store.pluginHost.isCommandSceneAvailable else {
-                return .unavailable("The invoking workspace window closed.")
-            }
             return .executed(value)
         } catch {
             return .failed(error.localizedDescription)
@@ -438,7 +435,7 @@ extension WorkspaceSceneCommandDispatcher {
                         timeout: .milliseconds(1500)
                     )
                     effectivePath = environment.currentSelectedLogicalPath() ?? effectivePath
-                    effectiveSelection = store.pluginHost.liveEditorSelection ?? effectiveSelection
+                    effectiveSelection = store.pluginHost.editorSelection(sceneID: sceneID, paneID: input.sourcePaneID)
                 }
                 if hostCmd.command.requiresMountedEditor, !environment.commandMenuCapabilities().canEditPersistedNote {
                     return .unavailable(reason: "No editable note active")

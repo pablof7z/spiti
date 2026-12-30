@@ -398,13 +398,15 @@ final class CommandPipelineTests: XCTestCase {
         }
     }
 
-    func testPipelineCannotContinueAfterItsSceneSwitchesWorkspace() async {
+    func testPipelineCannotContinueAfterItsSceneSwitchesWorkspace() async throws {
+        let store = try makeCommandPipelineTestStore()
         let router = WorkspaceCommandRouter()
         let original = WorkspaceSceneCommandBridge()
         let replacement = WorkspaceSceneCommandBridge()
         let groupA = UUID()
         let groupB = UUID()
-        let token = router.register(
+        original.commandPluginHost = store.pluginHost
+        router.register(
             sceneID: "scene", dispatcher: original, capabilities: CommandMenuCapabilities(),
             catalog: original, workspaceGroupID: { groupA }
         )
@@ -423,11 +425,59 @@ final class CommandPipelineTests: XCTestCase {
         }
         var input = CommandInvocationInput.programmatic()
         input.pipelineExecution = CommandPipelineExecution(
-            snapshot: .init(mode: .programmatic), workspaceToken: token, workspaceGroupID: groupA
+            snapshot: .init(mode: .programmatic), workspaceSession: ObjectIdentifier(store.pluginHost), workspaceGroupID: groupA
         )
         let result = await router.dispatch(.command(id: CommandID.saveNote), input: input, sceneID: "scene")
         XCTAssertEqual(result, .unavailable(reason: "The workspace changed while the saved command was running."))
         XCTAssertFalse(didRun)
+    }
+
+    func testPipelineContinuesInItsWorkspaceAfterInvokingSceneCloses() async throws {
+        let store = try makeCommandPipelineTestStore()
+        let otherStore = try makeCommandPipelineTestStore()
+        let router = WorkspaceCommandRouter()
+        let original = WorkspaceSceneCommandBridge()
+        let remaining = WorkspaceSceneCommandBridge()
+        let unrelated = WorkspaceSceneCommandBridge()
+        original.commandPluginHost = store.pluginHost
+        remaining.commandPluginHost = store.pluginHost
+        unrelated.commandPluginHost = otherStore.pluginHost
+        let group = UUID()
+        let token = router.register(
+            sceneID: "original", dispatcher: original, capabilities: .init(),
+            catalog: original, workspaceGroupID: { group }
+        )
+        router.register(
+            sceneID: "remaining", dispatcher: remaining, capabilities: .init(),
+            catalog: remaining, workspaceGroupID: { group }
+        )
+        router.register(
+            sceneID: "unrelated", dispatcher: unrelated, capabilities: .init(),
+            catalog: unrelated, workspaceGroupID: { group }
+        )
+        unrelated.dispatchHandler = { _, _ in
+            XCTFail("An unrelated workspace received the continuation")
+            return .failed(reason: "Wrong workspace")
+        }
+        let output = CommandValue.object(["path": .string("/renamed"), "annotation": .string("root")])
+        var delivered = 0
+        remaining.dispatchHandler = { target, input in
+            XCTAssertEqual(target, .command(id: CommandID.saveNote))
+            XCTAssertEqual(input.arguments["comment"], output)
+            delivered += 1
+            return .executed(output)
+        }
+        var continuation = CommandInvocationInput.programmatic(arguments: ["comment": output])
+        continuation.pipelineExecution = CommandPipelineExecution(
+            snapshot: .init(mode: .programmatic),
+            workspaceSession: ObjectIdentifier(store.pluginHost),
+            workspaceGroupID: group
+        )
+        continuation.pipelineStepIndex = 1
+        router.unregister(sceneID: "original", token: token)
+        let result = await router.dispatch(.command(id: CommandID.saveNote), input: continuation, sceneID: "original")
+        XCTAssertEqual(result, .executed(output))
+        XCTAssertEqual(delivered, 1)
     }
 
     func testPipelineFailureRollsBackPendingPane() async {
@@ -913,7 +963,7 @@ final class CommandPipelineTests: XCTestCase {
         let path = "/notes/private"
         let selection = PluginEditorSelection(logicalPath: path, utf16SourceRange: 0..<7, selectedText: "private")
         store.pluginHost.editorPanes[UUID()] = SpitiPluginHost.EditorPaneBinding(
-            sceneID: "default",
+            sceneID: "default", paneID: workspace.layoutController.activePaneID,
             logicalPath: path, isActivePane: true, selectionProvider: { selection },
             toolbarModeProvider: { nil }, handleCommand: { _ in true }
         )

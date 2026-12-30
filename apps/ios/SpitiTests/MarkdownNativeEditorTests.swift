@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -69,6 +70,44 @@ final class MarkdownNativeEditorTests: XCTestCase {
             XCTAssertNil(editor.markedTextRange)
             XCTAssertEqual(editor.text, "Remote: Pantelis に")
             XCTAssertEqual(document.markdown, "Remote: [Pantelis](contacts/pantelis.md) に")
+        }
+    }
+
+    func testPluginComposerSettlesOnlyAcceptedMarkdown() throws {
+        let session = PluginMarkdownComposerSession()
+        let original = "- [Plan](plan.md) uses `code` "
+        try withEditor(markdown: original, composerSession: session) { editor, document in
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+            editor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+            XCTAssertNotNil(editor.markedTextRange)
+            XCTAssertFalse(session.settle())
+            XCTAssertEqual(document.markdown, original)
+
+            editor.unmarkText()
+            XCTAssertTrue(session.settle())
+            XCTAssertEqual(document.markdown, original + "に")
+        }
+    }
+
+    func testMarkedComposerRetirementRecoversTextBeforeNewMount() throws {
+        let session = PluginMarkdownComposerSession()
+        let original = "- [Plan](plan.md) "
+        try withEditor(markdown: original, composerSession: session) { editor, document in
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+            editor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+            session.retire()
+
+            XCTAssertEqual(document.markdown, original)
+            XCTAssertFalse(session.settleIfMounted())
+            let recovery = try XCTUnwrap(session.recovery)
+            XCTAssertEqual(recovery.source, original + "に")
+            XCTAssertEqual(recovery.selection.location, recovery.source.utf16.count)
+
+            editor.unmarkText()
+            XCTAssertEqual(document.markdown, original)
+            XCTAssertEqual(session.resolveRecovery(accept: true), original + "に")
+            XCTAssertEqual(session.restoredSelection, recovery.selection)
+            XCTAssertTrue(session.settleIfMounted())
         }
     }
 
@@ -758,13 +797,15 @@ final class MarkdownNativeEditorTests: XCTestCase {
         markdown: String,
         onSpawnChecklist: @escaping (String, String, String) -> Void = { _, _, _ in },
         onActiveStateChanged: @escaping (SegmentedProseActiveState) -> Void = { _ in },
+        composerSession: PluginMarkdownComposerSession? = nil,
         _ test: (UITextView, Document) throws -> Void
     ) throws {
         let document = Document(markdown: markdown)
         let host = UIHostingController(rootView: EditorHost(
             document: document,
             onSpawnChecklist: onSpawnChecklist,
-            onActiveStateChanged: onActiveStateChanged
+            onActiveStateChanged: onActiveStateChanged,
+            composerSession: composerSession
         ))
         let frame = CGRect(x: 0, y: 0, width: 390, height: 600)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -1764,6 +1805,8 @@ final class MarkdownNativeEditorTests: XCTestCase {
         var onSpawnChecklist: (String, String, String) -> Void = { _, _, _ in }
         var onActiveStateChanged: (SegmentedProseActiveState) -> Void = { _ in }
 
+        var composerSession: PluginMarkdownComposerSession?
+
         var body: some View {
             SegmentedProseTextView(
                 markdown: $document.markdown,
@@ -1782,7 +1825,8 @@ final class MarkdownNativeEditorTests: XCTestCase {
                 onAttach: { _ in },
                 onInsertAttachments: { _, _, _ in },
                 onBackspaceAtStart: { false },
-                isLeadingDocumentProse: isLeadingDocumentProse
+                isLeadingDocumentProse: isLeadingDocumentProse,
+                composerSession: composerSession
             )
         }
     }

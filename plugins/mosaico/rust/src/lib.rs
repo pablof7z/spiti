@@ -829,15 +829,16 @@ mod tests {
                 .get(&(plugin_id.to_string(), key.to_string()))
                 .cloned())
         }
-        fn upsert_entry(
+        fn upsert_entries(
             &self,
             plugin_id: &str,
-            key: &str,
-            value_json: &str,
+            entries: &[PluginNoteEntry],
         ) -> Result<(), PluginError> {
-            self.entries.lock().unwrap().insert(
-                (plugin_id.to_string(), key.to_string()),
-                value_json.to_string(),
+            self.entries.lock().unwrap().extend(
+                entries
+                    .iter()
+                    .cloned()
+                    .map(|entry| ((plugin_id.to_owned(), entry.key), entry.value_json)),
             );
             Ok(())
         }

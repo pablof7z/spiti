@@ -86,6 +86,139 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testPadMixedReviewShowsInlineQuestionAndSavedDecision() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pad-showcase"
+        app.launchEnvironment["SPITI_UI_REVIEW_FAIL_FIRST_SEND"] = "1"
+        app.launch()
+
+        let note = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Review the plan")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 20), app.debugDescription)
+        note.tap()
+
+        let option = app.buttons["Keep Tuesday"].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 15), app.debugDescription)
+        capture("Pad open inline question", in: app)
+        option.tap()
+
+        let annotations = app.buttons["Annotations"].firstMatch
+        XCTAssertTrue(annotations.waitForExistence(timeout: 5), app.debugDescription)
+        annotations.tap()
+        let sheet = app.otherElements["pad-annotations-popover"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5), app.debugDescription)
+        let discussion = sheet.buttons["Please include the handoff details."].firstMatch
+        XCTAssertTrue(discussion.waitForExistence(timeout: 5), app.debugDescription)
+        discussion.tap()
+
+        let reply = sheet.textViews["Reply…"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 5), app.debugDescription)
+        reply.tap()
+        reply.typeText("I will include the checklist.")
+        XCTAssertTrue(sheet.staticTexts["2 pending"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        #if !targetEnvironment(macCatalyst)
+        let toolbar = app.navigationBars["Annotations"].firstMatch
+        let questionPrompt = sheet.staticTexts["When should we deliver?"].firstMatch
+        let selectedAnswer = sheet.staticTexts["Keep Tuesday"].firstMatch
+        let assertVisibleReview = {
+            XCTAssertTrue(questionPrompt.isHittable, app.debugDescription)
+            XCTAssertTrue(selectedAnswer.isHittable, app.debugDescription)
+            XCTAssertGreaterThanOrEqual(questionPrompt.frame.minY, toolbar.frame.maxY)
+            XCTAssertGreaterThanOrEqual(selectedAnswer.frame.minY, questionPrompt.frame.maxY)
+            XCTAssertTrue(reply.isHittable)
+        }
+        assertVisibleReview()
+        #endif
+        capture("Pad staged mixed review", in: app)
+        let send = sheet.buttons["Send replies"].firstMatch
+        XCTAssertTrue(send.isHittable, app.debugDescription)
+        send.tap()
+        let retry = sheet.buttons["Retry Send replies"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(sheet.staticTexts["2 pending"].firstMatch.exists)
+        #if !targetEnvironment(macCatalyst)
+        assertVisibleReview()
+        XCTAssertTrue(retry.isHittable)
+        XCTAssertTrue(sheet.staticTexts["The workspace couldn’t save replies. Try again."].firstMatch.isHittable)
+        #endif
+        capture("Pad failed send with both drafts retained", in: app)
+        retry.tap()
+        let decisionLabel = NSPredicate(format: "label CONTAINS %@", "Saved answer: Keep Tuesday")
+        XCTAssertTrue(sheet.descendants(matching: .any).matching(decisionLabel).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        sheet.buttons["Done"].firstMatch.tap()
+        let decision = app.buttons.matching(decisionLabel).firstMatch
+        XCTAssertTrue(decision.waitForExistence(timeout: 10), app.debugDescription)
+        capture("Pad collapsed saved decision", in: app)
+        decision.tap()
+        let disclosedPrompt = app.staticTexts["When should we deliver?"].firstMatch
+        XCTAssertTrue(disclosedPrompt.waitForExistence(timeout: 5), app.debugDescription)
+        decision.tap()
+        XCTAssertTrue(disclosedPrompt.waitForNonExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
+    func testPadEditsSuggestionInPlaceAndSavesItsWording() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pad-showcase"
+        app.launch()
+
+        let note = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Review the plan")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 20), app.debugDescription)
+        note.tap()
+        let choice = app.buttons["Keep Tuesday"].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 15), app.debugDescription)
+        choice.tap()
+        choice.press(forDuration: 0.8)
+
+        let edit = app.buttons["Edit option"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), app.debugDescription)
+        edit.tap()
+        let wording = app.textViews["Option wording"].firstMatch
+        XCTAssertTrue(wording.waitForExistence(timeout: 5), app.debugDescription)
+        wording.typeText(" morning")
+        capture("Pad editing a suggestion in its row", in: app)
+
+        let send = app.buttons["Send replies"].firstMatch
+        XCTAssertTrue(send.isHittable, app.debugDescription)
+        send.tap()
+        let saved = NSPredicate(format: "label CONTAINS %@", "Saved answer: Keep Tuesday morning")
+        XCTAssertTrue(app.descendants(matching: .any).matching(saved).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    @MainActor
+    func testPadCompactDiscussionShowsItsPassage() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pad-showcase"
+        app.launch()
+
+        let note = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Test 1")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 20), app.debugDescription)
+        note.tap()
+        app.buttons["note-actions"].firstMatch.tap()
+        let annotationsMode = app.buttons["Annotations"].firstMatch
+        XCTAssertTrue(annotationsMode.waitForExistence(timeout: 5), app.debugDescription)
+        annotationsMode.tap()
+        let annotationsList = app.buttons["Annotations List"].firstMatch
+        XCTAssertTrue(annotationsList.waitForExistence(timeout: 5), app.debugDescription)
+        annotationsList.tap()
+        let first = app.staticTexts["“Lorem ipsum dolor sit amet”"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5), app.debugDescription)
+        let firstRow = app.cells.containing(.staticText, identifier: "“Lorem ipsum dolor sit amet”").firstMatch
+        firstRow.buttons["Reveal passage"].firstMatch.tap()
+
+        let heading = app.staticTexts["Discussion"].firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertGreaterThan(heading.frame.minY, app.frame.height * 0.45, "Discussion should leave the passage in view")
+        XCTAssertTrue(app.staticTexts["Lorem ipsum dolor sit amet"].firstMatch.exists)
+        XCTAssertTrue(app.textViews["Reply…"].firstMatch.exists)
+        capture("Pad compact discussion and passage", in: app)
+        app.buttons["Dismiss annotation"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Discussion"].firstMatch.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
     func testIPhonePadHighlightTapOpensComment() throws {
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString

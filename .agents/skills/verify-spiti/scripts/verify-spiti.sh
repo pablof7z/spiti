@@ -427,6 +427,21 @@ configure_drive_pad-annotations() {
   )
 }
 
+configure_drive_pad-review-ui() {
+  if [[ "$platform" == "mac" ]]; then
+    only_testing=(
+      "-only-testing:SpitiTests/PluginHostTests/testPadAnchoredMarginRailAndPopoverMountInEditor"
+    )
+  else
+    scheme="SpitiUIReview"
+    only_testing=(
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadMixedReviewShowsInlineQuestionAndSavedDecision"
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadEditsSuggestionInPlaceAndSavesItsWording"
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadCompactDiscussionShowsItsPassage"
+    )
+  fi
+}
+
 configure_drive_split-panes() {
   only_testing=(
     "-only-testing:SpitiTests/WorkspaceSplitHierarchyTests"

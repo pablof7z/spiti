@@ -23,6 +23,23 @@ public struct PluginBlockFocusActions {
     }
 }
 
+/// Shared source for a set of persisted UTF-16 placements.
+public final class PluginEditorSourceBasis: Hashable, Sendable {
+    public let markdown: String
+
+    public init(markdown: String) {
+        self.markdown = markdown
+    }
+
+    public static func == (lhs: PluginEditorSourceBasis, rhs: PluginEditorSourceBasis) -> Bool {
+        lhs === rhs
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(self))
+    }
+}
+
 /// Descriptor for a non-destructive virtual inline block anchored to a UTF-16 source range.
 /// `id` is plugin-local; `SpitiPluginHost` scopes it with `plugin.pluginID` into `PluginScopedID`.
 public struct PluginAnchoredBlock: Identifiable, Equatable, Hashable, Sendable {
@@ -35,19 +52,22 @@ public struct PluginAnchoredBlock: Identifiable, Equatable, Hashable, Sendable {
     public let contentVersion: String
     /// When `true`, arrowing into this block while editing offers interactive focus via `PluginBlockFocusRequest`.
     public let acceptsFocus: Bool
+    public let sourceBasis: PluginEditorSourceBasis?
 
     public init(
         id: String,
         utf16SourceRange: Range<Int>,
         sortOrder: Int = 0,
         contentVersion: String = "",
-        acceptsFocus: Bool = false
+        acceptsFocus: Bool = false,
+        sourceBasis: PluginEditorSourceBasis? = nil
     ) {
         self.id = id
         self.utf16SourceRange = utf16SourceRange
         self.sortOrder = sortOrder
         self.contentVersion = contentVersion
         self.acceptsFocus = acceptsFocus
+        self.sourceBasis = sourceBasis
     }
 }
 
@@ -88,11 +108,11 @@ public struct PluginAnchoredBlockInput: Equatable, Hashable, Sendable {
 /// `blockID`s and can never construct or spoof another plugin's `PluginScopedID`.
 public struct PluginAnchoredBlockHost: @unchecked Sendable {
     private let invalidateHandler: @MainActor (String) -> Void
-    private let focusHandler: @MainActor (String, String) -> Void
+    private let focusHandler: @MainActor (String, PluginEditorOrigin, String) -> Bool
 
     public init(
         invalidateHandler: @escaping @MainActor (String) -> Void,
-        focusHandler: @escaping @MainActor (String, String) -> Void
+        focusHandler: @escaping @MainActor (String, PluginEditorOrigin, String) -> Bool
     ) {
         self.invalidateHandler = invalidateHandler
         self.focusHandler = focusHandler
@@ -104,8 +124,8 @@ public struct PluginAnchoredBlockHost: @unchecked Sendable {
     }
 
     @MainActor
-    public func focus(blockID: String, logicalPath: String) {
-        focusHandler(blockID, logicalPath)
+    public func focus(blockID: String, in origin: PluginEditorOrigin, logicalPath: String) -> Bool {
+        focusHandler(blockID, origin, logicalPath)
     }
 }
 

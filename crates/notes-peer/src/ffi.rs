@@ -382,6 +382,7 @@ pub struct LocalNotes {
     origin_id: u64,
     plugin_changes: Arc<crate::checkpoint::BoundedRing<crate::checkpoint::PluginChange>>,
     last_drained_plugin_seq: Mutex<u64>,
+    pub(crate) note_observation: crate::plugins::note_observation::NoteObservation,
 }
 
 type LivePeerEntry = (
@@ -418,8 +419,12 @@ impl LocalNotes {
         plugin_changes: Arc<crate::checkpoint::BoundedRing<crate::checkpoint::PluginChange>>,
     ) -> Self {
         let initial_plugin_seq = plugin_changes.current_seq();
+        let note_observation = crate::plugins::note_observation::NoteObservation::new(
+            &store.lock().expect("checkpoint store lock poisoned"),
+        );
         Self {
             store,
+            note_observation,
             reconcile_lock: Mutex::new(()),
             peer,
             folder,

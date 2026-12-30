@@ -7,6 +7,7 @@
 //! remain structurally isolated from plugin writes, while property-changing writes
 //! feed unified `note.updated` change detection alongside `note/<note_uuid>`.
 
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
@@ -15,13 +16,13 @@ use loro::{
     cursor::{Cursor, PosType, Side},
 };
 use spiti_plugin_api::{
-    PluginError, PluginNoteEntry, PluginNoteStore, ResolvedAnchorStatus, ResolvedTextAnchor,
-    TextAnchor,
+    PluginError, PluginNoteEntry, PluginNotePatch, PluginNoteSnapshot, PluginNoteStore,
+    PrepareNotePatch, ResolvedAnchorStatus, ResolvedTextAnchor, TextAnchor,
 };
 use uuid::Uuid;
 
 use crate::{
-    checkpoint::CheckpointStore,
+    checkpoint::{CheckpointStore, NoteActionReceiptWrite},
     workspace::{NOTE_CONTENT_TEXT, read_note_content},
 };
 
@@ -146,6 +147,81 @@ fn validate_key(label: &str, value: &str) -> Result<(), PluginError> {
     Ok(())
 }
 
+fn store_failure(error: impl std::fmt::Display) -> PluginError {
+    PluginError::ProviderFailure(error.to_string())
+}
+
+struct NoteActionSnapshot {
+    note_id: Uuid,
+    note: LoroDoc,
+    entries: Vec<PluginNoteEntry>,
+    note_version: Vec<u8>,
+    text_revision: Vec<u8>,
+    sidecar_version: Option<Vec<u8>>,
+}
+
+impl PluginNoteSnapshot for NoteActionSnapshot {
+    fn document_id(&self) -> Option<String> {
+        Some(self.note_id.to_string())
+    }
+
+    fn markdown(&self) -> Option<String> {
+        Some(read_note_content(&self.note))
+    }
+
+    fn text_revision(&self) -> Option<&[u8]> {
+        Some(&self.text_revision)
+    }
+
+    fn entries(&self) -> &[PluginNoteEntry] {
+        &self.entries
+    }
+
+    fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, PluginError> {
+        create_anchor_in_doc(&self.note, start, end)
+    }
+
+    fn resolve_text_anchors(
+        &self,
+        anchors: &[TextAnchor],
+    ) -> Result<Vec<ResolvedTextAnchor>, PluginError> {
+        Ok(anchors
+            .iter()
+            .map(|anchor| resolve_anchor_in_doc(&self.note, anchor))
+            .collect())
+    }
+}
+
+type CheckActionAdmission<'a> =
+    dyn Fn(&mut CheckpointStore) -> Result<(), PluginError> + Send + Sync + 'a;
+
+/// The host compares the parsed JSON payload together with the registered action.
+pub(crate) struct NoteActionAttempt {
+    pub incarnation: Uuid,
+    pub identity: String,
+    pub request: serde_json::Value,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredNoteActionReceipt {
+    request: serde_json::Value,
+    result: serde_json::Value,
+}
+
+/// Owns the execution fence independently of the caller awaiting the response.
+struct RunningNoteAction<'a> {
+    store: &'a Mutex<CheckpointStore>,
+    key: String,
+}
+
+impl Drop for RunningNoteAction<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut store) = self.store.lock() {
+            store.running_note_actions.remove(&self.key);
+        }
+    }
+}
+
 /// Host implementation of `spiti_plugin_api::PluginNoteStore` backed by
 /// `CheckpointStore`'s sibling `plugin/<note_uuid>` room and `note/<note_uuid>`.
 pub struct LoroPluginNoteStore<'a> {
@@ -155,6 +231,8 @@ pub struct LoroPluginNoteStore<'a> {
     commit_message: Option<String>,
     local_origin: Option<u64>,
     mutated: std::sync::atomic::AtomicBool,
+    attempt: Option<NoteActionAttempt>,
+    admission: Option<(&'a str, Box<CheckActionAdmission<'a>>)>,
 }
 
 impl<'a> LoroPluginNoteStore<'a> {
@@ -166,6 +244,8 @@ impl<'a> LoroPluginNoteStore<'a> {
             commit_message: None,
             local_origin: None,
             mutated: std::sync::atomic::AtomicBool::new(false),
+            attempt: None,
+            admission: None,
         }
     }
 
@@ -174,8 +254,29 @@ impl<'a> LoroPluginNoteStore<'a> {
         self
     }
 
+    pub fn with_journal_publication(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.local_origin = None;
+        }
+        self
+    }
+
     pub fn with_local_origin(mut self, origin_id: u64) -> Self {
         self.local_origin = Some(origin_id);
+        self
+    }
+
+    pub(crate) fn with_action_admission(
+        mut self,
+        plugin_id: &'a str,
+        check: impl Fn(&mut CheckpointStore) -> Result<(), PluginError> + Send + Sync + 'a,
+    ) -> Self {
+        self.admission = Some((plugin_id, Box::new(check)));
+        self
+    }
+
+    pub(crate) fn with_attempt(mut self, attempt: Option<NoteActionAttempt>) -> Self {
+        self.attempt = attempt;
         self
     }
 
@@ -183,8 +284,132 @@ impl<'a> LoroPluginNoteStore<'a> {
         self.mutated.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub(crate) fn revalidate_action_admission(&self) -> Result<(), PluginError> {
+        let (_, admit) = self
+            .admission
+            .as_ref()
+            .ok_or_else(|| PluginError::CapabilityDenied("the note is unavailable".into()))?;
+        let mut store = self.store.lock().map_err(store_failure)?;
+        admit(&mut store)
+    }
+
     fn plugin_map(doc: &LoroDoc, plugin_id: &str) -> LoroMap {
         doc.get_map(format!("plugin:{plugin_id}"))
+    }
+
+    fn entries(doc: &LoroDoc, plugin_id: &str) -> Vec<PluginNoteEntry> {
+        let map = Self::plugin_map(doc, plugin_id);
+        let mut entries = Vec::new();
+        map.for_each(|key, val| {
+            if let ValueOrContainer::Value(LoroValue::String(s)) = val {
+                entries.push(PluginNoteEntry {
+                    key: key.to_string(),
+                    value_json: s.to_string(),
+                });
+            }
+        });
+        entries.sort_by(|a, b| a.key.cmp(&b.key));
+        entries
+    }
+
+    fn version(store: &CheckpointStore, room: &str) -> Result<Option<Vec<u8>>, PluginError> {
+        store.applied_version_header(room).map_err(store_failure)
+    }
+
+    fn validate_patch(plugin_id: &str, patch: &PluginNotePatch) -> Result<(), PluginError> {
+        validate_key("plugin_id", plugin_id)?;
+        let mut keys = BTreeSet::new();
+        for key in patch
+            .upserts
+            .iter()
+            .map(|entry| &entry.key)
+            .chain(&patch.deletes)
+        {
+            validate_key("entry key", key)?;
+            if !keys.insert(key) {
+                return Err(PluginError::InvalidAction(format!(
+                    "duplicate entry key: {key:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn save_patch(
+        &self,
+        guard: &mut CheckpointStore,
+        room: &str,
+        plugin_id: &str,
+        patch: &PluginNotePatch,
+        receipt: Option<NoteActionReceiptWrite<'_>>,
+    ) -> Result<(), PluginError> {
+        let checkpoint = guard.load(room).map_err(store_failure)?;
+        let map = Self::plugin_map(&checkpoint.document, plugin_id);
+        let mut changed = false;
+        for entry in &patch.upserts {
+            if matches!(
+                map.get(&entry.key),
+                Some(ValueOrContainer::Value(LoroValue::String(existing)))
+                    if existing.as_ref() == entry.value_json
+            ) {
+                continue;
+            }
+            map.insert(&entry.key, entry.value_json.as_str())
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            changed = true;
+        }
+
+        for key in &patch.deletes {
+            if map.get(key).is_some() {
+                map.delete(key).map_err(store_failure)?;
+                changed = true;
+            }
+        }
+        if !changed && patch.upserts.is_empty() {
+            return Ok(());
+        }
+        let catalog_doc = guard.load(PLUGIN_DATA_ROOM).map_err(store_failure)?;
+        let catalog_changed = PluginDataCatalog::mark_active(&catalog_doc.document, self.note_id)
+            .map_err(store_failure)?;
+        if !changed {
+            if catalog_changed {
+                guard
+                    .save(PLUGIN_DATA_ROOM, &catalog_doc)
+                    .map_err(store_failure)?;
+            }
+            return Ok(());
+        }
+
+        if let Some(msg) = &self.commit_message {
+            checkpoint.document.set_next_commit_message(msg);
+        }
+        checkpoint.document.commit();
+
+        if let Some(receipt) = receipt {
+            let checkpoints = [(PLUGIN_DATA_ROOM, &catalog_doc), (room, &checkpoint)];
+            let checkpoints = if catalog_changed {
+                &checkpoints[..]
+            } else {
+                &checkpoints[1..]
+            };
+            guard
+                .save_with_note_action_receipt(checkpoints, receipt)
+                .map_err(store_failure)?;
+        } else if catalog_changed {
+            guard
+                .save_all_with_local_origin(
+                    &[(PLUGIN_DATA_ROOM, &catalog_doc), (room, &checkpoint)],
+                    self.local_origin,
+                )
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+        } else {
+            guard
+                .save_with_local_origin(room, &checkpoint, self.local_origin)
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+        }
+        self.mutated
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -209,18 +434,7 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         let checkpoint = guard
             .load(&room)
             .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        let map = Self::plugin_map(&checkpoint.document, plugin_id);
-        let mut entries = Vec::new();
-        map.for_each(|key, val| {
-            if let ValueOrContainer::Value(LoroValue::String(s)) = val {
-                entries.push(PluginNoteEntry {
-                    key: key.to_string(),
-                    value_json: s.to_string(),
-                });
-            }
-        });
-        entries.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(entries)
+        Ok(Self::entries(&checkpoint.document, plugin_id))
     }
 
     fn read_entry(&self, plugin_id: &str, key: &str) -> Result<Option<String>, PluginError> {
@@ -247,71 +461,141 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         })
     }
 
-    fn upsert_entry(
+    fn upsert_entries(
         &self,
         plugin_id: &str,
-        key: &str,
-        value_json: &str,
+        entries: &[PluginNoteEntry],
     ) -> Result<(), PluginError> {
-        validate_key("plugin_id", plugin_id)?;
-        validate_key("entry key", key)?;
-        let room = plugin_data_room(self.note_id);
-        let mut guard = self
-            .store
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("checkpoint store lock poisoned".into()))?;
-        let checkpoint = guard
-            .load(&room)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        let map = Self::plugin_map(&checkpoint.document, plugin_id);
-        if matches!(
-            map.get(key),
-            Some(ValueOrContainer::Value(LoroValue::String(existing)))
-                if existing.as_ref() == value_json
-        ) {
-            let catalog_doc = guard
-                .load(PLUGIN_DATA_ROOM)
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-            if !PluginDataCatalog::contains(&catalog_doc.document, self.note_id) {
-                PluginDataCatalog::mark_active(&catalog_doc.document, self.note_id)
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-                guard
-                    .save(PLUGIN_DATA_ROOM, &catalog_doc)
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-            }
+        let patch = PluginNotePatch {
+            upserts: entries.to_vec(),
+            deletes: Vec::new(),
+        };
+        Self::validate_patch(plugin_id, &patch)?;
+        if entries.is_empty() {
             return Ok(());
         }
-        map.insert(key, value_json)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        if let Some(msg) = &self.commit_message {
-            checkpoint.document.set_next_commit_message(msg);
-        }
-        checkpoint.document.commit();
+        let room = plugin_data_room(self.note_id);
+        let mut guard = self.store.lock().map_err(store_failure)?;
+        self.save_patch(&mut guard, &room, plugin_id, &patch, None)
+    }
 
-        let catalog_doc = guard
-            .load(PLUGIN_DATA_ROOM)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        let catalog_changed = PluginDataCatalog::mark_active(&catalog_doc.document, self.note_id)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-
-        if catalog_changed {
-            guard
-                .save_all_with_local_origin(
-                    &[
-                        (PLUGIN_DATA_ROOM, &catalog_doc),
-                        (room.as_str(), &checkpoint),
-                    ],
-                    self.local_origin,
-                )
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        } else {
-            guard
-                .save_with_local_origin(&room, &checkpoint, self.local_origin)
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+    fn apply_conditional_patch(
+        &self,
+        plugin_id: &str,
+        prepare: &PrepareNotePatch<'_>,
+    ) -> Result<serde_json::Value, PluginError> {
+        let (namespace, admit) = self.admission.as_ref().ok_or_else(|| {
+            PluginError::CapabilityDenied("conditional note writes require admission".into())
+        })?;
+        if *namespace != plugin_id {
+            return Err(PluginError::CapabilityDenied(
+                "foreign plugin namespace".into(),
+            ));
         }
-        self.mutated
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        Ok(())
+        validate_key("plugin_id", plugin_id)?;
+        let room = plugin_data_room(self.note_id);
+        let note_room = crate::workspace::note_room(self.note_id);
+        // Acquire the execution slot only after an admitted exact receipt lookup.
+        // Keep it through preparation and all stale-snapshot retries.
+        let mut execution = None;
+        for _ in 0..8 {
+            let snapshot = {
+                let mut guard = self.store.lock().map_err(store_failure)?;
+                admit(&mut guard)?;
+                if let Some(attempt) = &self.attempt {
+                    if let Some(bytes) = guard
+                        .note_action_receipt(self.note_id, &attempt.identity)
+                        .map_err(store_failure)?
+                    {
+                        let receipt: StoredNoteActionReceipt =
+                            serde_json::from_slice(&bytes).map_err(store_failure)?;
+                        if receipt.request != attempt.request {
+                            return Err(store_failure(
+                                "The original review submission must be used.",
+                            ));
+                        }
+                        return Ok(receipt.result);
+                    }
+                    if execution.is_none() {
+                        if guard.incarnation() != attempt.incarnation {
+                            return Err(store_failure("The original review store is unavailable."));
+                        }
+                        let key = format!("{}/{}", self.note_id, attempt.identity);
+                        if !guard.running_note_actions.insert(key.clone()) {
+                            return Err(store_failure(
+                                "The original review submission is still running.",
+                            ));
+                        }
+                        execution = Some(RunningNoteAction {
+                            store: self.store,
+                            key,
+                        });
+                    }
+                }
+                let note_version = Self::version(&guard, &note_room)?
+                    .ok_or_else(|| PluginError::NotFound("the note is unavailable".into()))?;
+                let note = guard.load(&note_room).map_err(store_failure)?.document;
+                let sidecar_version = Self::version(&guard, &room)?;
+                let entries = if sidecar_version.is_some() {
+                    let sidecar = guard.load(&room).map_err(store_failure)?;
+                    Self::entries(&sidecar.document, plugin_id)
+                } else {
+                    Vec::new()
+                };
+                let mut text_revision = guard.incarnation().as_bytes().to_vec();
+                text_revision.extend_from_slice(&note_version);
+                NoteActionSnapshot {
+                    text_revision,
+                    note_id: self.note_id,
+                    note,
+                    entries,
+                    note_version,
+                    sidecar_version,
+                }
+            };
+
+            let prepared = prepare(&snapshot);
+            let mut guard = self.store.lock().map_err(store_failure)?;
+            admit(&mut guard)?;
+            if Self::version(&guard, &note_room)?.as_ref() != Some(&snapshot.note_version)
+                || Self::version(&guard, &room)? != snapshot.sidecar_version
+            {
+                continue;
+            }
+
+            let (patch, result) = prepared?;
+            Self::validate_patch(plugin_id, &patch)?;
+            if !patch.upserts.is_empty() || !patch.deletes.is_empty() {
+                let envelope = self
+                    .attempt
+                    .as_ref()
+                    .map(|attempt| {
+                        serde_json::to_vec(&StoredNoteActionReceipt {
+                            request: attempt.request.clone(),
+                            result: result.clone(),
+                        })
+                    })
+                    .transpose()
+                    .map_err(store_failure)?;
+                let receipt =
+                    self.attempt
+                        .as_ref()
+                        .zip(envelope.as_deref())
+                        .map(|(attempt, envelope)| NoteActionReceiptWrite {
+                            document: self.note_id,
+                            identity: &attempt.identity,
+                            envelope,
+                        });
+                self.save_patch(&mut guard, &room, plugin_id, &patch, receipt)
+                    .map_err(|error| {
+                        PluginError::InvalidAction(format!("Could not save the review: {error}"))
+                    })?;
+            }
+            return Ok(result);
+        }
+        Err(PluginError::ProviderFailure(
+            "the note kept changing while saving; retry the action".into(),
+        ))
     }
 
     fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, PluginError> {
@@ -435,79 +719,30 @@ pub fn create_anchor_in_doc(
 pub fn resolve_anchor_in_doc(doc: &LoroDoc, anchor: &TextAnchor) -> ResolvedTextAnchor {
     let text = doc.get_text(NOTE_CONTENT_TEXT);
     let content = read_note_content(doc);
-    let is_point = anchor.exact.is_empty();
-
     let resolved_start = decode_cursor_utf16(doc, &text, &anchor.start_cursor);
     let resolved_end = decode_cursor_utf16(doc, &text, &anchor.end_cursor);
-
-    if is_point {
-        if let Some(pos) = resolved_start.or(resolved_end) {
-            return ResolvedTextAnchor {
-                status: ResolvedAnchorStatus::Resolved,
-                utf16_start: Some(pos),
-                utf16_end: Some(pos),
-                exact: String::new(),
-            };
-        }
-        // Fallback for point anchor using prefix/suffix context
-        if let Some(pos) = find_point_by_context(
-            &content,
-            &anchor.prefix,
-            &anchor.suffix,
-            anchor.hint_utf16_start,
-        ) {
-            return ResolvedTextAnchor {
-                status: ResolvedAnchorStatus::Fallback,
-                utf16_start: Some(pos),
-                utf16_end: Some(pos),
-                exact: String::new(),
-            };
-        }
-        return ResolvedTextAnchor {
-            status: ResolvedAnchorStatus::Orphaned,
-            utf16_start: None,
-            utf16_end: None,
-            exact: String::new(),
-        };
-    }
-
-    // Range anchor: accept Loro cursor resolution if non-collapsed and text overlaps meaningfully
-    if let (Some(s), Some(e)) = (resolved_start, resolved_end)
-        && s < e
-    {
-        let s_byte = utf16_to_byte_offset(&content, s as usize);
-        let e_byte = utf16_to_byte_offset(&content, e as usize);
-        let live_slice = &content[s_byte..e_byte];
-        if !live_slice.trim().is_empty() {
-            return ResolvedTextAnchor {
-                status: ResolvedAnchorStatus::Resolved,
-                utf16_start: Some(s),
-                utf16_end: Some(e),
-                exact: anchor.exact.clone(),
-            };
-        }
-    }
-
-    // Fallback: deterministic TextQuoteSelector disambiguated by prefix/suffix + hint_utf16_start
-    if let Some((s, e)) = find_quote_in_content(
-        &content,
-        &anchor.exact,
-        &anchor.prefix,
-        &anchor.suffix,
-        anchor.hint_utf16_start,
-    ) {
-        return ResolvedTextAnchor {
-            status: ResolvedAnchorStatus::Fallback,
-            utf16_start: Some(s),
-            utf16_end: Some(e),
-            exact: anchor.exact.clone(),
-        };
-    }
-
+    let cursor_range = if anchor.exact.is_empty() {
+        resolved_start.or(resolved_end).map(|pos| (pos, pos))
+    } else {
+        resolved_start.zip(resolved_end).filter(|&(start, end)| {
+            start < end
+                && !content[utf16_to_byte_offset(&content, start as usize)
+                    ..utf16_to_byte_offset(&content, end as usize)]
+                    .trim()
+                    .is_empty()
+        })
+    };
+    let (status, range) = if let Some(range) = cursor_range {
+        (ResolvedAnchorStatus::Resolved, Some(range))
+    } else if let Some(range) = find_fallback(&content, anchor) {
+        (ResolvedAnchorStatus::Fallback, Some(range))
+    } else {
+        (ResolvedAnchorStatus::Orphaned, None)
+    };
     ResolvedTextAnchor {
-        status: ResolvedAnchorStatus::Orphaned,
-        utf16_start: None,
-        utf16_end: None,
+        status,
+        utf16_start: range.map(|(start, _)| start),
+        utf16_end: range.map(|(_, end)| end),
         exact: anchor.exact.clone(),
     }
 }
@@ -553,13 +788,6 @@ fn utf16_to_byte_offset(s: &str, target_utf16: usize) -> usize {
     s.len()
 }
 
-fn byte_to_utf16_offset(s: &str, target_byte: usize) -> u32 {
-    s[..target_byte.min(s.len())]
-        .chars()
-        .map(char::len_utf16)
-        .sum::<usize>() as u32
-}
-
 fn take_last_chars(s: &str, max_chars: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     let start = chars.len().saturating_sub(max_chars);
@@ -570,90 +798,51 @@ fn take_first_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
-fn find_quote_in_content(
-    content: &str,
-    exact: &str,
-    prefix: &str,
-    suffix: &str,
-    hint_utf16_start: u32,
-) -> Option<(u32, u32)> {
-    if exact.is_empty() {
+fn find_fallback(content: &str, anchor: &TextAnchor) -> Option<(u32, u32)> {
+    let point = anchor.exact.is_empty();
+    if point && anchor.prefix.is_empty() && anchor.suffix.is_empty() {
         return None;
     }
-    let mut best: Option<(usize, u32, u32, u32)> = None; // (score, distance, start_u16, end_u16)
-    let mut search_from = 0usize;
-    while let Some(rel_idx) = content[search_from..].find(exact) {
-        let start_byte = search_from + rel_idx;
-        let end_byte = start_byte + exact.len();
-        let before = take_last_chars(&content[..start_byte], CONTEXT_CHARS);
-        let after = take_first_chars(&content[end_byte..], CONTEXT_CHARS);
-        let prefix_score = common_suffix_len(&before, prefix);
-        let suffix_score = common_prefix_len(&after, suffix);
-        let score = prefix_score + suffix_score;
-        let start_u16 = byte_to_utf16_offset(content, start_byte);
-        let end_u16 = byte_to_utf16_offset(content, end_byte);
-        let distance = start_u16.abs_diff(hint_utf16_start);
 
-        let is_better = match best {
-            None => true,
-            Some((best_score, best_dist, _, _)) => {
-                score > best_score || (score == best_score && distance < best_dist)
-            }
+    let quote_len = anchor.exact.encode_utf16().count() as u32;
+    let mut offset = 0u32;
+    let mut best = None;
+    let mut tied = false;
+    for (byte, width) in content
+        .char_indices()
+        .map(|(byte, ch)| (byte, ch.len_utf16() as u32))
+        .chain(std::iter::once((content.len(), 0)))
+    {
+        let start = offset;
+        offset += width;
+        let before = &content[..byte];
+        let tail = &content[byte..];
+        let Some(after) = tail.strip_prefix(&anchor.exact) else {
+            continue;
         };
-        if is_better {
-            best = Some((score, distance, start_u16, end_u16));
+        if point
+            && (anchor.prefix.is_empty() || !before.ends_with(&anchor.prefix))
+            && (anchor.suffix.is_empty() || !after.starts_with(&anchor.suffix))
+        {
+            continue;
         }
-
-        // Advance by one char to find overlapping matches safely
-        if let Some(ch) = content[start_byte..].chars().next() {
-            search_from = start_byte + ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    best.map(|(_, _, s, e)| (s, e))
-}
-
-fn find_point_by_context(
-    content: &str,
-    prefix: &str,
-    suffix: &str,
-    hint_utf16_start: u32,
-) -> Option<u32> {
-    if !prefix.is_empty() && !suffix.is_empty() {
-        let joined = format!("{prefix}{suffix}");
-        let mut best: Option<(u32, u32)> = None;
-        let mut search_from = 0usize;
-        while let Some(rel) = content[search_from..].find(&joined) {
-            let start_byte = search_from + rel;
-            let point_u16 = byte_to_utf16_offset(content, start_byte + prefix.len());
-            let dist = point_u16.abs_diff(hint_utf16_start);
-            if best.is_none_or(|(_, best_dist)| dist < best_dist) {
-                best = Some((point_u16, dist));
-            }
-            if let Some(ch) = content[start_byte..].chars().next() {
-                search_from = start_byte + ch.len_utf8();
-            } else {
-                break;
+        let score =
+            common_suffix_len(before, &anchor.prefix) + common_prefix_len(after, &anchor.suffix);
+        let rank = (
+            score,
+            std::cmp::Reverse(start.abs_diff(anchor.hint_utf16_start)),
+        );
+        match best {
+            Some((best_rank, _)) if rank < best_rank => {}
+            Some((best_rank, _)) if rank == best_rank => tied = true,
+            _ => {
+                best = Some((rank, start));
+                tied = false;
             }
         }
-        if let Some((pos, _)) = best {
-            return Some(pos);
-        }
     }
-    if !prefix.is_empty()
-        && let Some((_, end_u16)) =
-            find_quote_in_content(content, prefix, "", suffix, hint_utf16_start)
-    {
-        return Some(end_u16);
-    }
-    if !suffix.is_empty()
-        && let Some((start_u16, _)) =
-            find_quote_in_content(content, suffix, prefix, "", hint_utf16_start)
-    {
-        return Some(start_u16);
-    }
-    None
+    best.filter(|_| !tied)
+        .map(|(_, start)| (start, start + quote_len))
 }
 
 fn common_suffix_len(a: &str, b: &str) -> usize {
@@ -736,6 +925,262 @@ mod tests {
         assert_eq!(orphaned.status, ResolvedAnchorStatus::Orphaned);
         assert_eq!(orphaned.utf16_start, None);
         assert_eq!(orphaned.exact, "target");
+    }
+
+    #[test]
+    fn text_and_point_fallback_require_a_unique_winner() {
+        let document = LoroDoc::new();
+        write_note_content(&document, "😀 x target yx target y").unwrap();
+        for (exact, suffix, midpoint, left) in [("target", " y", 10, 5), ("", "target y", 10, 5)] {
+            let mut anchor = TextAnchor {
+                start_cursor: Vec::new(),
+                end_cursor: Vec::new(),
+                exact: exact.into(),
+                prefix: "x ".into(),
+                suffix: suffix.into(),
+                hint_utf16_start: midpoint,
+            };
+            let ambiguous = resolve_anchor_in_doc(&document, &anchor);
+            assert_eq!(ambiguous.status, ResolvedAnchorStatus::Orphaned);
+            assert_eq!(ambiguous.utf16_start, None);
+            assert_eq!(ambiguous.utf16_end, None);
+            assert_eq!(ambiguous.exact, exact);
+
+            anchor.hint_utf16_start = left + 1;
+            let resolved = resolve_anchor_in_doc(&document, &anchor);
+            assert_eq!(resolved.status, ResolvedAnchorStatus::Fallback);
+            assert_eq!(resolved.utf16_start, Some(left));
+            assert_eq!(resolved.utf16_end, Some(left + exact.len() as u32));
+        }
+    }
+
+    #[test]
+    fn conditional_patch_rechecks_stale_writes_and_rejections() {
+        for originally_rejected in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = Mutex::new(CheckpointStore::open(&tmp.path().join("db.sqlite")).unwrap());
+            let note_id = Uuid::new_v4();
+            let note_room = crate::workspace::note_room(note_id);
+            {
+                let mut guard = store.lock().unwrap();
+                let checkpoint = guard.load(&note_room).unwrap();
+                write_note_content(&checkpoint.document, "😀 A passage").unwrap();
+                guard.save(&note_room, &checkpoint).unwrap();
+            }
+            let note = LoroPluginNoteStore::new(&store, note_id, "/test".into())
+                .with_action_admission("pad", |_| Ok(()));
+            let preparations = std::cell::Cell::new(0);
+            let result = note.apply_conditional_patch("pad", &|snapshot| {
+                preparations.set(preparations.get() + 1);
+                let patch = |value: &str| PluginNotePatch {
+                    upserts: vec![PluginNoteEntry {
+                        key: "t-root:reply".into(),
+                        value_json: value.into(),
+                    }],
+                    deletes: Vec::new(),
+                };
+                if snapshot.entries().is_empty() {
+                    note.upsert_entry("pad", "t-root", r#""concurrent root""#)?;
+                    if originally_rejected {
+                        return Err(PluginError::NotFound("root missing".into()));
+                    }
+                    return Ok((patch(r#""stale""#), serde_json::Value::Null));
+                }
+                Ok((patch(r#""prepared again""#), serde_json::json!("current")))
+            });
+            assert_eq!(result.unwrap(), serde_json::json!("current"));
+            assert_eq!(preparations.get(), 2);
+            assert_eq!(
+                note.read_entry("pad", "t-root:reply").unwrap().as_deref(),
+                Some(r#""prepared again""#)
+            );
+        }
+    }
+
+    #[test]
+    fn exact_receipt_settles_after_execution_and_survives_root_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join("live.sqlite");
+        let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
+        let note_id = Uuid::new_v4();
+        let room = crate::workspace::note_room(note_id);
+        let incarnation = {
+            let mut store = store.lock().unwrap();
+            let checkpoint = store.load(&room).unwrap();
+            write_note_content(&checkpoint.document, "A passage").unwrap();
+            store.save(&room, &checkpoint).unwrap();
+            store.incarnation()
+        };
+        let open = |request| {
+            LoroPluginNoteStore::new(&store, note_id, "/test".into())
+                .with_action_admission("pad", |_| Ok(()))
+                .with_attempt(Some(NoteActionAttempt {
+                    incarnation,
+                    identity: "attempt".into(),
+                    request,
+                }))
+        };
+        let request = serde_json::json!({"body": "frozen"});
+        let paused = std::sync::Barrier::new(2);
+        let resume = std::sync::Barrier::new(2);
+        let committed = serde_json::json!({"root": "t-receipt"});
+        let must_not_prepare =
+            |_: &dyn PluginNoteSnapshot| panic!("receipt check must not prepare a write");
+        std::thread::scope(|scope| {
+            let working = scope.spawn(|| {
+                open(request.clone()).apply_conditional_patch("pad", &|_| {
+                    paused.wait();
+                    resume.wait();
+                    Ok((
+                        PluginNotePatch {
+                            upserts: vec![PluginNoteEntry {
+                                key: "t-receipt".into(),
+                                value_json: "{}".into(),
+                            }],
+                            deletes: vec![],
+                        },
+                        committed.clone(),
+                    ))
+                })
+            });
+            paused.wait();
+            let concurrent =
+                open(request.clone()).apply_conditional_patch("pad", &must_not_prepare);
+            resume.wait();
+            assert!(matches!(concurrent, Err(PluginError::ProviderFailure(_))));
+            assert_eq!(working.join().unwrap().unwrap(), committed);
+        });
+        let root_store = LoroPluginNoteStore::new(&store, note_id, "/test".into());
+        assert_eq!(root_store.read_entries("pad").unwrap().len(), 1);
+        assert!(root_store.delete_entry("pad", "t-receipt").unwrap());
+        let check = open(request);
+        assert_eq!(
+            check
+                .apply_conditional_patch("pad", &must_not_prepare)
+                .unwrap(),
+            committed
+        );
+        assert!(!check.did_mutate());
+        assert!(
+            open(serde_json::json!({"body": "changed"}))
+                .apply_conditional_patch("pad", &must_not_prepare)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn missing_receipt_in_a_replaced_store_cannot_start_execution() {
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join("state.sqlite");
+        let incarnation = CheckpointStore::open(&db_path).unwrap().incarnation();
+        let replacement = Mutex::new(CheckpointStore::open(&db_path).unwrap());
+        let note = LoroPluginNoteStore::new(&replacement, Uuid::new_v4(), "/test".into())
+            .with_action_admission("pad", |_| Ok(()))
+            .with_attempt(Some(NoteActionAttempt {
+                incarnation,
+                identity: "pending".into(),
+                request: serde_json::json!({"body": "frozen"}),
+            }));
+        let result =
+            note.apply_conditional_patch("pad", &|_| panic!("a new store cannot retry the write"));
+        assert!(matches!(result, Err(PluginError::ProviderFailure(_))));
+        assert!(!note.did_mutate());
+    }
+
+    #[test]
+    fn sidecar_upserts_validate_every_key_before_persisting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Mutex::new(CheckpointStore::open(&tmp.path().join("db.sqlite")).unwrap());
+        let note_id = Uuid::new_v4();
+        let note = LoroPluginNoteStore::new(&store, note_id, "/test".into());
+        let root = PluginNoteEntry {
+            key: "t-root".into(),
+            value_json: "{}".into(),
+        };
+        let details = PluginNoteEntry {
+            key: "t-root:question".into(),
+            value_json: r#"{"options":[]}"#.into(),
+        };
+        let invalid = PluginNoteEntry {
+            key: "invalid/key".into(),
+            value_json: "{}".into(),
+        };
+
+        assert!(
+            note.upsert_entries("pad", &[root.clone(), invalid])
+                .is_err()
+        );
+        assert!(
+            note.upsert_entries("pad", &[root.clone(), root.clone()])
+                .is_err()
+        );
+        assert!(
+            !store
+                .lock()
+                .unwrap()
+                .contains(&plugin_data_room(note_id))
+                .unwrap()
+        );
+        assert!(!note.did_mutate());
+
+        note.upsert_entries("pad", &[root.clone(), details.clone()])
+            .unwrap();
+        assert_eq!(note.read_entries("pad").unwrap(), vec![root, details]);
+        assert!(note.did_mutate());
+    }
+
+    #[test]
+    fn sidecar_upserts_roll_back_catalog_activation_on_checkpoint_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("db.sqlite");
+        let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
+        let faults = rusqlite::Connection::open(&db_path).unwrap();
+        faults
+            .execute_batch(
+                "CREATE TRIGGER reject_plugin_checkpoint BEFORE INSERT ON room_checkpoint
+             WHEN NEW.room LIKE 'plugin/%'
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected checkpoint failure');
+             END;",
+            )
+            .unwrap();
+
+        let note_id = Uuid::new_v4();
+        let note = LoroPluginNoteStore::new(&store, note_id, "/test".into());
+        let entries = [
+            PluginNoteEntry {
+                key: "t-root".into(),
+                value_json: "{}".into(),
+            },
+            PluginNoteEntry {
+                key: "t-root:question".into(),
+                value_json: r#"{"options":[]}"#.into(),
+            },
+        ];
+        let before = store.lock().unwrap().plugin_change_log().current_seq();
+        assert!(
+            note.upsert_entries("pad", &entries)
+                .unwrap_err()
+                .to_string()
+                .contains("injected checkpoint failure")
+        );
+        assert!(!note.did_mutate());
+        assert!(note.read_entries("pad").unwrap().is_empty());
+        {
+            let store = store.lock().unwrap();
+            let catalog = store.load(PLUGIN_DATA_ROOM).unwrap();
+            assert!(!PluginDataCatalog::contains(&catalog.document, note_id));
+            assert_eq!(store.plugin_change_log().current_seq(), before);
+        }
+        faults
+            .execute_batch("DROP TRIGGER reject_plugin_checkpoint;")
+            .unwrap();
+        note.upsert_entries("pad", &entries).unwrap();
+        assert_eq!(note.read_entries("pad").unwrap(), entries);
+        assert_eq!(
+            store.lock().unwrap().plugin_change_log().current_seq(),
+            before + 1
+        );
     }
 
     #[test]

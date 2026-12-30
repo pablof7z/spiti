@@ -11,7 +11,8 @@ use serde_json::Value;
 use spiti_plugin_api::{
     CommandExecutionMode, CommandOutputField, CommandScope, PluginActionDescriptor,
     PluginCapabilities, PluginDescriptor, PluginError, PluginNoteActionContext, PluginNoteEntry,
-    PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin, TextAnchor,
+    PluginNotePatch, PluginNoteSnapshot, PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin,
+    TextAnchor,
 };
 use uuid::Uuid;
 
@@ -26,6 +27,16 @@ pub struct PadMessage {
     pub author: String,
     pub body: String,
     pub at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<PadAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PadAnswer {
+    wording: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    option_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,11 +74,87 @@ impl StoredAnnotation {
     }
 }
 
+const QUESTION_SUFFIX: &str = ":question";
+const QUESTION_KIND: &str = "question";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionInput {
+    options: Vec<QuestionOptionInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionOptionInput {
+    wording: String,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct Question {
+    options: Vec<QuestionOption>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct QuestionOption {
+    id: String,
+    wording: String,
+}
+
+impl TryFrom<QuestionInput> for Question {
+    type Error = PluginError;
+
+    fn try_from(input: QuestionInput) -> Result<Self, PluginError> {
+        let options = input
+            .options
+            .into_iter()
+            .map(|option| {
+                if option.wording.trim().is_empty() {
+                    return Err(PluginError::InvalidAction(
+                        "question option wording must be nonempty".into(),
+                    ));
+                }
+                Ok(QuestionOption {
+                    id: format!("o-{}", Uuid::new_v4().simple()),
+                    wording: option.wording,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { options })
+    }
+}
+
+/// Use the scalar kind when a question has no child record. An unreadable
+/// child record cannot supply options or a typed classification.
+fn normalized_question(
+    annotation: &PadAnnotation,
+    typed: Option<&Option<Question>>,
+) -> Option<Question> {
+    match typed {
+        Some(question) => question.clone(),
+        None if annotation.metadata.get("kind").and_then(Value::as_str) == Some(QUESTION_KIND) => {
+            Some(Question::default())
+        }
+        None => None,
+    }
+}
+
+fn read_questions(entries: &[PluginNoteEntry]) -> BTreeMap<&str, Option<Question>> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.key.strip_suffix(QUESTION_SUFFIX)?;
+            Some((id, serde_json::from_str(&entry.value_json).ok()))
+        })
+        .collect()
+}
+
 #[derive(Serialize)]
 struct ResolvedAnnotation {
     #[serde(flatten)]
     annotation: PadAnnotation,
     resolved_anchor: ResolvedTextAnchor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    question: Option<Question>,
 }
 
 #[derive(Debug, Default)]
@@ -80,6 +167,10 @@ impl PadPlugin {
 }
 
 impl SpitiRustPlugin for PadPlugin {
+    fn uses_note_action_journal(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> PluginDescriptor {
         PluginDescriptor {
             id: PAD_PLUGIN_ID,
@@ -125,7 +216,26 @@ impl SpitiRustPlugin for PadPlugin {
                     "required": ["path"],
                     "properties": {
                         "path": { "type": "string", "description": "Logical note path" },
-                        "body": { "type": "string", "description": "Optional first comment" },
+                        "body": { "type": "string", "description": "First comment or required question prompt" },
+                        "question": {
+                            "type": "object",
+                            "description": "Create a question with ordered suggestions",
+                            "required": ["options"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "options": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["wording"],
+                                        "additionalProperties": false,
+                                        "properties": {
+                                            "wording": { "type": "string", "minLength": 1 }
+                                        }
+                                    }
+                                }
+                            }
+                        },
                         "metadata": { "type": "object", "description": "Optional annotation properties" },
                         "utf16_start": { "type": "integer", "minimum": 0 },
                         "utf16_end": { "type": "integer", "minimum": 0 }
@@ -161,6 +271,41 @@ impl SpitiRustPlugin for PadPlugin {
                     semantic_type: "annotation".to_string(),
                     may_be_missing: false,
                 }],
+            },
+            PluginActionDescriptor {
+                action_id: "send-review".to_string(),
+                title: "Pad: Send Replies".to_string(),
+                description: "Save a note's answers and replies together".to_string(),
+                scope: CommandScope::Path,
+                execution_mode: CommandExecutionMode::Headless,
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "required": ["path", "entries"],
+                    "properties": {
+                        "path": { "type": "string" },
+                        "entries": {
+                            "type": "array", "minItems": 1,
+                            "items": {
+                                "type": "object",
+                                "required": ["thread_id", "body"],
+                                "properties": {
+                                    "thread_id": { "type": "string" },
+                                    "body": { "type": "string" },
+                                    "answer": {
+                                        "type": "object",
+                                        "required": ["wording"],
+                                        "properties": {
+                                            "wording": { "type": "string" },
+                                            "option_id": { "type": "string" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }),
+                produces_output: true,
+                output_fields: Vec::new(),
             },
             PluginActionDescriptor {
                 action_id: "metadata".to_string(),
@@ -213,15 +358,23 @@ impl SpitiRustPlugin for PadPlugin {
         action_id: &str,
         payload: &Value,
     ) -> Result<Value, PluginError> {
-        match PadNoteAction::decode(action_id, payload)? {
-            PadNoteAction::List(args) => handle_list(store, args.metadata.0),
-            PadNoteAction::Create(args) => handle_create(ctx, store, args),
-            PadNoteAction::Reply(args) => handle_reply(ctx, store, args),
-            PadNoteAction::Metadata(args) => {
-                update_metadata(store, &args.thread_id.0, args.metadata.0)
-            }
-            PadNoteAction::Delete(args) => handle_delete(store, &args.thread_id.0),
+        let action = PadNoteAction::decode(action_id, payload)?;
+        if let PadNoteAction::List(args) = action {
+            return handle_list(store, args.metadata.0);
         }
+        store.apply_conditional_patch(PAD_PLUGIN_ID, &|snapshot| match &action {
+            PadNoteAction::Create(args) => prepare_create(ctx, snapshot, args),
+            PadNoteAction::CaptureComment(args) => capture_comment(snapshot, args),
+            PadNoteAction::Reply(args) => prepare_reply(ctx, snapshot, args),
+            PadNoteAction::SendReview(args) => prepare_review(ctx, snapshot, args, true),
+            PadNoteAction::CommitReview(args) => prepare_review(ctx, snapshot, args, false),
+            PadNoteAction::ReviewProjection(args) => prepare_review_projection(snapshot, args),
+            PadNoteAction::Metadata(args) => {
+                prepare_metadata(snapshot, &args.thread_id.0, &args.metadata.0)
+            }
+            PadNoteAction::Delete(args) => Ok(prepare_delete(snapshot, &args.thread_id.0)),
+            PadNoteAction::List(_) => unreachable!("list handled before preparing a patch"),
+        })
     }
 }
 
@@ -267,16 +420,33 @@ fn deserialize_present_body<'de, D: Deserializer<'de>>(
     Value::deserialize(deserializer).map(Some)
 }
 
+fn deserialize_question_input<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<QuestionInput>, D::Error> {
+    QuestionInput::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct PadListArgs {
     #[serde(default)]
     metadata: PadMetadataInput,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadProjectionBasis {
+    document: Option<Uuid>,
+    text_revision: Option<Vec<u8>>,
+    #[serde(default)]
+    anchors: BTreeMap<String, TextAnchor>,
+}
+
 #[derive(Debug, Deserialize)]
 struct PadCreateArgs {
     #[serde(default, deserialize_with = "deserialize_present_body")]
     body: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_question_input")]
+    question: Option<QuestionInput>,
     #[serde(default)]
     utf16_start: Option<u32>,
     #[serde(default)]
@@ -290,6 +460,48 @@ struct PadReplyArgs {
     thread_id: PadThreadId,
     #[serde(default)]
     body: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadReviewArgs {
+    #[serde(rename = "path", default)]
+    _path: Option<String>,
+    entries: Vec<PadReviewEntry>,
+    #[serde(default)]
+    comments: Vec<PadRootDraft>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadCommentSelection {
+    utf16_start: u32,
+    utf16_end: u32,
+    body_offset: u32,
+    displayed_body: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PadCapturedComment {
+    document_id: String,
+    anchor: TextAnchor,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadRootDraft {
+    draft_id: String,
+    body: String,
+    capture: PadCapturedComment,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadReviewEntry {
+    thread_id: PadThreadId,
+    body: String,
+    answer: Option<PadAnswer>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -308,6 +520,10 @@ enum PadNoteAction {
     List(PadListArgs),
     Create(PadCreateArgs),
     Reply(PadReplyArgs),
+    SendReview(PadReviewArgs),
+    CommitReview(PadReviewArgs),
+    ReviewProjection(PadProjectionBasis),
+    CaptureComment(PadCommentSelection),
     Metadata(PadMetadataArgs),
     Delete(PadDeleteArgs),
 }
@@ -329,6 +545,18 @@ impl PadNoteAction {
             "reply" => PadReplyArgs::deserialize(payload)
                 .map(Self::Reply)
                 .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "capture-comment" => PadCommentSelection::deserialize(payload)
+                .map(Self::CaptureComment)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "review-projection" => PadProjectionBasis::deserialize(payload)
+                .map(Self::ReviewProjection)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "commit-review" => PadReviewArgs::deserialize(payload)
+                .map(Self::CommitReview)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+            "send-review" => PadReviewArgs::deserialize(payload)
+                .map(Self::SendReview)
+                .map_err(|e| PluginError::InvalidAction(e.to_string())),
             "metadata" => PadMetadataArgs::deserialize(payload)
                 .map(Self::Metadata)
                 .map_err(|e| PluginError::InvalidAction(e.to_string())),
@@ -336,7 +564,7 @@ impl PadNoteAction {
                 .map(Self::Delete)
                 .map_err(|e| PluginError::InvalidAction(e.to_string())),
             other => Err(PluginError::InvalidAction(format!(
-                "unknown pad action '{other}' (expected list, create, reply, metadata, or delete)"
+                "unknown pad action '{other}' (expected list, create, reply, send-review, metadata, or delete)"
             ))),
         }
     }
@@ -349,21 +577,19 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn load_annotation(store: &dyn PluginNoteStore, id: &str) -> Result<PadAnnotation, PluginError> {
-    let raw = store
-        .read_entry(PAD_PLUGIN_ID, id)?
+fn load_annotation(entries: &[PluginNoteEntry], id: &str) -> Result<PadAnnotation, PluginError> {
+    let entry = entries
+        .iter()
+        .find(|entry| entry.key == id)
         .ok_or_else(|| PluginError::NotFound(format!("pad annotation '{id}' not found")))?;
-    StoredAnnotation::decode(&raw)
+    StoredAnnotation::decode(&entry.value_json)
         .map_err(|e| PluginError::ProviderFailure(format!("corrupt pad annotation '{id}': {e}")))
 }
 
-fn save_annotation(
-    store: &dyn PluginNoteStore,
-    annotation: &PadAnnotation,
-) -> Result<(), PluginError> {
-    let json = serde_json::to_string(annotation)
-        .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    store.upsert_entry(PAD_PLUGIN_ID, &annotation.id, &json)
+fn encode_entry(key: String, value: &impl Serialize) -> Result<PluginNoteEntry, PluginError> {
+    let value_json =
+        serde_json::to_string(value).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+    Ok(PluginNoteEntry { key, value_json })
 }
 
 fn reply_key(id: &str, message: &PadMessage) -> String {
@@ -384,13 +610,16 @@ fn read_replies(entries: &[PluginNoteEntry]) -> BTreeMap<&str, Vec<PadMessage>> 
 }
 
 fn resolve_annotations(
-    store: &dyn PluginNoteStore,
-    mut annotations: Vec<PadAnnotation>,
+    resolve: impl FnOnce(&[TextAnchor]) -> Result<Vec<ResolvedTextAnchor>, PluginError>,
+    mut annotations: Vec<(PadAnnotation, Option<Question>)>,
     mut replies: BTreeMap<&str, Vec<PadMessage>>,
 ) -> Result<Vec<ResolvedAnnotation>, PluginError> {
-    let anchors: Vec<TextAnchor> = annotations.iter().map(|item| item.anchor.clone()).collect();
-    let resolved = store.resolve_text_anchors(&anchors)?;
-    for annotation in &mut annotations {
+    let anchors: Vec<TextAnchor> = annotations
+        .iter()
+        .map(|(item, _)| item.anchor.clone())
+        .collect();
+    let resolved = resolve(&anchors)?;
+    for (annotation, _) in &mut annotations {
         if let Some(mut appended) = replies.remove(annotation.id.as_str()) {
             appended.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.id.cmp(&b.id)));
             annotation.messages.extend(appended);
@@ -399,45 +628,130 @@ fn resolve_annotations(
     Ok(annotations
         .into_iter()
         .zip(resolved)
-        .map(|(annotation, resolved_anchor)| ResolvedAnnotation {
-            annotation,
-            resolved_anchor,
-        })
+        .map(
+            |((annotation, question), resolved_anchor)| ResolvedAnnotation {
+                annotation,
+                resolved_anchor,
+                question,
+            },
+        )
         .collect())
 }
 
 fn annotation_result(
-    store: &dyn PluginNoteStore,
+    snapshot: &dyn PluginNoteSnapshot,
     annotation: PadAnnotation,
+    question: Option<Question>,
+    replies: BTreeMap<&str, Vec<PadMessage>>,
 ) -> Result<Value, PluginError> {
     let thread_id = annotation.id.clone();
-    let entries = store.read_entries(PAD_PLUGIN_ID)?;
-    let mut resolved = resolve_annotations(store, vec![annotation], read_replies(&entries))?;
+    let mut resolved = resolve_annotations(
+        |anchors| snapshot.resolve_text_anchors(anchors),
+        vec![(annotation, question)],
+        replies,
+    )?;
     Ok(serde_json::json!({
         "thread_id": thread_id,
         "thread": resolved.pop(),
     }))
 }
 
-fn handle_list(store: &dyn PluginNoteStore, filter: Metadata) -> Result<Value, PluginError> {
-    let entries = store.read_entries(PAD_PLUGIN_ID)?;
+fn project_annotations(
+    entries: &[PluginNoteEntry],
+    filter: &Metadata,
+) -> Vec<(PadAnnotation, Option<Question>)> {
+    let questions = read_questions(entries);
     let mut items: Vec<_> = entries
         .iter()
         .filter(|entry| !entry.key.contains(':'))
         .filter_map(|entry| StoredAnnotation::decode(&entry.value_json).ok())
-        .filter(|item| {
-            filter
-                .iter()
-                .all(|(key, value)| item.metadata.get(key).unwrap_or(&Value::Null) == value)
+        .filter_map(|item| {
+            let typed = questions.get(item.id.as_str());
+            let question = normalized_question(&item, typed);
+            let matches = filter.iter().all(|(key, value)| {
+                if key == "kind" && question.is_some() {
+                    return value.as_str() == Some(QUESTION_KIND);
+                }
+                if key == "kind" && typed.is_some() {
+                    return value.is_null();
+                }
+                item.metadata.get(key).unwrap_or(&Value::Null) == value
+            });
+            matches.then_some((item, question))
         })
         .collect();
-    items.sort_by(|a, b| {
+    items.sort_by(|(a, _), (b, _)| {
         a.created_at_ms
             .cmp(&b.created_at_ms)
             .then_with(|| a.id.cmp(&b.id))
     });
-    let resolved = resolve_annotations(store, items, read_replies(&entries))?;
+    items
+}
+
+fn handle_list(store: &dyn PluginNoteStore, filter: Metadata) -> Result<Value, PluginError> {
+    let entries = store.read_entries(PAD_PLUGIN_ID)?;
+    let resolved = resolve_annotations(
+        |anchors| store.resolve_text_anchors(anchors),
+        project_annotations(&entries, &filter),
+        read_replies(&entries),
+    )?;
     Ok(serde_json::json!({ "threads": resolved }))
+}
+
+/// Project current conversations and resolve only the slots absent from the caller's
+/// accepted placement basis. The basis never supplies coordinates to native code.
+fn prepare_review_projection(
+    snapshot: &dyn PluginNoteSnapshot,
+    basis: &PadProjectionBasis,
+) -> Result<(PluginNotePatch, Value), PluginError> {
+    let entries = snapshot.entries();
+    let mut items = project_annotations(entries, &Metadata::new());
+    let mut replies = read_replies(entries);
+    let revision = snapshot.text_revision();
+    let same_text = revision.is_some()
+        && revision == basis.text_revision.as_deref()
+        && basis.document.map(|id| id.to_string()) == snapshot.document_id();
+    let mut changed = Vec::new();
+    let mut anchors = Vec::new();
+    for (item, _) in &mut items {
+        if let Some(mut appended) = replies.remove(item.id.as_str()) {
+            appended.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.id.cmp(&b.id)));
+            item.messages.extend(appended);
+        }
+        if !same_text || basis.anchors.get(&item.id) != Some(&item.anchor) {
+            changed.push(item.id.clone());
+            anchors.push(item.anchor.clone());
+        }
+    }
+    let placements = if anchors.is_empty() {
+        BTreeMap::new()
+    } else {
+        changed
+            .into_iter()
+            .zip(snapshot.resolve_text_anchors(&anchors)?)
+            .collect()
+    };
+    let threads: Vec<_> = items
+        .into_iter()
+        .map(|(annotation, question)| {
+            serde_json::json!({
+                "id": annotation.id,
+                "created_at_ms": annotation.created_at_ms,
+                "messages": annotation.messages,
+                "anchor": annotation.anchor,
+                "question": question,
+            })
+        })
+        .collect();
+    Ok((
+        PluginNotePatch::default(),
+        serde_json::json!({
+            "threads": threads,
+            "placements": placements,
+            "text_revision": revision,
+            "markdown": if same_text { None } else { snapshot.markdown() },
+        }),
+    ))
 }
 
 fn message(ctx: &PluginNoteActionContext, body: &Value) -> Result<PadMessage, PluginError> {
@@ -460,14 +774,15 @@ fn message(ctx: &PluginNoteActionContext, body: &Value) -> Result<PadMessage, Pl
         },
         body: body.to_owned(),
         at_ms: now_ms(),
+        answer: None,
     })
 }
 
-fn handle_create(
+fn prepare_create(
     ctx: &PluginNoteActionContext,
-    store: &dyn PluginNoteStore,
-    args: PadCreateArgs,
-) -> Result<Value, PluginError> {
+    snapshot: &dyn PluginNoteSnapshot,
+    args: &PadCreateArgs,
+) -> Result<(PluginNotePatch, Value), PluginError> {
     let messages: Vec<_> = args
         .body
         .as_ref()
@@ -475,15 +790,33 @@ fn handle_create(
         .transpose()?
         .into_iter()
         .collect();
+    let question = args.question.clone().map(Question::try_from).transpose()?;
+    let mut metadata = args.metadata.0.clone();
+    if question.is_some() {
+        if messages.is_empty() {
+            return Err(PluginError::InvalidAction(
+                "a question requires a nonempty prompt".into(),
+            ));
+        }
+        if metadata
+            .get("kind")
+            .is_some_and(|kind| kind.as_str() != Some(QUESTION_KIND))
+        {
+            return Err(PluginError::InvalidAction(
+                "question conflicts with metadata kind".into(),
+            ));
+        }
+        metadata.insert("kind".into(), Value::String(QUESTION_KIND.into()));
+    }
+
     let start = args.utf16_start.unwrap_or(0);
     let end = args.utf16_end.unwrap_or(start);
-    let anchor = store.create_text_anchor(start, end)?;
+    let anchor = snapshot.create_text_anchor(start, end)?;
     if messages.is_empty() && anchor.exact.is_empty() {
         return Err(PluginError::InvalidAction(
             "select text to create a highlight".into(),
         ));
     }
-    let mut metadata = args.metadata.0;
     metadata.retain(|_, value| !value.is_null());
     let annotation = PadAnnotation {
         id: format!("t-{}", Uuid::new_v4().simple()),
@@ -492,21 +825,172 @@ fn handle_create(
         created_at_ms: now_ms(),
         messages,
     };
-    save_annotation(store, &annotation)?;
-    annotation_result(store, annotation)
+    let mut entries = vec![encode_entry(annotation.id.clone(), &annotation)?];
+    if let Some(question) = question.as_ref() {
+        entries.push(encode_entry(
+            format!("{}{QUESTION_SUFFIX}", annotation.id),
+            question,
+        )?);
+    }
+    let question = question.or_else(|| normalized_question(&annotation, None));
+    let result = annotation_result(snapshot, annotation, question, BTreeMap::new())?;
+    Ok((
+        PluginNotePatch {
+            upserts: entries,
+            deletes: Vec::new(),
+        },
+        result,
+    ))
 }
 
-fn handle_reply(
+fn capture_comment(
+    snapshot: &dyn PluginNoteSnapshot,
+    selection: &PadCommentSelection,
+) -> Result<(PluginNotePatch, Value), PluginError> {
+    let reselect = || {
+        PluginError::InvalidAction(
+            "The note changed. Select the passage again before commenting.".into(),
+        )
+    };
+    let markdown = snapshot.markdown().ok_or_else(reselect)?;
+    let body_offset = selection.body_offset as usize;
+    if selection.utf16_start < selection.body_offset
+        || body_offset > markdown.encode_utf16().count()
+        || !markdown
+            .encode_utf16()
+            .skip(body_offset)
+            .eq(selection.displayed_body.encode_utf16())
+    {
+        return Err(reselect());
+    }
+    let capture = PadCapturedComment {
+        document_id: snapshot.document_id().ok_or_else(reselect)?,
+        anchor: snapshot.create_text_anchor(selection.utf16_start, selection.utf16_end)?,
+    };
+    let value =
+        serde_json::to_value(capture).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+    Ok((PluginNotePatch::default(), value))
+}
+
+fn prepare_review(
     ctx: &PluginNoteActionContext,
-    store: &dyn PluginNoteStore,
-    args: PadReplyArgs,
-) -> Result<Value, PluginError> {
-    let id = args.thread_id.0.as_str();
-    let annotation = load_annotation(store, id)?;
-    let mut reply = message(ctx, &args.body)?;
-    let entries = store.read_entries(PAD_PLUGIN_ID)?;
-    let mut replies = read_replies(&entries);
-    let appended = replies.entry(id).or_default();
+    snapshot: &dyn PluginNoteSnapshot,
+    args: &PadReviewArgs,
+    include_resolved_threads: bool,
+) -> Result<(PluginNotePatch, Value), PluginError> {
+    if args.entries.is_empty() && args.comments.is_empty() {
+        return Err(PluginError::InvalidAction(
+            "the review has no replies".into(),
+        ));
+    }
+
+    let entries = snapshot.entries();
+    let questions = read_questions(entries);
+    let mut replies = read_replies(entries);
+    let mut upserts = Vec::with_capacity(args.entries.len());
+    for item in &args.entries {
+        let id = item.thread_id.0.as_str();
+        let annotation = load_annotation(entries, id).map_err(|error| match error {
+            PluginError::NotFound(_) => PluginError::InvalidAction(
+                "A conversation was deleted. Open Annotations to discard its draft.".into(),
+            ),
+            other => other,
+        })?;
+        let appended = replies.entry(id).or_default();
+        let mut reply = message(ctx, &Value::String(item.body.clone()))?;
+        if let Some(answer) = &item.answer {
+            let question = normalized_question(&annotation, questions.get(id));
+            let invalid = || PluginError::InvalidAction(format!("invalid answer for '{id}'"));
+            let question = question.ok_or_else(invalid)?;
+            if annotation
+                .messages
+                .iter()
+                .chain(appended.iter())
+                .any(|m| m.answer.is_some())
+            {
+                return Err(PluginError::InvalidAction(format!(
+                    "question '{id}' already has an answer"
+                )));
+            }
+            if answer.wording.trim().is_empty()
+                || answer
+                    .option_id
+                    .as_ref()
+                    .is_some_and(|id| !question.options.iter().any(|option| &option.id == id))
+            {
+                return Err(invalid());
+            }
+            reply.answer = Some(answer.clone());
+        }
+        append_reply(&annotation, appended, reply, &mut upserts)?;
+    }
+    let mut annotations = if include_resolved_threads {
+        let ids: std::collections::BTreeSet<_> = args
+            .entries
+            .iter()
+            .map(|item| item.thread_id.0.as_str())
+            .collect();
+        ids.into_iter()
+            .map(|id| {
+                let annotation = load_annotation(entries, id)?;
+                let question = normalized_question(&annotation, questions.get(id));
+                Ok((annotation, question))
+            })
+            .collect::<Result<Vec<_>, PluginError>>()?
+    } else {
+        Vec::new()
+    };
+    let mut created = BTreeMap::new();
+    for draft in &args.comments {
+        if snapshot.document_id().as_deref() != Some(draft.capture.document_id.as_str()) {
+            return Err(PluginError::InvalidAction(
+                "A comment draft belongs to a different note.".into(),
+            ));
+        }
+        let annotation = PadAnnotation {
+            id: format!("t-{}", Uuid::new_v4().simple()),
+            anchor: draft.capture.anchor.clone(),
+            metadata: Metadata::new(),
+            created_at_ms: now_ms(),
+            messages: vec![message(ctx, &Value::String(draft.body.clone()))?],
+        };
+        if created
+            .insert(draft.draft_id.as_str(), annotation.id.clone())
+            .is_some()
+        {
+            return Err(PluginError::InvalidAction(
+                "Duplicate pending comment.".into(),
+            ));
+        }
+        upserts.push(encode_entry(annotation.id.clone(), &annotation)?);
+        if include_resolved_threads {
+            annotations.push((annotation, None));
+        }
+    }
+    let patch = PluginNotePatch {
+        upserts,
+        deletes: Vec::new(),
+    };
+    if !include_resolved_threads {
+        return Ok((patch, serde_json::json!({ "created": created })));
+    }
+    let threads = resolve_annotations(
+        |anchors| snapshot.resolve_text_anchors(anchors),
+        annotations,
+        replies,
+    )?;
+    Ok((
+        patch,
+        serde_json::json!({ "threads": threads, "created": created, "path": ctx.logical_path }),
+    ))
+}
+
+fn append_reply(
+    annotation: &PadAnnotation,
+    appended: &mut Vec<PadMessage>,
+    mut reply: PadMessage,
+    upserts: &mut Vec<PluginNoteEntry>,
+) -> Result<(), PluginError> {
     if let Some(last) = annotation
         .messages
         .iter()
@@ -514,47 +998,94 @@ fn handle_reply(
         .map(|m| m.at_ms)
         .max()
     {
-        // A reply follows the messages its author saw, even within the same millisecond.
         reply.at_ms = reply.at_ms.max(last.saturating_add(1));
     }
-    let json =
-        serde_json::to_string(&reply).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    store.upsert_entry(PAD_PLUGIN_ID, &reply_key(id, &reply), &json)?;
+    upserts.push(encode_entry(reply_key(&annotation.id, &reply), &reply)?);
     appended.push(reply);
-    let thread_id = annotation.id.clone();
-    let mut resolved = resolve_annotations(store, vec![annotation], replies)?;
-    Ok(serde_json::json!({
-        "thread_id": thread_id,
-        "thread": resolved.pop(),
-    }))
+    Ok(())
 }
 
-fn update_metadata(
-    store: &dyn PluginNoteStore,
+fn prepare_reply(
+    ctx: &PluginNoteActionContext,
+    snapshot: &dyn PluginNoteSnapshot,
+    args: &PadReplyArgs,
+) -> Result<(PluginNotePatch, Value), PluginError> {
+    let id = args.thread_id.0.as_str();
+    let entries = snapshot.entries();
+    let annotation = load_annotation(entries, id)?;
+    let mut replies = read_replies(entries);
+    let mut upserts = Vec::new();
+    append_reply(
+        &annotation,
+        replies.entry(id).or_default(),
+        message(ctx, &args.body)?,
+        &mut upserts,
+    )?;
+    let questions = read_questions(entries);
+    let question = normalized_question(&annotation, questions.get(id));
+    let result = annotation_result(snapshot, annotation, question, replies)?;
+    Ok((
+        PluginNotePatch {
+            upserts,
+            deletes: Vec::new(),
+        },
+        result,
+    ))
+}
+
+fn prepare_metadata(
+    snapshot: &dyn PluginNoteSnapshot,
     id: &str,
-    changes: Metadata,
-) -> Result<Value, PluginError> {
-    let mut annotation = load_annotation(store, id)?;
+    changes: &Metadata,
+) -> Result<(PluginNotePatch, Value), PluginError> {
+    let entries = snapshot.entries();
+    let mut annotation = load_annotation(entries, id)?;
+    let questions = read_questions(entries);
+    let typed = questions.get(id);
+    if typed.is_some()
+        && changes
+            .get("kind")
+            .is_some_and(|kind| kind.as_str() != Some(QUESTION_KIND))
+    {
+        return Err(PluginError::InvalidAction(
+            "cannot change the kind of a typed question".into(),
+        ));
+    }
     for (key, value) in changes {
         if value.is_null() {
-            annotation.metadata.remove(&key);
+            annotation.metadata.remove(key);
         } else {
-            annotation.metadata.insert(key, value);
+            annotation.metadata.insert(key.clone(), value.clone());
         }
     }
-    save_annotation(store, &annotation)?;
-    annotation_result(store, annotation)
+    let entry = encode_entry(annotation.id.clone(), &annotation)?;
+    let question = normalized_question(&annotation, typed);
+    let result = annotation_result(snapshot, annotation, question, read_replies(entries))?;
+    Ok((
+        PluginNotePatch {
+            upserts: vec![entry],
+            deletes: Vec::new(),
+        },
+        result,
+    ))
 }
 
-fn handle_delete(store: &dyn PluginNoteStore, id: &str) -> Result<Value, PluginError> {
+fn prepare_delete(snapshot: &dyn PluginNoteSnapshot, id: &str) -> (PluginNotePatch, Value) {
     let prefix = format!("{id}:");
-    let deleted = store.delete_entry(PAD_PLUGIN_ID, id)?;
-    for entry in store.read_entries(PAD_PLUGIN_ID)? {
-        if entry.key.starts_with(&prefix) {
-            store.delete_entry(PAD_PLUGIN_ID, &entry.key)?;
-        }
-    }
-    Ok(serde_json::json!({ "deleted": deleted }))
+    let entries = snapshot.entries();
+    let deleted = entries.iter().any(|entry| entry.key == id);
+    let deletes = entries
+        .iter()
+        .filter(|entry| entry.key == id || entry.key.starts_with(&prefix))
+        .map(|entry| entry.key.clone())
+        .collect();
+    (
+        PluginNotePatch {
+            upserts: Vec::new(),
+            deletes,
+        },
+        serde_json::json!({ "deleted": deleted }),
+    )
 }
 
 #[cfg(test)]
@@ -568,13 +1099,45 @@ mod tests {
 
     struct MemStore {
         entries: Mutex<BTreeMap<String, String>>,
+        document_id: Uuid,
     }
 
     impl MemStore {
         fn new() -> Self {
             Self {
                 entries: Mutex::new(BTreeMap::new()),
+                document_id: Uuid::new_v4(),
             }
+        }
+    }
+
+    struct MemSnapshot<'a> {
+        store: &'a MemStore,
+        entries: Vec<PluginNoteEntry>,
+    }
+
+    impl PluginNoteSnapshot for MemSnapshot<'_> {
+        fn document_id(&self) -> Option<String> {
+            Some(self.store.document_id.to_string())
+        }
+
+        fn markdown(&self) -> Option<String> {
+            Some("# Note\n\n😀 selected".into())
+        }
+
+        fn entries(&self) -> &[PluginNoteEntry] {
+            &self.entries
+        }
+
+        fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, PluginError> {
+            self.store.create_text_anchor(start, end)
+        }
+
+        fn resolve_text_anchors(
+            &self,
+            anchors: &[TextAnchor],
+        ) -> Result<Vec<ResolvedTextAnchor>, PluginError> {
+            self.store.resolve_text_anchors(anchors)
         }
     }
 
@@ -597,18 +1160,41 @@ mod tests {
         fn read_entry(&self, _plugin_id: &str, key: &str) -> Result<Option<String>, PluginError> {
             Ok(self.entries.lock().unwrap().get(key).cloned())
         }
-        fn upsert_entry(
+        fn upsert_entries(
             &self,
             _plugin_id: &str,
-            key: &str,
-            value_json: &str,
+            entries: &[PluginNoteEntry],
         ) -> Result<(), PluginError> {
-            self.entries
-                .lock()
-                .unwrap()
-                .insert(key.to_string(), value_json.to_string());
+            self.entries.lock().unwrap().extend(
+                entries
+                    .iter()
+                    .cloned()
+                    .map(|entry| (entry.key, entry.value_json)),
+            );
             Ok(())
         }
+        fn apply_conditional_patch(
+            &self,
+            plugin_id: &str,
+            prepare: &spiti_plugin_api::PrepareNotePatch<'_>,
+        ) -> Result<Value, PluginError> {
+            let (patch, result) = prepare(&MemSnapshot {
+                store: self,
+                entries: self.read_entries(plugin_id)?,
+            })?;
+            let mut entries = self.entries.lock().unwrap();
+            for key in patch.deletes {
+                entries.remove(&key);
+            }
+            entries.extend(
+                patch
+                    .upserts
+                    .into_iter()
+                    .map(|entry| (entry.key, entry.value_json)),
+            );
+            Ok(result)
+        }
+
         fn delete_entry(&self, _plugin_id: &str, key: &str) -> Result<bool, PluginError> {
             Ok(self.entries.lock().unwrap().remove(key).is_some())
         }
@@ -725,6 +1311,262 @@ mod tests {
             invoke(&human, "delete", serde_json::json!({"thread_id": id}))["deleted"],
             true
         );
+        assert!(store.read_entries(PAD_PLUGIN_ID).unwrap().is_empty());
+    }
+
+    #[test]
+    fn typed_questions_preserve_option_identity_across_scalar_kind_edits() {
+        let plugin = PadPlugin::new();
+        let store = MemStore::new();
+        let ctx = PluginNoteActionContext {
+            group_id: "g1".into(),
+            logical_path: "/projects/spec".into(),
+            author: "Agent".into(),
+            role: "agent".into(),
+            group_settings: None,
+            invocation_context: None,
+        };
+        let invoke =
+            |action, payload: Value| plugin.invoke_note_action(&ctx, &store, action, &payload);
+        let created = invoke(
+            "create",
+            serde_json::json!({
+                "body": "Which approach?",
+                "question": { "options": [{ "wording": "Keep it" }, { "wording": "Replace it" }] },
+                "utf16_end": 8
+            }),
+        )
+        .unwrap();
+        let id = created["thread_id"].as_str().unwrap();
+        let options = created["thread"]["question"]["options"].as_array().unwrap();
+        assert_eq!(options[0]["wording"], "Keep it");
+        assert_eq!(options[1]["wording"], "Replace it");
+        assert_ne!(options[0]["id"], options[1]["id"]);
+        assert_eq!(created["thread"]["metadata"]["kind"], "question");
+
+        for kind in [None, Some(Value::String("comment".into()))] {
+            let mut older_root =
+                load_annotation(&store.read_entries(PAD_PLUGIN_ID).unwrap(), id).unwrap();
+            older_root.metadata.remove("kind");
+            if let Some(kind) = kind {
+                older_root.metadata.insert("kind".into(), kind);
+            }
+            store
+                .upsert_entry(
+                    PAD_PLUGIN_ID,
+                    id,
+                    &serde_json::to_string(&older_root).unwrap(),
+                )
+                .unwrap();
+            let listed = invoke(
+                "list",
+                serde_json::json!({ "metadata": { "kind": "question" } }),
+            )
+            .unwrap();
+            assert_eq!(
+                listed["threads"][0]["question"]["options"],
+                created["thread"]["question"]["options"]
+            );
+            let comments = invoke(
+                "list",
+                serde_json::json!({ "metadata": { "kind": "comment" } }),
+            )
+            .unwrap();
+            assert_eq!(comments["threads"], serde_json::json!([]));
+        }
+        assert!(
+            invoke(
+                "metadata",
+                serde_json::json!({
+                    "thread_id": id, "metadata": { "kind": null }
+                })
+            )
+            .is_err()
+        );
+        assert_eq!(
+            invoke("delete", serde_json::json!({ "thread_id": id })).unwrap()["deleted"],
+            true
+        );
+        assert!(store.read_entries(PAD_PLUGIN_ID).unwrap().is_empty());
+
+        let metadata_question = invoke(
+            "create",
+            serde_json::json!({
+                "body": "Metadata-only prompt", "metadata": { "kind": "question" },
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            metadata_question["thread"]["question"]["options"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn captured_comment_is_read_only_and_commits_with_an_existing_reply() {
+        let plugin = PadPlugin::new();
+        let store = MemStore::new();
+        let replacement = MemStore::new();
+        let ctx = PluginNoteActionContext {
+            group_id: "g1".into(),
+            logical_path: "/projects/spec".into(),
+            author: "Reviewer".into(),
+            role: "human".into(),
+            group_settings: None,
+            invocation_context: None,
+        };
+        let invoke =
+            |action, payload: Value| plugin.invoke_note_action(&ctx, &store, action, &payload);
+        let mut selection = serde_json::json!({
+            "utf16_start": 11,
+            "utf16_end": 19,
+            "body_offset": 8,
+            "displayed_body": "😀 selected"
+        });
+        let capture = invoke("capture-comment", selection.clone()).unwrap();
+        assert_eq!(capture["anchor"]["hint_utf16_start"], 11);
+        assert!(store.read_entries(PAD_PLUGIN_ID).unwrap().is_empty());
+        selection["displayed_body"] = serde_json::json!("😀 changed!");
+        assert!(invoke("capture-comment", selection).is_err());
+
+        let thread = invoke("create", serde_json::json!({ "body": "Existing thread" })).unwrap();
+        let mut request = serde_json::json!({
+            "entries": [{ "thread_id": thread["thread_id"], "body": "A reply" }],
+            "comments": [{ "draft_id": "draft", "body": "A **new** comment", "capture": capture }]
+        });
+        let original = store.read_entries(PAD_PLUGIN_ID).unwrap();
+        request["entries"][0]["thread_id"] = serde_json::json!("t-missing");
+        assert!(invoke("send-review", request.clone()).is_err());
+        assert_eq!(store.read_entries(PAD_PLUGIN_ID).unwrap(), original);
+        let mut root_only = request.clone();
+        root_only["entries"] = serde_json::json!([]);
+        assert!(
+            plugin
+                .invoke_note_action(&ctx, &replacement, "send-review", &root_only)
+                .is_err()
+        );
+        assert!(replacement.read_entries(PAD_PLUGIN_ID).unwrap().is_empty());
+
+        request["entries"][0]["thread_id"] = thread["thread_id"].clone();
+        let result = invoke("send-review", request).unwrap();
+        let root_id = &result["created"]["draft"];
+        let threads = result["threads"].as_array().unwrap();
+        let root = threads.iter().find(|item| item["id"] == *root_id).unwrap();
+        assert_eq!(root["messages"][0]["body"], "A **new** comment");
+        assert_eq!(root["resolved_anchor"]["utf16_start"], 11);
+        assert_eq!(
+            store.read_entries(PAD_PLUGIN_ID).unwrap().len(),
+            original.len() + 2
+        );
+    }
+
+    #[test]
+    fn mixed_review_validates_all_entries_before_saving_and_retains_option_identity() {
+        let plugin = PadPlugin::new();
+        let store = MemStore::new();
+        let ctx = PluginNoteActionContext {
+            group_id: "g1".into(),
+            logical_path: "/projects/spec".into(),
+            author: "Reviewer".into(),
+            role: "human".into(),
+            group_settings: None,
+            invocation_context: None,
+        };
+        let invoke =
+            |action, payload: Value| plugin.invoke_note_action(&ctx, &store, action, &payload);
+        let create_question = || {
+            invoke(
+                "create",
+                serde_json::json!({
+                    "body": "Which approach?",
+                    "question": { "options": [{ "wording": "Keep it" }] }
+                }),
+            )
+            .unwrap()
+        };
+        let question = create_question();
+        let other_question = create_question();
+        let comment = invoke("create", serde_json::json!({ "body": "Discuss this" })).unwrap();
+        let send = |option: &Value| {
+            invoke(
+                "send-review",
+                serde_json::json!({
+                    "entries": [
+                        { "thread_id": comment["thread_id"], "body": "A reply" },
+                        {
+                            "thread_id": question["thread_id"],
+                            "body": "Keep it for now\n\n- **Reason**",
+                            "answer": { "option_id": option, "wording": "Keep it for now" }
+                        }
+                    ]
+                }),
+            )
+        };
+        let original = store.read_entries(PAD_PLUGIN_ID).unwrap();
+        assert!(send(&other_question["thread"]["question"]["options"][0]["id"]).is_err());
+        assert_eq!(store.read_entries(PAD_PLUGIN_ID).unwrap(), original);
+
+        let missing = invoke(
+            "send-review",
+            serde_json::json!({
+                "entries": [
+                    { "thread_id": comment["thread_id"], "body": "A reply" },
+                    { "thread_id": "t-deleted", "body": "A reply to the deleted thread" }
+                ]
+            }),
+        );
+        assert!(
+            matches!(missing, Err(PluginError::InvalidAction(detail)) if detail.contains("deleted"))
+        );
+        assert_eq!(store.read_entries(PAD_PLUGIN_ID).unwrap(), original);
+
+        let option = &question["thread"]["question"]["options"][0]["id"];
+        let sent = send(option).unwrap();
+        let saved = sent["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == question["thread_id"])
+            .unwrap();
+        assert_eq!(saved["messages"][1]["answer"]["option_id"], *option);
+        assert_eq!(saved["messages"][1]["answer"]["wording"], "Keep it for now");
+        assert_eq!(saved["question"]["options"][0]["wording"], "Keep it");
+        assert_eq!(
+            saved["messages"][1]["body"],
+            "Keep it for now\n\n- **Reason**"
+        );
+        let committed = store.read_entries(PAD_PLUGIN_ID).unwrap();
+        assert_eq!(committed.len(), original.len() + 2);
+        assert!(send(option).is_err());
+        assert_eq!(store.read_entries(PAD_PLUGIN_ID).unwrap(), committed);
+    }
+
+    #[test]
+    fn invalid_typed_question_inputs_leave_no_entries() {
+        let plugin = PadPlugin::new();
+        let store = MemStore::new();
+        let ctx = PluginNoteActionContext {
+            group_id: "g1".into(),
+            logical_path: "/projects/spec".into(),
+            author: "Agent".into(),
+            role: "agent".into(),
+            group_settings: None,
+            invocation_context: None,
+        };
+        for input in [
+            serde_json::json!({"body":" ", "question":{"options":[]}}),
+            serde_json::json!({"body":"Prompt", "question":null}),
+            serde_json::json!({"body":"Prompt", "question":{"options":[{"wording":" "}]}}),
+            serde_json::json!({"body":"Prompt", "question":{"options":[{"label":"A"}]}}),
+            serde_json::json!({"body":"Prompt", "question":{"options":[{"wording":"A","id":"fake"}]}}),
+            serde_json::json!({"body":"Prompt", "metadata":{"kind":"comment"}, "question":{"options":[]}}),
+        ] {
+            assert!(
+                plugin
+                    .invoke_note_action(&ctx, &store, "create", &input)
+                    .is_err()
+            );
+        }
         assert!(store.read_entries(PAD_PLUGIN_ID).unwrap().is_empty());
     }
 

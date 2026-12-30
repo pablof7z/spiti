@@ -4,17 +4,17 @@ import SpitiPluginKit
 @MainActor
 final class CommandPipelineExecution: Equatable {
     let snapshot: CommandPipelineRunner.SnapshotContext
-    let workspaceToken: UUID?
+    let workspaceSession: ObjectIdentifier?
     let workspaceGroupID: UUID?
     let isMultiStep: Bool
     private var rollbackActions: [@MainActor () -> Void] = []
 
     init(
-        snapshot: CommandPipelineRunner.SnapshotContext, workspaceToken: UUID? = nil,
+        snapshot: CommandPipelineRunner.SnapshotContext, workspaceSession: ObjectIdentifier? = nil,
         workspaceGroupID: UUID? = nil, isMultiStep: Bool = true
     ) {
         self.snapshot = snapshot
-        self.workspaceToken = workspaceToken
+        self.workspaceSession = workspaceSession
         self.workspaceGroupID = workspaceGroupID
         self.isMultiStep = isMultiStep
     }

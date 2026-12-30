@@ -45,6 +45,7 @@ impl<T> Default for RingBuffer<T> {
 pub struct BoundedRing<T> {
     capacity: usize,
     state: Mutex<RingBuffer<T>>,
+    notify: watch::Sender<u64>,
 }
 
 impl<T> Default for BoundedRing<T> {
@@ -58,6 +59,7 @@ impl<T> BoundedRing<T> {
         Self {
             capacity: capacity.max(1),
             state: Mutex::default(),
+            notify: watch::Sender::new(0),
         }
     }
 
@@ -75,7 +77,12 @@ impl<T> BoundedRing<T> {
             state.entries.pop_front();
         }
         state.entries.push_back((seq, item));
+        self.notify.send_replace(seq);
         Some(seq)
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.notify.subscribe()
     }
 
     pub fn since(&self, after_seq: u64) -> RingDelta<T>
@@ -135,18 +142,9 @@ pub enum RoomDelta {
     FullSync { next_seq: u64 },
 }
 
+#[derive(Default)]
 pub struct RoomChangeLog {
     ring: BoundedRing<RoomChange>,
-    notify: watch::Sender<u64>,
-}
-
-impl Default for RoomChangeLog {
-    fn default() -> Self {
-        Self {
-            ring: BoundedRing::default(),
-            notify: watch::Sender::new(0),
-        }
-    }
 }
 
 impl RoomChangeLog {
@@ -155,15 +153,12 @@ impl RoomChangeLog {
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
-        self.notify.subscribe()
+        self.ring.subscribe()
     }
 
     pub(crate) fn record(&self, rooms: Vec<String>, source: Option<EndpointId>) {
-        if rooms.is_empty() {
-            return;
-        }
-        if let Some(next_seq) = self.ring.record(RoomChange { rooms, source }) {
-            self.notify.send_replace(next_seq);
+        if !rooms.is_empty() {
+            self.ring.record(RoomChange { rooms, source });
         }
     }
 
@@ -765,12 +760,22 @@ impl SessionBaselineWriter {
 pub struct CheckpointStore {
     db: Connection,
     author: u64,
+    incarnation: uuid::Uuid,
+    pub(crate) running_note_actions: std::collections::HashSet<String>,
     access: watch::Sender<()>,
+    review_access: watch::Sender<u64>,
+    review_changes: Arc<RoomChangeLog>,
     changes: Arc<RoomChangeLog>,
     plugin_changes: Arc<BoundedRing<PluginChange>>,
     blobs: crate::blobs::LocalBlobStore,
     #[cfg(test)]
     plugin_registry: Option<Arc<crate::plugins::PluginRegistry>>,
+}
+
+pub(crate) struct NoteActionReceiptWrite<'a> {
+    pub document: uuid::Uuid,
+    pub identity: &'a str,
+    pub envelope: &'a [u8],
 }
 
 pub struct RoomCheckpoint {
@@ -950,6 +955,12 @@ impl CheckpointStore {
                  name TEXT PRIMARY KEY NOT NULL,
                  value BLOB NOT NULL
              ) STRICT;
+             CREATE TABLE IF NOT EXISTS note_action_receipt (
+                 document TEXT NOT NULL,
+                 identity TEXT NOT NULL,
+                 envelope BLOB NOT NULL,
+                 PRIMARY KEY (document, identity)
+             ) STRICT;
              CREATE TABLE IF NOT EXISTS room_checkpoint (
                  room TEXT PRIMARY KEY NOT NULL,
                  snapshot BLOB NOT NULL,
@@ -974,6 +985,11 @@ impl CheckpointStore {
              ) STRICT;",
         )?;
         search_index::create_tables(&db)?;
+        db.execute(
+            "INSERT OR IGNORE INTO peer_setting (name, value)
+             SELECT 'has-group-roster', X'01' FROM room_checkpoint WHERE room = ?1",
+            [PEOPLE_ROOM],
+        )?;
         let bytes: Vec<u8> = db.query_row(
             "SELECT peer_id FROM local_author WHERE singleton = 1",
             [],
@@ -989,7 +1005,11 @@ impl CheckpointStore {
         let store = Self {
             db,
             author,
+            incarnation: uuid::Uuid::new_v4(),
+            running_note_actions: Default::default(),
             access: watch::Sender::new(()),
+            review_access: watch::Sender::new(0),
+            review_changes: Arc::new(RoomChangeLog::default()),
             changes: Arc::new(RoomChangeLog::default()),
             plugin_changes: Arc::new(BoundedRing::default()),
             blobs,
@@ -1082,8 +1102,16 @@ impl CheckpointStore {
         self.access.subscribe()
     }
 
+    pub(crate) fn review_access_changes(&self) -> watch::Receiver<u64> {
+        self.review_access.subscribe()
+    }
+
     pub fn change_log(&self) -> Arc<RoomChangeLog> {
         self.changes.clone()
+    }
+
+    pub(crate) fn review_change_log(&self) -> Arc<RoomChangeLog> {
+        self.review_changes.clone()
     }
 
     pub fn plugin_change_log(&self) -> Arc<BoundedRing<PluginChange>> {
@@ -1471,6 +1499,32 @@ impl CheckpointStore {
         self.commit_with_source(checkpoints, &[], settings, &[], None, None, true)
     }
 
+    pub(crate) fn incarnation(&self) -> uuid::Uuid {
+        self.incarnation
+    }
+
+    pub(crate) fn note_action_receipt(
+        &self,
+        document: uuid::Uuid,
+        identity: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT envelope FROM note_action_receipt WHERE document = ?1 AND identity = ?2",
+            )?
+            .query_row(params![document.to_string(), identity], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub(crate) fn save_with_note_action_receipt(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        receipt: NoteActionReceiptWrite<'_>,
+    ) -> Result<()> {
+        self.commit_transaction(checkpoints, &[], &[], &[], None, None, true, Some(receipt))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn commit_with_source(
         &mut self,
@@ -1481,6 +1535,30 @@ impl CheckpointStore {
         source: Option<EndpointId>,
         local_origin: Option<u64>,
         broadcast_change: bool,
+    ) -> Result<()> {
+        self.commit_transaction(
+            checkpoints,
+            projections,
+            settings,
+            deleted_rooms,
+            source,
+            local_origin,
+            broadcast_change,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_transaction(
+        &mut self,
+        checkpoints: &[(&str, &RoomCheckpoint)],
+        projections: &[FileProjection],
+        settings: &[(&str, &[u8])],
+        deleted_rooms: &[&str],
+        source: Option<EndpointId>,
+        local_origin: Option<u64>,
+        broadcast_change: bool,
+        receipt: Option<NoteActionReceiptWrite<'_>>,
     ) -> Result<()> {
         #[cfg(test)]
         let custom_registry = self.plugin_registry.clone();
@@ -1498,7 +1576,17 @@ impl CheckpointStore {
                 params![name, value],
             )?;
         }
+        if let Some(receipt) = receipt {
+            transaction.execute(
+                "INSERT INTO note_action_receipt (document, identity, envelope) VALUES (?1, ?2, ?3)",
+                params![receipt.document.to_string(), receipt.identity, receipt.envelope],
+            )?;
+        }
         let mut catalog_written = false;
+        let mut review_rooms = Vec::new();
+        let mut presence_changes = Vec::new();
+        let mut changed_sidecars = BTreeSet::new();
+        let mut admission_changed = settings.iter().any(|(name, _)| *name == "has-group-roster");
         for (room, checkpoint) in checkpoints {
             let document = &checkpoint.document;
             let snapshot = document.export(ExportMode::Snapshot)?;
@@ -1511,13 +1599,33 @@ impl CheckpointStore {
                     "confirmed coverage exceeds the local checkpoint"
                 );
             }
-            if *room == CATALOG_ROOM {
-                let prev_applied: Option<Vec<u8>> = transaction
+            if *room == PEOPLE_ROOM {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO peer_setting (name, value) VALUES ('has-group-roster', X'01')",
+                    [],
+                )?;
+            }
+            let sidecar = crate::plugins::note_data::parse_plugin_data_room(room);
+            if matches!(*room, PEOPLE_ROOM | CATALOG_ROOM)
+                || room.starts_with("note/")
+                || sidecar.is_some()
+            {
+                let previous = transaction
                     .prepare_cached("SELECT applied_version FROM room_checkpoint WHERE room = ?1")?
-                    .query_row([CATALOG_ROOM], |row| row.get(0))
+                    .query_row([room], |row| row.get::<_, Vec<u8>>(0))
                     .optional()?;
-                if prev_applied.as_deref() != Some(applied_bytes.as_slice()) {
-                    catalog_written = true;
+                if previous.as_deref() != Some(applied_bytes.as_slice()) {
+                    if room.starts_with("note/") {
+                        review_rooms.push((*room).to_owned());
+                        if previous.is_none() {
+                            presence_changes.push(*room);
+                        }
+                    } else if let Some(note_id) = sidecar {
+                        changed_sidecars.insert(note_id);
+                    } else {
+                        catalog_written |= *room == CATALOG_ROOM;
+                        admission_changed = true;
+                    }
                 }
             }
             transaction.execute(
@@ -1538,10 +1646,21 @@ impl CheckpointStore {
             )?;
         }
         for room in deleted_rooms {
-            transaction
+            let removed = transaction
                 .prepare_cached("DELETE FROM room_checkpoint WHERE room = ?1")?
                 .execute([room])?;
+            if removed != 0 {
+                if room.starts_with("note/") {
+                    review_rooms.push((*room).to_owned());
+                    presence_changes.push(room);
+                } else if matches!(*room, PEOPLE_ROOM | CATALOG_ROOM) {
+                    admission_changed = true;
+                }
+            }
             if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
+                if removed != 0 {
+                    changed_sidecars.insert(note_id);
+                }
                 let note_room = crate::workspace::note_room(note_id);
                 transaction
                     .prepare_cached(
@@ -1670,6 +1789,15 @@ impl CheckpointStore {
                 ],
             )?;
         }
+        for room in presence_changes {
+            let bucket = transaction
+                .prepare_cached("SELECT path_lower FROM search_catalog WHERE room = ?1")?
+                .query_row([room], |row| row.get::<_, String>(0))
+                .optional()?;
+            if let Some(bucket) = bucket {
+                review_rooms.push(format!("claim/{bucket}"));
+            }
+        }
         transaction.commit()?;
         if broadcast_change && (!checkpoints.is_empty() || plugin_data_catalog_pruned) {
             let mut recorded: Vec<String> = checkpoints
@@ -1685,23 +1813,11 @@ impl CheckpointStore {
             }
             self.changes.record(recorded, source);
         }
-        if broadcast_change {
-            for (room, _) in checkpoints {
-                if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
-                    self.plugin_changes.record(PluginChange {
-                        note_id,
-                        local_origin,
-                    });
-                }
-            }
-            for room in deleted_rooms {
-                if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
-                    self.plugin_changes.record(PluginChange {
-                        note_id,
-                        local_origin,
-                    });
-                }
-            }
+        for note_id in changed_sidecars {
+            self.plugin_changes.record(PluginChange {
+                note_id,
+                local_origin,
+            });
         }
         if checkpoints
             .iter()
@@ -1709,6 +1825,11 @@ impl CheckpointStore {
         {
             self.access.send_replace(());
         }
+        if admission_changed {
+            self.review_access
+                .send_modify(|generation| *generation = generation.wrapping_add(1));
+        }
+        self.review_changes.record(review_rooms, source);
         Ok(())
     }
 
@@ -1793,6 +1914,46 @@ impl CheckpointStore {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Finds the current admitted claim without looking outside its storage path bucket.
+    pub(crate) fn live_claim_path(&self, document: uuid::Uuid) -> Result<Option<WorkspacePath>> {
+        let room = crate::workspace::note_room(document);
+        let identity: Option<(String, String)> = self
+            .db
+            .prepare_cached("SELECT path, path_lower FROM search_catalog WHERE room = ?1")?
+            .query_row([&room], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((path, bucket)) = identity else {
+            return Ok(None);
+        };
+        if self.claim_winner(&bucket)?.as_ref() != Some(&room) || !self.contains(&room)? {
+            return Ok(None);
+        }
+        Ok(Some(WorkspacePath::parse(&path)?))
+    }
+
+    pub(crate) fn claim_winner(&self, bucket: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT sc.room FROM search_catalog sc
+             WHERE sc.path_lower = ?1
+               AND (sc.is_draft = 0 OR EXISTS (
+                   SELECT 1 FROM room_checkpoint rc WHERE rc.room = sc.room
+               ))
+             ORDER BY sc.is_draft, sc.room LIMIT 1",
+            )?
+            .query_row([bucket], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub(crate) fn applied_version_header(&self, room: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT applied_version FROM room_checkpoint WHERE room = ?1")?
+            .query_row([room], |row| row.get(0))
+            .optional()?)
     }
 
     pub fn file_catalog(&mut self) -> Result<FileCatalog> {
@@ -1960,6 +2121,8 @@ fn prune_tombstoned_plugin_data_in_tx(
         for note_id in dead_ids {
             let note_room = crate::workspace::note_room(note_id);
             del_room.execute([plugin_data_room(note_id)])?;
+            tx.prepare_cached("DELETE FROM note_action_receipt WHERE document = ?1")?
+                .execute([note_id.to_string()])?;
             del_prop.execute([&note_room])?;
             del_indexed.execute([&note_room])?;
         }
@@ -1971,6 +2134,81 @@ fn prune_tombstoned_plugin_data_in_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_claim_path_matches_catalog_for_case_collisions_and_empty_checkpoints() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = CheckpointStore::open(&temp.path().join("claims.sqlite")).unwrap();
+        store.ensure_search_index_populated().unwrap();
+        let first = uuid::Uuid::from_u128(1);
+        let second = uuid::Uuid::from_u128(2);
+        let committed = uuid::Uuid::from_u128(3);
+        let first_room = crate::workspace::note_room(first);
+        let second_room = crate::workspace::note_room(second);
+        let committed_room = crate::workspace::note_room(committed);
+        let first_path = WorkspacePath::parse("Notes/Plan.md").unwrap();
+        let second_path = WorkspacePath::parse("notes/PLAN.md").unwrap();
+        let second_cp = store.load(&second_room).unwrap();
+        crate::workspace::write_note_content(&second_cp.document, "Plan").unwrap();
+        store.save(&second_room, &second_cp).unwrap();
+        for (room, path) in [(&first_room, &first_path), (&second_room, &second_path)] {
+            store
+                .db
+                .execute(
+                    "INSERT INTO search_catalog (room, path, path_lower, is_draft)
+                 VALUES (?1, ?2, ?3, 1)",
+                    params![room, path.as_str(), path.comparison_key()],
+                )
+                .unwrap();
+        }
+
+        let assert_draft_winner = |store: &CheckpointStore, expected: uuid::Uuid| {
+            let catalog = FileCatalog::capture(&store.db, store.author).unwrap();
+            for id in [first, second] {
+                let scoped = store.live_claim_path(id).unwrap();
+                assert_eq!(
+                    scoped.as_ref(),
+                    catalog.draft_for(id).map(|draft| &draft.path)
+                );
+                assert_eq!(scoped.is_some(), id == expected);
+            }
+        };
+        assert_draft_winner(&store, second);
+        // An empty checkpoint is eligible, just like a checkpoint that contains text.
+        let empty_snapshot = LoroDoc::new().export(loro::ExportMode::Snapshot).unwrap();
+        store.db.execute(
+            "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version, confirmed_coverage)
+             VALUES (?1, ?2, NULL, ?3, NULL)",
+            params![first_room, empty_snapshot, VersionVector::default().encode()],
+        ).unwrap();
+        assert_draft_winner(&store, first);
+        store
+            .db
+            .execute("DELETE FROM room_checkpoint WHERE room = ?1", [&first_room])
+            .unwrap();
+        assert_draft_winner(&store, second);
+
+        store
+            .db
+            .execute(
+                "INSERT INTO search_catalog (room, path, path_lower, is_draft)
+             VALUES (?1, ?2, ?3, 0)",
+                params![
+                    committed_room,
+                    first_path.as_str(),
+                    first_path.comparison_key()
+                ],
+            )
+            .unwrap();
+        let catalog = FileCatalog::capture(&store.db, store.author).unwrap();
+        assert_eq!(
+            catalog.winning_claim_at(&second_path).unwrap().document,
+            committed
+        );
+        assert!(store.live_claim_path(first).unwrap().is_none());
+        assert!(store.live_claim_path(second).unwrap().is_none());
+        assert!(store.live_claim_path(committed).unwrap().is_none());
+    }
 
     #[test]
     fn bounded_ring_handles_u64_max_wraparound_and_after_seq_ahead_of_next_seq() {

@@ -507,34 +507,15 @@ extension WorkspaceStore {
         }
     }
 
-    func recordObservedPluginDataRevision(_ revision: UInt64) {
-        if let existing = lastObservedPluginDataRevision {
-            lastObservedPluginDataRevision = max(existing, revision)
-        } else {
-            lastObservedPluginDataRevision = revision
-        }
-    }
-
-    /// Reconciles persisted `.plugin` property diffs, drained foreign plugin deltas, and
-    /// same-peer direct sidecar writes (`pluginDataRevision` advances) during `applyReloadSnapshot`
-    /// without disturbing unrelated notes or firing on unchanged reloads.
+    /// Reconciles persisted `.plugin` property diffs during `applyReloadSnapshot`.
+    /// Sidecar revisions are delivered by the note observation journal.
     func reconcilePluginDataAfterReload(
         previousResolvedPropertyRows: [String: [String: PropertyObservation]],
         incomingPropertyRows: [String: [String: PropertyObservation]],
         previousCatalog: LogicalPathCatalog,
         files: [String: String],
-        groupChanged: Bool,
-        pluginDelta: FfiPluginSyncDelta?,
-        snapshotPluginDataRevision: UInt64
+        groupChanged: Bool
     ) {
-        let pluginDataRevisionAdvanced: Bool
-        if let previous = lastObservedPluginDataRevision {
-            pluginDataRevisionAdvanced = (snapshotPluginDataRevision != previous)
-        } else {
-            pluginDataRevisionAdvanced = false
-        }
-        lastObservedPluginDataRevision = snapshotPluginDataRevision
-
         var changedPluginStoragePaths = Set<String>()
         var changedPluginKeysByLowerPath: [String: Set<String>] = [:]
         for storagePath in Set(previousResolvedPropertyRows.keys).union(incomingPropertyRows.keys) {
@@ -557,17 +538,12 @@ extension WorkspaceStore {
             livePropertySignalBus.emit(liveDelta)
         }
 
-        if groupChanged || pluginDelta?.fullRefresh == true {
+        if groupChanged {
             pluginHost.emitWildcardNoteDataChange()
             return
         }
 
         var affectedLogicalPaths = Set<String>()
-        if let pluginDelta {
-            for note in pluginDelta.changedNotes {
-                affectedLogicalPaths.insert(note.logicalPath)
-            }
-        }
         for storagePath in changedPluginStoragePaths {
             let logicalPath = files[storagePath] != nil
                 ? pathCatalog.logicalPath(forStorage: storagePath)
@@ -575,36 +551,9 @@ extension WorkspaceStore {
             affectedLogicalPaths.insert(logicalPath)
         }
 
-        if !affectedLogicalPaths.isEmpty {
-            for logicalPath in affectedLogicalPaths.sorted() {
-                pluginHost.notifyScopedNoteDataMutation(logicalPath: logicalPath, pluginID: nil)
-            }
-        } else if pluginDataRevisionAdvanced {
-            // Same-peer direct sidecar write (e.g. pad/create bypassing SpitiPluginNoteDataBridge):
-            // drainPluginDataChanges skips own-origin and no .plugin property changed.
-            pluginHost.emitWildcardNoteDataChange()
+        for logicalPath in affectedLogicalPaths.sorted() {
+            pluginHost.notifyScopedNoteDataMutation(logicalPath: logicalPath, pluginID: nil)
         }
     }
 
-    /// Applies drained `plugin/<note_uuid>` persisted property changes directly into
-    /// `resolvedPropertyRows`, invalidates `index`, and emits scoped live-property and
-    /// plugin note-data signals without triggering `reconcileFolderAsync(forceReload: true)`
-    /// or `pluginHost.refreshFromStore()`.
-    func applyPluginSyncDelta(_ delta: FfiPluginSyncDelta, pluginDataRevision: UInt64? = nil) {
-        if let pluginDataRevision {
-            recordObservedPluginDataRevision(pluginDataRevision)
-        }
-        applyPersistedPluginPropertyDelta(
-            storagePaths: Set(delta.changedNotes.map(\.storagePath)),
-            updatedProperties: delta.updatedProperties,
-            fullRefresh: delta.fullRefresh
-        )
-        if delta.fullRefresh {
-            pluginHost.emitWildcardNoteDataChange()
-        } else {
-            for note in delta.changedNotes {
-                pluginHost.notifyScopedNoteDataMutation(logicalPath: note.logicalPath, pluginID: nil)
-            }
-        }
-    }
 }

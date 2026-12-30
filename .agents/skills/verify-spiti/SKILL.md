@@ -72,6 +72,7 @@ Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
 - `tree-and-view-switching` — sidebar tree hierarchy (`.top`, `.pinned`, `.notes`), file-backed Views (`Todos`, `Calendar`, `Contacts`, `Kanban`), and large-workspace snapshot isolation.
 - `inlined-views` — `` ```spiti-view `` fenced blocks embedding live bounded Notes and Todo Views inside notes, live checkbox toggling, **Full View** navigation, and `InlineViewBlockEditorSheet`.
 - `pad-annotations` — silent highlights, comments on the same anchor, and the margin or compact popover.
+- `pad-review-ui` — inline question, mixed staging, pre-dispatch recovery, and saved decision.
 - `split-panes` — Mac Catalyst recursive split panes & tabs, detached windows, sibling `UINavigationBar` structural identity, native `SplitDividerUIView` pan/pointer handles, and scoped `todosRevisionTick` / `linkMetadataTick` isolation.
 - `command-palette` — `⌘P` Command Palette (`FloatingPaletteOverlay` with `Esc` dismissal on Mac/iPad; `.sheet` on compact iPhone), contextual commands, fuzzy matching, MRU recency, and clipboard path/link formatting.
 - `omnibar-e2e` — black-box `SpitiUIReview` (`XCUIApplication`) Omnibar workflows on Mac Catalyst or iOS Simulator with screenshot captures.
