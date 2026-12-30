@@ -140,7 +140,7 @@ pub(super) fn snapshot_known_notes(
 ) -> Result<HashMap<Uuid, KnownNoteState>> {
     let mut map = HashMap::new();
     let files = store.file_catalog()?;
-    let projection = peer.property_read_context_preloaded(store, false)?;
+    let projection = peer.property_read_context_preloaded(store)?;
     let (roster, types, unavailable_property_keys) = peer.captured_query_context(&projection);
     let search_roster = Arc::new(SearchRoster::from_parts(roster, types));
     let live_assets = compute_attachment_kinds.then(|| live_assets_map(store));

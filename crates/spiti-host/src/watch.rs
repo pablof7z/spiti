@@ -122,7 +122,7 @@ impl WatcherState {
 
         let files = store.file_catalog()?;
         let visible = visible_documents(&files, &watch_path);
-        let projection = peer.property_read_context_preloaded(store, false)?;
+        let projection = peer.property_read_context_preloaded(store)?;
         let catalog = WatchCatalog::load(store, &files, None, projection.people())?;
         let mut all_plugin_props = read_all_indexed_plugin_props_by_uuid(store)?;
         let mut known_notes = HashMap::new();

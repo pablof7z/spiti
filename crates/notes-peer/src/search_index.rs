@@ -14,7 +14,7 @@ use crate::{
     workspace_path::WorkspacePath,
 };
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"13";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"14";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 const UNCLASSIFIED_DOCUMENT_KIND: &str = "uncertain";
 
@@ -70,11 +70,10 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS search_catalog (
              room TEXT PRIMARY KEY NOT NULL,
              path TEXT NOT NULL,
-             path_lower TEXT NOT NULL,
-             is_draft INTEGER NOT NULL DEFAULT 0 CHECK (is_draft IN (0, 1))
+             path_lower TEXT NOT NULL
          ) STRICT;
          CREATE INDEX IF NOT EXISTS idx_search_catalog_claims
-             ON search_catalog (path_lower, is_draft, room);
+             ON search_catalog (path_lower, room);
          CREATE TABLE IF NOT EXISTS search_note (
              room TEXT PRIMARY KEY NOT NULL,
              path TEXT NOT NULL,
@@ -256,42 +255,43 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
     let LoroValue::Map(tombstones) = catalog_doc.get_map("tombstones").get_deep_value() else {
         return Ok(());
     };
-    let drafts = match catalog_doc.get_map("drafts").get_deep_value() {
+    let abandoned_drafts = match catalog_doc.get_map("drafts").get_deep_value() {
         LoroValue::Map(map) => Some(map),
         _ => None,
     };
 
-    let mut active: HashMap<String, (WorkspacePath, bool)> = HashMap::with_capacity(paths.len());
+    let mut active: HashMap<String, WorkspacePath> = HashMap::with_capacity(paths.len());
     for (id, value) in paths.iter() {
         if matches!(tombstones.get(id), Some(LoroValue::Bool(true))) {
+            continue;
+        }
+        if abandoned_drafts
+            .as_ref()
+            .is_some_and(|map| matches!(map.get(id), Some(LoroValue::Bool(true))))
+        {
             continue;
         }
         let LoroValue::String(raw_path) = value else {
             continue;
         };
-        let is_draft = drafts
-            .as_ref()
-            .is_some_and(|map| matches!(map.get(id), Some(LoroValue::Bool(true))));
         if let Ok(parsed) = WorkspacePath::parse(raw_path.as_ref()) {
-            active.insert(format!("note/{id}"), (parsed, is_draft));
+            active.insert(format!("note/{id}"), parsed);
         }
     }
 
-    let mut existing: HashMap<String, (String, String, bool)> = HashMap::new();
+    let mut existing: HashMap<String, (String, String)> = HashMap::new();
     {
-        let mut stmt =
-            tx.prepare_cached("SELECT room, path, path_lower, is_draft FROM search_catalog")?;
+        let mut stmt = tx.prepare_cached("SELECT room, path, path_lower FROM search_catalog")?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, bool>(3)?,
             ))
         })?;
         for row in rows {
-            let (room, path, path_lower, is_draft) = row?;
-            existing.insert(room, (path, path_lower, is_draft));
+            let (room, path, path_lower) = row?;
+            existing.insert(room, (path, path_lower));
         }
     }
 
@@ -304,20 +304,17 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
     }
 
     let mut upsert_cat = tx.prepare_cached(
-        "INSERT INTO search_catalog (room, path, path_lower, is_draft) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(room) DO UPDATE SET path = excluded.path, path_lower = excluded.path_lower, is_draft = excluded.is_draft",
+        "INSERT INTO search_catalog (room, path, path_lower) VALUES (?1, ?2, ?3)
+         ON CONFLICT(room) DO UPDATE SET path = excluded.path, path_lower = excluded.path_lower",
     )?;
-    for (room, (path, is_draft)) in active {
+    for (room, path) in active {
         let path_key = path.comparison_key();
         let previous = existing.get(&room);
-        let unchanged = previous.is_some_and(|(old_path, old_key, old_draft)| {
-            old_path == path.as_str() && old_key == &path_key && *old_draft == is_draft
-        });
+        let unchanged = previous
+            .is_some_and(|(old_path, old_key)| old_path == path.as_str() && old_key == &path_key);
         if !unchanged {
-            let path_changed = previous.is_some_and(|(old_path, old_key, _)| {
-                old_path != path.as_str() || old_key != &path_key
-            });
-            upsert_cat.execute(params![room, path.as_str(), path_key, i64::from(is_draft)])?;
+            let path_changed = previous.is_some();
+            upsert_cat.execute(params![room, path.as_str(), path_key])?;
             if path_changed {
                 // In-place move/rename: drop stale note/tag/prefix/frontmatter rows so
                 // commit_with_source backfills `search_note` at the new path in the same SQLite
@@ -519,19 +516,17 @@ fn map_indexed_plugin_property_row(
 fn read_indexed_plugin_properties_for_single_room(
     db: &Connection,
     room: &str,
-    published_only: bool,
+    winners_only: bool,
 ) -> Result<Vec<IndexedPluginProperty>> {
-    let sql = if published_only {
+    let sql = if winners_only {
         "SELECT sp.room, sc.path, sp.source, sp.key_lower, sp.value
          FROM search_property sp
          JOIN search_catalog sc ON sc.room = sp.room
          WHERE sp.room = ?1
            AND sp.source != 'frontmatter'
-           AND sc.is_draft = 0
            AND NOT EXISTS (
                SELECT 1 FROM search_catalog sc2
                WHERE sc2.path_lower = sc.path_lower
-                 AND sc2.is_draft = 0
                  AND sc2.room < sc.room
            )
          ORDER BY sp.ordinal ASC"
@@ -557,13 +552,13 @@ fn read_indexed_plugin_properties_for_single_room(
 pub(crate) fn read_indexed_plugin_properties_for_rooms(
     db: &Connection,
     rooms: &[&str],
-    published_only: bool,
+    winners_only: bool,
 ) -> Result<Vec<IndexedPluginProperty>> {
     if rooms.is_empty() {
         return Ok(Vec::new());
     }
     if rooms.len() == 1 {
-        return read_indexed_plugin_properties_for_single_room(db, rooms[0], published_only);
+        return read_indexed_plugin_properties_for_single_room(db, rooms[0], winners_only);
     }
 
     let mut unique_rooms: Vec<&str> = rooms.to_vec();
@@ -571,7 +566,7 @@ pub(crate) fn read_indexed_plugin_properties_for_rooms(
     unique_rooms.dedup();
 
     if unique_rooms.len() == 1 {
-        return read_indexed_plugin_properties_for_single_room(db, unique_rooms[0], published_only);
+        return read_indexed_plugin_properties_for_single_room(db, unique_rooms[0], winners_only);
     }
 
     let mut out = Vec::new();
@@ -580,12 +575,10 @@ pub(crate) fn read_indexed_plugin_properties_for_rooms(
             .map(|i| format!("?{i}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let published_clause = if published_only {
-            " AND sc.is_draft = 0
-              AND NOT EXISTS (
+        let winner_clause = if winners_only {
+            " AND NOT EXISTS (
                   SELECT 1 FROM search_catalog sc2
                   WHERE sc2.path_lower = sc.path_lower
-                    AND sc2.is_draft = 0
                     AND sc2.room < sc.room
               )"
         } else {
@@ -596,7 +589,7 @@ pub(crate) fn read_indexed_plugin_properties_for_rooms(
              FROM search_property sp
              JOIN search_catalog sc ON sc.room = sp.room
              WHERE sp.room IN ({placeholders})
-               AND sp.source != 'frontmatter'{published_clause}
+               AND sp.source != 'frontmatter'{winner_clause}
              ORDER BY sp.room ASC, sp.ordinal ASC"
         );
         let mut stmt = db.prepare(&sql)?;
@@ -615,35 +608,19 @@ pub(crate) fn read_indexed_plugin_properties_for_rooms(
 
 pub(crate) fn read_all_indexed_plugin_properties(
     db: &Connection,
-    include_drafts: bool,
 ) -> Result<Vec<IndexedPluginProperty>> {
-    let sql = if include_drafts {
-        "SELECT sp.room, winners.path, sp.source, sp.key_lower, sp.value
-         FROM (
-             SELECT sc.room, sc.path,
-                    ROW_NUMBER() OVER (PARTITION BY sc.path_lower ORDER BY sc.is_draft ASC, sc.room ASC) AS rn
-             FROM search_catalog sc
-             WHERE sc.is_draft = 0
-                OR EXISTS (SELECT 1 FROM room_checkpoint rc WHERE rc.room = sc.room)
-         ) winners
-         JOIN search_property sp ON sp.room = winners.room
-         WHERE winners.rn = 1
-           AND sp.source != 'frontmatter'
-         ORDER BY winners.room ASC, sp.ordinal ASC"
-    } else {
+    let mut stmt = db.prepare_cached(
         "SELECT sp.room, winners.path, sp.source, sp.key_lower, sp.value
          FROM (
              SELECT room, path,
-                    ROW_NUMBER() OVER (PARTITION BY path_lower ORDER BY is_draft ASC, room ASC) AS rn
+                    ROW_NUMBER() OVER (PARTITION BY path_lower ORDER BY room ASC) AS rn
              FROM search_catalog
-             WHERE is_draft = 0
          ) winners
          JOIN search_property sp ON sp.room = winners.room
          WHERE winners.rn = 1
            AND sp.source != 'frontmatter'
-         ORDER BY winners.room ASC, sp.ordinal ASC"
-    };
-    let mut stmt = db.prepare_cached(sql)?;
+         ORDER BY winners.room ASC, sp.ordinal ASC",
+    )?;
     let rows = stmt.query_map([], map_indexed_plugin_property_row)?;
     let mut out = Vec::new();
     for row in rows {
@@ -1516,7 +1493,7 @@ type: template
 
     #[cfg(feature = "bundled-plugins")]
     #[test]
-    fn published_only_filters_duplicate_claim_losers_and_drafts() -> anyhow::Result<()> {
+    fn winners_only_filters_duplicate_claim_losers() -> anyhow::Result<()> {
         use loro::LoroDoc;
         use uuid::Uuid;
 
@@ -1531,7 +1508,6 @@ type: template
         let mut store = CheckpointStore::open(&dir.path().join("state.sqlite"))?;
         let winner = Uuid::from_u128(1);
         let loser = Uuid::from_u128(2);
-        let draft = Uuid::from_u128(3);
 
         let catalog_cp = store.load(CATALOG_ROOM)?;
         let catalog = Catalog::load(&catalog_cp.document)?;
@@ -1545,19 +1521,9 @@ type: template
             winner,
             &WorkspacePath::parse("Straße.md")?,
         )?;
-        catalog.insert_draft(
-            &catalog_cp.document,
-            draft,
-            &WorkspacePath::parse("draft.md")?,
-            None,
-        )?;
         store.save(CATALOG_ROOM, &catalog_cp)?;
 
-        for (id, agent) in [
-            (winner, "winner-agent"),
-            (loser, "loser-agent"),
-            (draft, "draft-agent"),
-        ] {
+        for (id, agent) in [(winner, "winner-agent"), (loser, "loser-agent")] {
             let doc = LoroDoc::new();
             doc.get_map("plugin:mosaico")
                 .insert("agent", serde_json::json!(agent).to_string())?;
@@ -1567,41 +1533,20 @@ type: template
 
         let winner_room = note_room(winner);
         let loser_room = note_room(loser);
-        let draft_room = note_room(draft);
-        // Ensure draft has a local note checkpoint so `read_all_indexed_plugin_properties(true)`
-        // matches `FileCatalog::capture`'s requirement for draft existence.
-        let draft_note_doc = LoroDoc::new();
-        draft_note_doc.get_text("content").insert(0, "# Draft\n")?;
-        draft_note_doc.commit();
-        store.save(
-            &draft_room,
-            &RoomCheckpoint {
-                document: draft_note_doc,
-            },
-        )?;
 
-        // published_only = true excludes both duplicate-claim loser and drafts.
-        let published_multi = store.read_indexed_plugin_properties_for_rooms(
-            &[
-                winner_room.as_str(),
-                loser_room.as_str(),
-                draft_room.as_str(),
-            ],
+        // winners_only = true excludes duplicate-claim loser.
+        let winners_multi = store.read_indexed_plugin_properties_for_rooms(
+            &[winner_room.as_str(), loser_room.as_str()],
             true,
         )?;
-        assert_eq!(published_multi.len(), 1);
-        assert_eq!(published_multi[0].room, winner_room);
-        assert_eq!(published_multi[0].value, "winner-agent");
+        assert_eq!(winners_multi.len(), 1);
+        assert_eq!(winners_multi[0].room, winner_room);
+        assert_eq!(winners_multi[0].value, "winner-agent");
 
-        // Single-room published_only = true rejects loser and draft, accepts winner.
+        // Single-room winners_only = true rejects loser, accepts winner.
         assert!(
             store
                 .read_indexed_plugin_properties_for_rooms(&[loser_room.as_str()], true)?
-                .is_empty()
-        );
-        assert!(
-            store
-                .read_indexed_plugin_properties_for_rooms(&[draft_room.as_str()], true)?
                 .is_empty()
         );
         let winner_only =
@@ -1609,107 +1554,19 @@ type: template
         assert_eq!(winner_only.len(), 1);
         assert_eq!(winner_only[0].value, "winner-agent");
 
-        // published_only = false includes draft room.
-        let draft_unfiltered =
-            store.read_indexed_plugin_properties_for_rooms(&[draft_room.as_str()], false)?;
-        assert_eq!(draft_unfiltered.len(), 1);
-        assert_eq!(draft_unfiltered[0].value, "draft-agent");
+        // winners_only = false includes loser room.
+        let loser_unfiltered =
+            store.read_indexed_plugin_properties_for_rooms(&[loser_room.as_str()], false)?;
+        assert_eq!(loser_unfiltered.len(), 1);
+        assert_eq!(loser_unfiltered[0].value, "loser-agent");
 
-        // read_all_indexed_plugin_properties(false) -> winner only; (true) -> winner + draft.
-        let all_published = store.read_all_indexed_plugin_properties(false)?;
+        // read_all_indexed_plugin_properties returns winner only.
+        let all = store.read_all_indexed_plugin_properties()?;
         assert_eq!(
-            all_published
-                .iter()
+            all.iter()
                 .map(|p| (p.room.as_str(), p.value.as_str()))
                 .collect::<Vec<_>>(),
             vec![(winner_room.as_str(), "winner-agent")]
-        );
-        let all_with_drafts = store.read_all_indexed_plugin_properties(true)?;
-        assert_eq!(
-            all_with_drafts
-                .iter()
-                .map(|p| (p.room.as_str(), p.value.as_str()))
-                .collect::<Vec<_>>(),
-            vec![
-                (winner_room.as_str(), "winner-agent"),
-                (draft_room.as_str(), "draft-agent"),
-            ]
-        );
-        Ok(())
-    }
-
-    #[cfg(feature = "bundled-plugins")]
-    #[test]
-    fn colliding_undownloaded_draft_does_not_shadow_local_draft_plugin_properties()
-    -> anyhow::Result<()> {
-        use std::sync::{Arc, Mutex};
-
-        use loro::LoroDoc;
-        use uuid::Uuid;
-
-        use crate::{
-            checkpoint::{CheckpointStore, RoomCheckpoint},
-            plugins::note_data::plugin_data_room,
-            workspace::{CATALOG_ROOM, Catalog, note_room},
-            workspace_path::WorkspacePath,
-        };
-
-        let dir = tempdir()?;
-        let db = dir.path().join("draft_collision.sqlite");
-        let store = Arc::new(Mutex::new(CheckpointStore::open(&db)?));
-        let notes = LocalNotes::from_store(Arc::clone(&store))?;
-
-        let draft_a = Uuid::from_u128(1); // lower UUID, undownloaded remote draft (no note/<id>)
-        let draft_b = Uuid::from_u128(2); // higher UUID, local draft with note/<id> + plugin/<id>
-        let room_b = note_room(draft_b);
-
-        {
-            let mut guard = store.lock().unwrap();
-            let cat_cp = guard.load(CATALOG_ROOM)?;
-            let cat = Catalog::load(&cat_cp.document)?;
-            cat.insert_draft(
-                &cat_cp.document,
-                draft_a,
-                &WorkspacePath::parse("Untitled.md")?,
-                None,
-            )?;
-            cat.insert_draft(
-                &cat_cp.document,
-                draft_b,
-                &WorkspacePath::parse("Untitled.md")?,
-                None,
-            )?;
-
-            let note_b = LoroDoc::new();
-            note_b.get_text("content").insert(0, "# Local Draft B\n")?;
-            note_b.commit();
-
-            let plugin_b = LoroDoc::new();
-            plugin_b
-                .get_map("plugin:mosaico")
-                .insert("enabled", "true")?;
-            plugin_b
-                .get_map("plugin:mosaico")
-                .insert("agent", r#""flint-agy""#)?;
-            plugin_b.commit();
-
-            guard.save_all(&[
-                (CATALOG_ROOM, &cat_cp),
-                (room_b.as_str(), &RoomCheckpoint { document: note_b }),
-                (
-                    &plugin_data_room(draft_b),
-                    &RoomCheckpoint { document: plugin_b },
-                ),
-            ])?;
-        }
-
-        let snapshot = notes.local_editor_snapshot()?;
-        assert_eq!(snapshot.notes.len(), 1);
-        assert_eq!(snapshot.notes[0].note_id, draft_b.to_string());
-        assert_eq!(snapshot.notes[0].resolved_properties["mosaico"].raw, "true");
-        assert_eq!(
-            snapshot.notes[0].resolved_properties["mosaico-agent"].raw,
-            "flint-agy"
         );
         Ok(())
     }
@@ -1767,10 +1624,10 @@ type: template
             )?;
         }
 
-        // Direct read_all on a freshly opened CheckpointStore populates v12 automatically.
+        // Direct read_all on a freshly opened CheckpointStore populates the current schema automatically.
         {
             let mut store = CheckpointStore::open(&db)?;
-            let all = store.read_all_indexed_plugin_properties(false)?;
+            let all = store.read_all_indexed_plugin_properties()?;
             assert_eq!(all.len(), 1);
             assert_eq!(all[0].room, alpha_room);
             assert_eq!(all[0].value, "true");

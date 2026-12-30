@@ -233,7 +233,7 @@ impl LocalNotes {
             }
         }
         let indexed = if full_refresh && principal.is_some() {
-            store.read_all_indexed_plugin_properties(true)
+            store.read_all_indexed_plugin_properties()
         } else if !rooms.is_empty() {
             let rooms: Vec<_> = rooms.iter().map(String::as_str).collect();
             store.read_indexed_plugin_properties_for_rooms(&rooms, false)
@@ -325,81 +325,6 @@ mod tests {
             document: Some(document.to_string()),
             bootstrap: false,
         }
-    }
-
-    #[test]
-    fn empty_competitor_checkpoint_revokes_only_the_admitted_claim() {
-        let (_directory, notes) = fixture();
-        let first = Uuid::from_u128(1);
-        let second = Uuid::from_u128(2);
-        let unrelated = Uuid::from_u128(3);
-        {
-            let mut store = notes.store_lock().unwrap();
-            let checkpoint = store.load(CATALOG_ROOM).unwrap();
-            for (id, path) in [
-                (first, "Notes/Plan.md"),
-                (second, "notes/PLAN.md"),
-                (unrelated, "Else.md"),
-            ] {
-                Catalog::load(&checkpoint.document)
-                    .unwrap()
-                    .insert_draft(
-                        &checkpoint.document,
-                        id,
-                        &WorkspacePath::parse(path).unwrap(),
-                        None,
-                    )
-                    .unwrap();
-            }
-            let second_note = store.load(&note_room(second)).unwrap();
-            write_note_content(&second_note.document, "Second note").unwrap();
-            store
-                .save_all(&[
-                    (CATALOG_ROOM, &checkpoint),
-                    (&note_room(second), &second_note),
-                ])
-                .unwrap();
-        }
-
-        let target = || vec![observe("/notes/PLAN", second)];
-        let initial = notes.read_note_observations(None, target()).unwrap();
-        let admitted = initial.updates[0].revision.as_ref().unwrap();
-        assert_eq!(admitted.document, second.to_string());
-
-        let save_empty = |id| {
-            let mut store = notes.store_lock().unwrap();
-            let room = note_room(id);
-            let empty = store.load(&room).unwrap();
-            store.save(&room, &empty).unwrap();
-        };
-        let delete = |id| {
-            notes
-                .store_lock()
-                .unwrap()
-                .save_and_delete_rooms(&[], &[&note_room(id)])
-                .unwrap();
-        };
-        save_empty(unrelated);
-        let control = notes
-            .read_note_observations(Some(initial.watermark), target())
-            .unwrap();
-        assert!(control.updates.is_empty());
-        delete(unrelated);
-        let control = notes
-            .read_note_observations(Some(control.watermark), target())
-            .unwrap();
-        assert!(control.updates.is_empty());
-
-        save_empty(first);
-        let denied = notes
-            .read_note_observations(Some(control.watermark), target())
-            .unwrap();
-        assert!(denied.updates[0].revision.is_none());
-        delete(first);
-        let restored = notes
-            .read_note_observations(Some(denied.watermark), target())
-            .unwrap();
-        assert_eq!(restored.updates[0].revision.as_ref(), Some(admitted));
     }
 
     #[test]

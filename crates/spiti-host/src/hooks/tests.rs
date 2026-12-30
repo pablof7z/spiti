@@ -3869,11 +3869,10 @@ fn adv_repro_7b_write_live_note_collides_with_draft_and_hides_it_from_editor_sna
     let draft_still_visible = snap
         .notes
         .iter()
-        .any(|n| n.note_id == draft.note_id && n.is_draft);
+        .any(|n| n.is_draft && n.markdown == draft.markdown && n.path != "inbox/plan.md");
     assert!(
         draft_still_visible,
-        "write_live_note collided with draft {} and VANISHED it from local_editor_snapshot()! snapshot notes={:?}",
-        draft.note_id,
+        "write_live_note collided with draft and VANISHED it from local_editor_snapshot()! snapshot notes={:?}",
         snap.notes
             .iter()
             .map(|n| (&n.path, &n.note_id, n.is_draft))

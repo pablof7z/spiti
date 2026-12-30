@@ -8,9 +8,8 @@ use notes_peer::{
 };
 use uuid::Uuid;
 
-/// Reads the canonical indexed plugin-owned properties for a single published
-/// winning-claim note (`published_only: true`, excluding drafts and losing
-/// duplicate claims).
+/// Reads the canonical indexed plugin-owned properties for a single winning-claim
+/// note (`winners_only: true`, excluding losing duplicate claims).
 pub(crate) fn read_indexed_plugin_props_for_note(
     store: &mut CheckpointStore,
     uuid: Uuid,
@@ -24,12 +23,12 @@ pub(crate) fn read_indexed_plugin_props_for_note(
     Ok(current)
 }
 
-/// Reads all indexed plugin-owned properties for published winning-claim notes
-/// (`include_drafts: false`), grouped by note UUID.
+/// Reads all indexed plugin-owned properties for winning-claim notes,
+/// grouped by note UUID.
 pub(crate) fn read_all_indexed_plugin_props_by_uuid(
     store: &mut CheckpointStore,
 ) -> Result<HashMap<Uuid, BTreeMap<String, String>>> {
-    let rows = store.read_all_indexed_plugin_properties(false)?;
+    let rows = store.read_all_indexed_plugin_properties()?;
     let mut by_uuid: HashMap<Uuid, BTreeMap<String, String>> = HashMap::new();
     for prop in rows {
         let Some(uuid) = parse_note_room_uuid(&prop.room) else {
@@ -48,7 +47,7 @@ pub(crate) fn read_all_indexed_plugin_props_by_uuid(
 /// against `known_map`.
 ///
 /// Uses `read_indexed_plugin_properties_for_rooms(&[note_room], true)` so
-/// drafts and losing duplicate claims are excluded. Returns `Ok(true)` and
+/// losing duplicate claims are excluded. Returns `Ok(true)` and
 /// updates `known_map` in place when the map changed; returns `Ok(false)` when
 /// unchanged.
 pub(crate) fn diff_indexed_plugin_props(
@@ -175,37 +174,17 @@ mod tests {
     }
 
     #[test]
-    fn diff_indexed_plugin_props_detects_property_changes_ignores_pad_and_excludes_drafts() {
+    fn diff_indexed_plugin_props_detects_property_changes_ignores_pad_and_excludes_losers() {
         let tmp = tempfile::TempDir::new().unwrap();
         let db_path = tmp.path().join("state.db");
         let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
 
-        let (published_id, draft_id) = {
+        let published_id = {
             let mut guard = store.lock().unwrap();
-            let pub_id = create_published_note(&mut guard, "notes/pub.md", "# Pub\n");
-            let draft_id = Uuid::new_v4();
-            let wp = WorkspacePath::parse("notes/draft.md").unwrap();
-            let catalog_cp = guard.load(CATALOG_ROOM).unwrap();
-            let catalog = Catalog::load(&catalog_cp.document).unwrap();
-            catalog
-                .insert_draft(&catalog_cp.document, draft_id, &wp, None)
-                .unwrap();
-            let d_room = note_room(draft_id);
-            let note_cp = guard.load(&d_room).unwrap();
-            note_cp
-                .document
-                .get_text("content")
-                .update("# Draft\n", Default::default())
-                .unwrap();
-            note_cp.document.commit();
-            guard
-                .save_with_projections(&[(CATALOG_ROOM, &catalog_cp), (&d_room, &note_cp)], &[])
-                .unwrap();
-            (pub_id, draft_id)
+            create_published_note(&mut guard, "notes/pub.md", "# Pub\n")
         };
 
         let mut known_pub = BTreeMap::new();
-        let mut known_draft = BTreeMap::new();
 
         // Non-property `pad` write on published note -> unchanged (false).
         let pub_plugin = LoroPluginNoteStore::new(&store, published_id, "/notes/pub".into());
@@ -228,17 +207,6 @@ mod tests {
             assert_eq!(known_pub.get("mosaico").map(String::as_str), Some("true"));
             // Second diff with no new property change -> unchanged (false).
             assert!(!diff_indexed_plugin_props(&mut guard, published_id, &mut known_pub).unwrap());
-        }
-
-        // Property-changing write on draft -> excluded by published_only: true -> unchanged (false).
-        let draft_plugin = LoroPluginNoteStore::new(&store, draft_id, "/notes/draft".into());
-        draft_plugin
-            .upsert_entry("mosaico", "enabled", "true")
-            .unwrap();
-        {
-            let mut guard = store.lock().unwrap();
-            assert!(!diff_indexed_plugin_props(&mut guard, draft_id, &mut known_draft).unwrap());
-            assert!(known_draft.is_empty());
         }
 
         // Clearing property on published note -> changed (true) and known_pub becomes empty.

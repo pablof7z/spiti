@@ -565,7 +565,6 @@ impl<'a> FolderProjection<'a> {
             return Ok(false);
         }
 
-        let _ = catalog.evict_colliding_drafts(&catalog_doc.document, &claimed_new_keys, None)?;
         let mut moved_projections: Vec<FileProjection> = Vec::with_capacity(planned_moves.len());
         for (doc_id, new_path, job) in planned_moves {
             catalog.move_path(&catalog_doc.document, doc_id, &new_path, None)?;
@@ -1644,13 +1643,6 @@ impl<'a> FolderProjection<'a> {
         ensure!(claims.len() <= 1, "conflicting workspace paths");
         let Some(entry) = claims.first().cloned() else {
             if let Some(text) = contents {
-                // If an unpublished draft currently holds this path, move the draft aside
-                // so the external published file claims the path cleanly without merging.
-                let claimed = std::collections::HashSet::from([path.comparison_key()]);
-                let _ =
-                    cache
-                        .catalog
-                        .evict_colliding_drafts(&cache.doc.document, &claimed, None)?;
                 let id = Uuid::new_v4();
                 cache.catalog.insert(&cache.doc.document, id, path)?;
                 let room = format!("note/{id}");
@@ -2131,7 +2123,7 @@ pub(crate) fn resolve_catalog_conflicts_in_doc(
     catalog_doc: &RoomCheckpoint,
     catalog: &mut Catalog,
 ) -> Result<bool> {
-    let claims = catalog.all_claims();
+    let claims = catalog.claims();
     let mut used_keys: BTreeSet<String> = claims.keys().cloned().collect();
     let mut changed = false;
 

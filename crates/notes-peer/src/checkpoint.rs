@@ -83,10 +83,16 @@ fn load_room_from_conn(db: &Connection, author: u64, room: &str) -> Result<RoomC
     Ok(load_room_with_version_from_conn(db, author, room)?.0)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalDraft {
+    pub path: String,
+    pub markdown: String,
+    pub updated_at_ms: i64,
+}
+
 fn search_catalog_entries_from_conn(db: &Connection) -> Result<Vec<(String, String)>> {
-    let mut statement = db.prepare_cached(
-        "SELECT room, path FROM search_catalog WHERE is_draft = 0 ORDER BY room ASC",
-    )?;
+    let mut statement =
+        db.prepare_cached("SELECT room, path FROM search_catalog ORDER BY room ASC")?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
         .map_err(Into::into)
@@ -99,7 +105,6 @@ pub struct FileCatalog {
     paths: Vec<WorkspacePath>,
     notes: Vec<CatalogNote>,
     by_path: HashMap<String, usize>,
-    drafts_by_id: HashMap<uuid::Uuid, usize>,
     archived_roots: HashMap<String, WorkspacePath>,
     winners: HashMap<String, crate::workspace::CatalogEntry>,
     claim_paths: HashMap<uuid::Uuid, String>,
@@ -108,90 +113,73 @@ pub struct FileCatalog {
 pub struct CatalogNote {
     pub room: String,
     pub path: WorkspacePath,
-    pub is_draft: bool,
     pub timestamps: Option<(i64, i64)>,
 }
 
 impl FileCatalog {
     fn capture(db: &Connection, author: u64) -> Result<Self> {
         let mut stmt = db.prepare_cached(
-            "SELECT sc.room, sc.path, sc.is_draft, rc.room IS NOT NULL, sn.is_directly_archived,
+            "SELECT sc.room, sc.path, rc.room IS NOT NULL, sn.is_directly_archived,
                     sn.created_at_ms, sn.updated_at_ms
              FROM search_catalog sc
              LEFT JOIN room_checkpoint rc ON rc.room = sc.room
              LEFT JOIN search_note sn ON sn.room = sc.room
-             ORDER BY sc.is_draft ASC, sc.room ASC",
+             ORDER BY sc.room ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, bool>(2)?,
-                row.get::<_, bool>(3)?,
-                row.get::<_, Option<bool>>(4)?,
-                row.get::<_, Option<i64>>(5)?
-                    .zip(row.get::<_, Option<i64>>(6)?)
+                row.get::<_, Option<bool>>(3)?,
+                row.get::<_, Option<i64>>(4)?
+                    .zip(row.get::<_, Option<i64>>(5)?)
                     .filter(|(created, _)| *created > 0),
             ))
         })?;
 
         let mut paths = Vec::new();
         let mut notes = Vec::new();
-        let mut seen_note_keys = std::collections::HashSet::new();
         let mut direct_archives = Vec::new();
         let mut winners = HashMap::new();
         let mut claim_paths = HashMap::new();
-        let mut drafts_by_id = HashMap::new();
         for row in rows {
-            let (room, raw_path, is_draft, exists, directly_archived, timestamps) = row?;
+            let (room, raw_path, exists, directly_archived, timestamps) = row?;
             let path = WorkspacePath::parse(&raw_path)?;
             let room_id = room
                 .strip_prefix("note/")
                 .context("invalid note room in file catalog")?;
             let document = uuid::Uuid::parse_str(room_id)?;
             let key = path.comparison_key();
-            if !is_draft {
-                claim_paths.insert(document, key.clone());
-                if winners.contains_key(&key) {
-                    continue;
-                }
-                winners.insert(
-                    key.clone(),
-                    crate::workspace::CatalogEntry {
-                        document,
-                        path: path.clone(),
-                    },
-                );
-                paths.push(path.clone());
-                seen_note_keys.insert(key);
-                if exists {
-                    let directly_archived = match directly_archived {
-                        Some(value) => value,
-                        None => {
-                            let checkpoint = load_room_from_conn(db, author, &room)?;
-                            let markdown = checkpoint.document.get_text("content").to_string();
-                            search_index::note_is_directly_archived(&markdown)
-                        }
-                    };
-                    if directly_archived {
-                        direct_archives.push(path.clone());
+            claim_paths.insert(document, key.clone());
+            if winners.contains_key(&key) {
+                continue;
+            }
+            winners.insert(
+                key,
+                crate::workspace::CatalogEntry {
+                    document,
+                    path: path.clone(),
+                },
+            );
+            paths.push(path.clone());
+            if exists {
+                let directly_archived = match directly_archived {
+                    Some(value) => value,
+                    None => {
+                        let checkpoint = load_room_from_conn(db, author, &room)?;
+                        let markdown = checkpoint.document.get_text("content").to_string();
+                        search_index::note_is_directly_archived(&markdown)
                     }
-                    notes.push(CatalogNote {
-                        room,
-                        path,
-                        is_draft: false,
-                        timestamps,
-                    });
+                };
+                if directly_archived {
+                    direct_archives.push(path.clone());
                 }
-            } else if exists && seen_note_keys.insert(key) {
-                let draft_index = notes.len();
                 notes.push(CatalogNote {
                     room,
                     path,
-                    is_draft: true,
                     timestamps,
                 });
-                drafts_by_id.insert(document, draft_index);
             }
         }
 
@@ -206,7 +194,6 @@ impl FileCatalog {
         let by_path = notes
             .iter()
             .enumerate()
-            .filter(|(_, note)| !note.is_draft)
             .map(|(index, note)| (note.path.comparison_key(), index))
             .collect();
         Ok(Self {
@@ -214,7 +201,6 @@ impl FileCatalog {
             paths,
             notes,
             by_path,
-            drafts_by_id,
             archived_roots: archive_roots,
             winners,
             claim_paths,
@@ -246,12 +232,6 @@ impl FileCatalog {
         document: uuid::Uuid,
     ) -> Option<&crate::workspace::CatalogEntry> {
         self.winners.get(self.claim_paths.get(&document)?)
-    }
-
-    pub fn draft_for(&self, document: uuid::Uuid) -> Option<&CatalogNote> {
-        self.drafts_by_id
-            .get(&document)
-            .map(|index| &self.notes[*index])
     }
 
     pub fn winning_claims(&self) -> impl Iterator<Item = &crate::workspace::CatalogEntry> {
@@ -340,7 +320,7 @@ impl FileCatalog {
     pub fn active(&self) -> impl Iterator<Item = &CatalogNote> {
         self.notes
             .iter()
-            .filter(|note| !note.is_draft && !self.is_archived(&note.path))
+            .filter(|note| !self.is_archived(&note.path))
     }
 }
 
@@ -423,7 +403,6 @@ impl<'a> CheckpointReadTx<'a> {
              FROM search_catalog sc
              JOIN room_checkpoint rc ON rc.room = sc.room
              LEFT JOIN search_note sn ON sn.room = sc.room
-             WHERE sc.is_draft = 0
              ORDER BY sc.room ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -556,11 +535,10 @@ pub trait CheckpointRead {
     fn read_indexed_plugin_properties_for_rooms(
         &self,
         rooms: &[&str],
-        published_only: bool,
+        winners_only: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>>;
     fn read_all_indexed_plugin_properties(
         &self,
-        include_drafts: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>>;
     fn read_indexed_note_content(
         &self,
@@ -593,16 +571,15 @@ impl CheckpointRead for CheckpointReadTx<'_> {
     fn read_indexed_plugin_properties_for_rooms(
         &self,
         rooms: &[&str],
-        published_only: bool,
+        winners_only: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
-        search_index::read_indexed_plugin_properties_for_rooms(&self.tx, rooms, published_only)
+        search_index::read_indexed_plugin_properties_for_rooms(&self.tx, rooms, winners_only)
     }
 
     fn read_all_indexed_plugin_properties(
         &self,
-        include_drafts: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
-        search_index::read_all_indexed_plugin_properties(&self.tx, include_drafts)
+        search_index::read_all_indexed_plugin_properties(&self.tx)
     }
 
     fn read_indexed_note_content(
@@ -644,16 +621,15 @@ impl CheckpointRead for CheckpointStore {
     fn read_indexed_plugin_properties_for_rooms(
         &self,
         rooms: &[&str],
-        published_only: bool,
+        winners_only: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
-        search_index::read_indexed_plugin_properties_for_rooms(&self.db, rooms, published_only)
+        search_index::read_indexed_plugin_properties_for_rooms(&self.db, rooms, winners_only)
     }
 
     fn read_all_indexed_plugin_properties(
         &self,
-        include_drafts: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
-        search_index::read_all_indexed_plugin_properties(&self.db, include_drafts)
+        search_index::read_all_indexed_plugin_properties(&self.db)
     }
 
     fn read_indexed_note_content(
@@ -695,16 +671,15 @@ impl CheckpointRead for std::sync::MutexGuard<'_, CheckpointStore> {
     fn read_indexed_plugin_properties_for_rooms(
         &self,
         rooms: &[&str],
-        published_only: bool,
+        winners_only: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
-        search_index::read_indexed_plugin_properties_for_rooms(&self.db, rooms, published_only)
+        search_index::read_indexed_plugin_properties_for_rooms(&self.db, rooms, winners_only)
     }
 
     fn read_all_indexed_plugin_properties(
         &self,
-        include_drafts: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
-        search_index::read_all_indexed_plugin_properties(&self.db, include_drafts)
+        search_index::read_all_indexed_plugin_properties(&self.db)
     }
 
     fn read_indexed_note_content(
@@ -813,7 +788,15 @@ impl CheckpointStore {
                  expected TEXT,
                  expected_version BLOB NOT NULL,
                  pending INTEGER NOT NULL CHECK (pending IN (0, 1))
-             ) STRICT;",
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS local_drafts (
+                 path TEXT PRIMARY KEY NOT NULL,
+                 path_lower TEXT NOT NULL,
+                 markdown TEXT NOT NULL,
+                 updated_at_ms INTEGER NOT NULL
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS idx_local_drafts_path_lower
+                 ON local_drafts (path_lower);",
         )?;
         migrate_room_checkpoint_columns(&db)?;
         db.execute_batch(
@@ -877,18 +860,143 @@ impl CheckpointStore {
     pub fn read_indexed_plugin_properties_for_rooms(
         &mut self,
         rooms: &[&str],
-        published_only: bool,
+        winners_only: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
         self.ensure_search_index_populated()?;
-        search_index::read_indexed_plugin_properties_for_rooms(&self.db, rooms, published_only)
+        search_index::read_indexed_plugin_properties_for_rooms(&self.db, rooms, winners_only)
     }
 
     pub fn read_all_indexed_plugin_properties(
         &mut self,
-        include_drafts: bool,
     ) -> Result<Vec<search_index::IndexedPluginProperty>> {
         self.ensure_search_index_populated()?;
-        search_index::read_all_indexed_plugin_properties(&self.db, include_drafts)
+        search_index::read_all_indexed_plugin_properties(&self.db)
+    }
+
+    pub fn save_draft(
+        &self,
+        path: &WorkspacePath,
+        markdown: &str,
+        updated_at_ms: i64,
+    ) -> Result<LocalDraft> {
+        let path_lower = path.comparison_key();
+        self.db.execute(
+            "DELETE FROM local_drafts WHERE path_lower = ?1 AND path != ?2",
+            params![&path_lower, path.as_str()],
+        )?;
+        self.db.execute(
+            "INSERT INTO local_drafts (path, path_lower, markdown, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(path) DO UPDATE SET
+                 path_lower = excluded.path_lower,
+                 markdown = excluded.markdown,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![path.as_str(), &path_lower, markdown, updated_at_ms],
+        )?;
+        Ok(LocalDraft {
+            path: path.as_str().to_owned(),
+            markdown: markdown.to_owned(),
+            updated_at_ms,
+        })
+    }
+
+    pub fn read_draft(&self, path: &WorkspacePath) -> Result<Option<LocalDraft>> {
+        let path_lower = path.comparison_key();
+        self.db
+            .prepare_cached(
+                "SELECT path, markdown, updated_at_ms
+                 FROM local_drafts
+                 WHERE path_lower = ?1
+                 ORDER BY path ASC
+                 LIMIT 1",
+            )?
+            .query_row([&path_lower], |row| {
+                Ok(LocalDraft {
+                    path: row.get(0)?,
+                    markdown: row.get(1)?,
+                    updated_at_ms: row.get(2)?,
+                })
+            })
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_drafts(&self) -> Result<Vec<LocalDraft>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT path, markdown, updated_at_ms
+             FROM local_drafts
+             ORDER BY path_lower ASC, path ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(LocalDraft {
+                path: row.get(0)?,
+                markdown: row.get(1)?,
+                updated_at_ms: row.get(2)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn discard_draft(&self, path: &WorkspacePath) -> Result<bool> {
+        let deleted = self.db.execute(
+            "DELETE FROM local_drafts WHERE path_lower = ?1",
+            [path.comparison_key()],
+        )?;
+        Ok(deleted > 0)
+    }
+
+    /// Moves any local-only drafts whose `path_lower` collides with `claimed_keys`
+    /// to non-colliding paths in the same directory so published writes/moves never
+    /// shadow or vanish in-progress local drafts.
+    pub fn evict_colliding_local_drafts(&self, claimed_keys: &HashSet<String>) -> Result<bool> {
+        if claimed_keys.is_empty() {
+            return Ok(false);
+        }
+        let drafts = self.list_drafts()?;
+        let colliding: Vec<LocalDraft> = drafts
+            .iter()
+            .filter(|draft| {
+                WorkspacePath::parse(&draft.path)
+                    .ok()
+                    .is_some_and(|wp| claimed_keys.contains(&wp.comparison_key()))
+            })
+            .cloned()
+            .collect();
+        if colliding.is_empty() {
+            return Ok(false);
+        }
+        let mut used: HashSet<String> = claimed_keys.clone();
+        for draft in &drafts {
+            if let Ok(wp) = WorkspacePath::parse(&draft.path) {
+                used.insert(wp.comparison_key());
+            }
+        }
+        for (_, published_path) in search_catalog_entries_from_conn(&self.db)? {
+            if let Ok(wp) = WorkspacePath::parse(&published_path) {
+                used.insert(wp.comparison_key());
+            }
+        }
+        for draft in colliding {
+            let old_wp = WorkspacePath::parse(&draft.path)?;
+            let dir = old_wp.parent_dir();
+            let stem = old_wp
+                .as_str()
+                .rsplit('/')
+                .next()
+                .unwrap_or("note")
+                .strip_suffix(".md")
+                .unwrap_or("note");
+            let moved = WorkspacePath::parse_normalized(
+                &crate::workspace_path::select_note_storage_path(dir, stem, &used),
+            )?;
+            used.insert(moved.comparison_key());
+            self.db.execute(
+                "UPDATE local_drafts SET path = ?1, path_lower = ?2 WHERE path = ?3",
+                params![moved.as_str(), moved.comparison_key(), &draft.path],
+            )?;
+        }
+        Ok(true)
     }
 
     pub fn blob_store(&self) -> &crate::blobs::LocalBlobStore {
@@ -1122,8 +1230,7 @@ impl CheckpointStore {
                 "SELECT COUNT(sc.room),
                         COALESCE(SUM(CASE WHEN rc.room IS NOT NULL THEN 1 ELSE 0 END), 0)
                  FROM search_catalog sc
-                 LEFT JOIN room_checkpoint rc ON rc.room = sc.room
-                 WHERE sc.is_draft = 0",
+                 LEFT JOIN room_checkpoint rc ON rc.room = sc.room",
             )?
             .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(Some((received.max(0) as u64, total.max(0) as u64)))
@@ -1754,12 +1861,9 @@ impl CheckpointStore {
         Ok(self
             .db
             .prepare_cached(
-                "SELECT sc.room FROM search_catalog sc
-             WHERE sc.path_lower = ?1
-               AND (sc.is_draft = 0 OR EXISTS (
-                   SELECT 1 FROM room_checkpoint rc WHERE rc.room = sc.room
-               ))
-             ORDER BY sc.is_draft, sc.room LIMIT 1",
+                "SELECT room FROM search_catalog
+                 WHERE path_lower = ?1
+                 ORDER BY room ASC LIMIT 1",
             )?
             .query_row([bucket], |row| row.get(0))
             .optional()?)
@@ -1837,9 +1941,8 @@ impl CheckpointStore {
         let mut statement = self.db.prepare_cached(
             "SELECT room, path FROM (
                  SELECT room, path,
-                        ROW_NUMBER() OVER (PARTITION BY path_lower ORDER BY is_draft ASC, room ASC) AS rn
+                        ROW_NUMBER() OVER (PARTITION BY path_lower ORDER BY room ASC) AS rn
                  FROM search_catalog
-                 WHERE is_draft = 0
              )
              WHERE rn = 1
              ORDER BY room ASC",
@@ -2035,85 +2138,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_claim_path_matches_catalog_for_case_collisions_and_empty_checkpoints() {
+    fn live_claim_path_matches_catalog_for_case_collisions() {
         let temp = tempfile::tempdir().unwrap();
         let mut store = CheckpointStore::open(&temp.path().join("claims.sqlite")).unwrap();
         store.ensure_search_index_populated().unwrap();
-        let first = uuid::Uuid::from_u128(1);
-        let second = uuid::Uuid::from_u128(2);
-        let committed = uuid::Uuid::from_u128(3);
-        let first_room = crate::workspace::note_room(first);
-        let second_room = crate::workspace::note_room(second);
-        let committed_room = crate::workspace::note_room(committed);
-        let first_path = WorkspacePath::parse("Notes/Plan.md").unwrap();
-        let second_path = WorkspacePath::parse("notes/PLAN.md").unwrap();
-        let second_cp = store.load(&second_room).unwrap();
-        crate::workspace::write_note_content(&second_cp.document, "Plan").unwrap();
-        store.save(&second_room, &second_cp).unwrap();
-        for (room, path) in [(&first_room, &first_path), (&second_room, &second_path)] {
+        let winner = uuid::Uuid::from_u128(1);
+        let loser = uuid::Uuid::from_u128(2);
+        let winner_room = crate::workspace::note_room(winner);
+        let loser_room = crate::workspace::note_room(loser);
+        let winner_path = WorkspacePath::parse("Notes/Plan.md").unwrap();
+        let loser_path = WorkspacePath::parse("notes/PLAN.md").unwrap();
+        let loser_cp = store.load(&loser_room).unwrap();
+        crate::workspace::write_note_content(&loser_cp.document, "Loser").unwrap();
+        store.save(&loser_room, &loser_cp).unwrap();
+        for (room, path) in [(&winner_room, &winner_path), (&loser_room, &loser_path)] {
             store
                 .db
                 .execute(
-                    "INSERT INTO search_catalog (room, path, path_lower, is_draft)
-                 VALUES (?1, ?2, ?3, 1)",
+                    "INSERT INTO search_catalog (room, path, path_lower)
+                 VALUES (?1, ?2, ?3)",
                     params![room, path.as_str(), path.comparison_key()],
                 )
                 .unwrap();
         }
 
-        let assert_draft_winner = |store: &CheckpointStore, expected: uuid::Uuid| {
-            let catalog = FileCatalog::capture(&store.db, store.author).unwrap();
-            for id in [first, second] {
-                let scoped = store.live_claim_path(id).unwrap();
-                assert_eq!(
-                    scoped.as_ref(),
-                    catalog.draft_for(id).map(|draft| &draft.path)
-                );
-                assert_eq!(scoped.is_some(), id == expected);
-            }
-        };
-        assert_draft_winner(&store, second);
-        // An empty checkpoint is eligible, just like a checkpoint that contains text.
-        let empty_snapshot = LoroDoc::new().export(loro::ExportMode::Snapshot).unwrap();
-        store
-            .db
-            .execute(
-                "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version)
-             VALUES (?1, ?2, NULL, ?3)",
-                params![
-                    first_room,
-                    empty_snapshot,
-                    VersionVector::default().encode()
-                ],
-            )
-            .unwrap();
-        assert_draft_winner(&store, first);
-        store
-            .db
-            .execute("DELETE FROM room_checkpoint WHERE room = ?1", [&first_room])
-            .unwrap();
-        assert_draft_winner(&store, second);
-
-        store
-            .db
-            .execute(
-                "INSERT INTO search_catalog (room, path, path_lower, is_draft)
-             VALUES (?1, ?2, ?3, 0)",
-                params![
-                    committed_room,
-                    first_path.as_str(),
-                    first_path.comparison_key()
-                ],
-            )
-            .unwrap();
         let catalog = FileCatalog::capture(&store.db, store.author).unwrap();
         assert_eq!(
-            catalog.winning_claim_at(&second_path).unwrap().document,
-            committed
+            catalog.winning_claim_at(&loser_path).unwrap().document,
+            winner
         );
-        assert!(store.live_claim_path(first).unwrap().is_none());
-        assert!(store.live_claim_path(second).unwrap().is_none());
-        assert!(store.live_claim_path(committed).unwrap().is_none());
+        // Winner has no checkpoint yet -> neither is a live claim.
+        assert!(store.live_claim_path(winner).unwrap().is_none());
+        assert!(store.live_claim_path(loser).unwrap().is_none());
+
+        let winner_cp = store.load(&winner_room).unwrap();
+        crate::workspace::write_note_content(&winner_cp.document, "Winner").unwrap();
+        store.save(&winner_room, &winner_cp).unwrap();
+        assert_eq!(store.live_claim_path(winner).unwrap(), Some(winner_path));
+        assert!(store.live_claim_path(loser).unwrap().is_none());
+    }
+
+    #[test]
+    fn local_drafts_table_supports_crud_and_collision_eviction() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = CheckpointStore::open(&temp.path().join("drafts.sqlite")).unwrap();
+        let path = WorkspacePath::parse("inbox/plan.md").unwrap();
+        let saved = store.save_draft(&path, "# Draft\n", 1000).unwrap();
+        assert_eq!(saved.path, "inbox/plan.md");
+        assert_eq!(saved.markdown, "# Draft\n");
+        assert_eq!(saved.updated_at_ms, 1000);
+        assert_eq!(store.read_draft(&path).unwrap(), Some(saved.clone()));
+        assert_eq!(store.list_drafts().unwrap(), vec![saved]);
+
+        let updated = store.save_draft(&path, "# Draft v2\n", 2000).unwrap();
+        assert_eq!(updated.markdown, "# Draft v2\n");
+        assert_eq!(store.read_draft(&path).unwrap(), Some(updated));
+
+        let claimed = HashSet::from([path.comparison_key()]);
+        assert!(store.evict_colliding_local_drafts(&claimed).unwrap());
+        assert!(store.read_draft(&path).unwrap().is_none());
+        let listed = store.list_drafts().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_ne!(listed[0].path, "inbox/plan.md");
+        assert_eq!(listed[0].markdown, "# Draft v2\n");
+
+        let moved_path = WorkspacePath::parse(&listed[0].path).unwrap();
+        assert!(store.discard_draft(&moved_path).unwrap());
+        assert!(store.list_drafts().unwrap().is_empty());
     }
 
     #[test]

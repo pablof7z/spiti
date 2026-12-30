@@ -195,6 +195,7 @@ fn loro_draft_stays_hidden_from_discovery_and_disk_until_published_with_slug_ren
         "# My AI psychosis\n".into(),
     )?;
     assert!(draft.is_draft);
+    assert!(draft.note_id.is_empty());
     assert_eq!(draft.path, "projects.md");
     assert!(
         !folder.join("projects.md").exists(),
@@ -233,11 +234,19 @@ fn loro_draft_stays_hidden_from_discovery_and_disk_until_published_with_slug_ren
     );
     assert!(!folder.join("projects.md").exists());
 
-    // Publish with a preferred slug: clears draft, renames in place preserving note_id, projects to disk.
+    // Publish with a preferred slug: creates a real Loro note with a fresh UUID, removes the local draft, projects to disk.
     let published = notes.publish_draft("projects.md".into(), Some("my-ai-psychosis".into()))?;
     assert!(!published.note.is_draft);
-    assert_eq!(published.note.note_id, draft.note_id);
+    assert!(Uuid::parse_str(&published.note.note_id).is_ok());
     assert_eq!(published.note.path, "my-ai-psychosis.md");
+    assert!(
+        !notes
+            .local_editor_snapshot()?
+            .notes
+            .iter()
+            .any(|n| n.path == "projects.md" && n.is_draft),
+        "published draft must be removed from local_drafts"
+    );
     assert!(
         published
             .visibility
@@ -352,7 +361,7 @@ fn adv_repro_2b_publish_draft_hijacks_colliding_published_note() -> Result<()> {
     )?));
     let notes = LocalNotes::from_store(Arc::clone(&store))?;
 
-    let draft = notes.create_draft(
+    let _draft = notes.create_draft(
         "inbox".into(),
         Some("inbox/meeting.md".into()),
         "meeting".into(),
@@ -377,20 +386,27 @@ fn adv_repro_2b_publish_draft_hijacks_colliding_published_note() -> Result<()> {
     }
 
     let published = notes.publish_draft("inbox/meeting.md".into(), Some("my-draft".into()))?;
-    let still_draft = {
-        let guard = store.lock().unwrap();
-        let cat = Catalog::load(&guard.load(CATALOG_ROOM)?.document)?;
-        cat.is_draft(Uuid::parse_str(&draft.note_id)?)
-    };
-    assert_eq!(
+    assert_ne!(
         published.note.note_id,
-        draft.note_id,
-        "publish_draft HIJACKED published note {} (renamed to {:?}, body={:?}) while real draft {} remained is_draft={}",
-        published.note.note_id,
-        published.note.path,
-        published.note.markdown,
-        draft.note_id,
-        still_draft
+        pub_id.to_string(),
+        "publish_draft must not hijack the colliding published note"
+    );
+    assert_eq!(published.note.path, "inbox/my-draft.md");
+    assert_eq!(published.note.markdown, "# My Draft\n");
+    let published_meeting = notes
+        .notes()?
+        .into_iter()
+        .find(|n| n.note_id == pub_id.to_string())
+        .expect("colliding published note must remain intact");
+    assert_eq!(published_meeting.path, "inbox/meeting.md");
+    assert_eq!(published_meeting.markdown, "# Published Meeting\n");
+    assert!(
+        !notes
+            .local_editor_snapshot()?
+            .notes
+            .iter()
+            .any(|n| n.is_draft),
+        "published draft must be removed from local_drafts"
     );
     Ok(())
 }
@@ -508,18 +524,19 @@ fn adv_repro_5_undownloaded_remote_draft_collision_breaks_published_note_writes(
         "# Initial\n"
     );
 
-    // Simulate remote peer syncing CATALOG_ROOM with an undownloaded draft at the same path.
-    let remote_draft_id = Uuid::new_v4();
+    // Simulate an on-disk CATALOG_ROOM snapshot containing an abandoned draft
+    // entry in the `drafts` map at the same path; Catalog::load must skip it cleanly.
+    let abandoned_draft_id = Uuid::new_v4();
     {
         let mut guard = store.lock().unwrap();
         let cat_doc = guard.load(CATALOG_ROOM)?;
-        let cat = Catalog::load(&cat_doc.document)?;
-        cat.insert_draft(
-            &cat_doc.document,
-            remote_draft_id,
-            &WorkspacePath::parse("inbox/foo.md")?,
-            None,
-        )?;
+        let key = abandoned_draft_id.to_string();
+        cat_doc
+            .document
+            .get_map("paths")
+            .insert(&key, "inbox/foo.md")?;
+        cat_doc.document.get_map("drafts").insert(&key, true)?;
+        cat_doc.document.commit();
         guard.save(CATALOG_ROOM, &cat_doc)?;
     }
 
@@ -564,12 +581,11 @@ fn adv_repro_7a_move_note_tree_collides_with_draft_and_hides_it_from_editor_snap
     let draft_still_visible = snap
         .notes
         .iter()
-        .any(|n| n.note_id == draft.note_id && n.is_draft);
+        .any(|n| n.is_draft && n.markdown == draft.markdown && n.path != outcome.primary_new_path);
     assert!(
         draft_still_visible,
-        "move_note_tree moved published note to {:?}, colliding with draft {} and VANISHING it from local_editor_snapshot()! snapshot notes={:?}",
+        "move_note_tree moved published note to {:?}, colliding with draft and VANISHING it from local_editor_snapshot()! snapshot notes={:?}",
         outcome.primary_new_path,
-        draft.note_id,
         snap.notes
             .iter()
             .map(|n| (&n.path, &n.note_id, n.is_draft))

@@ -1027,11 +1027,11 @@ impl LocalNotes {
         let mut store = self
             .store_lock()
             .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
-        let indexed = store
-            .read_all_indexed_plugin_properties(false)
-            .map_err(|e| FfiPluginError::ProviderFailure {
+        let indexed = store.read_all_indexed_plugin_properties().map_err(|e| {
+            FfiPluginError::ProviderFailure {
                 detail: e.to_string(),
-            })?;
+            }
+        })?;
         let registry = self.plugin_registry();
         let mut out = Vec::with_capacity(indexed.len());
         for prop in indexed {
@@ -2822,7 +2822,6 @@ mod tests {
             .unwrap();
 
         // Create an active draft in allowed/ as well as a losing published claim at allowed/in-scope.md.
-        let draft_id = uuid::Uuid::new_v4();
         let loser_id = uuid::Uuid::max();
         let (allowed_id, other_id) = {
             let mut store = notes.store_lock().unwrap();
@@ -2846,23 +2845,8 @@ mod tests {
                     &WorkspacePath::parse("allowed/in-scope.md").unwrap(),
                 )
                 .unwrap();
-            // Insert active draft in allowed/.
-            catalog
-                .insert_draft(
-                    &catalog_cp.document,
-                    draft_id,
-                    &WorkspacePath::parse("allowed/draft.md").unwrap(),
-                    None,
-                )
-                .unwrap();
-            let draft_room = crate::workspace::note_room(draft_id);
-            let draft_cp = store.load(&draft_room).unwrap();
-            crate::workspace::write_note_content(&draft_cp.document, "# Draft").unwrap();
             store
-                .save_all(&[
-                    (crate::workspace::CATALOG_ROOM, &catalog_cp),
-                    (draft_room.as_str(), &draft_cp),
-                ])
+                .save(crate::workspace::CATALOG_ROOM, &catalog_cp)
                 .unwrap();
             (allowed_id, other_id)
         };
@@ -2882,9 +2866,8 @@ mod tests {
             store.save(&room, &cp).unwrap();
         };
 
-        // 1. Incremental drain: write to published notes, draft, and loser claim.
+        // 1. Incremental drain: write to published notes and loser claim.
         write_foreign_plugin(allowed_id, r#""in-scope-owner""#);
-        write_foreign_plugin(draft_id, r#""draft-owner""#);
         write_foreign_plugin(loser_id, r#""loser-owner""#);
         write_foreign_plugin(other_id, r#""other-owner""#);
 
@@ -2897,7 +2880,7 @@ mod tests {
             .collect();
         assert_eq!(
             paths,
-            BTreeSet::from(["allowed/in-scope.md", "allowed/draft.md", "other/note.md"])
+            BTreeSet::from(["allowed/in-scope.md", "other/note.md"])
         );
         let prop_values: BTreeSet<(&str, &str)> = inc
             .updated_properties
@@ -2908,7 +2891,6 @@ mod tests {
             prop_values,
             BTreeSet::from([
                 ("allowed/in-scope.md", "in-scope-owner"),
-                ("allowed/draft.md", "draft-owner"),
                 ("other/note.md", "other-owner"),
             ])
         );
@@ -2930,7 +2912,7 @@ mod tests {
             BTreeSet::from(["allowed/in-scope.md", "other/note.md"])
         );
 
-        // 3. Explicit full_refresh readback keeps winners and drafts and excludes losers.
+        // 3. Explicit full_refresh readback keeps winners and excludes losers.
         let full = notes
             .read_note_observation_properties(Vec::new(), true)
             .unwrap();
@@ -2947,12 +2929,6 @@ mod tests {
                 .iter()
                 .any(|p| p.storage_path == "other/note.md"),
             "full_refresh must include other published note"
-        );
-        assert!(
-            full.updated_properties
-                .iter()
-                .any(|p| p.storage_path == "allowed/draft.md"),
-            "full_refresh must include active draft"
         );
         assert!(
             full.updated_properties
