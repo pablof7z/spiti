@@ -222,12 +222,10 @@ enum SpitiReviewFixtures {
         profileStore: UserProfileStore
     ) async throws -> WorkspaceStore {
         let directory = location.directory(in: storageDirectory)
-        let namespace = folder == nil ? location.storageIdentifier : nil
         guard folder == nil else {
             return try WorkspaceStore(
                 rootDirectory: directory,
                 folder: folder,
-                cacheNamespace: namespace,
                 profileStore: profileStore
             )
         }
@@ -237,14 +235,12 @@ enum SpitiReviewFixtures {
             let fault = SimulatedWorkspaceSaveFault()
             store = try WorkspaceStore(
                 rootDirectory: directory,
-                cacheNamespace: namespace,
                 profileStore: profileStore,
                 beforeSave: fault.check
             )
         } else {
             store = try WorkspaceStore(
                 rootDirectory: directory,
-                cacheNamespace: namespace,
                 profileStore: profileStore
             )
         }
@@ -650,6 +646,16 @@ enum SpitiReviewFixtures {
             """)
 
         case .sidebarShowcase:
+            if isUnlinkedCommandReview {
+                try store.upsertLayout(WorkspaceLayoutDefinition(
+                    id: WorkspaceLayoutID(rawValue: "focus"),
+                    order: 1,
+                    name: "Focus",
+                    icon: "🎯",
+                    rootPaths: ["/projects"],
+                    pinnedPaths: []
+                ))
+            }
             let calendar = Calendar.current
             let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date())
             store.edit("home.md", text: """

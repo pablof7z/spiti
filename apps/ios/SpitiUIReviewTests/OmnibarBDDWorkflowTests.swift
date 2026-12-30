@@ -854,4 +854,101 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         capture("Omnibar Layout Switch New Window", in: app)
         #endif
     }
+
+    @MainActor
+    func testScenario9SavedLayoutPinOpensWorkspacePickerAfterReopening() throws {
+        #if !(os(macOS) || targetEnvironment(macCatalyst))
+        throw XCTSkip("Exercises Mac Catalyst path pinning and workspace layout selection.")
+        #else
+        let app = launchSidebarShowcase(unlinkedCommands: true)
+        let elements = app.descendants(matching: .any)
+        _ = openOmnibar(in: app)
+        app.typeText(">Layout: Switch to")
+        pressKey(.rightArrow, in: app)
+        let targetRow = optionRow("option.param.disposition", in: app)
+        XCTAssertTrue(targetRow.waitForExistence(timeout: 5), app.debugDescription)
+        for _ in 0..<4 where !isRowSelected(targetRow) {
+            pressKey(.downArrow, in: app)
+        }
+        XCTAssertTrue(isRowSelected(targetRow), app.debugDescription)
+        pressKey(.rightArrow, in: app)
+        app.typeText("New Window")
+        let newWindow = optionRow("param.choice.disposition.new-window", in: app)
+        XCTAssertTrue(newWindow.waitForExistence(timeout: 5), app.debugDescription)
+        pressKey(.return, in: app)
+
+        let saveRow = optionRow("option.save-as-command", in: app)
+        XCTAssertTrue(saveRow.waitForExistence(timeout: 5), app.debugDescription)
+        for _ in 0..<5 where !isRowSelected(saveRow) {
+            pressKey(.downArrow, in: app)
+        }
+        XCTAssertTrue(isRowSelected(saveRow), app.debugDescription)
+        pressKey(.return, in: app)
+        XCTAssertTrue(elements["launcher-options-save-title-prompt"].firstMatch.waitForExistence(timeout: 5))
+        app.typeText("Focus Layout")
+        pressKey(.return, in: app)
+        let saved = elements.matching(identifier: "launcher-row-cmd:action")
+            .containing(NSPredicate(format: "label CONTAINS[c] 'Focus Layout'")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5), app.debugDescription)
+        dismissOmnibar(in: app)
+
+        let projects = elements["sidebar-note-projects.md"].firstMatch
+        activateElement(projects)
+        _ = openOmnibar(in: app)
+        app.typeText(">Page Settings")
+        let pageSettings = elements.matching(identifier: "launcher-row-cmd:action")
+            .containing(NSPredicate(format: "label == 'Page Settings' OR label BEGINSWITH 'Page Settings,'")).firstMatch
+        XCTAssertTrue(pageSettings.waitForExistence(timeout: 5), app.debugDescription)
+        pressKey(.return, in: app)
+        let pinSettings = elements["path-settings-pinned-commands-row"].firstMatch
+        XCTAssertTrue(pinSettings.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(pinSettings)
+        let addPin = elements["path-pinned-commands-add-button"].firstMatch
+        XCTAssertTrue(addPin.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(addPin)
+        let focusCommand = app.buttons.matching(NSPredicate(format: "label == %@", "Focus Layout")).firstMatch
+        XCTAssertTrue(focusCommand.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(focusCommand)
+        let closeSettings = elements["path-settings-close"].firstMatch
+        XCTAssertTrue(closeSettings.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(closeSettings)
+
+        app.terminate()
+        app.launch()
+        #if os(macOS)
+        app.activate()
+        #endif
+        let reopenedScene = app.windows.matching(identifier: "SceneWindow").firstMatch
+        XCTAssertTrue(reopenedScene.waitForExistence(timeout: 15), app.debugDescription)
+        _ = openOmnibar(in: app)
+        app.typeText("Tile samples")
+        let descendant = elements.matching(identifier: "launcher-row-note")
+            .containing(NSPredicate(format: "label CONTAINS[c] 'Tile samples'")).firstMatch
+        XCTAssertTrue(descendant.waitForExistence(timeout: 5), app.debugDescription)
+        pressKey(.rightArrow, in: app)
+        XCTAssertTrue(elements["launcher-scope-breadcrumbs"].firstMatch.waitForExistence(timeout: 5))
+        app.typeText("Focus Layout")
+        let inheritedPin = elements.matching(identifier: "launcher-row-cmd:action")
+            .containing(NSPredicate(format: "label CONTAINS[c] 'Focus Layout'")).firstMatch
+        XCTAssertTrue(inheritedPin.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Saved Focus Layout Pin on Descendant", in: app)
+
+        let windows = app.windows.matching(identifier: "SceneWindow")
+        let windowCount = windows.count
+        pressKey(.return, in: app)
+        let focus = optionRow("param.choice.layout.focus", in: app)
+        let defaultLayout = optionRow("param.choice.layout.default", in: app)
+        XCTAssertTrue(focus.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(defaultLayout.exists, app.debugDescription)
+        XCTAssertEqual(windows.count, windowCount)
+        capture("Inherited Focus Layout Picker", in: app)
+        app.typeText("Focus")
+        pressKey(.return, in: app)
+        waitUntil(timeout: 8, message: "Expected exactly one new Focus window.\n\(app.debugDescription)") {
+            windows.count == windowCount + 1
+        }
+        capture("Focus Layout After Inherited Pin", in: app)
+        #endif
+    }
+
 }
