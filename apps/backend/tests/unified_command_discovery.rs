@@ -136,6 +136,12 @@ async fn start_mock_mac_app(
                             }
                         ]
                     }),
+                    ("normal", "run")
+                        if req.pointer("/params/allow_prompt") == Some(&Value::Bool(false)) =>
+                    {
+                        run_hits.fetch_add(1, Ordering::SeqCst);
+                        json!({"ok": false, "error": "Missing required command input: layout."})
+                    }
                     (_, "run") => {
                         run_hits.fetch_add(1, Ordering::SeqCst);
                         let id = req
@@ -168,6 +174,57 @@ fn run_spiti(daemon_sock: &Path, app_sock: &Path, args: &[&str]) -> std::process
         .env("SPITI_APP_PATH", "/nonexistent/Spiti+.app")
         .output()
         .expect("spawn spiti")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_run_reports_unavailable_owner_and_uncertain_reply_without_retry() {
+    let dir = TempDir::new().unwrap();
+    let daemon_sock = dir.path().join("daemon.sock");
+    let app_sock = dir.path().join("app.sock");
+    let args = ["run", "plugin.mosaico.send-action", "--path", "/review"];
+    let stopped = run_spiti(&daemon_sock, &app_sock, &args);
+    assert!(!stopped.status.success());
+    assert!(String::from_utf8_lossy(&stopped.stderr).contains("owner unavailable"));
+    assert!(!daemon_sock.exists());
+
+    let listener = UnixListener::bind(&daemon_sock).unwrap();
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut connection = BufReader::new(stream);
+        let mut line = String::new();
+        connection.read_line(&mut line).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap()["op"],
+            "list_commands"
+        );
+        connection.get_mut().write_all(concat!(
+            r#"{"ok":true,"commands":[{"id":"plugin.mosaico.send-action","title":"Send Action","description":"Send","scope":"path","execution_mode":"headless","input_schema":{},"produces_output":false,"available":true}]}"#,
+            "\n"
+        ).as_bytes()).await.unwrap();
+        drop(connection);
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut connection = BufReader::new(stream);
+        line.clear();
+        connection.read_line(&mut line).await.unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["op"], "run_command");
+        assert_eq!(request["id"], "plugin.mosaico.send-action");
+        assert_eq!(request["path"], "/review");
+        drop(connection);
+
+        listener
+    });
+    let reply_lost = run_spiti(&daemon_sock, &app_sock, &args);
+    assert!(!reply_lost.status.success());
+    let stderr = String::from_utf8_lossy(&reply_lost.stderr);
+    assert!(stderr.contains("execution outcome is unknown"), "{stderr}");
+    let listener = daemon.await.unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
 }
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
@@ -453,6 +510,24 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
         "ran:plugin.mosaico.mount-view"
     );
     assert_eq!(run_hits.load(Ordering::SeqCst), 2);
+
+    let no_prompt = run_spiti(
+        &daemon_sock,
+        &app_sock,
+        &["run", "layout.switch", "--no-prompt"],
+    );
+    assert!(!no_prompt.status.success());
+    assert!(
+        String::from_utf8_lossy(&no_prompt.stderr)
+            .contains("Missing required command input: layout")
+    );
+    let allow_prompt = run_spiti(&daemon_sock, &app_sock, &["run", "layout.switch"]);
+    assert!(allow_prompt.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&allow_prompt.stdout).trim(),
+        "ran:layout.switch"
+    );
+    assert_eq!(run_hits.load(Ordering::SeqCst), 4);
 
     app_task.abort();
     let _ = std::fs::remove_file(&app_sock);

@@ -158,6 +158,9 @@ extension WorkspaceSceneCommandDispatcher {
         if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.layoutSwitch, input: input, canPrompt: canPrompt) {
             return .executed(nil)
         }
+        if input.arguments[LayoutSwitchArgs.layout]?.isBoundValue != true {
+            return .failed(reason: "Missing required command input: layout.")
+        }
         return .failed(reason: "Choose a layout to switch to.")
     }
 
@@ -342,7 +345,7 @@ extension WorkspaceSceneCommandDispatcher {
         ) {
             return .unavailable(reason: reason)
         }
-        let canPrompt = input.mode == .interactive && input.pipelineExecution == nil
+        let canPrompt = input.allowPrompt && input.pipelineExecution == nil
         let launcherToken = canPrompt && launcherSession.isOpen
             ? launcherSession.presentation.selectionToken : nil
         let canProceed = {

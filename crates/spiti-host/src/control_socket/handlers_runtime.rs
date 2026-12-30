@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use notes_peer::plugins::PluginRegistry;
 
 use crate::{
     cli_path::{display_storage_path, missing_note_error, resolve_existing_with_hint},
@@ -17,15 +18,34 @@ pub(super) async fn handle_runtime(
     manager: &Arc<GroupManager>,
 ) -> ControlResponse {
     match request {
-        ControlRequest::PluginAction {
+        ControlRequest::RunCommand {
             group,
-            plugin_id,
-            action,
+            id,
             path,
+            allow_prompt,
             payload,
             author,
             role,
         } => {
+            if !PluginRegistry::from_compiled().owns_headless_command(&id) {
+                return ControlResponse::Error {
+                    ok: false,
+                    error: "owner_unavailable".into(),
+                    message: format!("This daemon does not own '{id}'."),
+                };
+            }
+            let Some(path) = path.filter(|path| !path.trim().is_empty()) else {
+                let message = if allow_prompt {
+                    "Missing required command input: path (--path). No presenter is available."
+                } else {
+                    "Missing required command input: path (--path)."
+                };
+                return ControlResponse::Error {
+                    ok: false,
+                    error: "missing_input".into(),
+                    message: message.into(),
+                };
+            };
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
                 Err(err) => return group_resolve_error_response(err),
@@ -40,15 +60,7 @@ pub(super) async fn handle_runtime(
                 };
                 let canonical_logical = resolver.logical_for_storage(&storage).as_str().to_owned();
                 let res = peer
-                    .invoke_plugin_note_action_internal(
-                        &canonical_logical,
-                        &plugin_id,
-                        &action,
-                        payload,
-                        author,
-                        role,
-                        None,
-                    )
+                    .invoke_headless_command(&canonical_logical, &id, payload, author, role, None)
                     .map_err(|err| anyhow::anyhow!("{err}"))?;
                 Ok(serde_json::json!({
                     "path": canonical_logical,

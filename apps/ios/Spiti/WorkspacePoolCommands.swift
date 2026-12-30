@@ -208,6 +208,7 @@ extension WorkspacePool {
             return .unavailable("The requested workspace is not linked on this device.")
         }
         input.workspaceGroupID = targetGroupID
+        input.allowPrompt = command.allowPrompt && command.activate
 
         let destination = router.dispatchDestination(
             for: target, allowUnmanagedWindow: targetGroupID == nil

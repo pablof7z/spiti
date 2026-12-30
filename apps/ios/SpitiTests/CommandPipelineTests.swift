@@ -759,6 +759,54 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(plugin.inspections, inspectionsBeforeDiscovery)
     }
 
+    func testSavedCaptureAndOpenUsesTheCreatedNotesURIWithoutPrompting() async throws {
+        let store = try makeCommandPipelineTestStore()
+        store.edit("projects/seed.md", text: "# Seed\n")
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {}
+        )
+        let scene = UUID().uuidString
+        var openedURI: CommandValue?
+        workspace.commandBridge.dispatchHandler = { target, input in
+            if target == .command(id: CommandID.openURI) {
+                openedURI = input.arguments["uri"]
+                XCTAssertTrue(store.paths.contains("projects/field-notes.md"))
+            }
+            return await workspace.dispatchCommandTargetAsync(target, input: input)
+        }
+        workspace.syncSceneRegistrations(sceneID: scene, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true))
+        defer {
+            WorkspaceCommandRouter.shared.unregister(sceneID: scene, token: workspace.commandBridge.commandToken)
+            store.pluginHost.unregisterScene(sceneID: scene, token: workspace.commandBridge.pluginToken)
+        }
+
+        let pipeline = CommandPipeline(title: "Capture and Open", steps: [
+            CommandPipelineStep(commandID: CommandID.newNote),
+            CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .output(stepIndex: 0, field: "uri")]),
+        ])
+        let registry = CompositeCommandRegistry.shared
+        let saved = try await saveBuiltInPipelineFixture(pipeline, to: registry)
+        XCTAssertTrue(saved)
+        defer { registry.delete(id: pipeline.id) }
+        let before = Set(store.paths)
+
+        let result = await workspace.dispatchCommandTargetAsync(
+            .pipeline(id: pipeline.id),
+            input: .interactive(arguments: ["0.directory": .string("/projects"), "0.title": .string("Field notes")])
+        )
+        XCTAssertTrue(result.isExecuted, "\(result)")
+        XCTAssertEqual(Set(store.paths).subtracting(before), ["projects/field-notes.md"])
+        XCTAssertNotNil(openedURI)
+        XCTAssertEqual(openedURI, result.returnedValue?.field("uri"))
+        XCTAssertEqual(result.returnedValue?.field("path"), .string("/projects/field-notes"))
+        XCTAssertFalse(workspace.launcherSession.isOpen)
+    }
+
     func testPipelineReadinessRejectsMissingAndUnknownInputsBeforeDispatch() async throws {
         let store = try makeCommandPipelineTestStore()
         store.edit("projects/first.md", text: "# First\n")
@@ -813,6 +861,30 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(unknown, .failed(reason: "Unknown command input '2.unknown'."))
         XCTAssertTrue(openedLayouts.isEmpty)
         XCTAssertFalse(workspace.launcherSession.isOpen)
+
+        var allowPrompt = CommandInvocationInput.programmatic()
+        allowPrompt.allowPrompt = true
+        let prompted = await workspace.dispatchCommandTargetAsync(target, input: allowPrompt)
+        XCTAssertTrue(prompted.isExecuted)
+        XCTAssertTrue(openedLayouts.isEmpty)
+        var session = try XCTUnwrap(workspace.launcherSession.presentation.commandSession)
+        XCTAssertEqual(session.snapshot?.mode, .programmatic)
+        XCTAssertNil(session.snapshot?.logicalPath)
+        XCTAssertNil(session.snapshot?.selection)
+        XCTAssertEqual(session.activeStepIndex, 1)
+        XCTAssertEqual(session.activeParameter?.id, "uri")
+        XCTAssertEqual(session.commitTextParameter(value: ""), .noop)
+        XCTAssertEqual(session.activeStepIndex, 1)
+        XCTAssertEqual(session.commitTextParameter(value: "/projects/first"), .drilled)
+        XCTAssertEqual(session.activeStepIndex, 2)
+        XCTAssertEqual(session.steps[1].literalArguments["uri"], .string("/projects/first"))
+        XCTAssertTrue(openedLayouts.isEmpty)
+        XCTAssertEqual(session.commitTextParameter(value: "/projects/second"), .execute(refreshSelectorID: nil))
+        let completed = await workspace.handleLauncherDispatch(.pipeline(
+            steps: session.toPipelineSteps(), snapshot: session.snapshot, validate: true
+        ))
+        XCTAssertEqual(completed, .dismissed)
+        XCTAssertEqual(openedLayouts, [focus])
     }
 
     func testOutputBindingCannotSelectADynamicSchema() {

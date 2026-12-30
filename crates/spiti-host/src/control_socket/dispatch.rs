@@ -37,7 +37,7 @@ pub(super) async fn dispatch(
         ControlRequest::TreeEdit { .. }
         | ControlRequest::Attach { .. }
         | ControlRequest::Move { .. } => handle_edits(request, manager).await,
-        ControlRequest::PluginAction { .. }
+        ControlRequest::RunCommand { .. }
         | ControlRequest::PresenceSet { .. }
         | ControlRequest::PresenceClear { .. }
         | ControlRequest::PresenceList { .. } => handle_runtime(request, manager).await,

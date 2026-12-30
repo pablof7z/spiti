@@ -552,6 +552,10 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) background: bool,
 
+    /// Fail when required inputs are missing, without presenting an input picker
+    #[arg(long)]
+    pub(crate) no_prompt: bool,
+
     /// Target logical note path for path-scoped commands (e.g. `plugin.pad.list`)
     #[arg(long, value_name = "PATH")]
     pub(crate) path: Option<String>,

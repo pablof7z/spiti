@@ -7,6 +7,7 @@ import UIKit
 struct MacAppRunCommand: Equatable, Sendable {
     let id: String
     let activate: Bool
+    let allowPrompt: Bool
     let path: String?
     let workspaceGroupID: UUID?
     let invocationContext: CommandValue?
@@ -15,6 +16,7 @@ struct MacAppRunCommand: Equatable, Sendable {
     init(
         id: String,
         activate: Bool = true,
+        allowPrompt: Bool = false,
         path: String? = nil,
         workspaceGroupID: UUID? = nil,
         invocationContext: CommandValue? = nil,
@@ -22,6 +24,7 @@ struct MacAppRunCommand: Equatable, Sendable {
     ) {
         self.id = id
         self.activate = activate
+        self.allowPrompt = allowPrompt
         self.path = path
         self.workspaceGroupID = workspaceGroupID
         self.invocationContext = invocationContext
@@ -56,6 +59,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
     private struct RawRunParams: Decodable {
         let id: String?
         let activate: Bool?
+        let allowPrompt: Bool?
         let path: String?
         let workspaceGroupID: UUID?
         let invocationContext: CommandValue?
@@ -64,6 +68,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         private enum CodingKeys: String, CodingKey {
             case id
             case activate
+            case allowPrompt = "allow_prompt"
             case path
             case workspaceGroupID = "workspace_address"
             case invocationContext = "invocation_context"
@@ -88,6 +93,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
             self = .run(MacAppRunCommand(
                 id: normalizedID,
                 activate: rawParams?.activate ?? true,
+                allowPrompt: rawParams?.allowPrompt ?? false,
                 path: rawParams?.path,
                 workspaceGroupID: rawParams?.workspaceGroupID,
                 invocationContext: rawParams?.invocationContext,

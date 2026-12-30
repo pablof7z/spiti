@@ -169,6 +169,7 @@ pub(crate) fn build_open_run_request(
         params: Some(MacUiRunParams {
             id: "workspace.open-uri".to_owned(),
             activate,
+            allow_prompt: false,
             path: None,
             // Canonical spiti:// URI is the sole destination; omit workspace_address.
             workspace_address: None,

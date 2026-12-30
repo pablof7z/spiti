@@ -1342,6 +1342,30 @@ fn admit_note_action(
 }
 
 impl LocalNotes {
+    pub fn invoke_headless_command(
+        &self,
+        logical_path: &str,
+        id: &str,
+        payload: serde_json::Value,
+        author: String,
+        role: String,
+        invocation_context: Option<spiti_plugin_api::CommandInvocationContext>,
+    ) -> Result<NoteActionExecutionResult, FfiPluginError> {
+        let (plugin, action) = self
+            .plugin_registry()
+            .headless_command(id)
+            .ok_or_else(|| PluginError::NotFound(format!("Headless command '{id}'")))?;
+        self.invoke_plugin_note_action_internal(
+            logical_path,
+            plugin,
+            action,
+            payload,
+            author,
+            role,
+            invocation_context,
+        )
+    }
+
     /// Rust-internal parsed variant of `invoke_plugin_note_action` taking a parsed
     /// `serde_json::Value` payload and returning a parsed `NoteActionExecutionResult`.
     #[allow(clippy::too_many_arguments)]

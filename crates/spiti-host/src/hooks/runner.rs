@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use notes_peer::{LocalNotes, spiti_plugin_api::parse_canonical_plugin_command_id};
+use notes_peer::{LocalNotes, plugins::PluginRegistry};
 
 use crate::{
     change_attribution::now_epoch_ms,
@@ -101,16 +101,6 @@ fn build_hook_env(payload: &HookPayload) -> Vec<(String, String)> {
     vars
 }
 
-fn resolve_compiled_headless_plugin_action(command_id: &str) -> Option<(String, String)> {
-    let (plugin_id, action_id) = parse_canonical_plugin_command_id(command_id)?;
-    let registry = notes_peer::plugins::PluginRegistry::from_compiled();
-    if registry.owns_headless_command(command_id) {
-        Some((plugin_id.to_owned(), action_id.to_owned()))
-    } else {
-        None
-    }
-}
-
 async fn check_headless_hook_owner(
     bridge: &dyn MacUiCommandBridge,
     command_id: &str,
@@ -153,9 +143,10 @@ pub async fn execute_hook(
         let normalized_command_id = app_cmd.command_id.trim().to_ascii_lowercase();
 
         let owner_check_started = Instant::now();
-        let headless = resolve_compiled_headless_plugin_action(&normalized_command_id);
+        let headless =
+            PluginRegistry::from_compiled().owns_headless_command(&normalized_command_id);
         let owner_error = match (&headless, &ui_bridge) {
-            (Some(_), Some(bridge)) => match tokio::time::timeout(
+            (true, Some(bridge)) => match tokio::time::timeout(
                 timeout_dur,
                 check_headless_hook_owner(bridge.as_ref(), &normalized_command_id),
             )
@@ -178,7 +169,7 @@ pub async fn execute_hook(
                 duration_ms: owner_check_started.elapsed().as_millis() as u64,
                 error: Some(truncate_utf8(&error, MAX_ERROR_SNIPPET_BYTES)),
             }
-        } else if let Some((plugin_id, action_id)) = headless {
+        } else if headless {
             let timeout_hook_id = hook_id.clone();
             let timeout_group_label = group_label.clone();
             let timeout_note_path = note_path.clone();
@@ -205,10 +196,9 @@ pub async fn execute_hook(
                         .map(|(k, v)| (k, serde_json::Value::String(v)))
                         .collect(),
                 );
-                match peer.invoke_plugin_note_action_internal(
+                match peer.invoke_headless_command(
                     &note_path,
-                    &plugin_id,
-                    &action_id,
+                    &normalized_command_id,
                     payload,
                     HOOK_LOOPBACK_SESSION_ID.to_owned(),
                     "agent".to_owned(),
@@ -302,6 +292,7 @@ pub async fn execute_hook(
             let params = MacUiRunParams {
                 id: normalized_command_id.clone(),
                 activate: app_cmd.activate,
+                allow_prompt: false,
                 path: Some(note_path.clone()),
                 workspace_address: Some(workspace_group_id),
                 invocation_context: Some(invocation_ctx),

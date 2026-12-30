@@ -29,6 +29,7 @@ struct CommandInvocationInput: Equatable, Sendable {
     var logicalPath: String?
     var arguments: [String: CommandValue]
     var invocationContext: CommandValue?
+    var allowPrompt: Bool
     var dismissNavigationOverlays = false
     var sourcePaneID: UUID?
     var workspaceGroupID: UUID?
@@ -43,6 +44,7 @@ struct CommandInvocationInput: Equatable, Sendable {
         invocationContext: CommandValue? = nil
     ) {
         self.mode = mode
+        self.allowPrompt = mode == .interactive
         self.logicalPath = logicalPath
         self.arguments = arguments
         self.invocationContext = invocationContext
