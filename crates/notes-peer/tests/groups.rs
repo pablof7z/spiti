@@ -515,3 +515,71 @@ async fn people_validate_successor_rejects_erased_revocation_tombstones_on_remot
     peer.pause().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn local_commands_and_pins_stay_out_of_ordinary_peer_sync_on_linking() -> Result<()> {
+    use notes_peer::{CommandFileError, CommandPinCell, LocalNotes};
+
+    let fixture = tempdir()?;
+    let founder_path = fixture
+        .path()
+        .join("founder.sqlite")
+        .to_string_lossy()
+        .into_owned();
+    let peer_path = fixture
+        .path()
+        .join("peer.sqlite")
+        .to_string_lossy()
+        .into_owned();
+    let founder = LocalNotes::open(founder_path.clone())?;
+    let peer = LocalNotes::open(peer_path.clone())?;
+    let file = founder.create_command_file(
+        uuid::Uuid::new_v4().to_string(),
+        r#"{"title":"Local Focus","steps":[{"number":0,"command":"layout.switch"}],"next_input_number":1}"#.into(),
+    )?;
+    founder.write_command_pin_cell(
+        CommandPinCell {
+            settings_path: ".settings.json".into(),
+            child: None,
+        },
+        None,
+        Some(vec![file.path.clone()]),
+    )?;
+    founder.save_note("shared.md".into(), "# Ordinary note".into())?;
+
+    founder.create_group("Home".into(), "Alex".into(), true)?;
+    founder.start_sync().await?;
+    peer.enroll(founder.issue_invite("Bob".into())?, true)
+        .await?;
+    peer.synchronize().await?;
+    assert_eq!(peer.notes()?[0].path, "shared.md");
+
+    peer.save_note("from-peer.md".into(), "# Peer note".into())?;
+    peer.synchronize().await?;
+    assert!(
+        founder
+            .notes()?
+            .iter()
+            .any(|note| note.path == "from-peer.md")
+    );
+    assert!(matches!(
+        founder.read_command_file(file.path),
+        Err(CommandFileError::Unavailable)
+    ));
+    drop(peer);
+    let reopened = LocalNotes::open(peer_path.clone())?;
+    assert!(
+        reopened
+            .notes()?
+            .iter()
+            .any(|note| note.path == "shared.md")
+    );
+    let db = rusqlite::Connection::open(peer_path)?;
+    for table in ["command_file", "command_pin_cell"] {
+        let count: i64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })?;
+        assert_eq!(count, 0, "peer received rows in {table}");
+    }
+    Ok(())
+}
