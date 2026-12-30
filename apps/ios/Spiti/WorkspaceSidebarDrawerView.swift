@@ -59,7 +59,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
     @State private var isDraggingHorizontally = false
     @State private var pendingDeletePaths: [String] = []
     @State private var deleteErrorMessage: String?
-    @State private var bottomBarHeight: CGFloat = 0
 
     private var drawerAnimation: Animation? {
         reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88)
@@ -104,13 +103,14 @@ struct WorkspaceSidebarDrawerOverlay: View {
         )
         let startPagePath = store.resolvedStartPageStoragePath
         let startPageIcon = startPagePath.flatMap { store.linkMetadataEntry(forPath: $0)?.icon }
+        let defaultIcon = SidebarSwitcherLayoutPresentation.resolvedDefaultIcon(
+            startPagePath: startPagePath,
+            startPageIcon: startPageIcon,
+            folderIconImage: { store.folderIconImage(forDirectory: $0) },
+            noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) }
+        )
         let activeIcon: ResolvedLayoutIcon? = activeLayout.id.isDefault
-            ? SidebarSwitcherLayoutPresentation.resolvedDefaultIcon(
-                startPagePath: startPagePath,
-                startPageIcon: startPageIcon,
-                folderIconImage: { store.folderIconImage(forDirectory: $0) },
-                noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) }
-            )
+            ? defaultIcon
             : SidebarSwitcherLayoutPresentation.resolvedIcon(
                 for: activeLayout,
                 sidebarTree: tree,
@@ -122,6 +122,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
             activeLayout: activeLayout,
             allLayouts: store.layouts,
             rootNotePath: activeLayout.id.isDefault ? startPagePath : projection.scopedRootNotePath,
+            defaultIcon: defaultIcon,
             activeIcon: activeIcon
         )
 
@@ -183,6 +184,10 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     onActivateLayoutHeader: { activateLayoutHeader(projection: projection) },
                     onSelectLayout: onSelectLayout,
                     onDeleteLayout: onDeleteLayout,
+                    onOpenSettings: {
+                        dismissDrawer()
+                        onOpenSettings()
+                    },
                     onSwitchToDefaultLayout: projection.isMissingConfiguredRoot ? { onSelectLayout?(.default) } : nil,
                     onOpenFolderInNewLayout: onOpenFolderInNewLayout,
                     hoistRootPath: projection.hoistRootPath,
@@ -263,13 +268,14 @@ struct WorkspaceSidebarDrawerOverlay: View {
                             handler(resolved, notePath)
                         }
                     },
-                    extraContentInsets: UIEdgeInsets(top: 0, left: 0, bottom: bottomBarHeight, right: 0)
+                    extraContentInsets: .zero
                 )
                 .ignoresSafeArea(edges: .bottom)
                 .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-                .safeAreaBar(edge: .bottom, spacing: 0) {
-                    drawerFooterBar
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    WorkspaceDownloadIndicator(download: download)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
                 }
                 .frame(width: drawerWidth)
                 .frame(maxHeight: .infinity)
@@ -417,42 +423,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
                 WorkspaceSidebarTree.ancestorIDs(forNotePath: notePath, in: tree)
             )
         }
-    }
-
-    private var drawerFooterBar: some View {
-        HStack(spacing: 4) {
-            WorkspaceDownloadIndicator(download: download)
-            Spacer(minLength: 0)
-
-            if let onOpenLauncher {
-                Button {
-                    dismissDrawer()
-                    onOpenLauncher()
-                } label: {
-                    Image(systemName: "command")
-                        .font(.body)
-                        .foregroundStyle(Color(.secondaryLabel))
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Launcher")
-                .accessibilityIdentifier("sidebar-drawer-launcher-button")
-            }
-
-            Button(action: onOpenSettings) {
-                Image(systemName: "gearshape")
-                    .font(.body)
-                    .foregroundStyle(Color(.secondaryLabel))
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Settings, \(groupTitle)")
-            .accessibilityIdentifier("tree-sheet-settings-button")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
     }
 
     private func performDrawerDelete(_ paths: [String]) {

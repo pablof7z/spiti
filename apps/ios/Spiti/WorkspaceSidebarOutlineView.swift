@@ -32,6 +32,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var onActivateLayoutHeader: (() -> Void)? = nil
     var onSelectLayout: ((WorkspaceLayoutID) -> Void)? = nil
     var onDeleteLayout: ((WorkspaceLayoutID) -> Void)? = nil
+    var onOpenSettings: (() -> Void)? = nil
     var onSwitchToDefaultLayout: (() -> Void)? = nil
     var onOpenFolderInNewLayout: ((String) -> Void)? = nil
     var onToggleFilterPath: ((String) -> Void)? = nil
@@ -93,6 +94,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onActivateLayoutHeader = onActivateLayoutHeader
         controller.onSelectLayout = onSelectLayout
         controller.onDeleteLayout = onDeleteLayout
+        controller.onOpenSettings = onOpenSettings
         controller.onSwitchToDefaultLayout = onSwitchToDefaultLayout
         controller.onOpenFolderInNewLayout = onOpenFolderInNewLayout
         controller.fullTreeForLayoutIcons = fullTreeForLayoutIcons
@@ -152,6 +154,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onActivateLayoutHeader = onActivateLayoutHeader
         controller.onSelectLayout = onSelectLayout
         controller.onDeleteLayout = onDeleteLayout
+        controller.onOpenSettings = onOpenSettings
         controller.onSwitchToDefaultLayout = onSwitchToDefaultLayout
         controller.onOpenFolderInNewLayout = onOpenFolderInNewLayout
         controller.fullTreeForLayoutIcons = fullTreeForLayoutIcons
@@ -1279,6 +1282,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onActivateLayoutHeader: (() -> Void)?
     var onSelectLayout: ((WorkspaceLayoutID) -> Void)?
     var onDeleteLayout: ((WorkspaceLayoutID) -> Void)?
+    var onOpenSettings: (() -> Void)?
     var onSwitchToDefaultLayout: (() -> Void)?
     var onOpenFolderInNewLayout: ((String) -> Void)?
     private var alreadySelectedNoteIDAtTouchDown: String?
@@ -2976,8 +2980,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             listCell.setTreeGuideDepth(0)
             listCell.setUnread(false, leadingOffset: 0)
             if let accessory = SidebarLayoutHeaderConfigurator.makeSwitcherAccessory(
-                state: header, fullTree: self.fullTreeForLayoutIcons, folderIconImage: self.folderIconImage,
-                noteIconImage: self.noteIconImage, onSelectLayout: self.onSelectLayout, onDeleteLayout: self.onDeleteLayout
+                state: header, anchorCell: listCell, fullTree: self.fullTreeForLayoutIcons,
+                folderIconImage: self.folderIconImage, noteIconImage: self.noteIconImage,
+                isCompactTouch: self.mode == .compactDrawer, onSelectLayout: self.onSelectLayout,
+                onDeleteLayout: self.onDeleteLayout, onOpenSettings: self.onOpenSettings
             ) {
                 listCell.accessories = [accessory]
             } else {

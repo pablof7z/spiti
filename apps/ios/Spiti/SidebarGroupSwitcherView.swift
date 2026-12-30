@@ -90,7 +90,24 @@ struct SidebarLayoutHeaderState: Equatable {
     let activeLayout: WorkspaceLayoutDefinition
     let allLayouts: [WorkspaceLayoutDefinition]
     let rootNotePath: String?
+    let defaultIcon: ResolvedLayoutIcon?
     let activeIcon: ResolvedLayoutIcon?
+
+    init(
+        groupTitle: String,
+        activeLayout: WorkspaceLayoutDefinition,
+        allLayouts: [WorkspaceLayoutDefinition],
+        rootNotePath: String?,
+        defaultIcon: ResolvedLayoutIcon? = nil,
+        activeIcon: ResolvedLayoutIcon?
+    ) {
+        self.groupTitle = groupTitle
+        self.activeLayout = activeLayout
+        self.allLayouts = allLayouts
+        self.rootNotePath = rootNotePath
+        self.defaultIcon = defaultIcon ?? (activeLayout.id.isDefault ? activeIcon : nil)
+        self.activeIcon = activeIcon
+    }
 
     var displayTitle: String {
         activeLayout.id.isDefault ? groupTitle : activeLayout.name
@@ -101,7 +118,7 @@ struct SidebarLayoutHeaderState: Equatable {
     }
 
     var showsSwitcherButton: Bool {
-        allLayouts.count > 1
+        true
     }
 }
 
@@ -153,62 +170,16 @@ enum SidebarLayoutHeaderConfigurator {
 
     static func makeSwitcherAccessory(
         state: SidebarLayoutHeaderState,
+        anchorCell: UIView,
         fullTree: [WorkspaceSidebarNode],
         folderIconImage: ((String) -> UIImage?)?,
         noteIconImage: ((String, String?) -> UIImage?)?,
+        isCompactTouch: Bool,
         onSelectLayout: ((WorkspaceLayoutID) -> Void)?,
-        onDeleteLayout: ((WorkspaceLayoutID) -> Void)?
+        onDeleteLayout: ((WorkspaceLayoutID) -> Void)?,
+        onOpenSettings: (() -> Void)?
     ) -> UICellAccessory? {
-        guard state.showsSwitcherButton, let onSelectLayout else { return nil }
-
-        var layoutItems: [UIMenuElement] = state.allLayouts.map { layout in
-            let isActive = (layout.id == state.activeLayout.id)
-            let resolved: ResolvedLayoutIcon? = layout.id.isDefault
-                ? SidebarSwitcherLayoutPresentation.resolvedDefaultIcon(
-                    startPagePath: nil,
-                    startPageIcon: nil,
-                    folderIconImage: folderIconImage,
-                    noteIconImage: noteIconImage
-                )
-                : SidebarSwitcherLayoutPresentation.resolvedIcon(
-                    for: layout,
-                    sidebarTree: fullTree,
-                    folderIconImage: folderIconImage,
-                    noteIconImage: noteIconImage
-                )
-            let baseTitle = layout.id.isDefault ? state.groupTitle : layout.name
-            let actionTitle: String
-            let actionImage: UIImage?
-            switch resolved {
-            case .emoji(let emoji):
-                actionTitle = "\(emoji) \(baseTitle)"
-                actionImage = nil
-            case .image(let img):
-                actionTitle = baseTitle
-                actionImage = img
-            case nil:
-                actionTitle = baseTitle
-                actionImage = UIImage(systemName: layout.id.isDefault ? "house" : "folder")
-            }
-            return UIAction(
-                title: actionTitle,
-                image: actionImage,
-                state: isActive ? .on : .off
-            ) { _ in
-                onSelectLayout(layout.id)
-            }
-        }
-
-        if !state.activeLayout.id.isDefault, let onDeleteLayout {
-            let deleteAction = UIAction(
-                title: "Delete \"\(state.activeLayout.name)\"",
-                image: UIImage(systemName: "trash"),
-                attributes: .destructive
-            ) { _ in
-                onDeleteLayout(state.activeLayout.id)
-            }
-            layoutItems.append(UIMenu(options: .displayInline, children: [deleteAction]))
-        }
+        guard state.showsSwitcherButton, (onSelectLayout != nil || onOpenSettings != nil) else { return nil }
 
         var buttonConfig = UIButton.Configuration.plain()
         buttonConfig.image = UIImage(
@@ -216,13 +187,43 @@ enum SidebarLayoutHeaderConfigurator {
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
         )
         buttonConfig.baseForegroundColor = .secondaryLabel
+        buttonConfig.indicator = .none
         buttonConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
 
         let button = UIButton(configuration: buttonConfig)
-        button.menu = UIMenu(children: layoutItems)
-        button.showsMenuAsPrimaryAction = true
+        button.showsMenuAsPrimaryAction = false
         button.accessibilityLabel = "Switch Layout"
         button.accessibilityIdentifier = "sidebar-layout-switcher-button"
+        button.addAction(
+            UIAction { [weak anchorCell] _ in
+                guard let anchor = anchorCell else { return }
+                let card = SidebarLayoutDropdownCard(
+                    state: state,
+                    fullTree: fullTree,
+                    folderIconImage: folderIconImage,
+                    noteIconImage: noteIconImage,
+                    isCompactTouch: isCompactTouch,
+                    onSelectLayout: { layoutID in
+                        SidebarLayoutDropdownPresenter.shared.dismiss()
+                        onSelectLayout?(layoutID)
+                    },
+                    onDeleteLayout: onDeleteLayout.map { handler in
+                        { layoutID in
+                            SidebarLayoutDropdownPresenter.shared.dismiss()
+                            handler(layoutID)
+                        }
+                    },
+                    onOpenSettings: onOpenSettings.map { handler in
+                        {
+                            SidebarLayoutDropdownPresenter.shared.dismiss()
+                            handler()
+                        }
+                    }
+                )
+                SidebarLayoutDropdownPresenter.shared.toggle(from: anchor, content: card)
+            },
+            for: .touchUpInside
+        )
         button.sizeToFit()
 
         return .customView(
@@ -233,5 +234,407 @@ enum SidebarLayoutHeaderConfigurator {
                 maintainsFixedSize: true
             )
         )
+    }
+}
+
+struct SidebarLayoutDropdownCard: View {
+    let state: SidebarLayoutHeaderState
+    let fullTree: [WorkspaceSidebarNode]
+    let folderIconImage: ((String) -> UIImage?)?
+    let noteIconImage: ((String, String?) -> UIImage?)?
+    let isCompactTouch: Bool
+    let onSelectLayout: (WorkspaceLayoutID) -> Void
+    let onDeleteLayout: ((WorkspaceLayoutID) -> Void)?
+    let onOpenSettings: (() -> Void)?
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var hoveredRowID: String?
+
+    private static let cardFillColor = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 0.145, alpha: 1)
+            : .systemBackground
+    })
+
+    var body: some View {
+        let width: CGFloat = typeSize.isAccessibilitySize ? 300 : 256
+        let rowMinHeight: CGFloat = isCompactTouch ? 44 : 34
+
+        VStack(alignment: .leading, spacing: 2) {
+            if state.allLayouts.count > 6 {
+                ScrollView {
+                    layoutRows(rowMinHeight: rowMinHeight)
+                }
+                .frame(maxHeight: typeSize.isAccessibilitySize ? 360 : 280)
+            } else {
+                layoutRows(rowMinHeight: rowMinHeight)
+            }
+
+            if !state.activeLayout.id.isDefault, let onDeleteLayout {
+                Divider()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                actionRow(
+                    id: "__delete_layout__",
+                    title: "Delete \"\(state.activeLayout.name)\"",
+                    systemImage: "trash",
+                    isDestructive: true,
+                    rowMinHeight: rowMinHeight,
+                    accessibilityID: "sidebar-layout-delete-button"
+                ) {
+                    onDeleteLayout(state.activeLayout.id)
+                }
+            }
+
+            if let onOpenSettings {
+                Divider()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                actionRow(
+                    id: "__settings__",
+                    title: "Settings",
+                    systemImage: "gearshape",
+                    isDestructive: false,
+                    rowMinHeight: rowMinHeight,
+                    accessibilityID: "sidebar-settings-button",
+                    action: onOpenSettings
+                )
+            }
+        }
+        .padding(6)
+        .frame(width: width)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Self.cardFillColor)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    colorScheme == .dark
+                        ? Color.white.opacity(0.10)
+                        : Color.black.opacity(0.08),
+                    lineWidth: 1
+                )
+        )
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? 0.38 : 0.12),
+            radius: 16,
+            x: 0,
+            y: 6
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sidebar-layout-dropdown")
+    }
+
+    @ViewBuilder
+    private func layoutRows(rowMinHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(state.allLayouts) { layout in
+                layoutRow(for: layout, rowMinHeight: rowMinHeight)
+            }
+        }
+    }
+
+    private func resolvedIcon(for layout: WorkspaceLayoutDefinition) -> ResolvedLayoutIcon? {
+        if layout.id.isDefault {
+            return state.defaultIcon
+        }
+        return SidebarSwitcherLayoutPresentation.resolvedIcon(
+            for: layout,
+            sidebarTree: fullTree,
+            folderIconImage: folderIconImage,
+            noteIconImage: noteIconImage
+        )
+    }
+
+    private func layoutRow(for layout: WorkspaceLayoutDefinition, rowMinHeight: CGFloat) -> some View {
+        let isActive = (layout.id == state.activeLayout.id)
+        let rowID = "layout-\(layout.id.rawValue)"
+        let isHovered = (hoveredRowID == rowID)
+        let title = layout.id.isDefault ? state.groupTitle : layout.name
+        let icon = resolvedIcon(for: layout)
+        let fallbackSymbol = layout.id.isDefault ? "house" : "folder"
+
+        return Button {
+            onSelectLayout(layout.id)
+        } label: {
+            HStack(alignment: .center, spacing: 10) {
+                rowIconView(icon: icon, fallbackSymbol: fallbackSymbol)
+                Text(title)
+                    .font(.body.weight(isActive ? .semibold : .regular))
+                    .foregroundStyle(Color(.label))
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                if isActive {
+                    Image(systemName: "checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(.label))
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, isCompactTouch ? 10 : 7)
+            .frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(LayoutDropdownRowButtonStyle(isHovered: isHovered, cornerRadius: 10))
+        .onHover { hovering in
+            if hovering {
+                hoveredRowID = rowID
+            } else if hoveredRowID == rowID {
+                hoveredRowID = nil
+            }
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(isActive ? "Selected" : "")
+        .accessibilityIdentifier("sidebar-layout-option-\(layout.id.rawValue)")
+    }
+
+    private func actionRow(
+        id: String,
+        title: String,
+        systemImage: String,
+        isDestructive: Bool,
+        rowMinHeight: CGFloat,
+        accessibilityID: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isHovered = (hoveredRowID == id)
+        let foreground: Color = isDestructive
+            ? Color(.systemRed)
+            : (isHovered ? Color(.label) : Color(.secondaryLabel))
+
+        return Button(action: action) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(foreground)
+                    .frame(width: 20, height: 20, alignment: .center)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(foreground)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, isCompactTouch ? 10 : 7)
+            .frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(LayoutDropdownRowButtonStyle(isHovered: isHovered, cornerRadius: 10))
+        .onHover { hovering in
+            if hovering {
+                hoveredRowID = id
+            } else if hoveredRowID == id {
+                hoveredRowID = nil
+            }
+        }
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(accessibilityID)
+    }
+
+    @ViewBuilder
+    private func rowIconView(icon: ResolvedLayoutIcon?, fallbackSymbol: String) -> some View {
+        switch icon {
+        case .image(let image):
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 18, height: 18)
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .frame(width: 20, height: 20, alignment: .center)
+                .accessibilityHidden(true)
+        case .emoji(let emoji):
+            Text(emoji)
+                .font(.system(size: 16))
+                .frame(width: 20, height: 20, alignment: .center)
+                .accessibilityHidden(true)
+        case nil:
+            Image(systemName: fallbackSymbol)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color(.secondaryLabel))
+                .frame(width: 20, height: 20, alignment: .center)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct LayoutDropdownRowButtonStyle: ButtonStyle {
+    let isHovered: Bool
+    let cornerRadius: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(
+                        configuration.isPressed
+                            ? Color(.secondarySystemFill)
+                            : (isHovered ? Color(.tertiarySystemFill) : Color.clear)
+                    )
+            )
+    }
+}
+
+@MainActor
+final class SidebarLayoutDropdownPresenter {
+    static let shared = SidebarLayoutDropdownPresenter()
+
+    private weak var overlayView: LayoutDropdownOverlayContainerView?
+    private weak var activeAnchorView: UIView?
+    private var hostingController: UIViewController?
+
+    var isPresented: Bool { overlayView != nil }
+
+    func toggle<Content: View>(from anchorView: UIView, content: Content) {
+        if let activeAnchorView, activeAnchorView === anchorView, overlayView != nil {
+            dismiss()
+            return
+        }
+        dismissImmediate()
+        present(from: anchorView, content: content)
+    }
+
+    func present<Content: View>(from anchorView: UIView, content: Content) {
+        guard let window = anchorView.window else { return }
+
+        let overlay = LayoutDropdownOverlayContainerView(frame: window.bounds)
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.onDismiss = { [weak self] in
+            self?.dismiss()
+        }
+
+        let hosting = UIHostingController(rootView: content)
+        hosting.view.backgroundColor = .clear
+        hosting.safeAreaRegions = []
+
+        overlay.addSubview(hosting.view)
+        overlay.cardView = hosting.view
+        window.addSubview(overlay)
+
+        position(hostingController: hosting, relativeTo: anchorView, in: window)
+
+        self.overlayView = overlay
+        self.activeAnchorView = anchorView
+        self.hostingController = hosting
+
+        if UIAccessibility.isReduceMotionEnabled {
+            hosting.view.alpha = 1
+            hosting.view.transform = .identity
+        } else {
+            hosting.view.alpha = 0
+            hosting.view.transform = CGAffineTransform(translationX: 0, y: -4).scaledBy(x: 0.98, y: 0.98)
+            UIView.animate(withDuration: 0.10, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                hosting.view.alpha = 1
+                hosting.view.transform = .identity
+            }
+        }
+
+        overlay.becomeFirstResponder()
+        UIAccessibility.post(notification: .layoutChanged, argument: hosting.view)
+    }
+
+    func dismiss() {
+        guard let overlay = overlayView, let card = hostingController?.view else { return }
+        self.overlayView = nil
+        self.activeAnchorView = nil
+        self.hostingController = nil
+
+        if UIAccessibility.isReduceMotionEnabled {
+            overlay.removeFromSuperview()
+        } else {
+            UIView.animate(withDuration: 0.08, delay: 0, options: [.curveEaseIn]) {
+                card.alpha = 0
+                card.transform = CGAffineTransform(translationX: 0, y: -3).scaledBy(x: 0.98, y: 0.98)
+            } completion: { _ in
+                overlay.removeFromSuperview()
+            }
+        }
+    }
+
+    func dismissImmediate() {
+        overlayView?.removeFromSuperview()
+        overlayView = nil
+        activeAnchorView = nil
+        hostingController = nil
+    }
+
+    private func position<Content: View>(
+        hostingController: UIHostingController<Content>,
+        relativeTo anchorView: UIView,
+        in window: UIWindow
+    ) {
+        let anchorFrame = anchorView.convert(anchorView.bounds, to: window)
+        let fitting = hostingController.sizeThatFits(
+            in: CGSize(width: window.bounds.width - 16, height: window.bounds.height - 32)
+        )
+        let margin: CGFloat = 8
+        let gap: CGFloat = 6
+        let x = max(margin, min(anchorFrame.minX, window.bounds.width - fitting.width - margin))
+        let belowY = anchorFrame.maxY + gap
+        let maxY = window.bounds.height - fitting.height - margin
+        let y = belowY <= maxY ? belowY : max(margin, anchorFrame.minY - fitting.height - gap)
+        hostingController.view.frame = CGRect(x: x, y: y, width: fitting.width, height: fitting.height)
+    }
+}
+
+private final class LayoutDropdownOverlayContainerView: UIView, UIGestureRecognizerDelegate {
+    weak var cardView: UIView?
+    var onDismiss: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        addGestureRecognizer(tap)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override var keyCommands: [UIKeyCommand]? {
+        [
+            UIKeyCommand(
+                input: UIKeyCommand.inputEscape,
+                modifierFlags: [],
+                action: #selector(handleEscapeKey)
+            )
+        ]
+    }
+
+    @objc private func handleEscapeKey() {
+        onDismiss?()
+    }
+
+    @objc private func handleBackdropTap(_ recognizer: UITapGestureRecognizer) {
+        let point = recognizer.location(in: self)
+        if let cardView, cardView.frame.contains(point) {
+            return
+        }
+        onDismiss?()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if let cardView, cardView.frame.contains(touch.location(in: self)) {
+            return false
+        }
+        return true
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let cardView, cardView.frame.contains(point) {
+            return super.hitTest(point, with: event)
+        }
+        return self
     }
 }

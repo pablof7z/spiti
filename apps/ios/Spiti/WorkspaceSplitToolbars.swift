@@ -48,14 +48,6 @@ struct MacSidebarToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button(action: { actions.onShowSettings() }) {
-                    Label("Settings", systemImage: "gearshape")
-                }
-                .buttonStyle(.plain)
-                .help("Settings (⌘,)")
-                .accessibilityLabel("Settings, \(groupTitle)")
-                .accessibilityIdentifier("sidebar-settings-button")
-
                 Button(action: { actions.onToggleSidebar() }) {
                     Label("Toggle Sidebar", systemImage: "sidebar.left")
                 }
@@ -69,21 +61,6 @@ struct MacSidebarToolbarModifier: ViewModifier {
     }
 }
 #endif
-
-struct SidebarSettingsToolbarModifier: ViewModifier {
-    let actions: WorkspaceSplitToolbarActionsBox
-
-    func body(content: Content) -> some View {
-        content.toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: { actions.onShowSettings() }) {
-                    Label("Settings", systemImage: "gearshape")
-                }
-                .accessibilityIdentifier("sidebar-settings-button")
-            }
-        }
-    }
-}
 
 #if targetEnvironment(macCatalyst)
 /// Back and forward as one Safari-style capsule with a vertical divider.

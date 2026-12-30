@@ -75,13 +75,14 @@ struct WorkspaceSplitSidebarColumn: View {
         )
         let startPagePath = store.resolvedStartPageStoragePath
         let startPageIcon = startPagePath.flatMap { store.linkMetadataEntry(forPath: $0)?.icon }
+        let defaultIcon = SidebarSwitcherLayoutPresentation.resolvedDefaultIcon(
+            startPagePath: startPagePath,
+            startPageIcon: startPageIcon,
+            folderIconImage: { store.folderIconImage(forDirectory: $0) },
+            noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) }
+        )
         let activeIcon: ResolvedLayoutIcon? = activeLayout.id.isDefault
-            ? SidebarSwitcherLayoutPresentation.resolvedDefaultIcon(
-                startPagePath: startPagePath,
-                startPageIcon: startPageIcon,
-                folderIconImage: { store.folderIconImage(forDirectory: $0) },
-                noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) }
-            )
+            ? defaultIcon
             : SidebarSwitcherLayoutPresentation.resolvedIcon(
                 for: activeLayout,
                 sidebarTree: tree,
@@ -93,6 +94,7 @@ struct WorkspaceSplitSidebarColumn: View {
             activeLayout: activeLayout,
             allLayouts: store.layouts,
             rootNotePath: activeLayout.id.isDefault ? startPagePath : projection.scopedRootNotePath,
+            defaultIcon: defaultIcon,
             activeIcon: activeIcon
         )
 
@@ -138,6 +140,7 @@ struct WorkspaceSplitSidebarColumn: View {
             onActivateLayoutHeader: { activateLayoutHeader(projection: projection) },
             onSelectLayout: onSelectLayout,
             onDeleteLayout: onDeleteLayout,
+            onOpenSettings: { toolbarActions.onShowSettings() },
             onSwitchToDefaultLayout: projection.isMissingConfiguredRoot ? { onSelectLayout?(.default) } : nil,
             onOpenFolderInNewLayout: onOpenFolderInNewLayout,
             hoistRootPath: projection.hoistRootPath,
@@ -299,7 +302,6 @@ struct WorkspaceSplitSidebarColumn: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
             }
-            .modifier(SidebarSettingsToolbarModifier(actions: toolbarActions))
         #endif
     }
 

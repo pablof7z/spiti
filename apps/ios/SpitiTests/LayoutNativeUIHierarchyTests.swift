@@ -122,9 +122,16 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         let switcherButton = collectSubviews(ofType: UIButton.self, in: root).first {
             $0.accessibilityIdentifier == "sidebar-layout-switcher-button"
         }
-        XCTAssertNotNil(switcherButton, "Active layout row must show a flat trailing layout switcher button when multiple layouts exist")
-        XCTAssertTrue(switcherButton?.showsMenuAsPrimaryAction == true)
+        XCTAssertNotNil(switcherButton, "Active layout row must show a flat trailing layout switcher button")
+        XCTAssertEqual(switcherButton?.showsMenuAsPrimaryAction, false, "Switcher button presents the custom non-liquid-glass dropdown instead of a native UIMenu")
+        XCTAssertEqual(switcherButton?.configuration?.indicator, UIButton.Configuration.Indicator.none, "Switcher button must disable automatic pull-down indicator to avoid double carets")
         XCTAssertEqual(activatedRootCount, 0)
+
+        // Tapping the switcher button presents the non-liquid-glass dropdown with Settings as the last item.
+        switcherButton?.sendActions(for: .touchUpInside)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(SidebarLayoutDropdownPresenter.shared.isPresented)
+        SidebarLayoutDropdownPresenter.shared.dismissImmediate()
     }
 
     private func collectViewControllers(in root: UIViewController) -> [UIViewController] {
