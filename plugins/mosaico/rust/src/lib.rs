@@ -558,6 +558,29 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 serde_json::to_vec(&DirectReadChannelResponse { cursor, payload })
                     .map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
+            "read_channel_delta" => {
+                #[derive(serde::Deserialize)]
+                struct ReadChannelDeltaParams {
+                    channel: String,
+                    #[serde(default)]
+                    relay: Option<String>,
+                    #[serde(default)]
+                    since_created_at: u64,
+                }
+                let params: ReadChannelDeltaParams =
+                    serde_json::from_str(params_json).map_err(|e| {
+                        PluginError::InvalidAction(format!(
+                            "invalid read_channel_delta params JSON: {e}"
+                        ))
+                    })?;
+                let (payload, cursor) = self.provider.read_direct_channel_delta(
+                    &params.channel,
+                    params.relay.as_deref(),
+                    params.since_created_at,
+                )?;
+                serde_json::to_vec(&DirectReadChannelResponse { cursor, payload })
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
+            }
             other => Err(PluginError::NotFound(format!(
                 "unsupported Mosaico query: {other}"
             ))),

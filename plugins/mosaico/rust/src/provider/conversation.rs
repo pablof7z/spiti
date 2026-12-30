@@ -861,6 +861,22 @@ impl MosaicoPathProvider {
         self.read_channel_dto(&Self::direct_channel_options(relay), ch)
     }
 
+    /// Incremental channel delta returning only messages with `created_at >= since_created_at`
+    /// alongside updated `online_agents`, avoiding full-history re-serialization on stream ticks.
+    pub fn read_direct_channel_delta(
+        &self,
+        channel: &str,
+        relay: Option<&str>,
+        since_created_at: u64,
+    ) -> Result<(MosaicoChannelPayloadDto, String), PluginError> {
+        let (mut dto, cursor) = self.read_direct_channel(channel, relay)?;
+        if since_created_at > 0 {
+            dto.messages
+                .retain(|msg| msg.created_at >= since_created_at);
+        }
+        Ok((dto, cursor))
+    }
+
     pub fn open_direct_channel_stream(
         &self,
         channel: &str,

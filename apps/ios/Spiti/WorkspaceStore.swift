@@ -4567,7 +4567,9 @@ final class WorkspaceStore {
 
     var cachedPinnedViewSummariesFastKey: PinnedViewSummariesFastKey?
     var cachedPinnedViewSummariesDict: [String: ViewSidebarSummary] = [:]
+    var cachedPinnedViewEvaluationsByLowerPath: [String: ViewEvaluationResult] = [:]
     var dirtyPinnedViewLowerPaths: Set<String> = []
+    var pendingPinnedViewDeltasByLowerPath: [String: LivePropertyDelta] = [:]
     var debouncedPinnedViewSummariesDict: [String: ViewSidebarSummary]?
     var debouncedPinnedViewSummariesPaths: [String] = []
     private var pendingPinnedViewSummariesTask: Task<Void, Never>?
@@ -4700,13 +4702,27 @@ final class WorkspaceStore {
             livePropertiesByPath: liveQueryPropertiesByPath,
             unavailablePropertyKeys: unavailablePropertyKeys
         )
-        let summaries = pinnedViews.map { ViewEvaluator.sidebarSummary(for: $0, context: context) }
+        var summaries: [ViewSidebarSummary] = []
+        var evalsByLowerPath: [String: ViewEvaluationResult] = [:]
+        summaries.reserveCapacity(pinnedViews.count)
+        for view in pinnedViews {
+            let lower = view.id.lowercased()
+            if !view.showMatchingCount && (!view.showUnreadIndicator || context.unseenPaths.isEmpty) {
+                summaries.append(ViewSidebarSummary(view: view, matchingCount: 0, hasUnread: false))
+            } else {
+                let eval = ViewEvaluator.evaluate(view: view, context: context)
+                evalsByLowerPath[lower] = eval
+                summaries.append(ViewSidebarSummary(view: view, matchingCount: eval.matchingCount, hasUnread: eval.hasUnread))
+            }
+        }
         let dict: [String: ViewSidebarSummary] = Dictionary(uniqueKeysWithValues: summaries.map { ($0.view.id.lowercased(), $0) })
         cachedViewSidebarSummariesKey = key
         cachedViewSidebarSummaries = summaries
         cachedPinnedViewSummariesFastKey = fastKey
         cachedPinnedViewSummariesDict = dict
+        cachedPinnedViewEvaluationsByLowerPath = evalsByLowerPath
         dirtyPinnedViewLowerPaths.removeAll()
+        pendingPinnedViewDeltasByLowerPath.removeAll()
         return dict
     }
 

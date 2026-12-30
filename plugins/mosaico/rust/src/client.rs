@@ -925,7 +925,34 @@ impl MosaicoNip29Client {
     }
 
     pub fn subscribe_roster(&self) -> watch::Receiver<u64> {
+        self.ensure_roster_producer_started(None);
         self.inner.roster_rev_tx.subscribe()
+    }
+
+    /// Producer lifecycle entrypoint: ensures the default `RelaySession` and base
+    /// subscriptions (`Groups`, `Profiles`, `Statuses`) are active on the Tokio runtime
+    /// so steady-state delta reads do not bootstrap sessions on the read path.
+    pub fn ensure_roster_producer_started(&self, mount_relay: Option<&str>) {
+        let Ok(rt) = self.runtime() else {
+            return;
+        };
+        let inner = Arc::clone(&self.inner);
+        let rt_handle = rt.handle().clone();
+        let mount_relay_owned = mount_relay.map(ToString::to_string);
+        rt.spawn(async move {
+            if let Ok(session) = inner
+                .ensure_session_on_runtime(rt_handle, mount_relay_owned.as_deref())
+                .await
+            {
+                for kind in [
+                    BaseSubKind::Groups,
+                    BaseSubKind::Profiles,
+                    BaseSubKind::Statuses,
+                ] {
+                    let _ = session.ensure_sub_on_runtime(&BackoffKey::Base(kind));
+                }
+            }
+        });
     }
 
     pub fn update_local_config(&self, config: MosaicoLocalConfig) {

@@ -408,7 +408,9 @@ extension WorkspaceStore {
         for path in currentPinned {
             guard isViewNote(path), let resolvedView = resolveView(at: path)?.resolvedView else { continue }
             if delta.intersects(ViewLiveDependency.extract(from: resolvedView)) {
-                dirtyPinnedViewLowerPaths.insert(resolvedView.id.lowercased())
+                let lower = resolvedView.id.lowercased()
+                dirtyPinnedViewLowerPaths.insert(lower)
+                pendingPinnedViewDeltasByLowerPath[lower, default: .empty].merge(delta)
             }
         }
     }
@@ -417,6 +419,8 @@ extension WorkspaceStore {
         guard !dirtyPinnedViewLowerPaths.isEmpty else { return false }
         let dirty = dirtyPinnedViewLowerPaths
         dirtyPinnedViewLowerPaths.removeAll()
+        let pendingDeltas = pendingPinnedViewDeltasByLowerPath
+        pendingPinnedViewDeltasByLowerPath.removeAll()
         let currentPinned = allPinnedPathsAcrossLayouts
         var affectedViews: [(lowerPath: String, view: WorkspaceView)] = []
         for path in currentPinned {
@@ -427,6 +431,7 @@ extension WorkspaceStore {
             }
         }
         guard !affectedViews.isEmpty else { return false }
+        let liveProps = liveQueryPropertiesByPath
         let context = ViewEvaluator.Context(
             index: index,
             textForPath: { self.text(for: $0) },
@@ -438,12 +443,40 @@ extension WorkspaceStore {
             propertyRegistry: propertyRegistry,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) },
-            livePropertiesByPath: liveQueryPropertiesByPath,
+            livePropertiesByPath: liveProps,
             unavailablePropertyKeys: unavailablePropertyKeys
         )
         var didChange = false
         for (lowerPath, view) in affectedViews {
-            let summary = ViewEvaluator.sidebarSummary(for: view, context: context)
+            let summary: ViewSidebarSummary
+            if !view.showMatchingCount && (!view.showUnreadIndicator || context.unseenPaths.isEmpty) {
+                cachedPinnedViewEvaluationsByLowerPath.removeValue(forKey: lowerPath)
+                summary = ViewSidebarSummary(view: view, matchingCount: 0, hasUnread: false)
+            } else if let cachedEval = cachedPinnedViewEvaluationsByLowerPath[lowerPath],
+                      let delta = pendingDeltas[lowerPath],
+                      !delta.isEmpty,
+                      let patched = ViewEvaluator.patchEvaluation(
+                          cachedEval,
+                          view: view,
+                          delta: delta,
+                          livePropertiesByPath: liveProps,
+                          context: context
+                      ) {
+                cachedPinnedViewEvaluationsByLowerPath[lowerPath] = patched
+                summary = ViewSidebarSummary(
+                    view: view,
+                    matchingCount: patched.matchingCount,
+                    hasUnread: patched.hasUnread
+                )
+            } else {
+                let evaluated = ViewEvaluator.evaluate(view: view, context: context)
+                cachedPinnedViewEvaluationsByLowerPath[lowerPath] = evaluated
+                summary = ViewSidebarSummary(
+                    view: view,
+                    matchingCount: evaluated.matchingCount,
+                    hasUnread: evaluated.hasUnread
+                )
+            }
             if cachedPinnedViewSummariesDict[lowerPath] != summary {
                 cachedPinnedViewSummariesDict[lowerPath] = summary
                 didChange = true

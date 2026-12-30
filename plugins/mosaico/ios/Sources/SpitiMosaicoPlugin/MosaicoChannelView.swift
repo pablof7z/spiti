@@ -161,7 +161,16 @@ public struct MosaicoChannelView: View {
             for try await _ in stream {
                 guard !Task.isCancelled, loadedKey == key else { return }
                 receivedRevision = true
-                let loaded = try await MosaicoResourceClient.readChannel(source: source, context: context)
+                let loaded: TypedVirtualResource<MosaicoChannelPayload>
+                if let existing = payload {
+                    loaded = try await MosaicoResourceClient.readChannelDelta(
+                        source: source,
+                        existing: existing,
+                        context: context
+                    )
+                } else {
+                    loaded = try await MosaicoResourceClient.readChannel(source: source, context: context)
+                }
                 guard !Task.isCancelled, loadedKey == key else { return }
                 payload = loaded.payload
                 if selectedTarget.isEmpty {

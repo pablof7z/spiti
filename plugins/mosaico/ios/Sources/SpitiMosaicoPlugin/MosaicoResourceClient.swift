@@ -37,6 +37,17 @@ enum MosaicoResourceClient {
         let relay: String?
     }
 
+    private struct DirectReadChannelDeltaParams: Encodable, Sendable {
+        let channel: String
+        let relay: String?
+        let sinceCreatedAt: UInt64
+
+        enum CodingKeys: String, CodingKey {
+            case channel, relay
+            case sinceCreatedAt = "since_created_at"
+        }
+    }
+
     private struct DirectConversationStreamParams: Encodable, Sendable {
         let channel: String
         let relay: String?
@@ -139,6 +150,60 @@ enum MosaicoResourceClient {
             )
             return TypedVirtualResource(payload: envelope.payload, cursor: envelope.cursor)
         }
+    }
+
+    static func readChannelDelta(
+        source: MosaicoChannelSource,
+        existing: MosaicoChannelPayload,
+        context: any PluginHostContext
+    ) async throws -> TypedVirtualResource<MosaicoChannelPayload> {
+        guard case .direct(let channel, let relay) = source,
+              let maxTimestamp = existing.messages.map(\.createdAt).max(),
+              maxTimestamp > 0 else {
+            return try await readChannel(source: source, context: context)
+        }
+        let envelope = try await context.queryPlugin(
+            pluginID: "mosaico",
+            queryID: "read_channel_delta",
+            params: DirectReadChannelDeltaParams(
+                channel: channel,
+                relay: relay,
+                sinceCreatedAt: maxTimestamp
+            ),
+            as: DirectReadEnvelope.self
+        )
+        let merged = Self.mergeChannelDelta(existing: existing, delta: envelope.payload)
+        return TypedVirtualResource(payload: merged, cursor: envelope.cursor)
+    }
+
+    static func mergeChannelDelta(
+        existing: MosaicoChannelPayload,
+        delta: MosaicoChannelPayload
+    ) -> MosaicoChannelPayload {
+        var messages = existing.messages
+        var indexByID: [String: Int] = Dictionary(
+            uniqueKeysWithValues: messages.enumerated().map { ($0.element.id, $0.offset) }
+        )
+        for incoming in delta.messages {
+            if let existingIdx = indexByID[incoming.id] {
+                messages[existingIdx] = incoming
+            } else {
+                indexByID[incoming.id] = messages.count
+                messages.append(incoming)
+            }
+        }
+        messages.sort { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt {
+                return lhs.createdAt < rhs.createdAt
+            }
+            return lhs.id < rhs.id
+        }
+        return MosaicoChannelPayload(
+            channel: delta.channel.isEmpty ? existing.channel : delta.channel,
+            about: delta.about,
+            onlineAgents: delta.onlineAgents,
+            messages: messages
+        )
     }
 
     static func subscribeChannel(
