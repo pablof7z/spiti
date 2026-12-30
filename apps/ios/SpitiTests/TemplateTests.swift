@@ -529,7 +529,6 @@ final class TemplateTests: XCTestCase {
             NavigationStack {
                 PathPinnedCommandsSettingsView(
                     store: store,
-                    sync: nil,
                     target: SettingsPathTarget(scopePath: "/projects", isDirectory: true, displayTitle: "Projects")
                 )
             }
