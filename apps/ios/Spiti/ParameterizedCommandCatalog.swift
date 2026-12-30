@@ -83,9 +83,8 @@ final class ParameterizedCommandCatalog {
             steps = [CommandPipelineStep(commandID: id)]
         case .parameterizedCommand(let id, let arguments):
             steps = [CommandPipelineStep(commandID: id, arguments: arguments.mapValues(CommandStepArgument.literal))]
-        case .pipeline(let id):
-            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return [] }
-            steps = pipeline.steps
+        case .pipeline:
+            return []
         }
         return CommandPipeline.unboundRequiredSlots(in: steps, descriptor: { command(id: $0) })
     }
@@ -94,9 +93,8 @@ final class ParameterizedCommandCatalog {
         switch target {
         case .command(let id), .parameterizedCommand(let id, _):
             return !(command(id: id)?.parameters.isEmpty ?? true)
-        case .pipeline(let id):
-            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return false }
-            return pipeline.steps.contains { !(command(id: $0.commandID)?.parameters.isEmpty ?? true) }
+        case .pipeline:
+            return false
         }
     }
 
@@ -336,9 +334,6 @@ final class ParameterizedCommandCatalog {
 
     static func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [CommandParameter] {
         let id = CommandID.normalize(id)
-        if let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) {
-            return pipeline.promptParameters(descriptor: { descriptor(id: $0, pluginHost: pluginHost) })
-        }
         return descriptor(id: id, pluginHost: pluginHost)?.parameters ?? []
     }
 
@@ -349,25 +344,15 @@ final class ParameterizedCommandCatalog {
         func lookup(_ commandID: String) -> ExecutableCommandDescriptor? {
             descriptor(id: commandID, pluginHost: pluginHost)
         }
-        guard let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) else {
-            let base = lookup(id)?.parameters ?? []
-            let dynamic = await resolveCommandSchema(
-                id: id, parameters: base, arguments: boundArguments, pluginHost: pluginHost
-            )
-            let resolved = ParameterTypeRegistry.shared.resolveSchema(
-                base: base,
-                pluginDynamic: dynamic.groups ?? []
-            )
-            return resolved.parameters
-        }
-        guard let steps = try? CommandPipelineRunner.bindRuntimeInputs(boundArguments, to: pipeline.steps) else {
-            return []
-        }
-        let schemas = await resolvedPipelineStepSchemas(
-            for: steps,
-            pluginHost: pluginHost, descriptor: lookup
+        let base = lookup(id)?.parameters ?? []
+        let dynamic = await resolveCommandSchema(
+            id: id, parameters: base, arguments: boundArguments, pluginHost: pluginHost
         )
-        return pipeline.promptParameters(descriptor: lookup, dynamicParameters: schemas)
+        let resolved = ParameterTypeRegistry.shared.resolveSchema(
+            base: base,
+            pluginDynamic: dynamic.groups ?? []
+        )
+        return resolved.parameters
     }
 
     static func resolvedPipelineStepSchemas(
@@ -520,18 +505,8 @@ final class ParameterizedCommandCatalog {
             } else {
                 base = openTargetCapabilities(forCommandID: id)
             }
-        case .pipeline(let id):
-            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id),
-                  pipeline.steps.count == 1,
-                  let step = pipeline.steps.first else {
-                return nil
-            }
-            if CommandID.normalize(step.commandID) == CommandID.openURI,
-               let rawURI = step.literalArguments[OpenURIArguments.Parameter.uri.rawValue]?.nonEmptyTrimmedString {
-                base = openURICapabilities(forURI: rawURI, surface: .launcher)
-            } else {
-                base = openTargetCapabilities(forCommandID: step.commandID)
-            }
+        case .pipeline:
+            return nil
         }
         guard let base else { return nil }
         if let defaultOverride, base.supports(defaultOverride) {
@@ -628,13 +603,13 @@ final class ParameterizedCommandCatalog {
     }
 
     func savedCommand(id: String) -> WorkspaceCommandFileBridge.SavedCommand? {
-        guard WorkspaceCommandFileBridge.contains(id), let store, store.groupID == nil else { return nil }
+        guard WorkspaceCommandFileBridge.contains(id), let store else { return nil }
         _ = store.pinnedCommandsRevisionTick
         return try? WorkspaceCommandFileBridge.read(id, from: store.notes)
     }
 
     func savedCommands() -> [WorkspaceCommandFileBridge.SavedCommand] {
-        guard let store, store.groupID == nil else { return [] }
+        guard let store else { return [] }
         _ = store.pinnedCommandsRevisionTick
         return ((try? store.notes.listCommandFiles()) ?? []).compactMap { savedCommand(id: $0) }
     }
@@ -652,7 +627,6 @@ final class ParameterizedCommandCatalog {
     }
 
     func displayTitle(for pin: ResolvedPinnedCommand) -> String {
-        if let label = pin.label { return label }
         if case .parameterizedCommand(_, let arguments) = pin.target {
             return formattedTitle(canonicalCommandID: pin.commandID, boundArguments: arguments)
         }
@@ -660,7 +634,7 @@ final class ParameterizedCommandCatalog {
     }
 
     func displayIcon(for pin: ResolvedPinnedCommand) -> String {
-        pin.icon ?? pinIcon(commandID: pin.commandID)
+        pinIcon(commandID: pin.commandID)
     }
 
     enum NewNoteResolution: Equatable {

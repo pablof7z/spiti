@@ -296,9 +296,6 @@ enum CommandAdmission {
                 mode: mode
             )
         }
-        if let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) {
-            return modeUnavailableReason(forPipeline: pipeline, mode: mode, pluginHost: pluginHost)
-        }
         return nil
     }
 
@@ -313,9 +310,8 @@ enum CommandAdmission {
             return modeUnavailableReason(forCommandID: id, mode: mode, pluginHost: pluginHost)
         case .parameterizedCommand(let id, _):
             return modeUnavailableReason(forCommandID: id, mode: mode, pluginHost: pluginHost)
-        case .pipeline(let id):
-            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return nil }
-            return modeUnavailableReason(forPipeline: pipeline, mode: mode, pluginHost: pluginHost)
+        case .pipeline:
+            return nil
         }
     }
 

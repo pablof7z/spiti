@@ -1,48 +1,34 @@
-//! Typed command files in the local checkpoint. These rows have no ordinary room projection.
+//! Synced workspace command files stored in `SETTINGS_ROOM` under `/.commands/<slug>.json`.
 
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
 };
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use super::{CheckpointStore, FileCatalog, read_peer_setting};
+use super::{CheckpointStore, FileCatalog};
 use crate::{
     LocalNotes,
+    group_mobile::GroupMobile,
     logical_path::LogicalPath,
     path_scope::PathScope,
-    workspace::parse_note_room_uuid,
-    workspace_path::slugify_label,
+    workspace::{SETTINGS_ROOM, SettingsCatalog, parse_note_room_uuid},
+    workspace_ops::{read_settings_claims, write_settings_for_path},
+    workspace_path::{COMMANDS_DIR_NAME, SettingsPath, slugify_label},
     workspace_url::{FfiSpitiNoteDeepLink, FfiSpitiUrl, FfiWorkspaceAddress, format_spiti_url},
 };
 
-const NAMESPACE_KEY: &str = "command-workspace-id";
-pub(super) const MOUNT: &str = "/.commands/";
+const MOUNT: &str = "/.commands/";
 
 pub fn is_command_file_path(path: &str) -> bool {
     path.trim()
         .trim_start_matches('/')
         .split('/')
         .next()
-        .is_some_and(|component| component.eq_ignore_ascii_case(".commands"))
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CommandClaim {
-    workspace: Uuid,
-    nonce: Uuid,
-    slug: String,
-}
-
-impl CommandClaim {
-    fn path(&self) -> String {
-        format!("{MOUNT}{}-{}", self.slug, self.nonce.simple())
-    }
+        .is_some_and(|component| component.eq_ignore_ascii_case(COMMANDS_DIR_NAME))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -123,11 +109,10 @@ impl CommandBody {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Definition {
     version: u32,
-    claim: CommandClaim,
     body: CommandBody,
 }
 
@@ -152,248 +137,139 @@ pub enum CommandFileError {
     Storage,
 }
 
-impl From<rusqlite::Error> for CommandFileError {
-    fn from(_: rusqlite::Error) -> Self {
-        Self::Storage
-    }
+fn decode_body(raw: &str) -> Result<CommandBody, CommandFileError> {
+    let body: CommandBody =
+        serde_json::from_str(raw).map_err(|error| CommandFileError::Invalid {
+            detail: error.to_string(),
+        })?;
+    body.validate()?;
+    Ok(body)
 }
 
-fn decode_document<T: serde::de::DeserializeOwned>(document: &str) -> Result<T, CommandFileError> {
-    serde_json::from_str(document).map_err(|error| CommandFileError::Invalid {
+fn decode_definition(raw: &str) -> Result<Definition, CommandFileError> {
+    let def: Definition = serde_json::from_str(raw).map_err(|error| CommandFileError::Invalid {
         detail: error.to_string(),
-    })
-}
-
-fn encode_document<T: Serialize>(document: &T) -> Result<String, CommandFileError> {
-    serde_json::to_string(document).map_err(|_| CommandFileError::Storage)
-}
-
-fn file_result(
-    claim: CommandClaim,
-    revision: String,
-    body: CommandBody,
-) -> Result<CommandFile, CommandFileError> {
-    Ok(CommandFile {
-        path: claim.path(),
-        revision,
-        document: encode_document(&Definition {
-            version: 1,
-            claim,
-            body,
-        })?,
-    })
-}
-
-pub(super) fn check_local_command_mount(db: &rusqlite::Connection) -> Result<(), CommandFileError> {
-    // Linked workspaces need typed command policy admission before exposing this mount.
-    match read_peer_setting(db, "has-group-roster").map_err(|_| CommandFileError::Storage)? {
-        None => Ok(()),
-        Some(_) => Err(CommandFileError::Unavailable),
+    })?;
+    if def.version != 1 {
+        return Err(CommandFileError::Invalid {
+            detail: format!("Unsupported command file version {}", def.version),
+        });
     }
+    def.body.validate()?;
+    Ok(def)
 }
 
-fn read_command_namespace(db: &rusqlite::Connection) -> Result<Option<Uuid>, CommandFileError> {
-    read_peer_setting(db, NAMESPACE_KEY)
-        .map_err(|_| CommandFileError::Storage)?
-        .map(|namespace| Uuid::from_slice(&namespace).map_err(|_| CommandFileError::Storage))
-        .transpose()
-}
-
-pub(super) fn local_command_namespace(db: &rusqlite::Connection) -> Result<Uuid, CommandFileError> {
-    db.execute(
-        "INSERT OR IGNORE INTO peer_setting VALUES (?1, ?2)",
-        params![NAMESPACE_KEY, Uuid::new_v4().as_bytes().as_slice()],
-    )?;
-    read_command_namespace(db)?.ok_or(CommandFileError::Storage)
-}
-
-fn read_local_command(
-    db: &rusqlite::Connection,
-    path: &str,
-) -> Result<(CommandClaim, String, CommandBody), CommandFileError> {
-    let (claim, revision, body): (String, String, String) = db
-        .query_row(
-            "SELECT claim, revision, body FROM command_file WHERE path = ? AND body IS NOT NULL",
-            [path],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?
-        .ok_or(CommandFileError::Missing)?;
-    Ok((decode_document(&claim)?, revision, decode_document(&body)?))
-}
-
-fn insert_local_command(
-    tx: &rusqlite::Transaction<'_>,
-    operation: Uuid,
-    body: CommandBody,
-    initial: String,
-) -> Result<CommandFile, CommandFileError> {
-    let claim = CommandClaim {
-        workspace: local_command_namespace(tx)?,
-        nonce: Uuid::new_v4(),
-        slug: slugify_label(&body.title),
+fn encode_definition(
+    def: &Definition,
+) -> Result<(String, String, Map<String, Value>), CommandFileError> {
+    let document = serde_json::to_string(def).map_err(|_| CommandFileError::Storage)?;
+    let revision = blake3::hash(document.as_bytes()).to_hex().to_string();
+    let Value::Object(map) = serde_json::to_value(def).map_err(|_| CommandFileError::Storage)?
+    else {
+        return Err(CommandFileError::Storage);
     };
-    let file = file_result(claim.clone(), Uuid::new_v4().to_string(), body)?;
-    tx.execute(
-        "INSERT INTO command_file VALUES (?1, ?2, ?3, ?4, ?5, ?3)",
-        params![
-            file.path,
-            operation.to_string(),
-            initial,
-            encode_document(&claim)?,
-            file.revision
-        ],
-    )?;
-    Ok(file)
+    Ok((document, revision, map))
 }
 
-#[derive(Serialize)]
-struct CopySource<'a> {
-    workspace: Uuid,
-    path: &'a str,
-    revision: &'a str,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    reviewed_note_paths: &'a BTreeMap<String, String>,
+fn file_result(path: String, def: &Definition) -> Result<CommandFile, CommandFileError> {
+    let (document, revision, _) = encode_definition(def)?;
+    Ok(CommandFile {
+        path,
+        revision,
+        document,
+    })
 }
 
-fn copy_receipt(
-    db: &rusqlite::Connection,
-    operation: &str,
-    source: &str,
-) -> Result<Option<String>, CommandFileError> {
-    let prior = db
-        .query_row(
-            "SELECT source, path FROM command_copy_receipt WHERE operation = ?",
-            [operation],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional()?;
-    match prior {
-        Some((original, path)) if original == source => Ok(Some(path)),
-        Some(_) => Err(CommandFileError::Conflict),
-        None => Ok(None),
-    }
+fn command_path_for_operation(title: &str, operation: Uuid) -> String {
+    let slug = slugify_label(title);
+    let slug = if slug.is_empty() {
+        "command"
+    } else {
+        slug.as_str()
+    };
+    format!("{MOUNT}{slug}-{}", operation.simple())
 }
 
-impl CheckpointStore {
-    fn create_local_command(
-        &mut self,
-        operation: Uuid,
-        body: CommandBody,
-    ) -> Result<CommandFile, CommandFileError> {
-        body.validate()?;
-        let initial = encode_document(&body)?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        check_local_command_mount(&tx)?;
-        let prior = tx
-            .query_row(
-                "SELECT initial_body, claim, revision, body FROM command_file WHERE operation = ?",
-                [operation.to_string()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                    ))
-                },
-            )
-            .optional()?;
-        if let Some((original, claim, revision, current)) = prior {
-            if original != initial {
-                return Err(CommandFileError::Conflict);
-            }
-            let current = current.ok_or(CommandFileError::Missing)?;
-            return file_result(
-                decode_document(&claim)?,
-                revision,
-                decode_document(&current)?,
-            );
+fn read_synced_command(
+    store: &CheckpointStore,
+    logical_path: &str,
+) -> Result<(SettingsPath, String, Definition), CommandFileError> {
+    let settings_path = SettingsPath::command_file_path(logical_path).map_err(|error| {
+        CommandFileError::Invalid {
+            detail: error.to_string(),
         }
-
-        let file = insert_local_command(&tx, operation, body, initial)?;
-        tx.commit()?;
-        Ok(file)
+    })?;
+    let canonical_id = settings_path
+        .command_id()
+        .ok_or(CommandFileError::Missing)?;
+    if !store
+        .contains(SETTINGS_ROOM)
+        .map_err(|_| CommandFileError::Storage)?
+    {
+        return Err(CommandFileError::Missing);
     }
-
-    fn update_local_command(
-        &mut self,
-        path: &str,
-        expected: &str,
-        replacement: Option<Definition>,
-    ) -> Result<Option<CommandFile>, CommandFileError> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        check_local_command_mount(&tx)?;
-        let (claim, current_revision, current_body) = read_local_command(&tx, path)?;
-        if current_revision != expected {
-            return Err(CommandFileError::Conflict);
-        }
-        let revision = Uuid::new_v4().to_string();
-        let (body, result) = if let Some(definition) = replacement {
-            if definition.version != 1 || definition.claim != claim {
-                return Err(CommandFileError::Invalid {
-                    detail: "The command claim and format version are immutable".into(),
-                });
-            }
-            definition.body.validate()?;
-            let old_commands: BTreeMap<_, _> = current_body
-                .steps
-                .iter()
-                .map(|step| (step.number, step.command.as_str()))
-                .collect();
-            if definition.body.next_input_number < current_body.next_input_number
-                || definition.body.steps.iter().any(|step| {
-                    step.number < current_body.next_input_number
-                        && old_commands.get(&step.number).copied() != Some(step.command.as_str())
-                })
-            {
-                return Err(CommandFileError::Invalid {
-                    detail: "Retired occurrence numbers cannot be reused".into(),
-                });
-            }
-            let body = encode_document(&definition.body)?;
-            let result = file_result(definition.claim, revision.clone(), definition.body)?;
-            (Some(body), Some(result))
-        } else {
-            (None, None)
-        };
-        tx.execute(
-            "UPDATE command_file SET revision = ?1, body = ?2 WHERE path = ?3",
-            params![revision, body, path],
-        )?;
-        tx.commit()?;
-        Ok(result)
+    let catalog_doc = store
+        .load(SETTINGS_ROOM)
+        .map_err(|_| CommandFileError::Storage)?;
+    let catalog =
+        SettingsCatalog::load(&catalog_doc.document).map_err(|_| CommandFileError::Storage)?;
+    let key = settings_path.comparison_key();
+    let matching: Vec<_> = catalog
+        .entries()
+        .filter(|entry| entry.path.comparison_key() == key)
+        .collect();
+    if matching.is_empty() {
+        return Err(CommandFileError::Missing);
     }
+    let map =
+        read_settings_claims(store, &matching, false).map_err(|_| CommandFileError::Storage)?;
+    if map.is_empty() {
+        return Err(CommandFileError::Missing);
+    }
+    let def: Definition =
+        serde_json::from_value(Value::Object(map)).map_err(|_| CommandFileError::Missing)?;
+    Ok((settings_path, canonical_id, def))
+}
+
+fn list_synced_command_ids(store: &CheckpointStore) -> Result<Vec<String>, CommandFileError> {
+    if !store
+        .contains(SETTINGS_ROOM)
+        .map_err(|_| CommandFileError::Storage)?
+    {
+        return Ok(Vec::new());
+    }
+    let catalog_doc = store
+        .load(SETTINGS_ROOM)
+        .map_err(|_| CommandFileError::Storage)?;
+    let catalog =
+        SettingsCatalog::load(&catalog_doc.document).map_err(|_| CommandFileError::Storage)?;
+    let mut ids: Vec<String> = catalog
+        .claims()
+        .into_values()
+        .filter_map(|group| {
+            let winner = group.iter().min_by_key(|entry| entry.document)?;
+            winner.path.command_id()
+        })
+        .collect();
+    ids.sort();
+    Ok(ids)
 }
 
 #[uniffi::export]
 impl LocalNotes {
     pub fn list_command_files(&self) -> Result<Vec<String>, CommandFileError> {
         let store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
-        let tx = store.db.unchecked_transaction()?;
-        check_local_command_mount(&tx)?;
-        let mut query =
-            tx.prepare("SELECT path FROM command_file WHERE body IS NOT NULL ORDER BY path")?;
-        Ok(query
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<Vec<_>, _>>()?)
+        list_synced_command_ids(&store)
     }
 
     pub fn read_command_file(&self, path: String) -> Result<CommandFile, CommandFileError> {
         let store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
-        let tx = store.db.unchecked_transaction()?;
-        check_local_command_mount(&tx)?;
-        let (claim, revision, body) = read_local_command(&tx, &path)?;
-        file_result(claim, revision, body)
+        let (_, canonical_id, def) = read_synced_command(&store, &path)?;
+        file_result(canonical_id, &def)
     }
 
     pub fn command_note_anchor(&self, path: String) -> Result<Option<String>, CommandFileError> {
         let mut store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
-        check_local_command_mount(&store.db)?;
         let catalog = store
             .file_catalog()
             .map_err(|_| CommandFileError::Storage)?;
@@ -416,11 +292,9 @@ impl LocalNotes {
         let scope = self
             .own_scope_locked(&store)
             .map_err(|_| CommandFileError::Storage)?;
-        let author = store.author();
-        let tx = store.db.unchecked_transaction()?;
-        check_local_command_mount(&tx)?;
-        let (claim, revision, mut body) = read_local_command(&tx, &path)?;
-        if body.steps.iter().any(|step| {
+        let (_, canonical_id, mut def) = read_synced_command(&store, &path)?;
+        let (_, stored_revision, _) = encode_definition(&def)?;
+        if def.body.steps.iter().any(|step| {
             step.bindings.values().any(|binding| {
                 matches!(
                     binding,
@@ -428,11 +302,17 @@ impl LocalNotes {
                 )
             })
         }) {
-            let catalog =
-                FileCatalog::capture(&tx, author).map_err(|_| CommandFileError::Storage)?;
-            resolve_note_bindings(&mut body, &catalog, &scope)?;
+            let catalog = store
+                .file_catalog()
+                .map_err(|_| CommandFileError::Storage)?;
+            resolve_note_bindings(&mut def.body, &catalog, &scope)?;
         }
-        file_result(claim, revision, body)
+        let (document, _, _) = encode_definition(&def)?;
+        Ok(CommandFile {
+            path: canonical_id,
+            revision: stored_revision,
+            document,
+        })
     }
 
     pub fn create_command_file(
@@ -443,14 +323,46 @@ impl LocalNotes {
         let operation = Uuid::parse_str(&operation).map_err(|_| CommandFileError::Invalid {
             detail: "Creation requires a UUID operation ID".into(),
         })?;
+        let body = decode_body(&body)?;
+        let def = Definition { version: 1, body };
+        let path = command_path_for_operation(&def.body.title, operation);
+        let settings_path =
+            SettingsPath::command_file_path(&path).map_err(|error| CommandFileError::Invalid {
+                detail: error.to_string(),
+            })?;
+        let (document, revision, map) = encode_definition(&def)?;
+
         let mut store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
-        store.create_local_command(operation, decode_document(&body)?)
+        let op_suffix = format!("-{}", operation.simple());
+        for existing_path in list_synced_command_ids(&store)? {
+            if existing_path.ends_with(&op_suffix) {
+                let (_, existing_id, existing_def) = read_synced_command(&store, &existing_path)?;
+                if existing_def == def {
+                    return file_result(existing_id, &existing_def);
+                }
+                return Err(CommandFileError::Conflict);
+            }
+        }
+        let has_group_people = GroupMobile::people(&store).ok().flatten().is_some();
+        write_settings_for_path(
+            &mut store,
+            self.folder.as_deref(),
+            has_group_people,
+            settings_path,
+            Some(map),
+        )
+        .map_err(|_| CommandFileError::Storage)?;
+        drop(store);
+        self.peer.nudge_sync();
+        Ok(CommandFile {
+            path,
+            revision,
+            document,
+        })
     }
 
-    /// Copy an approved revision between local command mounts. The destination owner
-    /// supplies supported leaves and explicitly reviewed destination paths keyed
-    /// by public input number and name. Paths are anchored under its writer.
-    pub fn copy_local_command_file(
+    /// Copy an approved revision between any two workspaces (local or synced).
+    pub fn copy_command_file(
         &self,
         path: String,
         source_revision: String,
@@ -465,43 +377,31 @@ impl LocalNotes {
                 detail: "Choose a different destination workspace".into(),
             });
         }
-        let operation = Uuid::parse_str(&operation)
-            .map_err(|_| CommandFileError::Invalid {
-                detail: "Copy requires a UUID operation ID".into(),
-            })?
-            .to_string();
+        let operation = Uuid::parse_str(&operation).map_err(|_| CommandFileError::Invalid {
+            detail: "Copy requires a UUID operation ID".into(),
+        })?;
+        let op_suffix = format!("-{}", operation.simple());
         {
             let store = destination
                 .store_lock()
                 .map_err(|_| CommandFileError::Storage)?;
-            check_local_command_mount(&store.db)?;
-        }
-        let source = {
-            let store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
-            let tx = store.db.unchecked_transaction()?;
-            check_local_command_mount(&tx)?;
-            encode_document(&CopySource {
-                workspace: read_command_namespace(&tx)?.ok_or(CommandFileError::Missing)?,
-                path: &path,
-                revision: &source_revision,
-                reviewed_note_paths: &reviewed_note_paths,
-            })?
-        };
-        {
-            let store = destination
-                .store_lock()
-                .map_err(|_| CommandFileError::Storage)?;
-            let tx = store.db.unchecked_transaction()?;
-            check_local_command_mount(&tx)?;
-            if let Some(path) = copy_receipt(&tx, &operation, &source)? {
-                return Ok(path);
+            for existing_path in list_synced_command_ids(&store)? {
+                if existing_path.ends_with(&op_suffix) {
+                    return Ok(existing_path);
+                }
             }
         }
 
-        // Release each writer before acquiring the other. The source read is a
-        // snapshot of the exact approved revision. The destination transaction
-        // repeats the receipt lookup to serialize concurrent retries.
-        let approved = self.local_command_copy_body(&path, &source_revision);
+        let mut body = {
+            let store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
+            let (_, _, def) = read_synced_command(&store, &path)?;
+            let (_, current_rev, _) = encode_definition(&def)?;
+            if current_rev != source_revision {
+                return Err(CommandFileError::Conflict);
+            }
+            def.body
+        };
+
         let mut store = destination
             .store_lock()
             .map_err(|_| CommandFileError::Storage)?;
@@ -513,19 +413,14 @@ impl LocalNotes {
         let scope = destination
             .own_scope_locked(&store)
             .map_err(|_| CommandFileError::Storage)?;
-        let author = store.author();
-        let tx = store
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        check_local_command_mount(&tx)?;
-        if let Some(path) = copy_receipt(&tx, &operation, &source)? {
-            return Ok(path);
-        }
-        let mut body = approved?;
         let catalog = if reviewed_note_paths.is_empty() {
             None
         } else {
-            Some(FileCatalog::capture(&tx, author).map_err(|_| CommandFileError::Storage)?)
+            Some(
+                store
+                    .file_catalog()
+                    .map_err(|_| CommandFileError::Storage)?,
+            )
         };
         adapt_copy_bindings(
             &mut body,
@@ -534,14 +429,36 @@ impl LocalNotes {
             &scope,
             reviewed_note_paths,
         )?;
-        let initial = encode_document(&body)?;
-        let file = insert_local_command(&tx, Uuid::new_v4(), body, initial)?;
-        tx.execute(
-            "INSERT INTO command_copy_receipt(operation, source, path) VALUES (?1, ?2, ?3)",
-            params![operation, source, file.path],
-        )?;
-        tx.commit()?;
-        Ok(file.path)
+        let def = Definition { version: 1, body };
+        let dest_path = command_path_for_operation(&def.body.title, operation);
+        let settings_path = SettingsPath::command_file_path(&dest_path).map_err(|error| {
+            CommandFileError::Invalid {
+                detail: error.to_string(),
+            }
+        })?;
+        match read_synced_command(&store, &dest_path) {
+            Ok((_, existing_id, existing_def)) => {
+                if existing_def == def {
+                    return Ok(existing_id);
+                }
+                return Err(CommandFileError::Conflict);
+            }
+            Err(CommandFileError::Missing) => {}
+            Err(error) => return Err(error),
+        }
+        let (_, _, map) = encode_definition(&def)?;
+        let has_group_people = GroupMobile::people(&store).ok().flatten().is_some();
+        write_settings_for_path(
+            &mut store,
+            destination.folder.as_deref(),
+            has_group_people,
+            settings_path,
+            Some(map),
+        )
+        .map_err(|_| CommandFileError::Storage)?;
+        drop(store);
+        destination.peer.nudge_sync();
+        Ok(dest_path)
     }
 
     pub fn replace_command_file(
@@ -550,10 +467,48 @@ impl LocalNotes {
         revision: String,
         document: String,
     ) -> Result<CommandFile, CommandFileError> {
+        let next = decode_definition(&document)?;
+        let (encoded, next_rev, map) = encode_definition(&next)?;
         let mut store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
-        store
-            .update_local_command(&path, &revision, Some(decode_document(&document)?))?
-            .ok_or(CommandFileError::Storage)
+        let (settings_path, canonical_id, current) = read_synced_command(&store, &path)?;
+        let (_, current_rev, _) = encode_definition(&current)?;
+        if current_rev != revision {
+            return Err(CommandFileError::Conflict);
+        }
+        let prior_commands: BTreeMap<u32, &str> = current
+            .body
+            .steps
+            .iter()
+            .map(|step| (step.number, step.command.as_str()))
+            .collect();
+        for step in &next.body.steps {
+            if let Some(previous) = prior_commands.get(&step.number)
+                && *previous != step.command.as_str()
+            {
+                return Err(CommandFileError::Invalid {
+                    detail: format!(
+                        "Cannot reuse step occurrence {} for a different command",
+                        step.number
+                    ),
+                });
+            }
+        }
+        let has_group_people = GroupMobile::people(&store).ok().flatten().is_some();
+        write_settings_for_path(
+            &mut store,
+            self.folder.as_deref(),
+            has_group_people,
+            settings_path,
+            Some(map),
+        )
+        .map_err(|_| CommandFileError::Storage)?;
+        drop(store);
+        self.peer.nudge_sync();
+        Ok(CommandFile {
+            path: canonical_id,
+            revision: next_rev,
+            document: encoded,
+        })
     }
 
     pub fn delete_command_file(
@@ -561,27 +516,24 @@ impl LocalNotes {
         path: String,
         revision: String,
     ) -> Result<(), CommandFileError> {
-        self.store_lock()
-            .map_err(|_| CommandFileError::Storage)?
-            .update_local_command(&path, &revision, None)?;
-        Ok(())
-    }
-}
-
-impl LocalNotes {
-    fn local_command_copy_body(
-        &self,
-        path: &str,
-        expected: &str,
-    ) -> Result<CommandBody, CommandFileError> {
-        let store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
-        let tx = store.db.unchecked_transaction()?;
-        check_local_command_mount(&tx)?;
-        let (_, revision, body) = read_local_command(&tx, path)?;
-        if revision != expected {
+        let mut store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
+        let (settings_path, _, current) = read_synced_command(&store, &path)?;
+        let (_, current_rev, _) = encode_definition(&current)?;
+        if current_rev != revision {
             return Err(CommandFileError::Conflict);
         }
-        Ok(body)
+        let has_group_people = GroupMobile::people(&store).ok().flatten().is_some();
+        write_settings_for_path(
+            &mut store,
+            self.folder.as_deref(),
+            has_group_people,
+            settings_path,
+            None,
+        )
+        .map_err(|_| CommandFileError::Storage)?;
+        drop(store);
+        self.peer.nudge_sync();
+        Ok(())
     }
 }
 

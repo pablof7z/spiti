@@ -1783,8 +1783,7 @@ final class ObservableReactivityRegressionTests: XCTestCase {
         }
 
         let target = SettingsPathTarget(scopePath: "/work", isDirectory: true, displayTitle: "work")
-        let previous = try store.commandPinSnapshot(for: target)
-        _ = try store.writeCommandPins([CommandID.newNote], against: previous)
+        try store.setSharedPathPinnedCommands([CommandID.newNote], for: target)
         XCTAssertEqual(store.resolvedPinnedCommands(forNotePath: "work/doc.md").count, 1)
         XCTAssertTrue(pinnedInvalidated)
 
@@ -1804,37 +1803,30 @@ final class ObservableReactivityRegressionTests: XCTestCase {
         XCTAssertTrue(hiddenInvalidated)
     }
 
-    func testPathSettingsEditsPhysicalPinCellAndRejectsStaleClear() throws {
+    func testPathSettingsPinnedCommandsInheritOrderAndClear() throws {
         let (store, root) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: root) }
-        let target = SettingsPathTarget(scopePath: "/Projects/Trip", isDirectory: true, displayTitle: "Trip")
-        let rootCell = CommandPinCell.directory(at: "/")
-        let parentCell = CommandPinCell(settingsPath: "Projects/.settings.json", child: "Trip")
-        let directoryCell = CommandPinCell.directory(at: target.scopePath)
-        _ = try store.notes.writeCommandPinCell(cell: rootCell, expectedRevision: nil, ids: [CommandID.goHome])
-        let parentValue = try store.notes.writeCommandPinCell(
-            cell: parentCell, expectedRevision: nil, ids: [CommandID.layoutSwitch]
-        )
-        _ = try store.notes.writeCommandPinCell(cell: directoryCell, expectedRevision: nil, ids: [])
+        let rootTarget = SettingsPathTarget(scopePath: "/", isDirectory: true, displayTitle: "Workspace Root")
+        let projectsTarget = SettingsPathTarget(scopePath: "/Projects", isDirectory: true, displayTitle: "Projects")
+        let tripTarget = SettingsPathTarget(scopePath: "/Projects/Trip", isDirectory: false, displayTitle: "Trip")
 
-        let scope = CanonicalLogicalPath(target.scopePath)
-        XCTAssertEqual(store.resolvedPinnedCommands(in: scope).map(\.target), [.command(id: CommandID.goHome)])
-        let directory = try store.commandPinSnapshot(for: target)
-        XCTAssertEqual(directory.source, directoryCell)
-        _ = try store.writeCommandPins(nil, against: directory)
-        let parent = try store.commandPinSnapshot(for: target)
-        XCTAssertEqual(parent.source, parentCell)
-        XCTAssertEqual(parent.value.revision, parentValue.revision)
+        try store.setSharedPathPinnedCommands([CommandID.goHome], for: rootTarget)
+        try store.setSharedPathPinnedCommands([CommandID.layoutSwitch, CommandID.goHome], for: projectsTarget)
+        let scope = CanonicalLogicalPath(tripTarget.scopePath)
         XCTAssertEqual(store.resolvedPinnedCommands(in: scope).map(\.target), [
             .command(id: CommandID.layoutSwitch), .command(id: CommandID.goHome),
         ])
 
-        let reordered = try store.writeCommandPins([CommandID.newNote, CommandID.layoutSwitch], against: parent)
-        _ = try store.writeCommandPins([CommandID.layoutSwitch], against: reordered)
-        XCTAssertThrowsError(try store.writeCommandPins([], against: parent))
-        let fresh = try store.commandPinSnapshot(for: target)
-        _ = try store.writeCommandPins([], against: fresh)
-        XCTAssertEqual(store.resolvedPinnedCommands(in: scope).map(\.target), [.command(id: CommandID.goHome)])
+        try store.setSharedPathPinnedCommands([CommandID.newNote], for: tripTarget)
+        XCTAssertEqual(store.resolvedPinnedCommands(in: scope).map(\.target), [
+            .command(id: CommandID.newNote), .command(id: CommandID.layoutSwitch), .command(id: CommandID.goHome),
+        ])
+
+        try store.setSharedPathPinnedCommands(nil, for: tripTarget)
+        XCTAssertNil(store.explicitPinnedCommandIDs(for: tripTarget))
+        XCTAssertEqual(store.resolvedPinnedCommands(in: scope).map(\.target), [
+            .command(id: CommandID.layoutSwitch), .command(id: CommandID.goHome),
+        ])
     }
 
     @Observable

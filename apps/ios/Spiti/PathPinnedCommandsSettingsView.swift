@@ -6,9 +6,8 @@ struct PathPinnedCommandsSettingsView: View {
     let store: WorkspaceStore
     let target: SettingsPathTarget
 
-    @State private var snapshot: CommandPinSnapshot?
     @State private var picker: PinPicker?
-    @State private var editingInherited: CommandPinSnapshot?
+    @State private var editingInheritedTarget: SettingsPathTarget?
     @State private var errorMessage: String?
 
     private var scope: CanonicalLogicalPath { CanonicalLogicalPath(target.scopePath) }
@@ -16,59 +15,43 @@ struct PathPinnedCommandsSettingsView: View {
 
     private struct PinPicker: Identifiable {
         let id = UUID()
-        let snapshot: CommandPinSnapshot
+        let target: SettingsPathTarget
+        let existingIDs: [String]
         var replacing: String? = nil
-
-        var existingIDs: [String] { snapshot.value.ids ?? [] }
     }
 
     var body: some View {
+        let explicitIDs = store.explicitPinnedCommandIDs(for: target)
         List {
-            if let snapshot {
-                Section("Pinned on \(target.displayTitle)") {
-                    pinRows(for: snapshot)
-                    Button {
-                        picker = PinPicker(snapshot: snapshot)
-                    } label: {
-                        Label("Add Pinned Command", systemImage: "plus")
-                    }
-                    .accessibilityIdentifier("path-pinned-commands-add-button")
-
-                    if snapshot.value.ids != nil {
-                        Button("Use Inherited Setting") { save(nil, against: snapshot) }
-                    }
+            Section("Pinned on \(target.displayTitle)") {
+                pinRows(for: target, ids: explicitIDs ?? [])
+                Button {
+                    picker = PinPicker(target: target, existingIDs: explicitIDs ?? [])
+                } label: {
+                    Label("Add Pinned Command", systemImage: "plus")
                 }
-            } else if store.groupID != nil {
-                Section("Pinned on \(target.displayTitle)") {
-                    ForEach(resolved.filter { $0.definedAtScopePath == scope }) { pin in
-                        Label(store.commandCatalog.displayTitle(for: pin), systemImage: store.commandCatalog.displayIcon(for: pin))
-                    }
+                .accessibilityIdentifier("path-pinned-commands-add-button")
+
+                if explicitIDs != nil {
+                    Button("Use Inherited Setting") { save(nil, for: target) }
                 }
             }
             let inherited = resolved.filter { $0.definedAtScopePath != scope }
             if !inherited.isEmpty {
                 Section("Inherited from Ancestors") {
                     ForEach(inherited) { pin in
-                        let label = Label(
-                            store.commandCatalog.displayTitle(for: pin),
-                            systemImage: store.commandCatalog.displayIcon(for: pin)
-                        )
-                        if let source = pin.source {
-                            Button {
-                                do {
-                                    let value = try store.notes.readCommandPinCell(cell: source)
-                                    editingInherited = CommandPinSnapshot(source: source, value: value)
-                                } catch {
-                                    errorMessage = error.localizedDescription
-                                }
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    label
-                                    Text("From \(pin.definedAtScopePath.authoredPath)").font(.caption).foregroundStyle(.secondary)
-                                }
+                        Button {
+                            editingInheritedTarget = ancestorTarget(for: pin.definedAtScopePath)
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Label(
+                                    store.commandCatalog.displayTitle(for: pin),
+                                    systemImage: store.commandCatalog.displayIcon(for: pin)
+                                )
+                                Text("From \(pin.definedAtScopePath.authoredPath)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
-                        } else {
-                            label
                         }
                     }
                 }
@@ -82,27 +65,29 @@ struct PathPinnedCommandsSettingsView: View {
             }
         }
         #endif
-        .task(id: target.scopePath) { load() }
         .sheet(item: Binding(
-            get: { editingInherited == nil ? picker : nil },
+            get: { editingInheritedTarget == nil ? picker : nil },
             set: { picker = $0 }
         )) { picker in
             commandPicker(picker)
         }
         .sheet(isPresented: Binding(
-            get: { editingInherited != nil },
-            set: { if !$0 { editingInherited = nil } }
+            get: { editingInheritedTarget != nil },
+            set: { if !$0 { editingInheritedTarget = nil } }
         )) {
-            if let editingInherited {
+            if let inheritedTarget = editingInheritedTarget {
                 NavigationStack {
                     List {
-                        pinRows(for: editingInherited)
+                        pinRows(
+                            for: inheritedTarget,
+                            ids: store.explicitPinnedCommandIDs(for: inheritedTarget) ?? []
+                        )
                     }
                     .sheet(item: $picker) { picker in
                         commandPicker(picker)
                     }
-                    .navigationTitle(editingInherited.source.scope.authoredPath)
-                    .toolbar { Button("Done") { self.editingInherited = nil } }
+                    .navigationTitle(inheritedTarget.scopePath)
+                    .toolbar { Button("Done") { editingInheritedTarget = nil } }
                 }
             }
         }
@@ -110,15 +95,26 @@ struct PathPinnedCommandsSettingsView: View {
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
         )) {
-            Button("Reload", role: .cancel) {
+            Button("OK", role: .cancel) {
                 errorMessage = nil
-                editingInherited = nil
+                editingInheritedTarget = nil
                 picker = nil
-                load()
             }
         } message: {
             Text(errorMessage ?? "")
         }
+    }
+
+    private func ancestorTarget(for ancestorScope: CanonicalLogicalPath) -> SettingsPathTarget {
+        let path = ancestorScope.authoredPath
+        let isDir = path == "/" || store.sharedPathSettings.keys.contains {
+            LayeredSettingsResolver.normalizePath($0).lowercased() == path.lowercased()
+        }
+        return SettingsPathTarget(
+            scopePath: path,
+            isDirectory: isDir,
+            displayTitle: path == "/" ? "Workspace Root" : (path as NSString).lastPathComponent
+        )
     }
 
     private func commandPicker(_ request: PinPicker) -> some View {
@@ -143,86 +139,78 @@ struct PathPinnedCommandsSettingsView: View {
             } else {
                 request.existingIDs + [id]
             }
-            save(updated, against: request.snapshot)
+            save(updated, for: request.target)
             picker = nil
         } label: {
             Label(title, systemImage: icon)
         }
     }
 
-    private func pinRows(for snapshot: CommandPinSnapshot) -> some View {
-        let ids = snapshot.value.ids ?? []
-        return ForEach(Array(ids.enumerated()), id: \.element) { index, commandID in
-            let title = store.commandCatalog.pinTitle(commandID: commandID)
+    @ViewBuilder
+    private func pinRows(for pinTarget: SettingsPathTarget, ids: [String]) -> some View {
+        ForEach(Array(ids.enumerated()), id: \.element) { index, commandID in
             let isMissing = WorkspaceCommandFileBridge.contains(commandID)
                 && store.commandCatalog.savedCommand(id: commandID) == nil
             HStack {
-                Label(title, systemImage: store.commandCatalog.pinIcon(commandID: commandID))
+                Label(
+                    store.commandCatalog.pinTitle(commandID: commandID),
+                    systemImage: isMissing ? "exclamationmark.triangle" : store.commandCatalog.pinIcon(commandID: commandID)
+                )
+                .foregroundStyle(isMissing ? .secondary : .primary)
                 Spacer()
-                Menu {
-                    if isMissing {
-                        Button("Choose Replacement", systemImage: "pin") {
-                            picker = PinPicker(snapshot: snapshot, replacing: commandID)
-                        }
+                if isMissing {
+                    Button("Repair") {
+                        picker = PinPicker(target: pinTarget, existingIDs: ids, replacing: commandID)
                     }
-                    if index > 0 {
-                        Button("Move Up", systemImage: "arrow.up") {
-                            var next = ids
-                            next.swapAt(index, index - 1)
-                            save(next, against: snapshot)
-                        }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                if index > 0 {
+                    Button {
+                        var moved = ids
+                        moved.swapAt(index, index - 1)
+                        save(moved, for: pinTarget)
+                    } label: {
+                        Image(systemName: "arrow.up")
                     }
-                    if index < ids.count - 1 {
-                        Button("Move Down", systemImage: "arrow.down") {
-                            var next = ids
-                            next.swapAt(index, index + 1)
-                            save(next, against: snapshot)
-                        }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Move Up")
+                }
+                if index + 1 < ids.count {
+                    Button {
+                        var moved = ids
+                        moved.swapAt(index, index + 1)
+                        save(moved, for: pinTarget)
+                    } label: {
+                        Image(systemName: "arrow.down")
                     }
-                    Button("Remove Pin", systemImage: "pin.slash", role: .destructive) {
-                        var next = ids
-                        next.remove(at: index)
-                        save(next, against: snapshot)
-                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Move Down")
+                }
+                Button(role: .destructive) {
+                    save(ids.filter { $0 != commandID }, for: pinTarget)
                 } label: {
-                    Label("Actions for \(title)", systemImage: "ellipsis.circle")
-                        .labelStyle(.iconOnly)
+                    Image(systemName: "trash")
                 }
                 .buttonStyle(.borderless)
-                .accessibilityIdentifier("path-pin-actions-\(commandID)")
+                .accessibilityLabel("Remove Pin")
             }
         }
-        .onMove { from, to in
-            var next = ids
-            next.move(fromOffsets: from, toOffset: to)
-            save(next, against: snapshot)
+        .onMove { source, destination in
+            var moved = ids
+            moved.move(fromOffsets: source, toOffset: destination)
+            save(moved, for: pinTarget)
         }
         .onDelete { offsets in
-            var next = ids
-            next.remove(atOffsets: offsets)
-            save(next, against: snapshot)
+            var remaining = ids
+            remaining.remove(atOffsets: offsets)
+            save(remaining, for: pinTarget)
         }
     }
 
-    private func load() {
-        guard store.groupID == nil else { return }
+    private func save(_ ids: [String]?, for pinTarget: SettingsPathTarget) {
         do {
-            snapshot = try store.commandPinSnapshot(for: target)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func save(_ ids: [String]?, against snapshot: CommandPinSnapshot) {
-        do {
-            let updated = try store.writeCommandPins(ids, against: snapshot)
-            if editingInherited?.source == snapshot.source {
-                editingInherited = updated
-            } else if ids == nil {
-                load()
-            } else {
-                self.snapshot = updated
-            }
+            try store.setSharedPathPinnedCommands(ids, for: pinTarget)
         } catch {
             errorMessage = error.localizedDescription
         }

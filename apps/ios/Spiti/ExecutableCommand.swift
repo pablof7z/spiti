@@ -548,14 +548,8 @@ enum BuiltInExecutableCommands {
 private enum SavedCommandCompletions {
     static func completions(query: String, store: WorkspaceStore?) -> [PluginCommandCompletion] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let definitions: [(id: String, title: String, icon: String?, steps: [CommandPipelineStep])]
-        if let store, store.groupID == nil {
-            definitions = store.commandCatalog.savedCommands().map { ($0.id, $0.title, $0.icon, $0.steps) }
-        } else {
-            definitions = CompositeCommandRegistry.shared.all.map {
-                ($0.id.uuidString.lowercased(), $0.title, $0.icon, $0.steps)
-            }
-        }
+        let definitions: [(id: String, title: String, icon: String?, steps: [CommandPipelineStep])] =
+            (store?.commandCatalog.savedCommands() ?? []).map { ($0.id, $0.title, $0.icon, $0.steps) }
         return definitions.compactMap { pipeline in
             let subtitle: String
             let defaultSystemImage: String
@@ -603,7 +597,7 @@ private enum SavedCommandCompletions {
             if WorkspaceCommandFileBridge.contains(raw) {
                 return store?.commandCatalog.savedCommand(id: raw)?.title ?? "Unavailable Saved Command"
             }
-            return UUID(uuidString: raw).flatMap { CompositeCommandRegistry.shared.pipeline(id: $0)?.title } ?? raw
+            return raw
         }
         return titles.count <= 2 ? titles.joined(separator: ", ") : "\(titles.count) commands"
     }

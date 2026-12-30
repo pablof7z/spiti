@@ -1792,8 +1792,8 @@ private final class DocumentToolbarActionsBox {
     var onSelectHierarchy: (WorkspaceHierarchyTarget) -> Void = { _ in }
     var onOpenTreeSheet: (() -> Void)?
     var onRunPinnedCommand: ((ResolvedPinnedCommand) -> Void)?
-    var labelForPinnedCommand: (ResolvedPinnedCommand) -> String = { $0.label ?? $0.pinID }
-    var iconForPinnedCommand: (ResolvedPinnedCommand) -> String = { $0.icon ?? "pin.fill" }
+    var labelForPinnedCommand: (ResolvedPinnedCommand) -> String = { $0.pinID }
+    var iconForPinnedCommand: (ResolvedPinnedCommand) -> String = { _ in "pin.fill" }
     var avatarForCollaborator: (String, String) -> UIImage? = { _, _ in nil }
     var onDone: () -> Void = {}
     var onToggleProperties: () -> Void = {}

@@ -610,13 +610,13 @@ enum SpitiReviewFixtures {
                     pinnedPaths: []
                 ))
                 if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_DELETED_COMMAND_PIN"] == "1" {
-                    let cell = CommandPinCell.directory(at: "/projects")
-                    if try store.notes.readCommandPinCell(cell: cell).revision == nil {
+                    let projectsTarget = SettingsPathTarget(scopePath: "/projects", isDirectory: true, displayTitle: "Projects")
+                    if store.explicitPinnedCommandIDs(for: projectsTarget) == nil {
                         let body = """
                         {"title":"Focus Layout","steps":[{"number":0,"command":"layout.switch","bindings":{}}],"next_input_number":1}
                         """
                         let original = try store.notes.createCommandFile(operation: UUID().uuidString, body: body)
-                        _ = try store.notes.writeCommandPinCell(cell: cell, expectedRevision: nil, ids: [original.path])
+                        try store.setSharedPathPinnedCommands([original.path], for: projectsTarget)
                         try store.notes.deleteCommandFile(path: original.path, revision: original.revision)
                         _ = try store.notes.createCommandFile(operation: UUID().uuidString, body: body)
                     }

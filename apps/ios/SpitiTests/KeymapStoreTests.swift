@@ -97,39 +97,6 @@ final class KeymapStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.title(for: pathTarget), "Spiti+")
     }
 
-    func testSavedLauncherOpenCommandAtomicCreationAndDeletionRemovesBoundOverride() async throws {
-        let (defaults, suite) = makeDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let store = KeymapStore(defaults: defaults, isMac: true)
-        let savedLauncher = CommandPipeline(
-            title: "Spiti Hello",
-            steps: [
-                CommandPipelineStep(
-                    commandID: CommandID.launcher,
-                    arguments: [
-                        LauncherCommandArgs.tab: .literal(.string(LauncherTab.paths.wireValue)),
-                        LauncherCommandArgs.scope: .literal(.string("/projects/spiti")),
-                        LauncherCommandArgs.query: .literal(.string("hello")),
-                    ]
-                )
-            ]
-        )
-        let saved = try await saveBuiltInPipelineFixture(savedLauncher, to: store.compositeCommands)
-        XCTAssertTrue(saved)
-        let target = CommandTarget.pipeline(id: savedLauncher.id)
-        let binding = HotkeyBinding(key: .character("2"), modifiers: [.command, .option])
-
-        store.setBinding(binding, for: target, title: savedLauncher.title)
-        XCTAssertEqual(store.compositeCommands.all.count, 1)
-        XCTAssertEqual(store.binding(for: target), binding)
-
-        store.compositeCommands.delete(id: savedLauncher.id)
-        XCTAssertTrue(store.compositeCommands.all.isEmpty)
-        XCTAssertNil(store.binding(for: target))
-        XCTAssertTrue(store.customShortcutEntries.isEmpty)
-    }
-
     func testPerElementResilientDecodingPreservesValidRecordsAcrossUnknownEntries() throws {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -178,10 +145,6 @@ final class KeymapStoreTests: XCTestCase {
 
         let store = KeymapStore(defaults: defaults, isMac: true)
         XCTAssertEqual(store.binding(for: validTarget), validBinding)
-        let loadedPipeline = try XCTUnwrap(store.compositeCommands.pipeline(id: pipelineID))
-        XCTAssertEqual(loadedPipeline.title, "Partial Open")
-        XCTAssertEqual(loadedPipeline.steps.first?.arguments[CommandParameterID.disposition], .literal(.string("split-right")))
-        XCTAssertNil(loadedPipeline.steps.first?.arguments[OpenURIArguments.Parameter.uri.rawValue])
 
         // LauncherPinStore skips unknown targets without wiping valid pins.
         let pinStore = LauncherPinStore(namespace: "resilient-pins", defaults: defaults)
@@ -398,30 +361,6 @@ final class KeymapStoreTests: XCTestCase {
         store.setBinding(bExisting, for: .openPath(existingTarget), title: "Existing")
         store.setBinding(bColliding, for: .openPath(collidingSource), title: "Colliding")
 
-        let launcherCommand = CommandPipeline(
-            title: "Spiti Sub Actions",
-            steps: [
-                CommandPipelineStep(
-                    commandID: CommandID.launcher,
-                    arguments: [
-                        LauncherCommandArgs.tab: .literal(.string(LauncherTab.commands.wireValue)),
-                        LauncherCommandArgs.scope: .literal(.string(oldImplicitSubdir.rawValue)),
-                    ]
-                )
-            ]
-        )
-        let savedLauncher = try await saveBuiltInPipelineFixture(launcherCommand, to: store.compositeCommands)
-        XCTAssertTrue(savedLauncher)
-
-        let pipeline = CommandPipeline(title: "Create in the nested folder", steps: [
-            CommandPipelineStep(commandID: CommandID.newNote, arguments: [
-                NewNoteCommandArgs.directory: .literal(.string(oldImplicitSubdir.rawValue)),
-                NewNoteCommandArgs.title: .literal(.string(oldImplicitSubdir.rawValue)),
-            ])
-        ])
-        let saved = try await saveBuiltInPipelineFixture(pipeline, to: store.compositeCommands)
-        XCTAssertTrue(saved)
-
         store.rekeyPathOverrides(mapping: [
             oldNote: newNote,
             oldDir: newDir,
@@ -433,10 +372,6 @@ final class KeymapStoreTests: XCTestCase {
             default: return []
             }
         })
-
-        let savedDefinitions = KeymapStore(defaults: defaults).compositeCommands
-        XCTAssertEqual(savedDefinitions.pipeline(id: pipeline.id)?.steps.first?.arguments, pipeline.steps.first?.arguments)
-        XCTAssertEqual(savedDefinitions.pipeline(id: launcherCommand.id)?.steps.first?.arguments, launcherCommand.steps.first?.arguments)
 
         XCTAssertNil(store.binding(for: .openPath(oldNote)))
         XCTAssertEqual(store.binding(for: .openPath(newNote)), bNote)

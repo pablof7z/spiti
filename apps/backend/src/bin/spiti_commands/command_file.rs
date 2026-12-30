@@ -112,8 +112,7 @@ pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
                 let destination = destination
                     .as_deref()
                     .and_then(|path| local_workspaces::find_enclosing_workspace(&records, path))
-                    .map(|(record, _)| record)
-                    .filter(|record| record.group_id.is_none());
+                    .map(|(record, _)| record);
                 let result = if let Some(destination) = destination {
                     send_request(json!({
                         "operation": "copy",

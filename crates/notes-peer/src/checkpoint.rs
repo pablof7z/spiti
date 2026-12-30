@@ -22,8 +22,6 @@ use crate::{
 
 #[path = "command_files.rs"]
 pub mod command_files;
-#[path = "command_pins.rs"]
-pub mod command_pins;
 
 const MAX_CHANGE_LOG: usize = 256;
 
@@ -965,26 +963,6 @@ impl CheckpointStore {
                  identity TEXT NOT NULL,
                  envelope BLOB NOT NULL,
                  PRIMARY KEY (document, identity)
-             ) STRICT;
-             CREATE TABLE IF NOT EXISTS command_file (
-                 path TEXT PRIMARY KEY NOT NULL,
-                 operation TEXT UNIQUE NOT NULL,
-                 initial_body TEXT NOT NULL,
-                 claim TEXT NOT NULL,
-                 revision TEXT NOT NULL,
-                 body TEXT
-             ) STRICT;
-             CREATE TABLE IF NOT EXISTS command_copy_receipt (
-                 operation TEXT PRIMARY KEY NOT NULL,
-                 source TEXT NOT NULL,
-                 path TEXT NOT NULL REFERENCES command_file(path)
-             ) STRICT;
-             CREATE TABLE IF NOT EXISTS command_pin_cell (
-                 settings_key TEXT NOT NULL,
-                 child_key TEXT NOT NULL,
-                 revision TEXT NOT NULL,
-                 ids TEXT,
-                 PRIMARY KEY (settings_key, child_key)
              ) STRICT;
              CREATE TABLE IF NOT EXISTS room_checkpoint (
                  room TEXT PRIMARY KEY NOT NULL,

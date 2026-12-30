@@ -3,27 +3,21 @@ import XCTest
 @testable import Spiti
 
 final class PinnedCommandsTests: XCTestCase {
-    func testPreactivationPinsResolveExistingLinkedWorkspaceSettings() throws {
+    func testPinnedCommandsResolveOrderedIDsAcrossAncestors() throws {
         let root = try JSONDecoder().decode(SettingsNode.self, from: Data("""
-        {"pinned_commands":{
-            "new-bug":{"command_id":"workspace.new-note","label":"Root Bug","order":0},
-            "open-inbox":{"command_id":"workspace.open-uri","label":"Inbox","order":1,
-                          "arguments":{"uri":"/inbox","disposition":"split-right:33%"}}
-        }}
+        {"pinned_commands":["workspace.new-note","workspace.open-uri"]}
         """.utf8))
         let project = try JSONDecoder().decode(SettingsNode.self, from: Data("""
-        {"pinned_commands":{"new-bug":{"command_id":"workspace.new-note","label":"Spiti Bug"}}}
+        {"pinned_commands":["layout.switch","workspace.new-note"]}
         """.utf8))
-        let resolved = PreactivationPinResolver.resolve(
+        let resolved = PinnedCommandResolver.resolve(
             in: CanonicalLogicalPath("/projects/spiti/editor"),
             shared: ["/": root, "/projects/spiti": project]
         )
-        XCTAssertEqual(resolved.map(\.pinID), ["new-bug", "open-inbox"])
-        XCTAssertEqual(resolved.first?.label, "Spiti Bug")
-        XCTAssertEqual(resolved.first?.definedAtScopePath, CanonicalLogicalPath("/projects/spiti"))
-        XCTAssertEqual(resolved.last?.target, .command(id: CommandID.openURI, boundArguments: [
-            "uri": .string("/inbox"), "disposition": .string("split-right:33%"),
-        ]))
+        XCTAssertEqual(resolved.map(\.commandID), [CommandID.layoutSwitch, CommandID.newNote, CommandID.openURI])
+        XCTAssertEqual(resolved[0].definedAtScopePath, CanonicalLogicalPath("/projects/spiti"))
+        XCTAssertEqual(resolved[1].definedAtScopePath, CanonicalLogicalPath("/projects/spiti"))
+        XCTAssertEqual(resolved[2].definedAtScopePath, CanonicalLogicalPath("/"))
     }
 
     func testLauncherPinStorePersistsTarget() {

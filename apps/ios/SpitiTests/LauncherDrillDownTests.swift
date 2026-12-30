@@ -620,113 +620,6 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(multiMissing.mode, .parameterValue(parameterID: "action", executeWhenReady: true))
     }
 
-    func testRightArrowOnSavedCommandOpensBoundParametersAndRefreshesPluginDynamicParameters() async throws {
-        final class DynamicActionPlugin: SpitiUIPlugin, PluginLauncherCommandProviding {
-            let pluginID = "dyn"
-            let displayName = "Dynamic"
-            func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
-                [
-                    PluginLauncherCommand(
-                        id: "send",
-                        title: "Send Action",
-                        systemImage: "paperplane",
-                        parameters: [
-                            CommandParameter(id: "action", placeholder: "action", kind: .entity, definesDynamicParameters: true),
-                            CommandParameter(id: "agent", placeholder: "agent", kind: .entity),
-                        ],
-                        perform: { _ in nil }
-                    ),
-                ]
-            }
-
-            func dynamicParameters(
-                for commandID: String,
-                selectorParameterID: String,
-                selectorValue: CommandValue,
-                context: any PluginHostContext
-            ) async -> DynamicParameterGroup {
-                guard commandID == "send", selectorParameterID == "action", selectorValue.stringValue == "review" else {
-                    return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
-                }
-                return DynamicParameterGroup(
-                    parentParameterID: "action",
-                    parameters: [CommandParameter(id: "location", placeholder: "location", kind: .text)]
-                )
-            }
-        }
-
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let store = try WorkspaceStore(rootDirectory: dir, uiPlugins: [DynamicActionPlugin()])
-
-        let cmdID = CommandID.plugin(pluginID: "dyn", commandID: "send")
-        let pipeline = CommandPipeline(
-            title: "Review Action",
-            steps: [CommandPipelineStep(commandID: cmdID, arguments: ["action": .literal(.string("review"))])]
-        )
-        let desc = try XCTUnwrap(store.commandCatalog.command(id: cmdID))
-        let schemas = await store.commandCatalog.resolveStepSchemas([pipeline.steps[0].schemaInput(for: desc.parameters)])
-        XCTAssertTrue(CompositeCommandRegistry.shared.save(pipeline, descriptor: { _ in desc }, schemas: schemas))
-        defer { CompositeCommandRegistry.shared.delete(id: pipeline.id) }
-
-        let savedCmd = LauncherCommand(
-            descriptor: LauncherCommandDescriptor(
-                target: .pipeline(id: pipeline.id),
-                title: pipeline.title,
-                category: .navigation,
-                systemImage: "paperplane"
-            )
-        )
-        var state = LauncherPresentationState(tab: .commands, pathScope: nil, query: "Review Action")
-        let host = UIHostingController(
-            rootView: LauncherView(
-                store: store,
-                pinStore: store.launcherPins,
-                historyStore: store.launcherHistory,
-                activeFolder: nil,
-                presentation: Binding(get: { state }, set: { state = $0 }),
-                globalCommandsProvider: { [savedCmd] },
-                scopedCommandsProvider: { _ in [] },
-                resolveCommandForTarget: { $0 == .pipeline(id: pipeline.id) ? savedCmd : nil },
-                onDispatch: { _ in .dismissed },
-                onDismiss: {}
-            )
-        )
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        host.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-
-        func findTextField(in root: UIView) -> QuickOpenTextField.KeyCommandTextField? {
-            if let match = root as? QuickOpenTextField.KeyCommandTextField { return match }
-            for sub in root.subviews {
-                if let found = findTextField(in: sub) { return found }
-            }
-            return nil
-        }
-
-        let field = try XCTUnwrap(findTextField(in: host.view))
-        field.handlers?.moveRightAtEnd()
-
-        let deadline = Date().addingTimeInterval(2.0)
-        while Date() < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-            if state.commandSession?.parameters.contains(where: { $0.id == "location" }) == true {
-                break
-            }
-        }
-
-        let session = try XCTUnwrap(state.commandSession, "Right Arrow on a saved user command must open its bound parameters")
-        XCTAssertEqual(session.savedPipelineID, pipeline.id)
-        XCTAssertEqual(session.boundArguments["action"], .string("review"))
-        XCTAssertTrue(
-            session.parameters.contains(where: { $0.id == "location" }),
-            "Dynamic plugin parameter 'location' must refresh and render inside unified command options"
-        )
-    }
-
     func testSpecDrivenLiveCommandPreviewSegmentsAndTrailingChips() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -1823,9 +1716,8 @@ final class LauncherDrillDownTests: XCTestCase {
         let paths = try [cmd1, cmd2, cmd3].map { pipeline in
             try WorkspaceCommandFileBridge.create(pipeline, descriptor: { _ in openDesc }, in: store.notes)
         }
-        let cell = CommandPinCell.directory(at: "/projects")
-        let empty = try store.notes.readCommandPinCell(cell: cell)
-        _ = try store.writeCommandPins([paths[0]], against: CommandPinSnapshot(source: cell, value: empty))
+        let projectsTarget = SettingsPathTarget(scopePath: "/projects", isDirectory: true, displayTitle: "Projects")
+        try store.setSharedPathPinnedCommands([paths[0]], for: projectsTarget)
 
         // 1. Prompting commands.delete opens straight into multi-select command picker.
         let deleteDesc = BuiltInExecutableCommands.deleteCommand

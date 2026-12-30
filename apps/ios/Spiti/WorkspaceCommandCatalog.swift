@@ -51,7 +51,7 @@ struct WorkspaceCommandCatalog {
     func makePinnedCommand(_ resolved: ResolvedPinnedCommand, contextNotePath: String?) -> LauncherCommand {
         let title = store.commandCatalog.displayTitle(for: resolved)
         let icon = store.commandCatalog.displayIcon(for: resolved)
-        let subtitle = resolved.label != nil ? resolved.placementSummary : nil
+        let subtitle: String? = nil
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
                 target: resolved.target,
@@ -553,7 +553,6 @@ struct WorkspaceCommandCatalog {
             )
         }
 
-        commands += CompositeCommandRegistry.shared.all.map(makePipelineCommand)
         commands += store.commandCatalog.savedCommands().map { command in
             LauncherCommand(descriptor: LauncherCommandDescriptor(
                 target: .command(id: command.id),
@@ -566,37 +565,6 @@ struct WorkspaceCommandCatalog {
             ))
         }
         return commands
-    }
-
-    func makePipelineCommand(_ pipeline: CommandPipeline) -> LauncherCommand {
-        let target = CommandTarget.pipeline(id: pipeline.id)
-        let subtitle: String
-        let defaultSystemImage: String
-        if pipeline.steps.count == 1, let step = pipeline.steps.first {
-            let base = store.commandCatalog.formattedTitle(
-                canonicalCommandID: step.commandID,
-                boundArguments: step.literalArguments
-            )
-            subtitle = base.isEmpty
-                ? (CommandRegistry.builtInsByID[step.commandID]?.title ?? step.commandID)
-                : base
-            defaultSystemImage = store.commandCatalog.command(id: step.commandID)?.systemImage ?? "command"
-        } else {
-            subtitle = "Saved command (\(pipeline.steps.count) steps)"
-            defaultSystemImage = "arrow.triangle.branch"
-        }
-        return LauncherCommand(
-            descriptor: LauncherCommandDescriptor(
-                target: target,
-                title: pipeline.title,
-                subtitle: subtitle,
-                category: .navigation,
-                systemImage: pipeline.systemIcon ?? defaultSystemImage,
-                emojiIcon: pipeline.emojiIcon,
-                keywords: ["saved", "pipeline", "command", pipeline.title, subtitle],
-                footerVerb: "run"
-            )
-        )
     }
 
     func resolveLauncherCommand(for target: CommandTarget) -> LauncherCommand? {
@@ -617,8 +585,8 @@ struct WorkspaceCommandCatalog {
                     footerVerb: definition?.launcherFooterVerb ?? "run"
                 )
             )
-        case .pipeline(let id):
-            return CompositeCommandRegistry.shared.pipeline(id: id).map(makePipelineCommand)
+        case .pipeline:
+            return nil
         case .command:
             return globalCommand(for: target)
         }
@@ -692,16 +660,7 @@ struct WorkspaceCommandCatalog {
                 systemImage: "command",
                 isStale: true
             )
-        case .pipeline(let id):
-            if let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) {
-                let sub = pipeline.steps.count == 1 ? "Saved command" : "\(pipeline.steps.count) steps"
-                return ResolvedCommandTargetInfo(
-                    title: pipeline.title,
-                    subtitle: sub,
-                    systemImage: pipeline.systemIcon ?? "command",
-                    isStale: false
-                )
-            }
+        case .pipeline:
             return ResolvedCommandTargetInfo(title: KeymapStore.shared.title(for: target), subtitle: "Deleted saved command", systemImage: "command", isStale: true)
         }
     }

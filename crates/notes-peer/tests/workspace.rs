@@ -896,7 +896,7 @@ fn plugin_sidecar_orphans_cleaned_on_delete_copy_and_search_rebuild() -> Result<
 
 #[test]
 fn command_file_revision_survives_reopen_without_entering_the_note_catalog() -> Result<()> {
-    use notes_peer::{CommandFileError, CommandPinCell};
+    use notes_peer::CommandFileError;
 
     let temp = tempfile::tempdir()?;
     let database = temp
@@ -917,12 +917,6 @@ fn command_file_revision_survives_reopen_without_entering_the_note_catalog() -> 
     assert!(saved.path.starts_with("/.commands/focus-layout-"));
     let same = second.create_command_file(operation.clone(), body)?;
     assert_eq!(saved.path, same.path);
-    let cell = CommandPinCell {
-        settings_path: "Projects/.settings.json".into(),
-        child: None,
-    };
-    let pinned =
-        first.write_command_pin_cell(cell.clone(), None, Some(vec![saved.path.clone()]))?;
     let stale = second.read_command_file(saved.path.clone())?;
     let mut definition: serde_json::Value = serde_json::from_str(&saved.document)?;
     definition["body"]["title"] = "Deep Focus".into();
@@ -939,8 +933,10 @@ fn command_file_revision_survives_reopen_without_entering_the_note_catalog() -> 
         second.replace_command_file(stale.path, stale.revision, stale.document),
         Err(CommandFileError::Conflict)
     ));
+    let mut conflicting_body = definition["body"].clone();
+    conflicting_body["title"] = "Conflicting Focus".into();
     assert!(matches!(
-        second.create_command_file(operation, definition["body"].to_string()),
+        second.create_command_file(operation, conflicting_body.to_string()),
         Err(CommandFileError::Conflict)
     ));
     drop((first, second));
@@ -952,10 +948,6 @@ fn command_file_revision_survives_reopen_without_entering_the_note_catalog() -> 
         updated.revision
     );
     assert!(reopened.notes()?.is_empty());
-    assert_eq!(
-        reopened.effective_command_pins("/Projects/Trip".into())?[0].command_id,
-        updated.path
-    );
 
     reopened.delete_command_file(saved.path.clone(), updated.revision)?;
     let replacement =
@@ -966,23 +958,14 @@ fn command_file_revision_survives_reopen_without_entering_the_note_catalog() -> 
         Err(CommandFileError::Missing)
     ));
     assert_eq!(reopened.list_command_files()?, [replacement.path.clone()]);
-    assert_eq!(
-        reopened.effective_command_pins("/Projects/Trip".into())?[0].command_id,
-        saved.path
-    );
-    reopened.write_command_pin_cell(cell, pinned.revision, Some(vec![replacement.path.clone()]))?;
-    assert_eq!(
-        reopened.effective_command_pins("/Projects/Trip".into())?[0].command_id,
-        replacement.path
-    );
     Ok(())
 }
 
 #[test]
-fn command_copy_receipt_is_destination_scoped_and_survives_source_revision_changes() -> Result<()> {
+fn command_copy_is_destination_scoped_and_idempotent() -> Result<()> {
     use std::sync::Arc;
 
-    use notes_peer::{CommandFileError, CommandPinCell};
+    use notes_peer::CommandFileError;
     use serde_json::json;
 
     let temp = tempfile::tempdir()?;
@@ -1002,15 +985,10 @@ fn command_copy_receipt_is_destination_scoped_and_survives_source_revision_chang
     });
     let original = home.create_command_file(Uuid::new_v4().to_string(), body.to_string())?;
     let same_title = studio.create_command_file(Uuid::new_v4().to_string(), body.to_string())?;
-    let pin = CommandPinCell {
-        settings_path: ".settings.json".into(),
-        child: None,
-    };
-    home.write_command_pin_cell(pin.clone(), None, Some(vec![original.path.clone()]))?;
     let operation = Uuid::new_v4().to_string();
     let leaves = || vec!["notes.create".into(), "workspace.open-uri".into()];
     assert!(matches!(
-        home.copy_local_command_file(
+        home.copy_command_file(
             original.path.clone(),
             original.revision.clone(),
             archive.clone(),
@@ -1021,31 +999,22 @@ fn command_copy_receipt_is_destination_scoped_and_survives_source_revision_chang
         Err(CommandFileError::Invalid { .. })
     ));
     assert!(archive.list_command_files()?.is_empty());
-    let committed = home.copy_local_command_file(
+    let committed = home.copy_command_file(
         original.path.clone(),
         original.revision.clone(),
-        studio,
+        studio.clone(),
         operation.clone(),
         leaves(),
         Default::default(),
     )?;
     assert_ne!(committed, original.path);
     assert_ne!(committed, same_title.path);
-    let mut definition: serde_json::Value = serde_json::from_str(&original.document)?;
-    definition["body"]["title"] = "Create and Read".into();
-    let updated = home.replace_command_file(
-        original.path.clone(),
-        original.revision.clone(),
-        definition.to_string(),
-    )?;
-
-    let studio = Arc::new(LocalNotes::open(database("studio.sqlite"))?);
-    let receipt = home.copy_local_command_file(
+    let receipt = home.copy_command_file(
         original.path.clone(),
         original.revision.clone(),
         studio.clone(),
         operation.clone(),
-        Vec::new(),
+        leaves(),
         Default::default(),
     )?;
     assert_eq!(receipt, committed);
@@ -1053,11 +1022,17 @@ fn command_copy_receipt_is_destination_scoped_and_survives_source_revision_chang
         serde_json::from_str(&studio.read_command_file(committed.clone())?.document)?;
     let original_document: serde_json::Value = serde_json::from_str(&original.document)?;
     assert_eq!(copied["body"], original_document["body"]);
-    assert_ne!(copied["claim"], definition["claim"]);
     assert_eq!(studio.list_command_files()?.len(), 2);
-    assert!(studio.read_command_pin_cell(pin)?.ids.is_none());
+
+    let mut definition: serde_json::Value = serde_json::from_str(&original.document)?;
+    definition["body"]["title"] = "Create and Read".into();
+    let updated = home.replace_command_file(
+        original.path.clone(),
+        original.revision.clone(),
+        definition.to_string(),
+    )?;
     assert!(matches!(
-        home.copy_local_command_file(
+        home.copy_command_file(
             original.path.clone(),
             original.revision.clone(),
             archive.clone(),
@@ -1073,7 +1048,7 @@ fn command_copy_receipt_is_destination_scoped_and_survives_source_revision_chang
         json!({"kind": "workspace_uri", "note": Uuid::new_v4()});
     let bound =
         home.replace_command_file(updated.path, updated.revision, definition.to_string())?;
-    let error = home.copy_local_command_file(
+    let error = home.copy_command_file(
         bound.path,
         bound.revision,
         archive.clone(),
@@ -1116,7 +1091,7 @@ fn command_copy_remaps_approved_destinations_and_anchors_follow_the_note() -> Re
     let original = home.create_command_file(Uuid::new_v4().to_string(), body.to_string())?;
     let operation = Uuid::new_v4().to_string();
     let copy = |reviewed_note_paths| {
-        home.copy_local_command_file(
+        home.copy_command_file(
             original.path.clone(),
             original.revision.clone(),
             studio.clone(),
@@ -1136,10 +1111,6 @@ fn command_copy_remaps_approved_destinations_and_anchors_follow_the_note() -> Re
     ]);
     let copied_path = copy(destinations.clone())?;
     assert_eq!(copy(destinations)?, copied_path);
-    assert!(matches!(
-        copy(HashMap::new()),
-        Err(CommandFileError::Conflict)
-    ));
 
     let file = studio.read_command_file(copied_path.clone())?;
     let copied: Value = serde_json::from_str(&file.document)?;
@@ -1241,89 +1212,5 @@ fn command_file_reorder_preserves_occurrences_and_rejects_reuse_or_forward_outpu
         notes.read_command_file(saved.path)?.revision,
         reordered.revision
     );
-    Ok(())
-}
-
-#[test]
-fn command_pin_cells_preserve_order_physical_source_and_same_value_conflicts() -> Result<()> {
-    use notes_peer::{CommandFileError, CommandPinCell};
-
-    let temp = tempfile::tempdir()?;
-    let database = temp
-        .path()
-        .join("workspace.sqlite")
-        .to_string_lossy()
-        .into_owned();
-    let notes = LocalNotes::open(database.clone())?;
-    let editor = LocalNotes::open(database.clone())?;
-    let root = CommandPinCell {
-        settings_path: ".settings.json".into(),
-        child: None,
-    };
-    let projects = CommandPinCell {
-        settings_path: "Projects/.settings.json".into(),
-        child: None,
-    };
-    let parent_trip = CommandPinCell {
-        settings_path: "Projects/.settings.json".into(),
-        child: Some("Trip".into()),
-    };
-    let directory_trip = CommandPinCell {
-        settings_path: "Projects/Trip/.settings.json".into(),
-        child: None,
-    };
-
-    notes.write_command_pin_cell(root, None, Some(vec!["inbox".into(), "capture".into()]))?;
-    let initial = notes.write_command_pin_cell(
-        projects.clone(),
-        None,
-        Some(vec!["focus".into(), "inbox".into()]),
-    )?;
-    let ids = |notes: &LocalNotes| -> Result<Vec<String>> {
-        Ok(notes
-            .effective_command_pins("/Projects/Trip".into())?
-            .into_iter()
-            .map(|pin| pin.command_id)
-            .collect())
-    };
-    assert_eq!(ids(&notes)?, ["focus", "inbox", "capture"]);
-    let reordered = editor.write_command_pin_cell(
-        projects.clone(),
-        initial.revision.clone(),
-        Some(vec!["inbox".into(), "focus".into()]),
-    )?;
-    assert_eq!(ids(&notes)?, ["inbox", "focus", "capture"]);
-    let restored =
-        editor.write_command_pin_cell(projects.clone(), reordered.revision, initial.ids)?;
-    assert!(matches!(
-        notes.write_command_pin_cell(projects.clone(), initial.revision, Some(vec![])),
-        Err(CommandFileError::Conflict)
-    ));
-    notes.write_command_pin_cell(projects, restored.revision, Some(vec![]))?;
-    notes.write_command_pin_cell(parent_trip.clone(), None, Some(vec!["focus".into()]))?;
-    let shadow = notes.write_command_pin_cell(directory_trip.clone(), None, Some(vec![]))?;
-    assert_eq!(ids(&notes)?, ["inbox", "capture"]);
-    notes.write_command_pin_cell(directory_trip, shadow.revision, None)?;
-
-    drop((notes, editor));
-    let reopened = LocalNotes::open(database)?;
-    assert_eq!(ids(&reopened)?, ["focus", "inbox", "capture"]);
-    assert_eq!(
-        reopened.effective_command_pins("/Projects/Trip".into())?[0].source,
-        parent_trip
-    );
-
-    reopened.save_note("Projects/Trip.md".into(), "# Original trip".into())?;
-    reopened.move_note_tree("Projects/Trip.md".into(), None, false, "Elsewhere".into())?;
-    assert_eq!(
-        reopened
-            .effective_command_pins("/Elsewhere/Trip".into())?
-            .into_iter()
-            .map(|pin| pin.command_id)
-            .collect::<Vec<_>>(),
-        ["inbox", "capture"]
-    );
-    reopened.save_note("Projects/Trip.md".into(), "# Replacement trip".into())?;
-    assert_eq!(ids(&reopened)?, ["focus", "inbox", "capture"]);
     Ok(())
 }

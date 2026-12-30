@@ -450,15 +450,13 @@ final class CommandPipelineNativeUITests: XCTestCase {
         }
 
         let target = SettingsPathTarget(scopePath: "/projects/spiti", isDirectory: true, displayTitle: "Spiti+")
-        let pinSnapshot = try store.commandPinSnapshot(for: target)
-        _ = try store.writeCommandPins([CommandID.openURI], against: pinSnapshot)
+        try store.setSharedPathPinnedCommands([CommandID.openURI], for: target)
         withMountedViews(NavigationStack {
             PathPinnedCommandsSettingsView(store: store, target: target)
         }, height: 840) { views in
             XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView },
                           "Path Settings must mount a native list for command IDs")
         }
-        let current = try store.commandPinSnapshot(for: target)
-        XCTAssertEqual(current.value.ids, [CommandID.openURI])
+        XCTAssertEqual(store.explicitPinnedCommandIDs(for: target), [CommandID.openURI])
     }
 }

@@ -376,8 +376,8 @@ static NEXT_LOCAL_NOTES_ORIGIN_ID: std::sync::atomic::AtomicU64 =
 pub struct LocalNotes {
     store: Arc<Mutex<CheckpointStore>>,
     reconcile_lock: Mutex<()>,
-    peer: Arc<GroupMobile>,
-    folder: Option<Arc<MarkdownRoot>>,
+    pub(crate) peer: Arc<GroupMobile>,
+    pub(crate) folder: Option<Arc<MarkdownRoot>>,
     plugins: crate::plugins::PluginRegistry,
     origin_id: u64,
     plugin_changes: Arc<crate::checkpoint::BoundedRing<crate::checkpoint::PluginChange>>,
@@ -529,7 +529,7 @@ impl LocalNotes {
             let Some(winner) = group.iter().min_by_key(|entry| entry.document) else {
                 continue;
             };
-            if !scope.matches_settings_path(&winner.path) {
+            if winner.path.is_command_file() || !scope.matches_settings_path(&winner.path) {
                 continue;
             }
             let merged = Self::read_settings_claims(store, &group, false)?;

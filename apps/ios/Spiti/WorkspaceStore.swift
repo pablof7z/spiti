@@ -983,21 +983,16 @@ final class WorkspaceStore {
 
     func resolvedPinnedCommands(in scope: CanonicalLogicalPath) -> [ResolvedPinnedCommand] {
         settings.resolvedPinnedCommands(in: scope, topologyRevision: directoryTopologyRevision) {
-            guard groupID == nil else {
-                return PreactivationPinResolver.resolve(in: scope, shared: sharedPathSettings)
-            }
-            return ((try? notes.effectiveCommandPins(path: scope.authoredPath)) ?? []).map { pin in
-                ResolvedPinnedCommand(commandID: pin.commandId, source: pin.source)
-            }
+            PinnedCommandResolver.resolve(in: scope, shared: sharedPathSettings)
         }
     }
 
     func pathPinnedCommandsCount(for target: SettingsPathTarget) -> Int {
         _ = pinnedCommandsRevisionTick
-        if groupID != nil {
-            return PreactivationPinResolver.defined(at: CanonicalLogicalPath(target.scopePath), in: sharedPathSettings).count
-        }
-        return (try? commandPinSnapshot(for: target).value.ids?.count) ?? 0
+        return PinnedCommandResolver.explicitIDs(
+            at: CanonicalLogicalPath(target.scopePath),
+            in: sharedPathSettings
+        )?.count ?? 0
     }
 
     /// Template notes available for discovery in the active workspace.

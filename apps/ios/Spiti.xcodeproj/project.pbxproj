@@ -258,7 +258,6 @@
 		A3BA371A6B42289291733E99 /* DevicePairingCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51C618B9D440AE09E9FC789D /* DevicePairingCoordinator.swift */; };
 		A4126C4E6410FFEEED1C3FD4 /* LayoutEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DFDBC2CC93B4EDDD75BBDBF /* LayoutEditorSheet.swift */; };
 		A4C7EC6F048A23D1977A75C4 /* WorkspaceNavigator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9E9DA17A1E9B43BA49F441A /* WorkspaceNavigator.swift */; };
-		A54F9ACEED812213E64CAB3A /* CompositeCommandRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 497BE47745CDFCE6FBB54FFE /* CompositeCommandRegistry.swift */; };
 		A5723C23FC7EF67A8B69580C /* AppleCalendarMirrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82E5480D376C41F0C5DFAB52 /* AppleCalendarMirrorTests.swift */; };
 		A69EFD7B15B0ED26A12D2E71 /* EditorPreferencesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CA5DD364625A2DCE1ECA716 /* EditorPreferencesStore.swift */; };
 		A7A232546674F59055A8DD04 /* OmnibarBDDWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDDB651580013130C75FD1F1 /* OmnibarBDDWorkflowTests.swift */; };
@@ -578,7 +577,6 @@
 		47C759ABBA1FE04FB48A040C /* ProfileSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileSettingsView.swift; sourceTree = "<group>"; };
 		48C7E9559DF47EBDB2D1014B /* BrowserCookieImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserCookieImporterTests.swift; sourceTree = "<group>"; };
 		4920F9A0516E640B48D61742 /* PropertyRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PropertyRegistry.swift; sourceTree = "<group>"; };
-		497BE47745CDFCE6FBB54FFE /* CompositeCommandRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompositeCommandRegistry.swift; sourceTree = "<group>"; };
 		49E06BB72C0A34A1A34752B7 /* EditorProjectionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorProjectionController.swift; sourceTree = "<group>"; };
 		4A2CA79042419ACA9996642D /* PropertyKeyPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PropertyKeyPickerView.swift; sourceTree = "<group>"; };
 		4A5555491EF7BD0D85B6AA0F /* PinnedCommandsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedCommandsTests.swift; sourceTree = "<group>"; };
@@ -920,7 +918,6 @@
 				7DD269E51E67A98D67A07566 /* CommandRouter.swift */,
 				5CFCE74FCAB9C6F6C8CDFBD2 /* CommandTarget.swift */,
 				D02FE86275C1412FF4063A47 /* CompactPageHeaderView.swift */,
-				497BE47745CDFCE6FBB54FFE /* CompositeCommandRegistry.swift */,
 				7EB15F8CA0BAC9EEA187EDAC /* ContactImporter.swift */,
 				648BBF44EB910D9049E7626E /* ContactMessagingURL.swift */,
 				CAD5EE10D4520A8439CBEF13 /* ContactsView.swift */,
@@ -1809,7 +1806,6 @@
 				6F56724CB1A9F87557FE2B5B /* CommandRouter.swift in Sources */,
 				C605C8766A0B006FB4E82C28 /* CommandTarget.swift in Sources */,
 				DA6911F1F4413802EF288FCE /* CompactPageHeaderView.swift in Sources */,
-				A54F9ACEED812213E64CAB3A /* CompositeCommandRegistry.swift in Sources */,
 				E45A73BA3272DEC020D4FF10 /* ContactImporter.swift in Sources */,
 				1FA27104C7E47FB87203C6A8 /* ContactMessagingURL.swift in Sources */,
 				E69B25955A2FABDBECC81F72 /* ContactsView.swift in Sources */,

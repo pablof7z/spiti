@@ -165,36 +165,6 @@ final class CommandPipelineTests: XCTestCase {
         )
     }
 
-    func testCompositeRenameAndDeletionPersistWithItsShortcut() async throws {
-        let suite = "CommandPipelineTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let preferences = CommandPreferencesFile(defaults: defaults)
-        let keymap = KeymapStore(defaults: defaults, commandPreferences: preferences)
-        let initial = CommandPipeline(title: "Open reference", steps: [
-            CommandPipelineStep(commandID: CommandID.openURI, arguments: [:])
-        ])
-        let saved = try await saveBuiltInPipelineFixture(initial, to: preferences.compositeCommands)
-        XCTAssertTrue(saved)
-        let target = CommandTarget.pipeline(id: initial.id)
-        let shortcut = HotkeyBinding(key: .character("8"), modifiers: [.command, .shift])
-        keymap.setBinding(shortcut, for: target, title: initial.title)
-
-        let renamed = CommandPipeline(id: initial.id, title: "Open guide", steps: initial.steps)
-        let updated = try await saveBuiltInPipelineFixture(renamed, to: preferences.compositeCommands)
-        XCTAssertTrue(updated)
-        let reloaded = KeymapStore(defaults: defaults)
-        XCTAssertEqual(reloaded.compositeCommands.pipeline(id: initial.id)?.commandID, initial.commandID)
-        XCTAssertEqual(reloaded.overrides[target]?.lastKnownTitle, renamed.title)
-        XCTAssertEqual(reloaded.binding(for: target), shortcut)
-
-        reloaded.compositeCommands.delete(id: initial.id)
-        let afterDeletion = KeymapStore(defaults: defaults)
-        XCTAssertNil(afterDeletion.compositeCommands.pipeline(id: initial.id))
-        XCTAssertNil(afterDeletion.overrides[target])
-    }
-
     func testNewViewDiscoveryUsesTheRegisteredWorkspaceCapability() throws {
         func discoverNewView(canCreate: Bool, mode: CommandInvocationMode) throws -> AppCommandDescriptor {
             try XCTUnwrap(CommandDiscovery.live(
@@ -658,10 +628,6 @@ final class CommandPipelineTests: XCTestCase {
         let reloaded = try JSONDecoder().decode(CommandPipeline.self, from: data)
         XCTAssertEqual(reloaded.commandID, saved.commandID)
         XCTAssertEqual(Set(reloaded.promptInputSchema { _ in command }.keys), ["0.uri", "1.uri"])
-
-        let registry = CompositeCommandRegistry(pipelines: [reloaded])
-        registry.rename(id: reloaded.id, title: "Renamed Command")
-        XCTAssertEqual(registry.pipeline(id: reloaded.id)?.title, "Renamed Command")
     }
 
     func testChangingAnActionPrunesDisappearedDynamicBindingWhilePreservingUpstreamOutputs() {
@@ -746,18 +712,9 @@ final class CommandPipelineTests: XCTestCase {
         defer { router.unregister(sceneID: scene, token: token) }
 
         let id = CommandID.plugin(pluginID: plugin.pluginID, commandID: "run")
-        let command = try XCTUnwrap(store.commandCatalog.command(id: id))
-        let step = CommandPipelineStep(commandID: id, arguments: ["action": .literal(.string("example"))])
-        let pipeline = CommandPipeline(title: "Discovery test", steps: [step])
-        let schemas = await store.commandCatalog.resolveStepSchemas([step.schemaInput(for: command.parameters)])
-        let registry = CompositeCommandRegistry.shared
-        XCTAssertTrue(registry.save(pipeline, descriptor: { store.commandCatalog.command(id: $0) }, schemas: schemas))
-        defer { registry.delete(id: pipeline.id) }
-
         let inspectionsBeforeDiscovery = plugin.inspections
-        XCTAssertGreaterThan(inspectionsBeforeDiscovery, 0)
         let listed = router.listCommandDescriptors()
-        XCTAssertTrue(listed.contains { $0.id == pipeline.commandID })
+        XCTAssertTrue(listed.contains { $0.id == id })
         XCTAssertEqual(plugin.inspections, inspectionsBeforeDiscovery)
     }
 
@@ -847,9 +804,8 @@ final class CommandPipelineTests: XCTestCase {
             operation: UUID().uuidString,
             body: #"{"title":"Focus Layout","steps":[{"number":4,"command":"layout.switch","bindings":{"disposition":{"kind":"literal","value":"new-window"}}}],"next_input_number":5}"#
         )
-        let cell = CommandPinCell.directory(at: "/projects")
-        let empty = try store.notes.readCommandPinCell(cell: cell)
-        _ = try store.writeCommandPins([file.path], against: CommandPinSnapshot(source: cell, value: empty))
+        let projectsTarget = SettingsPathTarget(scopePath: "/projects", isDirectory: true, displayTitle: "Projects")
+        try store.setSharedPathPinnedCommands([file.path], for: projectsTarget)
         let pins = store.resolvedPinnedCommands(in: CanonicalLogicalPath("/projects/trip"))
         XCTAssertEqual(pins.map(\.commandID), [file.path])
         let pin = try XCTUnwrap(pins.first)
@@ -971,9 +927,8 @@ final class CommandPipelineTests: XCTestCase {
         let savedPath = try WorkspaceCommandFileBridge.create(
             pipeline, descriptor: BuiltInExecutableCommands.descriptor(for:), in: store.notes
         )
-        let cell = CommandPinCell.directory(at: "/projects")
-        let empty = try store.notes.readCommandPinCell(cell: cell)
-        _ = try store.writeCommandPins([savedPath], against: CommandPinSnapshot(source: cell, value: empty))
+        let projectsTarget = SettingsPathTarget(scopePath: "/projects", isDirectory: true, displayTitle: "Projects")
+        try store.setSharedPathPinnedCommands([savedPath], for: projectsTarget)
         let pin = try XCTUnwrap(store.resolvedPinnedCommands(in: CanonicalLogicalPath("/projects/first")).first)
         let target = CommandTarget.command(id: savedPath)
         XCTAssertEqual(pin.target, target)
@@ -1891,14 +1846,14 @@ final class CommandPipelineTests: XCTestCase {
                 )
             ]
         )
-        let didSaveLauncher = try await saveBuiltInPipelineFixture(savedLauncher, to: CompositeCommandRegistry.shared)
-        XCTAssertTrue(didSaveLauncher)
-        defer { CompositeCommandRegistry.shared.delete(id: savedLauncher.id) }
+        let savedPath = try WorkspaceCommandFileBridge.create(
+            savedLauncher, descriptor: BuiltInExecutableCommands.descriptor(for:), in: store.notes
+        )
 
         // Open launcher first, then invoke the saved launcher.open command in place.
         workspace.launcherSession.open(LauncherPresentationState(tab: .recent, pathScope: nil, query: ""))
         let tokenBefore = workspace.launcherSession.presentation.selectionToken
-        let runSaved = await workspace.dispatchCommandTargetAsync(.pipeline(id: savedLauncher.id), input: .interactive())
+        let runSaved = await workspace.dispatchCommandTargetAsync(.command(id: savedPath), input: .interactive())
         XCTAssertTrue(runSaved.isExecuted)
         XCTAssertTrue(workspace.launcherSession.isOpen)
         XCTAssertNotEqual(workspace.launcherSession.presentation.selectionToken, tokenBefore)
@@ -2347,15 +2302,6 @@ final class CommandPipelineTests: XCTestCase {
 
 @MainActor
 extension XCTestCase {
-    func saveBuiltInPipelineFixture(_ pipeline: CommandPipeline, to registry: CompositeCommandRegistry) async throws -> Bool {
-        let store = try makeCommandPipelineTestStore()
-        let inputs = pipeline.steps.compactMap { step in
-            BuiltInExecutableCommands.descriptor(for: step.commandID).map { step.schemaInput(for: $0.parameters) }
-        }
-        let schemas = await store.commandCatalog.resolveStepSchemas(inputs)
-        return registry.save(pipeline, descriptor: BuiltInExecutableCommands.descriptor(for:), schemas: schemas)
-    }
-
     func makeCommandPipelineTestStore() throws -> WorkspaceStore {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-command-pipeline-\(UUID())", isDirectory: true)

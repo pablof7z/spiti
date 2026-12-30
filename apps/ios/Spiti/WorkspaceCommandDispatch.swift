@@ -200,60 +200,34 @@ extension WorkspaceSceneCommandDispatcher {
 
     func dispatchDeleteCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
         let rawIDs = input.arguments[DeleteCommandArgs.command]?.stringArrayValues ?? []
-        if store.groupID == nil, !rawIDs.isEmpty {
-            var requested = Set<String>()
-            let ids = rawIDs.filter { requested.insert($0).inserted }
-            let files = ids.compactMap { store.commandCatalog.savedCommand(id: $0) }
-            guard files.count == ids.count else {
-                return .failed(reason: "A saved command is unavailable. Reopen the picker.")
-            }
-            do {
-                for file in files {
-                    try store.notes.deleteCommandFile(path: file.id, revision: file.revision.revision)
-                    store.settings.commandFileDidChange(at: file.id)
-                }
-            } catch {
-                return .failed(reason: error.localizedDescription)
-            }
-            await environment.dismissLauncherBeforeCommand()
-            environment.showToast(files.count == 1 ? "Deleted 1 saved command" : "Deleted \(files.count) saved commands")
-            return .executed(.array(ids.map(CommandValue.string)))
-        }
-        var matchedIDs: [UUID] = []
-        var seen: Set<UUID> = []
-        for raw in rawIDs {
-            if let uuid = UUID(uuidString: raw),
-               CompositeCommandRegistry.shared.pipeline(id: uuid) != nil,
-               seen.insert(uuid).inserted {
-                matchedIDs.append(uuid)
-            }
-        }
-        guard !matchedIDs.isEmpty else {
+        guard !rawIDs.isEmpty else {
             if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.deleteCommand, input: input, canPrompt: canPrompt) {
                 return .executed(nil)
             }
             return .failed(reason: "Choose one or more saved commands to delete.")
         }
-        await environment.dismissLauncherBeforeCommand()
-        for uuid in matchedIDs {
-            let target = CommandTarget.pipeline(id: uuid)
-            if store.launcherPins.isPinned(target) {
-                store.launcherPins.togglePin(target)
-            }
-            CompositeCommandRegistry.shared.delete(id: uuid)
+        var requested = Set<String>()
+        let ids = rawIDs.filter { requested.insert($0).inserted }
+        let files = ids.compactMap { store.commandCatalog.savedCommand(id: $0) }
+        guard files.count == ids.count else {
+            return .failed(reason: "A saved command is unavailable. Reopen the picker.")
         }
-        let count = matchedIDs.count
-        environment.showToast(count == 1 ? "Deleted 1 saved command" : "Deleted \(count) saved commands")
-        return .executed(.array(matchedIDs.map { .string($0.uuidString.lowercased()) }))
+        do {
+            for file in files {
+                try store.notes.deleteCommandFile(path: file.id, revision: file.revision.revision)
+                store.settings.commandFileDidChange(at: file.id)
+            }
+        } catch {
+            return .failed(reason: error.localizedDescription)
+        }
+        await environment.dismissLauncherBeforeCommand()
+        environment.showToast(files.count == 1 ? "Deleted 1 saved command" : "Deleted \(files.count) saved commands")
+        return .executed(.array(ids.map(CommandValue.string)))
     }
 
     func dispatchEditCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
         let rawID = input.arguments[EditCommandArgs.command]?.nonEmptyTrimmedString
-        let file = rawID.flatMap { store.commandCatalog.savedCommand(id: $0) }
-        let pipeline = rawID.flatMap(UUID.init(uuidString:)).flatMap {
-            CompositeCommandRegistry.shared.pipeline(id: $0)
-        }
-        guard let rawID, file != nil || pipeline != nil else {
+        guard let rawID, let file = store.commandCatalog.savedCommand(id: rawID) else {
             if promptIfMissingRequiredParameter(for: BuiltInExecutableCommands.editCommand, input: input, canPrompt: canPrompt) {
                 return .executed(nil)
             }
@@ -279,14 +253,14 @@ extension WorkspaceSceneCommandDispatcher {
                     arguments: boundArgs.mapValues(CommandStepArgument.literal)
                 )
                 var snapshot = environment.capturePipelineContext(input)
-                snapshot.commandEditRevision = file?.revision
+                snapshot.commandEditRevision = file.revision
                 let session = LauncherCommandSession(
                     steps: [step],
                     activeStepIndex: 0,
                     mode: .parameterList,
                     selectedRowID: LauncherCommandSession.parameterRowID(stepCount: 1, stepIndex: 0, parameterID: EditCommandArgs.name),
                     baseTarget: .command(id: editDesc.id, boundArguments: boundArgs),
-                    canSaveAsCommand: file == nil,
+                    canSaveAsCommand: false,
                     snapshot: snapshot
                 )
                 launcherSession.open(LauncherPresentationState(
@@ -302,48 +276,20 @@ extension WorkspaceSceneCommandDispatcher {
             return .failed(reason: "Provide a new name or icon to update.")
         }
 
-        if let file {
-            if let expected = input.pipelineExecution?.snapshot.commandEditRevision, expected != file.revision {
-                return .failed(reason: "The saved command changed. Reopen it before editing.")
-            }
-            do {
-                try WorkspaceCommandFileBridge.updateMetadata(
-                    file, title: newName, icon: newIcon, replaceIcon: hasIconArgument, in: store.notes
-                )
-                store.settings.commandFileDidChange(at: file.id)
-            } catch {
-                return .failed(reason: error.localizedDescription)
-            }
-            await environment.dismissLauncherBeforeCommand()
-            environment.showToast("Updated “\(newName ?? file.title)”")
-            return .executed(.string(file.id))
+        if let expected = input.pipelineExecution?.snapshot.commandEditRevision, expected != file.revision {
+            return .failed(reason: "The saved command changed. Reopen it before editing.")
         }
-
-        guard var updated = pipeline else { return .failed(reason: "The saved command is unavailable.") }
-        if let newName {
-            updated.title = newName
-        }
-        if hasIconArgument {
-            updated.icon = newIcon
-        }
-
-        let descriptorLookup: (String) -> ExecutableCommandDescriptor? = { [store] commandID in
-            store.commandCatalog.command(id: commandID)
-        }
-        let inputs = updated.steps.compactMap { step -> CommandPipelineStep.SchemaInput? in
-            guard let command = descriptorLookup(step.commandID) else { return nil }
-            return step.schemaInput(for: command.parameters)
-        }
-        let schemas = await store.commandCatalog.resolveStepSchemas(
-            inputs,
-            snapshot: environment.capturePipelineContext(input)
-        )
-        guard CompositeCommandRegistry.shared.save(updated, descriptor: descriptorLookup, schemas: schemas) else {
-            return .failed(reason: "Could not save changes to “\(updated.title)”.")
+        do {
+            try WorkspaceCommandFileBridge.updateMetadata(
+                file, title: newName, icon: newIcon, replaceIcon: hasIconArgument, in: store.notes
+            )
+            store.settings.commandFileDidChange(at: file.id)
+        } catch {
+            return .failed(reason: error.localizedDescription)
         }
         await environment.dismissLauncherBeforeCommand()
-        environment.showToast("Updated “\(updated.title)”")
-        return .executed(.string(updated.id.uuidString.lowercased()))
+        environment.showToast("Updated “\(newName ?? file.title)”")
+        return .executed(.string(file.id))
     }
 
     func dispatchClipboardCopyCommand(_ input: CommandInvocationInput, canPrompt: Bool) async -> CommandDispatchResult {
@@ -398,7 +344,6 @@ extension WorkspaceSceneCommandDispatcher {
         switch target {
         case .command(let id):
             if WorkspaceCommandFileBridge.contains(id) {
-                guard store.groupID == nil else { return .staleTarget(label: "Saved command") }
                 do {
                     let saved = try WorkspaceCommandFileBridge.read(id, from: store.notes, resolveBindings: true)
                     var accepted = snapshot
@@ -585,21 +530,12 @@ extension WorkspaceSceneCommandDispatcher {
             mergedInput.arguments = boundArgs.merging(input.arguments) { _, incoming in incoming }
             return await dispatchSnapshotCommand(.command(id: id), input: mergedInput, snapshot: snapshot, sceneID: sceneID)
 
-        case .pipeline(let pipelineID):
-            guard input.pipelineExecution == nil else {
-                return .failed(reason: "A saved command cannot contain another saved command.")
+        case .pipeline:
+            let label = KeymapStore.shared.title(for: target)
+            if input.mode == .interactive {
+                environment.showToast("Saved command not found: \(label)")
             }
-            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: pipelineID) else {
-                let label = KeymapStore.shared.title(for: target)
-                if input.mode == .interactive {
-                    environment.showToast("Saved command not found: \(label)")
-                }
-                return .staleTarget(label: label)
-            }
-            return await dispatchSavedSteps(
-                pipeline.steps, title: pipeline.title, target: target, input: input,
-                snapshot: snapshot, canPrompt: canPrompt, canProceed: canProceed
-            )
+            return .staleTarget(label: label)
         }
     }
 

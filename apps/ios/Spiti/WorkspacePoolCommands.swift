@@ -194,11 +194,11 @@ extension WorkspacePool {
 
     func handleCommandFile(_ request: MacCommandFileRequest) async -> MacAppCommandResponse {
         if request.operation == .copy {
-            return await copyLocalCommandFile(request)
+            return await copyCommandFile(request)
         }
         let location = WorkspaceLocation.localFolder(request.workspace)
-        guard let entry = groupRegistry.entry(forLocation: location), entry.isLocalOnly else {
-            return .unavailable("The requested local command workspace is unavailable.")
+        guard groupRegistry.entry(forLocation: location) != nil else {
+            return .unavailable("The requested command workspace is unavailable.")
         }
         do {
             let session = try await openSession(for: location, priority: .utility)
@@ -225,32 +225,32 @@ extension WorkspacePool {
         }
     }
 
-    private func copyLocalCommandFile(_ request: MacCommandFileRequest) async -> MacAppCommandResponse {
+    private func copyCommandFile(_ request: MacCommandFileRequest) async -> MacAppCommandResponse {
         guard let destination = request.destination, let path = request.path,
               let revision = request.revision, let operationID = request.operationID else {
             return .failure("A destination, command path, read revision, and operation ID are required.")
         }
         let target = WorkspaceLocation.localFolder(destination)
         let origin = WorkspaceLocation.localFolder(request.workspace)
-        guard groupRegistry.entry(forLocation: target)?.isLocalOnly == true else {
+        guard groupRegistry.entry(forLocation: target) != nil else {
             return .unavailable("The requested destination workspace is unavailable.")
         }
-        guard groupRegistry.entry(forLocation: origin)?.isLocalOnly == true else {
-            return .unavailable("The requested local command workspace is unavailable.")
+        guard groupRegistry.entry(forLocation: origin) != nil else {
+            return .unavailable("The requested command workspace is unavailable.")
         }
 
         do {
             let destinationSession = try await openSession(for: target, priority: .utility)
             let sourceSession = try await openSession(for: origin, priority: .utility)
-            guard groupRegistry.entry(forLocation: target)?.isLocalOnly == true,
-                  groupRegistry.entry(forLocation: origin)?.isLocalOnly == true else {
-                return .unavailable("The requested local command workspace is unavailable.")
+            guard groupRegistry.entry(forLocation: target) != nil,
+                  groupRegistry.entry(forLocation: origin) != nil else {
+                return .unavailable("The requested command workspace is unavailable.")
             }
             let sourceNotes = sourceSession.store.notes
             let destinationNotes = destinationSession.store.notes
             let supportedLeaves = destinationSession.store.commandCatalog.allCommands().map(\.id)
             let copyID = try await Task.detached(priority: .utility) {
-                try sourceNotes.copyLocalCommandFile(
+                try sourceNotes.copyCommandFile(
                     path: path,
                     sourceRevision: revision,
                     destination: destinationNotes,

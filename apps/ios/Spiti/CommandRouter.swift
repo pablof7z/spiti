@@ -667,11 +667,7 @@ final class WorkspaceCommandRouter: ObservableObject {
            (input.pipelineStepIndex ?? 0) == 0 {
             return .unavailable(reason: "The workspace changed while the saved command was running.")
         }
-        var (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
-        if case .command(let id) = normalizedTarget,
-           let pipeline = CompositeCommandRegistry.shared.pipeline(commandID: id) {
-            normalizedTarget = .pipeline(id: pipeline.id)
-        }
+        let (normalizedTarget, mergedArgs) = target.normalizedForDispatch(merging: input.arguments)
         var effectiveInput = input
         effectiveInput.arguments = mergedArgs
 
@@ -750,7 +746,7 @@ final class WorkspaceCommandRouter: ObservableObject {
             windowAvailable: scene?.dispatcher != nil,
             capabilities: scene?.capabilities ?? CommandMenuCapabilities(),
             plugins: scene?.catalog?.commandPluginHost?.pluginExecutableCommandDescriptors() ?? [],
-            pipelines: CompositeCommandRegistry.shared.all,
+            pipelines: [],
             excluding: daemonCommandIDs
         )
     }
