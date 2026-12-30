@@ -45,7 +45,10 @@ enum Action {
 pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
     use anyhow::{Context, ensure};
     use serde_json::json;
-    use spiti_host::{local_workspaces, mac_ipc::MacUiCommandRequest};
+    use spiti_host::{
+        local_workspaces,
+        mac_ipc::{MAX_MAC_UI_REQUEST_BYTES, MacUiCommandRequest},
+    };
 
     use super::{MAX_STDIN_BYTES, mac_app, print_json, read_text};
 
@@ -87,11 +90,16 @@ pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
         }),
     };
     params["workspace"] = json!(workspace.id);
+    let request = MacUiCommandRequest {
+        command: "command-file".into(),
+        params: Some(params),
+    };
+    ensure!(
+        serde_json::to_vec(&request)?.len() < MAX_MAC_UI_REQUEST_BYTES,
+        "command file request exceeds the Mac workspace host limit"
+    );
     let response = mac_app::send_app_command(
-        &MacUiCommandRequest {
-            command: "command-file".into(),
-            params: Some(params),
-        },
+        &request,
         true,
         "command-file",
         mac_app::ResponseWait::UntilComplete,

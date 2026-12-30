@@ -20,3 +20,6 @@ pub use bridge::{
 };
 pub use control_host::{MacControlHostServer, MacHooksError};
 pub use ui_server::MacHostServer;
+
+/// Maximum encoded request size including the terminating newline.
+pub const MAX_MAC_UI_REQUEST_BYTES: usize = 64 * 1024;

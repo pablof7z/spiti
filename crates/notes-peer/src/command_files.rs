@@ -193,6 +193,21 @@ pub(super) fn local_command_namespace(db: &rusqlite::Connection) -> Result<Uuid,
     Uuid::from_slice(&namespace).map_err(|_| CommandFileError::Storage)
 }
 
+fn read_local_command(
+    db: &rusqlite::Connection,
+    path: &str,
+) -> Result<(CommandClaim, String, CommandBody), CommandFileError> {
+    let (claim, revision, body): (String, String, String) = db
+        .query_row(
+            "SELECT claim, revision, body FROM command_file WHERE path = ? AND body IS NOT NULL",
+            [path],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or(CommandFileError::Missing)?;
+    Ok((decode_document(&claim)?, revision, decode_document(&body)?))
+}
+
 impl CheckpointStore {
     fn create_local_command(
         &mut self,
@@ -252,44 +267,36 @@ impl CheckpointStore {
         Ok(file)
     }
 
-    fn read_local_command(&self, path: &str) -> Result<CommandFile, CommandFileError> {
-        check_local_command_mount(&self.db)?;
-        let (claim, revision, body): (String, String, String) = self.db.query_row(
-            "SELECT claim, revision, body FROM command_file WHERE path = ? AND body IS NOT NULL",
-            [path],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional()?.ok_or(CommandFileError::Missing)?;
-        file_result(decode_document(&claim)?, revision, decode_document(&body)?)
-    }
-
     fn update_local_command(
-        &self,
+        &mut self,
         path: &str,
         expected: &str,
         replacement: Option<Definition>,
     ) -> Result<Option<CommandFile>, CommandFileError> {
-        let current = self.read_local_command(path)?;
-        if current.revision != expected {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_local_command_mount(&tx)?;
+        let (claim, current_revision, current_body) = read_local_command(&tx, path)?;
+        if current_revision != expected {
             return Err(CommandFileError::Conflict);
         }
         let revision = Uuid::new_v4().to_string();
         let (body, result) = if let Some(definition) = replacement {
-            let original: Definition = decode_document(&current.document)?;
-            if definition.version != original.version || definition.claim != original.claim {
+            if definition.version != 1 || definition.claim != claim {
                 return Err(CommandFileError::Invalid {
                     detail: "The command claim and format version are immutable".into(),
                 });
             }
             definition.body.validate()?;
-            let old_commands: BTreeMap<_, _> = original
-                .body
+            let old_commands: BTreeMap<_, _> = current_body
                 .steps
                 .iter()
                 .map(|step| (step.number, step.command.as_str()))
                 .collect();
-            if definition.body.next_input_number < original.body.next_input_number
+            if definition.body.next_input_number < current_body.next_input_number
                 || definition.body.steps.iter().any(|step| {
-                    step.number < original.body.next_input_number
+                    step.number < current_body.next_input_number
                         && old_commands.get(&step.number).copied() != Some(step.command.as_str())
                 })
             {
@@ -303,16 +310,11 @@ impl CheckpointStore {
         } else {
             (None, None)
         };
-        let changed = self.db.execute(
-            "UPDATE command_file SET revision = ?1, body = ?2
-             WHERE path = ?3 AND revision = ?4 AND body IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM peer_setting WHERE name = 'has-group-roster')",
-            params![revision, body, path, expected],
+        tx.execute(
+            "UPDATE command_file SET revision = ?1, body = ?2 WHERE path = ?3",
+            params![revision, body, path],
         )?;
-        if changed != 1 {
-            check_local_command_mount(&self.db)?;
-            return Err(CommandFileError::Conflict);
-        }
+        tx.commit()?;
         Ok(result)
     }
 }
@@ -321,19 +323,21 @@ impl CheckpointStore {
 impl LocalNotes {
     pub fn list_command_files(&self) -> Result<Vec<String>, CommandFileError> {
         let store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
-        check_local_command_mount(&store.db)?;
-        let mut query = store
-            .db
-            .prepare("SELECT path FROM command_file WHERE body IS NOT NULL ORDER BY path")?;
+        let tx = store.db.unchecked_transaction()?;
+        check_local_command_mount(&tx)?;
+        let mut query =
+            tx.prepare("SELECT path FROM command_file WHERE body IS NOT NULL ORDER BY path")?;
         Ok(query
             .query_map([], |row| row.get(0))?
             .collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn read_command_file(&self, path: String) -> Result<CommandFile, CommandFileError> {
-        self.store_lock()
-            .map_err(|_| CommandFileError::Storage)?
-            .read_local_command(&path)
+        let store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
+        let tx = store.db.unchecked_transaction()?;
+        check_local_command_mount(&tx)?;
+        let (claim, revision, body) = read_local_command(&tx, &path)?;
+        file_result(claim, revision, body)
     }
 
     pub fn create_command_file(
@@ -354,7 +358,7 @@ impl LocalNotes {
         revision: String,
         document: String,
     ) -> Result<CommandFile, CommandFileError> {
-        let store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
+        let mut store = self.store_lock().map_err(|_| CommandFileError::Storage)?;
         store
             .update_local_command(&path, &revision, Some(decode_document(&document)?))?
             .ok_or(CommandFileError::Storage)
