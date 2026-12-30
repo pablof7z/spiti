@@ -34,7 +34,10 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func launchSidebarShowcase(unlinkedCommands: Bool = false) -> XCUIApplication {
+    private func launchSidebarShowcase(
+        unlinkedCommands: Bool = false,
+        deletedCommandPin: Bool = false
+    ) -> XCUIApplication {
         continueAfterFailure = false
         let app = makeApplication()
         let reviewID = UUID().uuidString
@@ -42,6 +45,9 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
         if unlinkedCommands {
             app.launchEnvironment["SPITI_UI_REVIEW_UNLINKED_COMMANDS"] = "1"
+        }
+        if deletedCommandPin {
+            app.launchEnvironment["SPITI_UI_REVIEW_DELETED_COMMAND_PIN"] = "1"
         }
         app.launchArguments = ["--ui-review-id", reviewID, "--ui-review-scenario", "sidebar-showcase"]
         app.launch()
@@ -900,7 +906,10 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         activateElement(focusCommand)
         let pinActions = elements.matching(NSPredicate(format: "identifier BEGINSWITH 'path-pin-actions-/.commands/'")).firstMatch
         XCTAssertTrue(pinActions.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Focus Layout in Pinned Commands Settings", in: app)
+        let settingsCapture = XCTAttachment(screenshot: app.screenshot())
+        settingsCapture.name = "Focus Layout in Pinned Commands Settings (App Screenshot)"
+        settingsCapture.lifetime = .keepAlways
+        add(settingsCapture)
         let closeSettings = elements["path-settings-close"].firstMatch
         XCTAssertTrue(closeSettings.waitForExistence(timeout: 5), app.debugDescription)
         activateElement(closeSettings)
@@ -945,6 +954,44 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         }
         XCTAssertEqual(windows.count, windowCount)
         capture("Focus Layout After Inherited Pin", in: app)
+        #endif
+    }
+
+    @MainActor
+    func testScenario10DeletedPinRequiresExplicitReplacement() throws {
+        #if !os(macOS)
+        throw XCTSkip("Exercises the Mac Path Settings command picker.")
+        #else
+        let app = launchSidebarShowcase(unlinkedCommands: true, deletedCommandPin: true)
+        let elements = app.descendants(matching: .any)
+        activateElement(elements["sidebar-note-projects.md"].firstMatch)
+        _ = openOmnibar(in: app)
+        app.typeText(">Page Settings")
+        let pageSettings = elements.matching(identifier: "launcher-row-cmd:action")
+            .containing(NSPredicate(format: "label == 'Page Settings' OR label BEGINSWITH 'Page Settings,'")).firstMatch
+        XCTAssertTrue(pageSettings.waitForExistence(timeout: 5), app.debugDescription)
+        pressKey(.return, in: app)
+        let pinSettings = elements["path-settings-pinned-commands-row"].firstMatch
+        XCTAssertTrue(pinSettings.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(pinSettings)
+
+        let pinActions = elements.matching(NSPredicate(format: "identifier BEGINSWITH 'path-pin-actions-/.commands/'"))
+        let unavailable = elements["Unavailable Saved Command"].firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(pinActions.firstMatch.exists, app.debugDescription)
+        let originalPin = pinActions.firstMatch.identifier
+        activateElement(pinActions.firstMatch)
+        let chooseReplacement = elements["Choose Replacement"].firstMatch
+        XCTAssertTrue(chooseReplacement.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(chooseReplacement)
+        let replacement = app.buttons.matching(NSPredicate(format: "label == %@", "Focus Layout")).firstMatch
+        XCTAssertTrue(replacement.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(replacement)
+
+        XCTAssertTrue(unavailable.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(pinActions.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertNotEqual(pinActions.firstMatch.identifier, originalPin)
+        XCTAssertEqual(pinActions.count, 1)
         #endif
     }
 

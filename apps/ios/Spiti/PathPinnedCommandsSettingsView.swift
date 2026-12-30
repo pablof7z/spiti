@@ -7,13 +7,20 @@ struct PathPinnedCommandsSettingsView: View {
     let target: SettingsPathTarget
 
     @State private var snapshot: CommandPinSnapshot?
-    @State private var showsPicker = false
+    @State private var picker: PinPicker?
     @State private var editingInherited: CommandPinSnapshot?
     @State private var errorMessage: String?
 
     private var scope: CanonicalLogicalPath { CanonicalLogicalPath(target.scopePath) }
-    private var ids: [String] { snapshot?.value.ids ?? [] }
     private var resolved: [ResolvedPinnedCommand] { store.resolvedPinnedCommands(in: scope) }
+
+    private struct PinPicker: Identifiable {
+        let id = UUID()
+        let snapshot: CommandPinSnapshot
+        var replacing: String? = nil
+
+        var existingIDs: [String] { snapshot.value.ids ?? [] }
+    }
 
     var body: some View {
         List {
@@ -21,7 +28,7 @@ struct PathPinnedCommandsSettingsView: View {
                 Section("Pinned on \(target.displayTitle)") {
                     pinRows(for: snapshot)
                     Button {
-                        showsPicker = true
+                        picker = PinPicker(snapshot: snapshot)
                     } label: {
                         Label("Add Pinned Command", systemImage: "plus")
                     }
@@ -69,19 +76,11 @@ struct PathPinnedCommandsSettingsView: View {
         }
         .navigationTitle("Pinned Commands")
         .task(id: target.scopePath) { load() }
-        .sheet(isPresented: $showsPicker) {
-            NavigationStack {
-                List {
-                    ForEach(store.commandCatalog.savedCommands().filter { !ids.contains($0.id) }, id: \.id) { command in
-                        pickerRow(id: command.id, title: command.title, icon: store.commandCatalog.pinIcon(commandID: command.id))
-                    }
-                    ForEach(store.commandCatalog.allCommands().filter { !ids.contains($0.id) }) { command in
-                        pickerRow(id: command.id, title: store.commandCatalog.pickerTitle(for: command), icon: command.systemImage)
-                    }
-                }
-                .navigationTitle("Choose Command")
-                .toolbar { Button("Cancel") { showsPicker = false } }
-            }
+        .sheet(item: Binding(
+            get: { editingInherited == nil ? picker : nil },
+            set: { picker = $0 }
+        )) { picker in
+            commandPicker(picker)
         }
         .sheet(isPresented: Binding(
             get: { editingInherited != nil },
@@ -91,6 +90,9 @@ struct PathPinnedCommandsSettingsView: View {
                 NavigationStack {
                     List {
                         pinRows(for: editingInherited)
+                    }
+                    .sheet(item: $picker) { picker in
+                        commandPicker(picker)
                     }
                     .navigationTitle(editingInherited.source.scope.authoredPath)
                     .toolbar { Button("Done") { self.editingInherited = nil } }
@@ -104,7 +106,7 @@ struct PathPinnedCommandsSettingsView: View {
             Button("Reload", role: .cancel) {
                 errorMessage = nil
                 editingInherited = nil
-                showsPicker = false
+                picker = nil
                 load()
             }
         } message: {
@@ -112,10 +114,30 @@ struct PathPinnedCommandsSettingsView: View {
         }
     }
 
-    private func pickerRow(id: String, title: String, icon: String) -> some View {
+    private func commandPicker(_ request: PinPicker) -> some View {
+        NavigationStack {
+            List {
+                ForEach(store.commandCatalog.savedCommands().filter { !request.existingIDs.contains($0.id) }, id: \.id) { command in
+                    pickerRow(request, id: command.id, title: command.title, icon: store.commandCatalog.pinIcon(commandID: command.id))
+                }
+                ForEach(store.commandCatalog.allCommands().filter { !request.existingIDs.contains($0.id) }) { command in
+                    pickerRow(request, id: command.id, title: store.commandCatalog.pickerTitle(for: command), icon: command.systemImage)
+                }
+            }
+            .navigationTitle("Choose Command")
+            .toolbar { Button("Cancel") { picker = nil } }
+        }
+    }
+
+    private func pickerRow(_ request: PinPicker, id: String, title: String, icon: String) -> some View {
         Button {
-            guard let snapshot, save(ids + [id], against: snapshot) else { return }
-            showsPicker = false
+            let updated = if let replacing = request.replacing {
+                request.existingIDs.map { $0 == replacing ? id : $0 }
+            } else {
+                request.existingIDs + [id]
+            }
+            save(updated, against: request.snapshot)
+            picker = nil
         } label: {
             Label(title, systemImage: icon)
         }
@@ -125,10 +147,17 @@ struct PathPinnedCommandsSettingsView: View {
         let ids = snapshot.value.ids ?? []
         return ForEach(Array(ids.enumerated()), id: \.element) { index, commandID in
             let title = store.commandCatalog.pinTitle(commandID: commandID)
+            let isMissing = WorkspaceCommandFileBridge.contains(commandID)
+                && store.commandCatalog.savedCommand(id: commandID) == nil
             HStack {
                 Label(title, systemImage: store.commandCatalog.pinIcon(commandID: commandID))
                 Spacer()
                 Menu {
+                    if isMissing {
+                        Button("Choose Replacement", systemImage: "pin") {
+                            picker = PinPicker(snapshot: snapshot, replacing: commandID)
+                        }
+                    }
                     if index > 0 {
                         Button("Move Up", systemImage: "arrow.up") {
                             var next = ids
@@ -177,8 +206,7 @@ struct PathPinnedCommandsSettingsView: View {
         }
     }
 
-    @discardableResult
-    private func save(_ ids: [String]?, against snapshot: CommandPinSnapshot) -> Bool {
+    private func save(_ ids: [String]?, against snapshot: CommandPinSnapshot) {
         do {
             let updated = try store.writeCommandPins(ids, against: snapshot)
             if editingInherited?.source == snapshot.source {
@@ -188,10 +216,8 @@ struct PathPinnedCommandsSettingsView: View {
             } else {
                 self.snapshot = updated
             }
-            return true
         } catch {
             errorMessage = error.localizedDescription
-            return false
         }
     }
 }

@@ -63,6 +63,7 @@
 		2683D2DC8BC3F32E13479AC7 /* NoteMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EE4C2EA495605EA0157E9E2 /* NoteMarkdown.swift */; };
 		27EB3FDE61DAF02FAC0AE7DB /* SegmentedChecklistSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B45E791E3FD1BF207DEFA24 /* SegmentedChecklistSection.swift */; };
 		28EB1D2EBE1E521974806A8A /* MacMenuBarBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42AC9E08CD5EABF90CE83616 /* MacMenuBarBridge.swift */; };
+		28ED5CEAA98E6D82FFE6386D /* SpitiReviewWindowCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B187625CBC5A8D00775E61E0 /* SpitiReviewWindowCapture.swift */; };
 		29D7D213A9F1D802A55163E1 /* CodeBlockEditEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C5811FC574517AA1968653F /* CodeBlockEditEngine.swift */; };
 		29FB98EFD82F72F9250ECE26 /* SpitiCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 341515A2F1CC8E7BF4F77931 /* SpitiCommands.swift */; };
 		2A8B07B2F003E743BDF5DB47 /* CalendarMonthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A8427A5D810D45FC1FF47D /* CalendarMonthView.swift */; };
@@ -717,6 +718,7 @@
 		AFA5313B81DBCECE0FA8CFA6 /* TypedPropertyRegistryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypedPropertyRegistryTests.swift; sourceTree = "<group>"; };
 		B049FE23A8D56EAFA2344658 /* MacHooksSettingsClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHooksSettingsClient.swift; sourceTree = "<group>"; };
 		B0B2417F5657E932BAA5F251 /* DelimiterPairEditEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DelimiterPairEditEngine.swift; sourceTree = "<group>"; };
+		B187625CBC5A8D00775E61E0 /* SpitiReviewWindowCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiReviewWindowCapture.swift; sourceTree = "<group>"; };
 		B250800ABA228F9D785B4F5B /* SpitiTTS29Plugin */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SpitiTTS29Plugin; path = ../../plugins/tts29/SpitiTTS29Plugin; sourceTree = SOURCE_ROOT; };
 		B26DE8F084DEAC9850647207 /* HotkeyCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyCapture.swift; sourceTree = "<group>"; };
 		B2708966BE0123C4ECC58F20 /* ShareExtensionViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionViewController.swift; sourceTree = "<group>"; };
@@ -1069,6 +1071,7 @@
 				341515A2F1CC8E7BF4F77931 /* SpitiCommands.swift */,
 				FEF7A97AF73E9447CAB5DD11 /* SpitiDeepLink.swift */,
 				42AEDD1FC8E37BDA23E16662 /* SpitiReviewFixtures.swift */,
+				B187625CBC5A8D00775E61E0 /* SpitiReviewWindowCapture.swift */,
 				ED91714E6D34989984CBC46D /* SpitiTheme.swift */,
 				A542BCD0EAFBF6667EF2D951 /* StandaloneMarkdownSurfaces.swift */,
 				37D5337D479E6F0EDCCF0FB5 /* TableColumnLayout.swift */,
@@ -1970,6 +1973,7 @@
 				6FBA5B3A751990B50D3B9296 /* SpitiPluginNoteDataBridge.swift in Sources */,
 				AA04AD6F90780BE9B8730741 /* SpitiPluginWindowToolbar.swift in Sources */,
 				0A61D3CA681E93C144910D26 /* SpitiReviewFixtures.swift in Sources */,
+				28ED5CEAA98E6D82FFE6386D /* SpitiReviewWindowCapture.swift in Sources */,
 				07FA5B5C599E9543458DA40F /* SpitiTheme.swift in Sources */,
 				DFA081CDCE427D56528FA77C /* StandaloneMarkdownSurfaces.swift in Sources */,
 				980E83B1AC58072224FB58FD /* TableColumnLayout.swift in Sources */,
