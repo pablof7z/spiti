@@ -1332,7 +1332,7 @@ struct LauncherView: View {
                                 keyHint("⌘↩", label: verb)
                             }
                             keyHint("⇧↩", label: "New line")
-                            keyHint("Esc", label: "Back")
+                            keyHint("Esc", label: session.isCollectingSavedCommandInput ? "Cancel" : "Back")
                         } else {
                             if session.isEditingMultiSelectParameter {
                                 keyHint("Space", label: "Toggle")
@@ -1344,7 +1344,7 @@ struct LauncherView: View {
                             if !executeWhenReady {
                                 keyHint("⌘↩", label: verb)
                             }
-                            keyHint("Esc", label: "Back")
+                            keyHint("Esc", label: session.isCollectingSavedCommandInput ? "Cancel" : "Back")
                         }
 
                     case .dispositionSplitSize(_, _, let executeWhenReady):
@@ -1543,7 +1543,7 @@ struct LauncherView: View {
     }
 
     private func handleEscape() {
-        if presentation.commandSession != nil {
+        if let session = presentation.commandSession, !session.isCollectingSavedCommandInput {
             popScopeLevel()
         } else {
             dismissLauncher()

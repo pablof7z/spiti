@@ -968,11 +968,15 @@ final class CommandPipelineTests: XCTestCase {
             CommandPipelineStep(commandID: CommandID.openURI),
             CommandPipelineStep(commandID: CommandID.openURI),
         ])
-        let saved = try await saveBuiltInPipelineFixture(pipeline, to: CompositeCommandRegistry.shared)
-        XCTAssertTrue(saved)
-        defer { CompositeCommandRegistry.shared.delete(id: pipeline.id) }
-
-        let target = CommandTarget.pipeline(id: pipeline.id)
+        let savedPath = try WorkspaceCommandFileBridge.create(
+            pipeline, descriptor: BuiltInExecutableCommands.descriptor(for:), in: store.notes
+        )
+        let cell = CommandPinCell.directory(at: "/projects")
+        let empty = try store.notes.readCommandPinCell(cell: cell)
+        _ = try store.writeCommandPins([savedPath], against: CommandPinSnapshot(source: cell, value: empty))
+        let pin = try XCTUnwrap(store.resolvedPinnedCommands(in: CanonicalLogicalPath("/projects/first")).first)
+        let target = CommandTarget.command(id: savedPath)
+        XCTAssertEqual(pin.target, target)
         let missing = await workspace.dispatchCommandTargetAsync(target, input: .programmatic())
         XCTAssertEqual(missing, .failed(reason: "Missing required command inputs: 1.uri, 2.uri."))
         let unknown = await workspace.dispatchCommandTargetAsync(
@@ -987,6 +991,21 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertTrue(openedLayouts.isEmpty)
         XCTAssertFalse(workspace.launcherSession.isOpen)
 
+        let pinned = await workspace.dispatchCommandTargetAsync(pin.target, input: .interactive())
+        XCTAssertTrue(pinned.isExecuted)
+        var cancelled = try XCTUnwrap(workspace.launcherSession.presentation.commandSession)
+        XCTAssertEqual(cancelled.activeStepIndex, 1)
+        XCTAssertEqual(cancelled.activeParameter?.id, "uri")
+        XCTAssertEqual(cancelled.commitTextParameter(value: ""), .noop)
+        XCTAssertEqual(cancelled.activeStepIndex, 1)
+        XCTAssertEqual(cancelled.commitTextParameter(value: "/projects/first"), .drilled)
+        XCTAssertEqual(cancelled.activeStepIndex, 2)
+        XCTAssertTrue(cancelled.isCollectingSavedCommandInput)
+        workspace.launcherSession.presentation.commandSession = cancelled
+        workspace.launcherSession.dismiss()
+        XCTAssertFalse(workspace.launcherSession.isOpen)
+        XCTAssertTrue(openedLayouts.isEmpty)
+
         var allowPrompt = CommandInvocationInput.programmatic()
         allowPrompt.allowPrompt = true
         let prompted = await workspace.dispatchCommandTargetAsync(target, input: allowPrompt)
@@ -998,6 +1017,7 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(session.snapshot?.selection)
         XCTAssertEqual(session.activeStepIndex, 1)
         XCTAssertEqual(session.activeParameter?.id, "uri")
+        XCTAssertNil(session.steps[1].literalArguments["uri"])
         XCTAssertEqual(session.commitTextParameter(value: ""), .noop)
         XCTAssertEqual(session.activeStepIndex, 1)
         XCTAssertEqual(session.commitTextParameter(value: "/projects/first"), .drilled)

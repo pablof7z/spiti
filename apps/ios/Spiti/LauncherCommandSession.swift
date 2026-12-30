@@ -282,6 +282,12 @@ struct LauncherCommandSession: Equatable, Sendable {
     var isPickingNextPipeCommand: Bool { mode == .pipeCommandPicker }
     var isEditingSaveTitle: Bool { mode == .saveTitle }
 
+    var isCollectingSavedCommandInput: Bool {
+        guard snapshot?.savedCommandRevision != nil else { return false }
+        if case .parameterValue(_, executeWhenReady: true) = mode { return true }
+        return false
+    }
+
     var activeParameter: CommandParameter? {
         guard let id = mode.activeParameterID else { return nil }
         return activeStep.resolvedSchema.parameter(id: id)
