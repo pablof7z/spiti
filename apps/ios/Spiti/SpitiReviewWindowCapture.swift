@@ -1,9 +1,23 @@
 #if DEBUG && targetEnvironment(macCatalyst)
 import CoreFoundation
+import SwiftUI
 import UIKit
 
 enum SpitiReviewWindowCapture {
     @MainActor private static var nextCapture = 1
+    @MainActor private static weak var pinSettingsAnchor: UIView?
+
+    struct PinSettingsAnchor: UIViewRepresentable {
+        func makeUIView(context: Context) -> UIView {
+            let view = UIView()
+            view.isUserInteractionEnabled = false
+            view.accessibilityElementsHidden = true
+            SpitiReviewWindowCapture.pinSettingsAnchor = view
+            return view
+        }
+
+        func updateUIView(_ uiView: UIView, context: Context) {}
+    }
 
     /// Exports the actual synthetic UIKit window for the macOS UI review runner.
     @MainActor
@@ -18,6 +32,23 @@ enum SpitiReviewWindowCapture {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
             Task { @MainActor in SpitiReviewWindowCapture.captureWindow() }
         }, notification as CFString, nil, .deliverImmediately)
+        let settingsNotification = "app.pfer.spiti.ui-review.capture-pin-settings.\(directory.lastPathComponent)"
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
+            Task { @MainActor in SpitiReviewWindowCapture.capturePinSettings() }
+        }, settingsNotification as CFString, nil, .deliverImmediately)
+    }
+
+    @MainActor
+    private static func capturePinSettings() {
+        guard let anchor = pinSettingsAnchor, anchor.window != nil else { return }
+        var responder: UIResponder? = anchor
+        while let current = responder {
+            if let controller = current as? UIViewController {
+                capture(controller.view)
+                return
+            }
+            responder = current.next
+        }
     }
 
     @MainActor
@@ -27,13 +58,18 @@ enum SpitiReviewWindowCapture {
         let fallback = DocumentPickerPresenter.topMostViewController(
             preferredSceneID: ActiveSceneTracker.shared.currentKeySceneID()
         )?.view.window
-        guard let directory = SpitiReviewFixtures.reviewStorageDirectory(),
-              let window = keyWindow ?? fallback, !window.bounds.isEmpty else { return }
-        var drewWindow = false
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            drewWindow = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        guard let window = keyWindow ?? fallback else { return }
+        capture(window)
+    }
+
+    @MainActor
+    private static func capture(_ view: UIView) {
+        guard let directory = SpitiReviewFixtures.reviewStorageDirectory(), !view.bounds.isEmpty else { return }
+        var drewView = false
+        let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
+            drewView = view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
         }
-        guard drewWindow else { return }
+        guard drewView else { return }
         let file = directory.appendingPathComponent("review-window-\(nextCapture).png")
         guard let data = image.pngData(), (try? data.write(to: file, options: .atomic)) != nil else { return }
         nextCapture += 1

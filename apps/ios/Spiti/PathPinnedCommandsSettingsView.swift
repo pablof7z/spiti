@@ -75,6 +75,13 @@ struct PathPinnedCommandsSettingsView: View {
             }
         }
         .navigationTitle("Pinned Commands")
+        #if DEBUG && targetEnvironment(macCatalyst)
+        .background {
+            if UIReviewScenario.current == .sidebarShowcase {
+                SpitiReviewWindowCapture.PinSettingsAnchor()
+            }
+        }
+        #endif
         .task(id: target.scopePath) { load() }
         .sheet(item: Binding(
             get: { editingInherited == nil ? picker : nil },

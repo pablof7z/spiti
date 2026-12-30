@@ -25,22 +25,16 @@ def export_captures(result: Path, evidence: Path) -> int:
         for test in manifest:
             for attachment in test["attachments"]:
                 exported = receipts / attachment["exportedFileName"]
-                if attachment["isAssociatedWithFailure"]:
+                if exported.suffix != ".txt" or attachment["isAssociatedWithFailure"]:
                     continue
-                name = attachment["suggestedHumanReadableName"].split("_0_")[0]
-                if exported.suffix == ".txt":
-                    receipt = exported.read_text().strip()
-                    if not re.fullmatch(r"[A-F0-9-]{36}/review-window-[0-9]+\.png", receipt):
-                        continue
-                    capture = fixture_storage / receipt
-                elif exported.suffix == ".png" and name.endswith(" (App Screenshot)"):
-                    capture = exported
-                    name = name.removesuffix(" (App Screenshot)")
-                else:
+                receipt = exported.read_text().strip()
+                if not re.fullmatch(r"[A-F0-9-]{36}/review-window-[0-9]+\.png", receipt):
                     continue
+                capture = fixture_storage / receipt
                 with capture.open("rb") as pixels:
                     if pixels.read(8) != b"\x89PNG\r\n\x1a\n":
                         raise ValueError(f"Invalid app window PNG: {capture}")
+                name = attachment["suggestedHumanReadableName"].split("_0_")[0]
                 slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
                 output = screenshot_dir / f"{len(captures) + 1:02d}-{slug}.png"
                 shutil.copy2(capture, output)

@@ -73,7 +73,7 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
     #endif
 
     @MainActor
-    private func capture(_ name: String, in app: XCUIApplication) {
+    private func capture(_ name: String, in app: XCUIApplication, pinSettings: Bool = false) {
         #if os(macOS)
         guard let reviewID = app.launchEnvironment["SPITI_UI_REVIEW_ID"], UUID(uuidString: reviewID) != nil else {
             XCTFail("Missing synthetic workspace identifier for \(name)")
@@ -81,7 +81,8 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         }
         let arrived = XCTestExpectation(description: "App captured \(name)")
         let observer = Unmanaged.passUnretained(arrived).toOpaque()
-        let notification = CFNotificationName(rawValue: "app.pfer.spiti.ui-review.capture.\(reviewID)" as CFString)
+        let request = pinSettings ? "capture-pin-settings" : "capture"
+        let notification = CFNotificationName(rawValue: "app.pfer.spiti.ui-review.\(request).\(reviewID)" as CFString)
         let acknowledgment = CFNotificationName(rawValue: "app.pfer.spiti.ui-review.captured.\(reviewID)" as CFString)
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         CFNotificationCenterAddObserver(center, observer, { _, observer, _, _, _ in
@@ -906,10 +907,7 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         activateElement(focusCommand)
         let pinActions = elements.matching(NSPredicate(format: "identifier BEGINSWITH 'path-pin-actions-/.commands/'")).firstMatch
         XCTAssertTrue(pinActions.waitForExistence(timeout: 5), app.debugDescription)
-        let settingsCapture = XCTAttachment(screenshot: app.screenshot())
-        settingsCapture.name = "Focus Layout in Pinned Commands Settings (App Screenshot)"
-        settingsCapture.lifetime = .keepAlways
-        add(settingsCapture)
+        capture("Focus Layout in Pinned Commands Settings", in: app, pinSettings: true)
         let closeSettings = elements["path-settings-close"].firstMatch
         XCTAssertTrue(closeSettings.waitForExistence(timeout: 5), app.debugDescription)
         activateElement(closeSettings)
@@ -980,6 +978,7 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         XCTAssertTrue(unavailable.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(pinActions.firstMatch.exists, app.debugDescription)
         let originalPin = pinActions.firstMatch.identifier
+        capture("Unavailable Saved Command Before Replacement", in: app, pinSettings: true)
         activateElement(pinActions.firstMatch)
         let chooseReplacement = elements["Choose Replacement"].firstMatch
         XCTAssertTrue(chooseReplacement.waitForExistence(timeout: 5), app.debugDescription)
@@ -992,6 +991,7 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         XCTAssertTrue(pinActions.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertNotEqual(pinActions.firstMatch.identifier, originalPin)
         XCTAssertEqual(pinActions.count, 1)
+        capture("Saved Command Pin After Replacement", in: app, pinSettings: true)
         #endif
     }
 
