@@ -249,6 +249,8 @@ final class WorkspaceStore {
     let beforeSave: ((String) throws -> Void)?
     var folderWatcher: FolderWatcher?
     private var reconcileTask: Task<Void, Never>?
+    internal var lastObservedCommitSeq: UInt64 = 0
+    internal var commitObserverTask: Task<Void, Never>?
     private var hasPendingReconcile = false
     private var pendingReconcileForceReload = false
     private var pendingReconcileNotifyExternalEdit = false
@@ -587,6 +589,7 @@ final class WorkspaceStore {
         self.displayName = migratedProfile.displayName
         self.avatarData = migratedProfile.avatarData
         try reload()
+        startCommitObserver()
         self.liveSignalCancellable = self.livePropertySignalBus.deltaPublisher.sink { [weak self] delta in
             self?.refreshPinnedViewSummaries(for: delta)
         }
@@ -599,6 +602,7 @@ final class WorkspaceStore {
     }
 
     deinit {
+        commitObserverTask?.cancel()
         reconcileTask?.cancel()
         pendingPinnedViewSummariesTask?.cancel()
         folderWatcher?.stop()
@@ -1159,6 +1163,7 @@ final class WorkspaceStore {
     }
 
     private struct ReloadSnapshot: Sendable {
+        let commitSeq: UInt64
         let saved: [PeerNote]
         let viewedChanges: (String, [PeerNoteChange])?
         let visibility: PeerFileVisibility
@@ -1179,6 +1184,7 @@ final class WorkspaceStore {
     }
 
     private nonisolated static func fetchReloadSnapshot(notes: LocalNotes, viewed: (path: String, markdown: String)?) throws -> ReloadSnapshot {
+        let commitSeq = notes.commitSeq()
         let workspace = try notes.localEditorSnapshot()
         let remoteRoster = workspace.roster.map { replica in
             HouseholdRoster(currentMemberID: replica.currentMemberId.flatMap(PropertySchema.memberID),
@@ -1231,6 +1237,7 @@ final class WorkspaceStore {
             changes = []
         }
         return ReloadSnapshot(
+            commitSeq: commitSeq,
             saved: workspace.notes,
             viewedChanges: viewed.map { ($0.path, changes) },
             visibility: workspace.visibility,
@@ -1285,6 +1292,7 @@ final class WorkspaceStore {
     }
 
     private func applyReloadSnapshot(_ snapshot: ReloadSnapshot) {
+        recordObservedCommitSeq(snapshot.commitSeq)
         let saved = snapshot.saved
         let propertyRows = Dictionary(saved.map { ($0.path, $0.resolvedProperties) }, uniquingKeysWith: { first, _ in first })
         let nextActivePaths = Set(snapshot.visibility.activePaths)
@@ -2234,6 +2242,7 @@ final class WorkspaceStore {
             throw WorkspaceError.Save
         }
         let meta = try notes.importAssetFromFile(srcFilePath: fileURL.path, targetAssetPath: normalized)
+        recordObservedCommitSeq()
         assetMetasByLowerPath[meta.path.lowercased()] = meta
         WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: meta.path))
         folderIconAssetByDirectory = (try? notes.folderIconAssets()) ?? folderIconAssetByDirectory
@@ -2916,6 +2925,7 @@ final class WorkspaceStore {
 
         // Catalog tombstones remove the live paths and unreferenced companion assets.
         try notes.deleteNotesWithAssets(paths: resolved.map(\.path))
+        recordObservedCommitSeq()
         if let updatedAssets = try? notes.listAssets() {
             var nextMetas: [String: PeerAssetMeta] = [:]
             for asset in updatedAssets {
@@ -3011,6 +3021,7 @@ final class WorkspaceStore {
 
     func didWrite(_ updates: [String: String]) {
         localWriteGeneration &+= 1
+        recordObservedCommitSeq()
         let prior = Dictionary(uniqueKeysWithValues: updates.keys.compactMap { path in
             markdown[path].map { (path, $0) }
         })
@@ -3675,6 +3686,7 @@ final class WorkspaceStore {
         }
         edit(targetPath, text: Self.starterHomeMarkdown(groupName: groupName))
         try? notes.setStartPage(logicalPath: logical)
+        recordObservedCommitSeq()
         let resolvedStart = (try? notes.resolvedStartPagePath()) ?? targetPath
         if resolvedStartPageStoragePath != resolvedStart {
             resolvedStartPageStoragePath = resolvedStart

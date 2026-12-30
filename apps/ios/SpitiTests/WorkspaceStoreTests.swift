@@ -2097,4 +2097,26 @@ final class ObservableReactivityRegressionTests: XCTestCase {
             "isViewNote must not force a full-workspace linkMetadata build on a cold cache"
         )
     }
+
+    func testExternalLocalNotesCommitWakesWorkspaceStoreWithoutSyncCoordinator() async throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        store.edit("external.md", text: "# External\nInitial\n")
+        XCTAssertEqual(store.text(for: "external.md"), "# External\nInitial\n")
+
+        let updatedMarkdown = "# External\nUpdated directly in LocalNotes\n"
+        _ = try store.notes.saveNote(path: "external.md", markdown: updatedMarkdown)
+
+        let deadline = ContinuousClock.now + .seconds(3)
+        while store.text(for: "external.md") != updatedMarkdown && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        XCTAssertEqual(
+            store.text(for: "external.md"),
+            updatedMarkdown,
+            "WorkspaceStore must observe LocalNotes commit revisions directly without a WorkspaceSyncCoordinator"
+        )
+    }
 }

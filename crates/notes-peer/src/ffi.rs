@@ -348,6 +348,7 @@ static NEXT_LOCAL_NOTES_ORIGIN_ID: std::sync::atomic::AtomicU64 =
 #[derive(uniffi::Object)]
 pub struct LocalNotes {
     store: Arc<Mutex<CheckpointStore>>,
+    commit_rx: tokio::sync::watch::Receiver<crate::checkpoint::StoreMeta>,
     reconcile_lock: Mutex<()>,
     pub(crate) peer: Arc<GroupMobile>,
     pub(crate) folder: Option<Arc<MarkdownRoot>>,
@@ -401,15 +402,17 @@ impl LocalNotes {
         plugins: Arc<crate::plugins::PluginRegistry>,
         local_settings: Arc<crate::local_settings::LocalSettingsIndex>,
     ) -> Self {
-        let (initial_plugin_seq, note_observation) = {
+        let (initial_plugin_seq, commit_rx, note_observation) = {
             let guard = store.lock().expect("checkpoint store lock poisoned");
             (
                 guard.commit_seq(),
+                guard.subscribe_commits(),
                 crate::plugins::note_observation::NoteObservation::new(&guard),
             )
         };
         Self {
             store,
+            commit_rx,
             note_observation,
             reconcile_lock: Mutex::new(()),
             peer,
@@ -1487,6 +1490,30 @@ impl LocalNotes {
             snapshot.is_initial_sync_complete = complete;
         }
         snapshot
+    }
+
+    pub fn commit_seq(&self) -> u64 {
+        self.commit_rx.borrow().commit_seq
+    }
+
+    pub async fn subscribe_commit_revisions(
+        &self,
+        observer: Arc<dyn crate::subscription::RevisionObserver>,
+    ) -> Arc<crate::subscription::StreamSubscription> {
+        let mut rx = self.commit_rx.clone();
+        let handle = tokio::spawn(async move {
+            let mut last_seq = rx.borrow_and_update().commit_seq;
+            observer.on_revision(last_seq);
+            while rx.changed().await.is_ok() {
+                let seq = rx.borrow_and_update().commit_seq;
+                if seq > last_seq {
+                    last_seq = seq;
+                    observer.on_revision(seq);
+                }
+            }
+            observer.on_closed(crate::subscription::StreamCloseReason::Ended);
+        });
+        crate::subscription::StreamSubscription::from_abort_handle(handle.abort_handle())
     }
 
     pub async fn subscribe_sync_changes(
@@ -3969,6 +3996,53 @@ mod presence_lock_free_tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("presence calls must not wait on CheckpointStore mutex");
         handle.join().expect("presence test thread panicked");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commit_seq_is_lock_free_and_subscribe_commit_revisions_emits_on_save() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path().join("workspace.sqlite");
+        let notes = Arc::new(LocalNotes::open(state.to_string_lossy().into_owned())?);
+        let initial_seq = notes.commit_seq();
+
+        {
+            let _guard = notes.store.lock().unwrap();
+            assert_eq!(notes.commit_seq(), initial_seq);
+        }
+
+        struct TestObserver {
+            tx: tokio::sync::mpsc::UnboundedSender<u64>,
+        }
+        impl crate::subscription::RevisionObserver for TestObserver {
+            fn on_revision(&self, revision: u64) {
+                let _ = self.tx.send(revision);
+            }
+            fn on_closed(&self, _reason: crate::subscription::StreamCloseReason) {}
+        }
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let subscription = notes
+            .subscribe_commit_revisions(Arc::new(TestObserver { tx }))
+            .await;
+
+        let first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .context("timed out waiting for initial commit_seq")?
+            .context("channel closed before initial commit_seq")?;
+        assert_eq!(first, initial_seq);
+
+        notes.save_note("hello.md".into(), "# Hello\n".into())?;
+        let after_save = notes.commit_seq();
+        assert!(after_save > initial_seq);
+
+        let next = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .context("timed out waiting for commit revision after save_note")?
+            .context("channel closed before commit revision")?;
+        assert_eq!(next, after_save);
+
+        subscription.cancel();
         Ok(())
     }
 }

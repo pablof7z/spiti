@@ -609,7 +609,6 @@ final class WorkspaceSyncCoordinator {
         running = Task { [weak self] in
             await previousPause?.value
             guard !Task.isCancelled else { return }
-            var lastDataRevision = await Task.detached(priority: .utility) { notes.syncSnapshot().dataRevision }.value
             while !Task.isCancelled {
                 do {
                     try await notes.startSync()
@@ -636,15 +635,6 @@ final class WorkspaceSyncCoordinator {
                     guard !Task.isCancelled, let self else { break }
                     let snapshot = await Task.detached(priority: .utility) { notes.syncSnapshot() }.value
                     guard !Task.isCancelled else { break }
-                    if snapshot.dataRevision != lastDataRevision {
-                        lastDataRevision = snapshot.dataRevision
-                        MainThreadHitchWatchdog.shared.recordBreadcrumb(
-                            category: "sync",
-                            detail: "Applied sync rev \(snapshot.dataRevision)"
-                        )
-                        await self.store.reconcileFolderAsync(forceReload: true, notifyExternalEdit: false)
-                        self.refreshActivity()
-                    }
                     if self.applySyncSnapshot(snapshot) {
                         break
                     }
