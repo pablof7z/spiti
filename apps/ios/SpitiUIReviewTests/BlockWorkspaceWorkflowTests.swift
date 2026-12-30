@@ -158,6 +158,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
     @MainActor
     func testPadEditsSuggestionInPlaceAndSavesItsWording() throws {
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pad-showcase"
@@ -169,6 +170,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let choice = app.buttons["Keep Tuesday"].firstMatch
         XCTAssertTrue(choice.waitForExistence(timeout: 15), app.debugDescription)
         choice.tap()
+        let send = app.buttons["Send replies"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "Selecting an option should make Send replies available")
         choice.press(forDuration: 0.8)
 
         let edit = app.buttons["Edit option"].firstMatch
@@ -179,7 +182,30 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         wording.typeText(" morning")
         capture("Pad editing a suggestion in its row", in: app)
 
-        let send = app.buttons["Send replies"].firstMatch
+        #if !targetEnvironment(macCatalyst)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "The software keyboard should stay open during in-row editing")
+            XCTAssertFalse(send.isHittable, "Send replies should be unavailable while editing an option in its row")
+            XCTAssertFalse(app.buttons["Annotations"].firstMatch.isHittable, "Annotations should be unavailable while editing an option in its row")
+
+            let prompt = app.staticTexts["When should we deliver?"].firstMatch
+            XCTAssertTrue(prompt.isHittable, "The question prompt should remain visible while editing")
+            XCTAssertTrue(wording.isHittable, "The active option should remain reachable while editing")
+            XCTAssertLessThanOrEqual(prompt.frame.maxY, keyboard.frame.minY)
+            XCTAssertLessThanOrEqual(wording.frame.maxY, keyboard.frame.minY)
+
+            let done = app.buttons["Done"].firstMatch
+            XCTAssertTrue(done.isHittable, "Done should be available while editing an option in its row")
+            done.tap()
+            XCTAssertTrue(wording.waitForNonExistence(timeout: 5), "Done should end in-row editing")
+            let editedChoice = app.buttons["Keep Tuesday morning"].firstMatch
+            XCTAssertTrue(editedChoice.waitForExistence(timeout: 5))
+            XCTAssertTrue(editedChoice.isSelected, "Done should retain the edited option as the pending reply")
+            XCTAssertTrue(send.waitForExistence(timeout: 5), "Send replies should return after Done")
+        }
+        #endif
+
         XCTAssertTrue(send.isHittable, app.debugDescription)
         send.tap()
         let saved = NSPredicate(format: "label CONTAINS %@", "Saved answer: Keep Tuesday morning")
