@@ -51,6 +51,8 @@ pub(crate) const LOCAL_FIXTURE: &str = "local-fixture";
 const LOCAL_ROUTE: &str = "local-invite-route";
 const INITIAL_SYNC_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_SYNC_BACKOFF: Duration = Duration::from_secs(30);
+const INITIAL_PRESENCE_BACKOFF: Duration = Duration::from_millis(250);
+const MAX_PRESENCE_BACKOFF: Duration = MAX_SYNC_BACKOFF;
 const MAX_BLOB_LOG: usize = 256;
 const DOCUMENT_WAVE_START: &str = "$spiti/document-wave-start";
 const DOCUMENT_WAVE_END: &str = "$spiti/document-wave-end";
@@ -103,6 +105,7 @@ pub(crate) struct SyncHub {
     own_endpoint: RwLock<Option<EndpointId>>,
     peers: Mutex<BTreeMap<EndpointId, PeerLinkState>>,
     nudge: watch::Sender<u64>,
+    peer_online: watch::Sender<(u64, Option<EndpointId>)>,
     state: watch::Sender<PeerSyncSnapshot>,
     blob_log: Mutex<BlobLog>,
     blob_seq: watch::Sender<u64>,
@@ -114,6 +117,7 @@ impl Default for SyncHub {
             own_endpoint: RwLock::new(None),
             peers: Mutex::default(),
             nudge: watch::Sender::new(0),
+            peer_online: watch::Sender::new((0, None)),
             state: watch::Sender::new(PeerSyncSnapshot {
                 revision: 0,
                 data_revision: 0,
@@ -156,6 +160,17 @@ impl SyncHub {
 
     fn subscribe_nudge(&self) -> watch::Receiver<u64> {
         self.nudge.subscribe()
+    }
+
+    fn subscribe_peer_online(&self) -> watch::Receiver<(u64, Option<EndpointId>)> {
+        self.peer_online.subscribe()
+    }
+
+    fn notify_peer_online(&self, id: EndpointId) {
+        self.peer_online.send_modify(|(seq, peer)| {
+            *seq = seq.wrapping_add(1);
+            *peer = Some(id);
+        });
     }
 
     pub(crate) fn note_blob_stored(
@@ -239,8 +254,15 @@ impl SyncHub {
     }
 
     fn set_peer_state(&self, id: EndpointId, next: PeerLinkState, store: &Mutex<CheckpointStore>) {
-        if let Ok(mut peers) = self.peers.lock() {
-            peers.insert(id, next);
+        let became_online = if let Ok(mut peers) = self.peers.lock() {
+            let prev = peers.insert(id, next);
+            matches!(next, PeerLinkState::CatchingUp | PeerLinkState::Idle)
+                && !matches!(prev, Some(PeerLinkState::CatchingUp | PeerLinkState::Idle))
+        } else {
+            false
+        };
+        if became_online {
+            self.notify_peer_online(id);
         }
         self.recompute(store, false, false, false, false);
     }
@@ -302,6 +324,7 @@ impl SyncHub {
             .ok()
             .and_then(|peers| peers.get(&id).copied())
             .is_some_and(|state| matches!(state, PeerLinkState::BackingOff));
+        self.notify_peer_online(id);
         if should_nudge {
             self.nudge();
         }
@@ -996,6 +1019,7 @@ impl GroupMobile {
                 store.clone(),
                 group_id,
                 self.presence.clone(),
+                self.sync.clone(),
             )));
         }
         if start_sync && active.sync_worker.is_none() {
@@ -2165,6 +2189,7 @@ async fn publish_presence(
     store: Arc<Mutex<CheckpointStore>>,
     group_id: Uuid,
     presence: Arc<Presence>,
+    sync: Arc<SyncHub>,
 ) {
     let own = endpoint.id();
     let Ok(mut changed) = lock(&store).map(|store| store.access_changes()) else {
@@ -2197,6 +2222,7 @@ async fn publish_presence(
                     store.clone(),
                     group_id,
                     presence.clone(),
+                    sync.clone(),
                 ));
                 (address, job)
             });
@@ -2216,21 +2242,71 @@ async fn publish_presence(
     }
 }
 
+fn next_presence_backoff(current: Duration) -> Duration {
+    (current * 2).min(MAX_PRESENCE_BACKOFF)
+}
+
+async fn wait_for_peer_online(
+    peer_online_rx: &mut watch::Receiver<(u64, Option<EndpointId>)>,
+    target: EndpointId,
+) -> Result<(), watch::error::RecvError> {
+    loop {
+        peer_online_rx.changed().await?;
+        if peer_online_rx.borrow().1 == Some(target) {
+            return Ok(());
+        }
+    }
+}
+
+async fn wait_for_presence_retry(
+    delay: &mut Duration,
+    target: EndpointId,
+    access_rx: &mut watch::Receiver<()>,
+    peer_online_rx: &mut watch::Receiver<(u64, Option<EndpointId>)>,
+) -> bool {
+    tokio::select! {
+        _ = sleep(*delay) => {
+            *delay = next_presence_backoff(*delay);
+            true
+        }
+        result = access_rx.changed() => {
+            if result.is_err() {
+                return false;
+            }
+            *delay = INITIAL_PRESENCE_BACKOFF;
+            true
+        }
+        result = wait_for_peer_online(peer_online_rx, target) => {
+            if result.is_err() {
+                return false;
+            }
+            *delay = INITIAL_PRESENCE_BACKOFF;
+            true
+        }
+    }
+}
+
 async fn presence_with(
     endpoint: Endpoint,
     address: EndpointAddr,
     store: Arc<Mutex<CheckpointStore>>,
     group_id: Uuid,
     presence: Arc<Presence>,
+    sync: Arc<SyncHub>,
 ) {
-    let mut local_changes = presence.local_group_changes();
-    let mut delay = Duration::from_millis(250);
+    let Ok(mut access_rx) = lock(&store).map(|store| store.access_changes()) else {
+        return;
+    };
+    let mut peer_online_rx = sync.subscribe_peer_online();
+    let mut delay = INITIAL_PRESENCE_BACKOFF;
     let mut warm: Option<Connection> = None;
     loop {
         let cached = warm
             .take()
             .filter(|connection| connection.close_reason().is_none());
         let reused = cached.is_some();
+        let _ = access_rx.borrow_and_update();
+        let _ = peer_online_rx.borrow_and_update();
         let result = async {
             let connection = match cached {
                 Some(connection) => connection,
@@ -2251,16 +2327,18 @@ async fn presence_with(
         .await;
         if let Ok(connection) = result {
             warm = Some(connection);
-            delay = Duration::from_millis(250);
+            delay = INITIAL_PRESENCE_BACKOFF;
         } else if reused {
-            delay = Duration::from_millis(250);
-        } else {
-            tokio::select! {
-                _ = sleep(delay) => { delay = (delay * 2).min(Duration::from_secs(2)); }
-                _ = local_changes.changed() => {
-                    delay = Duration::from_millis(250);
-                }
-            }
+            delay = INITIAL_PRESENCE_BACKOFF;
+        } else if !wait_for_presence_retry(
+            &mut delay,
+            address.id,
+            &mut access_rx,
+            &mut peer_online_rx,
+        )
+        .await
+        {
+            return;
         }
     }
 }
@@ -4465,6 +4543,42 @@ mod tests {
             assert_eq!(plugin_changes.current_seq(), seq_before + 1);
         }
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn presence_backoff_reaches_sync_ceiling_and_wakes_on_peer_online_only() -> Result<()> {
+        let mut delay = INITIAL_PRESENCE_BACKOFF;
+        for _ in 0..10 {
+            delay = next_presence_backoff(delay);
+        }
+        assert_eq!(delay, MAX_PRESENCE_BACKOFF);
+        assert_eq!(MAX_PRESENCE_BACKOFF, MAX_SYNC_BACKOFF);
+
+        let sync = SyncHub::default();
+        let target = SecretKey::generate().public();
+        let other = SecretKey::generate().public();
+        let (_access_tx, mut access_rx) = watch::channel(());
+        let mut peer_online_rx = sync.subscribe_peer_online();
+
+        let mut backoff = Duration::from_secs(30);
+        let waiter = tokio::spawn(async move {
+            let cont =
+                wait_for_presence_retry(&mut backoff, target, &mut access_rx, &mut peer_online_rx)
+                    .await;
+            (cont, backoff)
+        });
+
+        // Unrelated peer coming online must not wake the backoff waiter for `target`.
+        sync.peer_inbound_connected(other);
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+
+        // Target peer coming online immediately wakes the waiter and resets backoff.
+        sync.peer_inbound_connected(target);
+        let (cont, reset_backoff) = timeout(Duration::from_secs(2), waiter).await??;
+        assert!(cont);
+        assert_eq!(reset_backoff, INITIAL_PRESENCE_BACKOFF);
         Ok(())
     }
 
