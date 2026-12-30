@@ -628,6 +628,7 @@ final class KeymapStore: ObservableObject {
         if case .command(let id) = target {
             return CommandRegistry.builtInsByID[id] != nil
                 || CommandID.isPluginCommand(id)
+                || WorkspaceCommandFileBridge.contains(id)
         }
         return true
     }

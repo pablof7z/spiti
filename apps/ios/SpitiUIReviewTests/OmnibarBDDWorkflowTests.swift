@@ -722,7 +722,13 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         pressKey(.return, modifiers: .command, in: app)
         XCTAssertTrue(app.descendants(matching: .any)["launcher-modal"].firstMatch.waitForNonExistence(timeout: 5))
 
-        // Then Gamma Cmd appears renamed (with 🚀 icon) and Alpha Cmd is gone
+        // Reopen the same workspace and confirm the edited command persisted.
+        app.terminate()
+        app.launch()
+        #if os(macOS)
+        app.activate()
+        #endif
+        XCTAssertTrue(app.descendants(matching: .any)["sidebar-note-projects.md"].firstMatch.waitForExistence(timeout: 15))
         _ = openOmnibar(in: app)
         app.typeText(">Gamma Cmd")
         let gammaRow = app.descendants(matching: .any)

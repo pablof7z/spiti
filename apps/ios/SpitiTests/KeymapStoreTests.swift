@@ -54,6 +54,22 @@ final class KeymapStoreTests: XCTestCase {
         XCTAssertNil(CommandRegistry.definition(for: .command(id: "workspace.find-all")))
     }
 
+    func testSavedCommandFileShortcutSurvivesReload() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let id = "/.commands/focus-layout-5699f3c1262e498d8a04987ba8f3076c"
+        let target = CommandTarget.command(id: id)
+        let binding = HotkeyBinding(key: .character("1"), modifiers: [.command, .option])
+        let store = KeymapStore(defaults: defaults, isMac: true)
+        store.setBinding(binding, for: target, title: "Focus Layout")
+
+        let reloaded = KeymapStore(defaults: defaults, isMac: true)
+        XCTAssertEqual(reloaded.customShortcutEntries.map(\.target), [target])
+        XCTAssertEqual(reloaded.activeBinding(for: target, isLauncherOpen: false), binding)
+        XCTAssertEqual(reloaded.title(for: target), "Focus Layout")
+    }
+
     func testCustomTargetBindingPersistenceAndCustomShortcutEntries() {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
