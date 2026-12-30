@@ -896,7 +896,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.10",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -1158,7 +1158,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 [[package]]
 name = "fava"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-encryption-store",
  "fava-event-builder",
@@ -1181,7 +1181,7 @@ dependencies = [
 [[package]]
 name = "fava-encryption-store"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-primitives",
 ]
@@ -1189,7 +1189,7 @@ dependencies = [
 [[package]]
 name = "fava-event-builder"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-nip19",
  "fava-primitives",
@@ -1200,7 +1200,7 @@ dependencies = [
 [[package]]
 name = "fava-event-model"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-primitives",
  "serde",
@@ -1209,7 +1209,7 @@ dependencies = [
 [[package]]
 name = "fava-event-store"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-event-model",
  "fava-primitives",
@@ -1218,7 +1218,7 @@ dependencies = [
 [[package]]
 name = "fava-event-store-memory"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-event-model",
  "fava-event-store",
@@ -1229,7 +1229,7 @@ dependencies = [
 [[package]]
 name = "fava-events"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-event-model",
  "fava-event-store",
@@ -1239,7 +1239,7 @@ dependencies = [
 [[package]]
 name = "fava-live"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "tokio",
 ]
@@ -1247,7 +1247,7 @@ dependencies = [
 [[package]]
 name = "fava-nip19"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "bech32",
  "fava-primitives",
@@ -1256,7 +1256,7 @@ dependencies = [
 [[package]]
 name = "fava-nip51"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-event-builder",
  "fava-primitives",
@@ -1266,7 +1266,7 @@ dependencies = [
 [[package]]
 name = "fava-observations"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-event-model",
  "fava-events",
@@ -1279,7 +1279,7 @@ dependencies = [
 [[package]]
 name = "fava-primitives"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "secp256k1",
  "serde",
@@ -1291,7 +1291,7 @@ dependencies = [
 [[package]]
 name = "fava-publications"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-event-builder",
  "fava-event-model",
@@ -1309,7 +1309,7 @@ dependencies = [
 [[package]]
 name = "fava-publications-store-memory"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-publications",
 ]
@@ -1317,7 +1317,7 @@ dependencies = [
 [[package]]
 name = "fava-relay"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-event-model",
  "fava-live",
@@ -1330,7 +1330,7 @@ dependencies = [
 [[package]]
 name = "fava-relay-pools"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-event-model",
  "fava-live",
@@ -1341,7 +1341,7 @@ dependencies = [
 [[package]]
 name = "fava-routing"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-live",
  "fava-primitives",
@@ -1351,7 +1351,7 @@ dependencies = [
 [[package]]
 name = "fava-scope"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-primitives",
  "fava-signer",
@@ -1360,7 +1360,7 @@ dependencies = [
 [[package]]
 name = "fava-signer"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-event-builder",
  "fava-primitives",
@@ -1369,7 +1369,7 @@ dependencies = [
 [[package]]
 name = "fava-signer-local"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -1388,7 +1388,7 @@ dependencies = [
 [[package]]
 name = "fava-simple-groups"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava",
  "fava-event-builder",
@@ -1400,7 +1400,7 @@ dependencies = [
 [[package]]
 name = "fava-subscriptions"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-event-model",
  "fava-live",
@@ -1415,7 +1415,7 @@ dependencies = [
 [[package]]
 name = "fava-transport-mock"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-primitives",
  "fava-relay",
@@ -1426,7 +1426,7 @@ dependencies = [
 [[package]]
 name = "fava-transport-websocket"
 version = "0.1.0"
-source = "git+https://github.com/pablof7z/fava2.git?branch=master#f632d5c9019434b2617bc0addae6fe351c64f8ff"
+source = "git+https://github.com/pablof7z/fava2.git?branch=master#4fffc1e010b074656e5ca6ad92d5830396291bef"
 dependencies = [
  "fava-primitives",
  "fava-relay",
