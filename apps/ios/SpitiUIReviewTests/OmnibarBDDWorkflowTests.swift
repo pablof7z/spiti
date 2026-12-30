@@ -908,20 +908,20 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         let pinActions = elements.matching(NSPredicate(format: "identifier BEGINSWITH 'path-pin-actions-/.commands/'")).firstMatch
         XCTAssertTrue(pinActions.waitForExistence(timeout: 5), app.debugDescription)
         activateElement(addPin)
-        let newView = app.buttons.matching(NSPredicate(format: "label == %@", "New View")).firstMatch
-        XCTAssertTrue(newView.waitForExistence(timeout: 5), app.debugDescription)
-        activateElement(newView)
-        let newViewPinActions = elements["path-pin-actions-workspace.new-view"].firstMatch
-        XCTAssertTrue(newViewPinActions.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertLessThan(pinActions.frame.midY, newViewPinActions.frame.midY, app.debugDescription)
+        let copyPath = app.buttons.matching(NSPredicate(format: "label == %@", "Copy Absolute Path")).firstMatch
+        XCTAssertTrue(copyPath.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(copyPath)
+        let copyPathPinActions = elements["path-pin-actions-note.copy-full-path"].firstMatch
+        XCTAssertTrue(copyPathPinActions.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertLessThan(pinActions.frame.midY, copyPathPinActions.frame.midY, app.debugDescription)
         capture("Pinned Commands Before Reorder", in: app, pinSettings: true)
 
-        activateElement(newViewPinActions)
+        activateElement(copyPathPinActions)
         let moveUp = elements["Move Up"].firstMatch
         XCTAssertTrue(moveUp.waitForExistence(timeout: 5), app.debugDescription)
         activateElement(moveUp)
-        waitUntil(message: "Expected New View above Focus Layout.\n\(app.debugDescription)") {
-            newViewPinActions.frame.midY < pinActions.frame.midY
+        waitUntil(message: "Expected Copy Absolute Path above Focus Layout.\n\(app.debugDescription)") {
+            copyPathPinActions.frame.midY < pinActions.frame.midY
         }
         capture("Pinned Commands After Reorder", in: app, pinSettings: true)
         let closeSettings = elements["path-settings-close"].firstMatch
@@ -947,10 +947,10 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         let inheritedPin = elements.matching(identifier: "launcher-row-cmd:action")
             .containing(NSPredicate(format: "label CONTAINS[c] 'Focus Layout'")).firstMatch
         XCTAssertTrue(inheritedPin.waitForExistence(timeout: 5), app.debugDescription)
-        let inheritedNewViewPin = elements.matching(identifier: "launcher-row-cmd:action")
-            .containing(NSPredicate(format: "label == 'New View' OR label BEGINSWITH 'New View,'")).firstMatch
-        XCTAssertTrue(inheritedNewViewPin.exists, app.debugDescription)
-        XCTAssertLessThan(inheritedNewViewPin.frame.midY, inheritedPin.frame.midY, app.debugDescription)
+        let inheritedCopyPathPin = elements.matching(identifier: "launcher-row-cmd:action")
+            .containing(NSPredicate(format: "label CONTAINS[c] 'Copy Absolute Path'")).firstMatch
+        XCTAssertTrue(inheritedCopyPathPin.exists, app.debugDescription)
+        XCTAssertLessThan(inheritedCopyPathPin.frame.midY, inheritedPin.frame.midY, app.debugDescription)
         capture("Saved Focus Layout Pin on Descendant", in: app)
 
         app.typeText("Focus Layout")
