@@ -25,19 +25,15 @@ use spiti_cli::{
 };
 use spiti_host::{
     cli_path::{display_path_without_catalog, missing_note_error},
-    cli_session::{
-        ResolvedCliSession, resolve_current_cli_session, resolve_current_cli_write_session,
-    },
+    cli_session::{EditSession, resolve_current_cli_session},
     config::{HookEvent, ResolvedConfig, slugify_group_name, sync_group_symlinks},
     control_socket::{ControlRequest, ControlSocketServer},
     daemon::{DaemonLock, GroupManager},
-    force::{ForceFlags, ForceOption},
     hooks::{
         HookPayload, HookSearchCatalog, MatchDecision, build_note_context_from_store,
         evaluate_hook, evaluate_search_query, execute_hook, read_hook_log,
     },
-    outline::{ContentInput, ItemInput, NodePatch, OrderedPatches, ReplaceSpec},
-    write_tx::EditSession,
+    note_edit::{ApplyBatch, NotePatch, NotePatchEntry, ReplaceSpec},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -269,15 +265,7 @@ async fn run_presence(action: PresenceCommand) -> Result<()> {
 }
 
 pub(crate) fn env_session() -> Option<EditSession> {
-    resolve_current_cli_write_session().and_then(|resolved| resolved.attribution)
-}
-
-fn resolved_cli_session() -> Option<ResolvedCliSession> {
     resolve_current_cli_session()
-}
-
-fn resolved_cli_write_session() -> Option<ResolvedCliSession> {
-    resolve_current_cli_write_session()
 }
 
 pub(crate) async fn send_rpc(socket: &Path, request: &ControlRequest) -> Result<serde_json::Value> {
@@ -800,9 +788,6 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
     let raw_path = args.path;
     let event = args.event;
     let dry_run = args.dry_run;
-    let force_vec: Vec<ForceOption> = args.force.into_iter().map(ForceOption::from).collect();
-    let force_flags = ForceFlags::from_slice(&force_vec);
-    let force = force_flags.has(ForceOption::IgnoreHookFilter);
     let as_json = args.json;
 
     let hook = cfg
@@ -890,7 +875,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
     }
     let payload = HookPayload::from_context(&hook, &ctx);
 
-    let should_execute = !dry_run && (decision.matched || force);
+    let should_execute = !dry_run && decision.matched;
     let execution = if !should_execute {
         None
     } else {
@@ -917,7 +902,6 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
                 "reason": decision.reason,
                 "search_error": search_error,
                 "dry_run": dry_run,
-                "force": force,
                 "payload": payload,
                 "execution": execution,
             }))?
@@ -959,15 +943,11 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
                 .unwrap_or_default()
         );
     } else if search_error.is_some() {
-        println!(
-            "Skipped: search query evaluation failed (pass --force ignore-hook-filter to execute anyway)."
-        );
+        println!("Skipped: search query evaluation failed.");
     } else if dry_run {
         println!("Dry run: command not executed.");
     } else {
-        println!(
-            "Skipped: hook did not match (pass --force ignore-hook-filter to execute anyway)."
-        );
+        println!("Skipped: hook did not match.");
     }
     if let Some(err) = search_error {
         bail!("search query evaluation failed: {err}");
@@ -1405,14 +1385,11 @@ async fn run_read(socket: &Path, args: ReadArgs) -> Result<()> {
         }
     };
     let as_json = args.json;
-    let session_id = resolved_cli_session().map(|s| s.baseline_session_id);
     let mut resp = rpc_call(
         socket,
         &ControlRequest::Read {
             group,
             path,
-            depth: args.depth,
-            session_id,
             structured: as_json,
         },
     )
@@ -1420,7 +1397,7 @@ async fn run_read(socket: &Path, args: ReadArgs) -> Result<()> {
     if as_json {
         let exists = resp.get("exists").and_then(|v| v.as_bool()) != Some(false);
         if let Some(obj) = resp.as_object_mut()
-            && obj.contains_key("content")
+            && obj.contains_key("markdown")
         {
             obj.remove("text");
             obj.remove("exists");
@@ -1442,55 +1419,19 @@ async fn run_read(socket: &Path, args: ReadArgs) -> Result<()> {
     Ok(())
 }
 
-fn has_blocked_tree_result(resp: &serde_json::Value) -> bool {
-    resp.get("results")
-        .and_then(|v| v.as_array())
-        .is_some_and(|results| {
-            results.iter().any(|r| {
-                !matches!(
-                    r.get("status").and_then(|s| s.as_str()),
-                    Some(
-                        "created"
-                            | "applied"
-                            | "deleted"
-                            | "moved"
-                            | "would_create"
-                            | "would_apply"
-                            | "would_delete"
-                            | "would_move"
-                    )
-                )
-            })
-        })
-}
-
 async fn run_move(socket: &Path, group: Option<String>, args: MoveArgs) -> Result<()> {
-    let resolved = resolved_cli_write_session();
-    let session = resolved.as_ref().and_then(|s| s.attribution.clone());
-    let baseline_session_id = resolved.map(|s| s.baseline_session_id);
-    let force: Vec<ForceOption> = args.force.into_iter().map(ForceOption::from).collect();
-
+    let session = env_session();
     let resp = rpc_call(
         socket,
         &ControlRequest::Move {
             group,
             from: args.src,
             to: args.dst,
-            dry_run: args.dry_run,
-            force,
             session,
-            baseline_session_id,
         },
     )
     .await?;
     println!("{}", serde_json::to_string_pretty(&resp)?);
-    let has_blocked = resp
-        .get("blocked")
-        .and_then(|v| v.as_array())
-        .is_some_and(|arr| !arr.is_empty());
-    if has_blocked {
-        std::process::exit(3);
-    }
     Ok(())
 }
 
@@ -1522,9 +1463,6 @@ async fn run_attach(args: AttachArgs) -> Result<()> {
     )
     .await?;
     println!("{}", serde_json::to_string_pretty(&response)?);
-    if has_blocked_tree_result(&response) {
-        std::process::exit(3);
-    }
     Ok(())
 }
 
@@ -1643,58 +1581,32 @@ async fn run_doctor(args: DoctorArgs) -> Result<()> {
 }
 
 async fn run_apply(socket: &Path, group: Option<String>, args: ApplyArgs) -> Result<()> {
-    let resolved = resolved_cli_write_session();
-    let session = resolved.as_ref().and_then(|s| s.attribution.clone());
-    let baseline_session_id = resolved.map(|s| s.baseline_session_id);
-    let force: Vec<ForceOption> = args.force.into_iter().map(ForceOption::from).collect();
-
+    let session = env_session();
     let raw = match args.file.as_deref() {
         None | Some("-") => read_stdin_string()?,
         Some(path) => fs::read_to_string(path).with_context(|| format!("read {path}"))?,
     };
-    let patches: OrderedPatches =
-        serde_json::from_str(&raw).context("parse path-keyed JSON patch map")?;
+    let patches: ApplyBatch = serde_json::from_str(&raw).context("parse JSON patch batch")?;
     let resp = rpc_call(
         socket,
-        &ControlRequest::TreeEdit {
+        &ControlRequest::Edit {
             group,
             patches,
-            dry_run: args.dry_run,
-            force,
             session,
-            baseline_session_id,
         },
     )
     .await?;
     println!("{}", serde_json::to_string_pretty(&resp)?);
-    if has_blocked_tree_result(&resp) {
-        std::process::exit(3);
-    }
     Ok(())
 }
 
 async fn run_edit(socket: &Path, group: Option<String>, args: EditArgs) -> Result<()> {
-    let resolved = resolved_cli_write_session();
-    let session = resolved.as_ref().and_then(|s| s.attribution.clone());
-    let baseline_session_id = resolved.map(|s| s.baseline_session_id);
-    let force: Vec<ForceOption> = args.force.into_iter().map(ForceOption::from).collect();
-
-    let target_path = args.tree_path;
-    let mut patch = NodePatch::default();
-    if args.check {
-        patch.checked = Some(true);
-    } else if args.uncheck {
-        patch.checked = Some(false);
-    }
-    if args.delete {
-        patch.delete = Some(true);
-    }
-    if !args.add.is_empty() {
-        patch.add = Some(args.add.into_iter().map(ItemInput::Plain).collect());
-    }
-    if !args.add_to.is_empty() {
-        patch.add_to = args.add_to;
-    }
+    let session = env_session();
+    let mut patch = NotePatch {
+        delete: args.delete,
+        if_match: args.if_match,
+        ..Default::default()
+    };
     for kv in args.prop {
         patch
             .properties
@@ -1703,37 +1615,33 @@ async fn run_edit(socket: &Path, group: Option<String>, args: EditArgs) -> Resul
     for kv in args.prop_json {
         patch.properties.insert(kv.key, kv.value);
     }
-    for key in args.unset_prop {
-        patch.properties.insert(key, serde_json::Value::Null);
-    }
+    patch.unset_properties = args.unset_prop;
     for pair in args.replace.chunks_exact(2) {
         patch.replace.push(ReplaceSpec {
             old: pair[0].clone(),
             new: pair[1].clone(),
         });
     }
-    if let Some(file) = args.content_file {
-        let text = read_file_or_stdin(&file)?;
-        patch.content = Some(ContentInput::Markdown(text));
+    if let Some(inline) = args.content {
+        patch.content = Some(inline);
+    } else if let Some(file) = args.content_file {
+        patch.content = Some(read_file_or_stdin(&file)?);
     }
 
-    let patches = OrderedPatches(vec![(target_path, patch)]);
+    let patches = ApplyBatch::List(vec![NotePatchEntry {
+        path: args.tree_path,
+        patch,
+    }]);
     let resp = rpc_call(
         socket,
-        &ControlRequest::TreeEdit {
+        &ControlRequest::Edit {
             group,
             patches,
-            dry_run: args.dry_run,
-            force,
             session,
-            baseline_session_id,
         },
     )
     .await?;
     println!("{}", serde_json::to_string_pretty(&resp)?);
-    if has_blocked_tree_result(&resp) {
-        std::process::exit(3);
-    }
     Ok(())
 }
 

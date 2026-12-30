@@ -829,14 +829,6 @@ struct SegmentedNoteEditor: View {
         .accessibilityIdentifier("inline-gallery-tile")
     }
 
-    private func acknowledgeAgentSelection() {
-        guard let path,
-              let noteID = store.noteID(for: path),
-              liveMarkers.contains(where: { $0.actorID != nil }),
-              session.path == path, session.flushPendingPersist() else { return }
-        store.notes.acknowledgeEditPreview(noteId: noteID, markdown: store.text(for: path))
-    }
-
     private func isInPlacePathTransition(from previousPath: String?, to newPath: String?) -> Bool {
         (previousPath == nil && newPath != nil && session.path == newPath)
             || (previousPath != nil && newPath != nil && movedFromPath == previousPath && previousPath != newPath)
@@ -2040,14 +2032,10 @@ struct SegmentedNoteEditor: View {
         } message: {
             Text("Your text is still in the quick-note field. Copy it before leaving this note.")
         }
-        .onChange(of: liveMarkers, initial: true) { _, _ in
-            acknowledgeAgentSelection()
-        }
         .onChange(of: bodyText) { _, newValue in
             session.receiveExternalBody(newValue)
             let logicalPath = path.map { store.pathCatalog.logicalPath(forStorage: $0) } ?? ""
             syncPluginPlacements(for: logicalPath, offset: bodySourceOffsetUTF16)
-            acknowledgeAgentSelection()
         }
         .onChange(of: focusTitleTrigger) { _, newVal in
             guard newVal != lastFocusTitleTrigger, allowsEditing else { return }

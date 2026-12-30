@@ -519,28 +519,4 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
     );
     let log_json: serde_json::Value = serde_json::from_str(&log_out).unwrap();
     assert_eq!(log_json["entries"][0]["path"], "/projects/spiti");
-
-    // Bare `--force` is rejected with scoped possible values inline.
-    let bare_force = Command::new(env!("CARGO_BIN_EXE_spiti"))
-        .args([
-            "hook",
-            "test",
-            "projects-hook",
-            "--config",
-            cfg_path.to_str().unwrap(),
-            "--group",
-            "household",
-            "--path",
-            "/projects/spiti",
-            "--force",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(bare_force.status.code(), Some(2));
-    let bare_err = String::from_utf8_lossy(&bare_force.stderr);
-    assert!(bare_err.contains("ignore-hook-filter"), "got: {bare_err}");
-    assert!(
-        !bare_err.contains("skip-read-check"),
-        "hook test should not advertise edit force options: {bare_err}"
-    );
 }

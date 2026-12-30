@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::workspace_peer::FolderWorkspace;
-use crate::write_tx::write_live_note_to_store;
+use crate::note_edit::write_live_note_to_store;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct DoctorOptions {

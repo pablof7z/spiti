@@ -49,12 +49,11 @@ rust_test(
     for name in [
         "cli_autostart_and_restart",
         "cli_parser",
+        "note_edit",
         "open_local_directory",
         "peer_service",
-        "read_concurrency",
         "spiti_groups",
         "spiti_headless_host",
-        "tree_edit",
         "unified_command_discovery",
         "watch_path",
         "workspace_files",

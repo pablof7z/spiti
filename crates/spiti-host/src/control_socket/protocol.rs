@@ -1,7 +1,7 @@
 use notes_peer::{presence::PresenceActivity, workspace_path::AttachmentKind};
 use serde::{Deserialize, Serialize};
 
-use crate::{force::ForceOption, outline::OrderedPatches, write_tx::EditSession};
+use crate::{cli_session::EditSession, note_edit::ApplyBatch};
 
 fn default_true() -> bool {
     true
@@ -45,25 +45,15 @@ pub enum ControlRequest {
         #[serde(default)]
         group: Option<String>,
         path: String,
-        #[serde(default)]
-        depth: Option<u32>,
-        #[serde(default)]
-        session_id: Option<String>,
         #[serde(default = "default_true")]
         structured: bool,
     },
-    TreeEdit {
+    Edit {
         #[serde(default)]
         group: Option<String>,
-        patches: OrderedPatches,
-        #[serde(default)]
-        dry_run: bool,
-        #[serde(default)]
-        force: Vec<ForceOption>,
+        patches: ApplyBatch,
         #[serde(default)]
         session: Option<EditSession>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        baseline_session_id: Option<String>,
     },
     Attach {
         group: Option<String>,
@@ -87,13 +77,7 @@ pub enum ControlRequest {
         from: String,
         to: String,
         #[serde(default)]
-        dry_run: bool,
-        #[serde(default)]
-        force: Vec<ForceOption>,
-        #[serde(default)]
         session: Option<EditSession>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        baseline_session_id: Option<String>,
     },
     RunCommand {
         #[serde(default)]

@@ -110,8 +110,6 @@ pub(super) async fn handle_notes(
         ControlRequest::Read {
             group,
             path,
-            depth,
-            session_id,
             structured,
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
@@ -121,13 +119,7 @@ pub(super) async fn handle_notes(
             let workspace = entry.workspace.clone();
             let peer = entry.peer.clone();
             let outcome = tokio::task::spawn_blocking(move || {
-                workspace.read_note_by_logical_path(
-                    &path,
-                    session_id.as_deref(),
-                    depth,
-                    structured,
-                    &peer,
-                )
+                workspace.read_note_by_logical_path(&path, structured, &peer)
             })
             .await;
             match outcome {

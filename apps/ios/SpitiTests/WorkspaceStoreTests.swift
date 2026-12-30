@@ -2071,7 +2071,6 @@ final class ObservableReactivityRegressionTests: XCTestCase {
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
         sync.setActive(true)
         sync.showNote("alpha.md", editing: true, selection: 0..<5)
-        store.notes.acknowledgeEditPreview(noteId: alphaID, markdown: store.text(for: "alpha.md"))
         sync.hideNote("alpha.md")
 
         try store.softDelete("alpha.md")

@@ -12,10 +12,7 @@ use clap::{
 };
 use clap_complete::Shell;
 use serde_json::Value;
-use spiti_host::{
-    config::{HookEvent, ResolvedConfig},
-    force::ForceOption,
-};
+use spiti_host::config::{HookEvent, ResolvedConfig};
 
 const ROOT_GROUP_NOTES: usize = 1;
 const ROOT_GROUP_GROUPS: usize = 2;
@@ -150,63 +147,7 @@ impl DaemonArgs {
     }
 }
 
-/// Scoped safety overrides for `edit` and `apply`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-#[value(rename_all = "kebab-case")]
-pub(crate) enum EditForce {
-    /// Allow creating a note whose logical path ends in `.md`
-    AcceptMdExtension,
-    /// Allow whole-note overwrite or delete without a prior `spiti read` in this session
-    SkipReadCheck,
-    /// Allow writing internal links whose targets do not exist in the workspace
-    AllowBrokenLinks,
-}
-
-impl From<EditForce> for ForceOption {
-    fn from(value: EditForce) -> Self {
-        match value {
-            EditForce::AcceptMdExtension => Self::AcceptMdExtension,
-            EditForce::SkipReadCheck => Self::SkipReadCheck,
-            EditForce::AllowBrokenLinks => Self::AllowBrokenLinks,
-        }
-    }
-}
-
-/// Scoped safety overrides for `mv`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-#[value(rename_all = "kebab-case")]
-pub(crate) enum MoveForce {
-    /// Allow moving to a logical path ending in `.md`
-    AcceptMdExtension,
-    /// Allow moving without a prior `spiti read` in this session
-    SkipReadCheck,
-}
-
-impl From<MoveForce> for ForceOption {
-    fn from(value: MoveForce) -> Self {
-        match value {
-            MoveForce::AcceptMdExtension => Self::AcceptMdExtension,
-            MoveForce::SkipReadCheck => Self::SkipReadCheck,
-        }
-    }
-}
-
-/// Scoped safety overrides for `hook test`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-#[value(rename_all = "kebab-case")]
-pub(crate) enum HookForce {
-    /// Execute the hook even when its group, path, or search filter does not match
-    IgnoreHookFilter,
-}
-
-impl From<HookForce> for ForceOption {
-    fn from(value: HookForce) -> Self {
-        match value {
-            HookForce::IgnoreHookFilter => Self::IgnoreHookFilter,
-        }
-    }
-}
-
+/// Subcommands for `spiti`.
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
     /// List note paths in a group
@@ -219,39 +160,36 @@ pub(crate) enum Command {
     )]
     Ls(ListArgs),
 
-    /// Read a note's Markdown or structured outline
+    /// Read a note's Markdown or JSON metadata
     #[command(
         display_order = 102,
         after_long_help = styled_examples(&[
             "spiti read spiti://personal/projects/spiti",
             "spiti read /projects/spiti -g personal",
-            "spiti read /projects/spiti --json --depth 2 -g personal",
+            "spiti read /projects/spiti --json -g personal",
         ])
     )]
     Read(ReadArgs),
 
-    /// Edit a note or outline node via flags
+    /// Edit a note via flags
     #[command(
         display_order = 103,
-        long_about = "Edit a single note or outline node via flags (--add, --add-to, --check, --prop, --prop-json, --replace, --content-file, ...).\n\nFor multi-note or structured JSON patch maps, use `spiti apply`. Exits with code 3 when a safety guard blocks the edit.",
+        long_about = "Edit a single note via flags (--content, --content-file, --replace, --prop, --prop-json, --unset-prop, --delete, --if-match).\n\nFor multi-note JSON batches, use `spiti apply`.",
         after_long_help = styled_examples(&[
-            "spiti edit /inbox/todo --add \"Buy milk\" -g personal",
             "spiti edit /projects/plan --prop status=done --prop-json priority=1 -g personal",
-            "spiti edit /projects/spiti/work/feature/spec --content-file spec.md --add-to /projects/spiti/work/feature -g personal",
             "spiti edit /notes/draft --content-file draft.md -g personal",
+            "spiti edit /notes/draft --replace \"old text\" \"new text\" -g personal",
         ])
     )]
     Edit(EditArgs),
 
-    /// Apply a path-keyed JSON patch map from a file or stdin
+    /// Apply a JSON batch of note edits from a file or stdin
     #[command(
         display_order = 104,
-        long_about = "Atomically apply a path-keyed JSON patch map to one or more notes.\n\nReads the JSON patch map from stdin when FILE is omitted or '-'. Exits with code 3 when a safety guard blocks any patch.",
+        long_about = "Atomically apply a JSON batch (array of `{path, ...}` entries or path-keyed map) to one or more notes.\n\nReads JSON from stdin when FILE is omitted or '-'.",
         after_long_help = styled_examples(&[
             "spiti apply -g personal < patches.json",
-            "spiti apply patches.json --dry-run -g personal",
-            "spiti apply -g personal <<< '{\"/projects/spiti/work/feature\": {\"content\": [\"# Feature\", {\"bullets\": \"Docs\", \"items\": [{\"title\": \"Spec\", \"content\": \"# Spec\"}]}]}}'",
-            "spiti apply -g personal <<< '{\"/projects/spiti/work/feature/plan\": {\"content\": \"# Plan\", \"add_to\": [\"/projects/spiti/work/feature\"]}}'",
+            "spiti apply -g personal <<< '[{\"path\": \"/notes/a\", \"content\": \"# A\\n\", \"properties\": {\"status\": \"done\"}}]'",
         ])
     )]
     Apply(ApplyArgs),
@@ -278,10 +216,10 @@ pub(crate) enum Command {
     /// Move or rename a note and rewrite backlinks
     #[command(
         display_order = 105,
-        long_about = "Losslessly move or rename a note (and its child subtree) while rewriting Markdown and wiki backlinks across the group.\n\nUse `spiti edit` to add or remove parent list links. Exits with code 3 if blocked.",
+        long_about = "Move or rename a note (and its companion subtree and assets) while rewriting relative and wiki backlinks across the group.",
         after_long_help = styled_examples(&[
             "spiti mv /inbox/draft /projects/spiti/spec -g personal",
-            "spiti mv /work/item /ideas/item --dry-run -g personal",
+            "spiti mv /work/item /ideas/item -g personal",
         ])
     )]
     Mv(MoveArgs),
@@ -687,13 +625,9 @@ pub(crate) struct ReadArgs {
     #[arg(value_name = "PATH")]
     pub(crate) path: Option<String>,
 
-    /// Emit structured JSON outline and metadata instead of raw Markdown
+    /// Emit JSON with note path, properties, markdown, sha256, and timestamps
     #[arg(long)]
     pub(crate) json: bool,
-
-    /// Maximum outline depth to expand (requires `--json`)
-    #[arg(long, value_name = "N", requires = "json")]
-    pub(crate) depth: Option<u32>,
 
     #[command(flatten)]
     pub(crate) query: NoteQueryArgs,
@@ -769,60 +703,33 @@ fn parse_key_value_json(raw: &str) -> Result<KeyJsonValue, String> {
         .required(true)
         .multiple(true)
         .args([
-            "check",
-            "uncheck",
             "delete",
-            "add",
-            "add_to",
             "prop",
             "prop_json",
             "unset_prop",
             "replace",
+            "content",
             "content_file",
         ])
 ))]
 pub(crate) struct EditArgs {
-    /// Target note or outline node path (e.g. `/inbox/todo`)
-    #[arg(value_name = "TREE_PATH")]
+    /// Target logical note path (e.g. `/inbox/todo`)
+    #[arg(value_name = "PATH")]
     pub(crate) tree_path: String,
 
-    /// Mark a checklist item as checked
-    #[arg(long, conflicts_with = "uncheck")]
-    pub(crate) check: bool,
-
-    /// Mark a checklist item as unchecked
-    #[arg(long, conflicts_with = "check")]
-    pub(crate) uncheck: bool,
-
-    /// Delete the targeted note or outline node
+    /// Delete the targeted note
     #[arg(
         long,
         conflicts_with_all = [
-            "check",
-            "uncheck",
-            "add",
-            "add_to",
             "prop",
             "prop_json",
             "unset_prop",
             "replace",
+            "content",
             "content_file",
         ]
     )]
     pub(crate) delete: bool,
-
-    /// Append a list/checklist item under TREE_PATH (repeatable)
-    #[arg(
-        long,
-        value_name = "TEXT",
-        action = ArgAction::Append,
-        allow_hyphen_values = true
-    )]
-    pub(crate) add: Vec<String>,
-
-    /// Add a canonical link to this note in TARGET note or section (repeatable)
-    #[arg(long = "add-to", value_name = "TARGET", action = ArgAction::Append)]
-    pub(crate) add_to: Vec<String>,
 
     /// Set a string frontmatter property as KEY=VALUE (repeatable)
     #[arg(
@@ -863,23 +770,17 @@ pub(crate) struct EditArgs {
     )]
     pub(crate) replace: Vec<String>,
 
+    /// Replace note body with inline Markdown (body only — pass properties via `--prop` / `--prop-json`)
+    #[arg(long, value_name = "MARKDOWN", conflicts_with = "content_file", allow_hyphen_values = true)]
+    pub(crate) content: Option<String>,
+
     /// Replace note body from FILE (or `-` for stdin; body only — pass properties via `--prop` / `--prop-json`)
-    #[arg(long = "content-file", value_name = "FILE")]
+    #[arg(long = "content-file", value_name = "FILE", conflicts_with = "content")]
     pub(crate) content_file: Option<String>,
 
-    /// Preview changes without writing to the workspace
-    #[arg(long = "dry-run")]
-    pub(crate) dry_run: bool,
-
-    /// Override a specific safety guard (repeatable or comma-separated)
-    #[arg(
-        long,
-        value_name = "OPTION",
-        value_enum,
-        value_delimiter = ',',
-        action = ArgAction::Append
-    )]
-    pub(crate) force: Vec<EditForce>,
+    /// Require the current note content SHA-256 to match before editing or deleting
+    #[arg(long = "if-match", value_name = "SHA256")]
+    pub(crate) if_match: Option<String>,
 
     /// Output JSON receipt (always JSON; accepted for consistency)
     #[arg(long)]
@@ -973,23 +874,9 @@ pub(crate) struct DoctorArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct ApplyArgs {
-    /// Path to a JSON patch map file (reads stdin when omitted or `-`)
+    /// Path to a JSON batch file (reads stdin when omitted or `-`)
     #[arg(value_name = "FILE")]
     pub(crate) file: Option<String>,
-
-    /// Preview changes without writing to the workspace
-    #[arg(long = "dry-run")]
-    pub(crate) dry_run: bool,
-
-    /// Override a specific safety guard (repeatable or comma-separated)
-    #[arg(
-        long,
-        value_name = "OPTION",
-        value_enum,
-        value_delimiter = ',',
-        action = ArgAction::Append
-    )]
-    pub(crate) force: Vec<EditForce>,
 
     /// Output JSON receipt (always JSON; accepted for consistency)
     #[arg(long)]
@@ -1011,20 +898,6 @@ pub(crate) struct MoveArgs {
     /// Destination logical note path
     #[arg(value_name = "DST")]
     pub(crate) dst: String,
-
-    /// Preview the move and backlink rewrites without committing
-    #[arg(long = "dry-run")]
-    pub(crate) dry_run: bool,
-
-    /// Override a specific safety guard (repeatable or comma-separated)
-    #[arg(
-        long,
-        value_name = "OPTION",
-        value_enum,
-        value_delimiter = ',',
-        action = ArgAction::Append
-    )]
-    pub(crate) force: Vec<MoveForce>,
 
     /// Output JSON receipt (always JSON; accepted for consistency)
     #[arg(long)]
@@ -1350,16 +1223,6 @@ pub(crate) struct HookTestArgs {
     #[arg(long = "dry-run")]
     pub(crate) dry_run: bool,
 
-    /// Override a specific safety guard (repeatable or comma-separated)
-    #[arg(
-        long,
-        value_name = "OPTION",
-        value_enum,
-        value_delimiter = ',',
-        action = ArgAction::Append
-    )]
-    pub(crate) force: Vec<HookForce>,
-
     /// Emit machine-readable JSON
     #[arg(long)]
     pub(crate) json: bool,
@@ -1464,7 +1327,7 @@ fn root_after_long_help() -> StyledStr {
     );
     let _ = writeln!(
         out,
-        "  {literal}spiti edit{literal:#} /inbox/todo {literal}--add{literal:#} \"Buy milk\" {literal}-g{literal:#} {placeholder}personal{placeholder:#}"
+        "  {literal}spiti edit{literal:#} /notes/draft {literal}--content{literal:#} \"# Draft\\n\" {literal}-g{literal:#} {placeholder}personal{placeholder:#}"
     );
     let _ = writeln!(
         out,
@@ -1630,12 +1493,6 @@ mod tests {
     }
 
     #[test]
-    fn read_depth_requires_json() {
-        let outcome = parse_cli_from(["spiti", "read", "/a", "--depth", "2"]);
-        assert!(matches!(outcome, ParseOutcome::UsageError(_)));
-    }
-
-    #[test]
     fn edit_accepts_ordered_replacements_and_rejects_delete_conflicts() {
         let repeated = parse_cli_from([
             "spiti",
@@ -1656,37 +1513,22 @@ mod tests {
         };
         assert_eq!(args.replace, ["a", "b", "c", "d"]);
 
-        let delete_add = parse_cli_from(["spiti", "edit", "/n", "--delete", "--add", "x"]);
-        assert!(matches!(delete_add, ParseOutcome::UsageError(_)));
+        let delete_prop = parse_cli_from(["spiti", "edit", "/n", "--delete", "--prop", "a=b"]);
+        assert!(matches!(delete_prop, ParseOutcome::UsageError(_)));
 
         let empty_unset = parse_cli_from(["spiti", "edit", "/n", "--unset-prop", "   "]);
         assert!(matches!(empty_unset, ParseOutcome::UsageError(_)));
-    }
 
-    #[test]
-    fn force_enums_are_scoped_per_command() {
-        let bad_edit = parse_cli_from([
+        let inline_and_file = parse_cli_from([
             "spiti",
             "edit",
             "/n",
-            "--add",
-            "x",
-            "--force",
-            "ignore-hook-filter",
+            "--content",
+            "hi",
+            "--content-file",
+            "f.md",
         ]);
-        assert!(matches!(bad_edit, ParseOutcome::UsageError(_)));
-
-        let bad_hook = parse_cli_from([
-            "spiti",
-            "hook",
-            "test",
-            "h1",
-            "--path",
-            "/n",
-            "--force",
-            "skip-read-check",
-        ]);
-        assert!(matches!(bad_hook, ParseOutcome::UsageError(_)));
+        assert!(matches!(inline_and_file, ParseOutcome::UsageError(_)));
     }
 
     #[test]

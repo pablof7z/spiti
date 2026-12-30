@@ -16,7 +16,7 @@ use crate::{
     change_attribution::{hook_frontmatter, now_epoch_ms},
     config::{HookEvent, slugify_group_name},
     search_engine::SearchRoster,
-    write_tx::sha256_hex,
+    note_edit::sha256_hex,
 };
 
 use super::{

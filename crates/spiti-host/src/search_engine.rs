@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     env,
     ffi::OsStr,
     io::{Read, Write},
@@ -19,8 +19,8 @@ use serde_json::Value;
 
 use crate::{
     cli_path::sanitize_search_result,
-    outline::{CapturedReadNote, DocumentOutline},
-    workspace_peer::NoteListItem,
+    note_edit::sha256_hex,
+    workspace_peer::{NoteListItem, property_value_json},
 };
 
 /// A member record passed to `spiti-search-engine` for `"me"` / `@mention` / `assigned` rules.
@@ -392,7 +392,6 @@ pub struct EvaluatedSearch {
     pub group: String,
     result: SearchEvalResponse,
     resolver: PathResolver,
-    active_paths: HashSet<String>,
     notes: HashMap<String, SearchEngineNote>,
 }
 
@@ -406,10 +405,6 @@ impl EvaluatedSearch {
             .into_iter()
             .map(LogicalPathMapping::into_path_info)
             .collect::<Result<Vec<_>>>()?;
-        let active_paths = mappings
-            .iter()
-            .map(|mapping| mapping.storage_path.comparison_key())
-            .collect();
         let notes = snapshot
             .notes
             .into_iter()
@@ -419,7 +414,6 @@ impl EvaluatedSearch {
             group: snapshot.group,
             result,
             resolver: PathResolver::from_resolved_paths(mappings),
-            active_paths,
             notes,
         })
     }
@@ -474,22 +468,19 @@ impl EvaluatedSearch {
             return Ok(QueryRead::Markdown(captured.markdown.clone()));
         }
         let path = WorkspacePath::parse(&captured.path)?;
-        let mut rendered = DocumentOutline::render_captured_note(
-            &path,
-            &captured.markdown,
-            0,
-            &self.resolver,
-            &captured.properties,
-            &|path| self.active_paths.contains(&path.comparison_key()),
-            &|path| {
-                Ok(self.notes.get(path.as_str()).map(|note| CapturedReadNote {
-                    markdown: note.markdown.clone(),
-                    properties: note.properties.clone(),
-                }))
-            },
-        )?;
-        rendered["created_at_ms"] = captured.created_at_ms.into();
-        rendered["updated_at_ms"] = captured.updated_at_ms.into();
+        let display_path = self.resolver.logical_for_storage(&path).as_str().to_owned();
+        let mut props_json = serde_json::Map::new();
+        for (k, obs) in &captured.properties {
+            props_json.insert(k.clone(), property_value_json(&obs.raw));
+        }
+        let rendered = serde_json::json!({
+            "path": display_path,
+            "properties": props_json,
+            "markdown": captured.markdown,
+            "sha256": sha256_hex(&captured.markdown),
+            "created_at_ms": captured.created_at_ms,
+            "updated_at_ms": captured.updated_at_ms,
+        });
         Ok(QueryRead::Json(rendered))
     }
 }

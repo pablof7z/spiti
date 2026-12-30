@@ -480,6 +480,54 @@ pub fn move_note_tree(
     raw_dest_dir: &str,
     scope: &PathScope,
 ) -> Result<WorkspaceMoveOutcome> {
+    move_note_tree_inner(
+        store,
+        folder,
+        source_note_path,
+        source_dir,
+        is_directory,
+        raw_dest_dir,
+        None,
+        None,
+        scope,
+    )
+}
+
+/// Atomically moves or renames a single note (and its companion-directory subtree and assets)
+/// to the exact `dest_note_path`, failing if another note already occupies the target.
+pub fn move_note_to_path(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    source_note_path: &str,
+    dest_note_path: &WorkspacePath,
+    commit_message: Option<&str>,
+    scope: &PathScope,
+) -> Result<WorkspaceMoveOutcome> {
+    move_note_tree_inner(
+        store,
+        folder,
+        source_note_path,
+        None,
+        false,
+        "",
+        Some(dest_note_path),
+        commit_message,
+        scope,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn move_note_tree_inner(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    source_note_path: &str,
+    source_dir: Option<&str>,
+    is_directory: bool,
+    raw_dest_dir: &str,
+    explicit_dest_path: Option<&WorkspacePath>,
+    commit_message: Option<&str>,
+    scope: &PathScope,
+) -> Result<WorkspaceMoveOutcome> {
     let dest_dir = raw_dest_dir.trim().trim_matches('/');
     let all_notes = load_all_live_notes(store)?;
     let existing_note_paths: Vec<WorkspacePath> = all_notes
@@ -573,13 +621,32 @@ pub fn move_note_tree(
             })
             .unwrap_or_default();
 
-        let new_note_path = available_note_path_for_move(
-            dest_dir,
-            &stem,
-            !child_notes.is_empty() || !child_assets.is_empty(),
-            &existing_note_keys,
-            &existing_asset_keys,
-        );
+        let new_note_path = if let Some(explicit) = explicit_dest_path {
+            let is_case_only = src_wp.comparison_key() == explicit.comparison_key();
+            if !is_case_only {
+                ensure!(
+                    !existing_note_keys.contains(&explicit.comparison_key()),
+                    "destination already exists: {}",
+                    explicit.as_str()
+                );
+                if let Some(ref pref) = companion_prefix {
+                    ensure!(
+                        !explicit.comparison_key().starts_with(pref),
+                        "cannot move note into its own subtree: {}",
+                        explicit.as_str()
+                    );
+                }
+            }
+            explicit.as_str().to_owned()
+        } else {
+            available_note_path_for_move(
+                dest_dir,
+                &stem,
+                !child_notes.is_empty() || !child_assets.is_empty(),
+                &existing_note_keys,
+                &existing_asset_keys,
+            )
+        };
         note_mapping.insert(src_wp.as_str().to_owned(), new_note_path.clone());
 
         let dest_wp = WorkspacePath::parse_normalized(&new_note_path)?;
@@ -594,6 +661,16 @@ pub fn move_note_tree(
         if !child_notes.is_empty() || !child_assets.is_empty() {
             for child in child_notes {
                 let dst = format!("{new_companion}/{}", &child[old_companion.len() + 1..]);
+                if explicit_dest_path.is_some() {
+                    let dst_wp = WorkspacePath::parse(&dst)?;
+                    let child_wp = WorkspacePath::parse(&child)?;
+                    if child_wp.comparison_key() != dst_wp.comparison_key() {
+                        ensure!(
+                            !existing_note_keys.contains(&dst_wp.comparison_key()),
+                            "moving companion child {child} would overwrite existing note {dst}"
+                        );
+                    }
+                }
                 note_mapping.insert(child, dst);
             }
             for (old_asset, new_asset) in plan_companion_asset_moves(
@@ -663,7 +740,12 @@ pub fn move_note_tree(
         let new_wp = WorkspacePath::parse(new_p)?;
         if let Some(entries) = claims.get(&key) {
             if let Some(primary) = entries.first() {
-                catalog.move_path(&catalog_doc.document, primary.document, &new_wp, None)?;
+                catalog.move_path(
+                    &catalog_doc.document,
+                    primary.document,
+                    &new_wp,
+                    commit_message,
+                )?;
             }
             for extra in entries.iter().skip(1) {
                 catalog.delete(&catalog_doc.document, extra.document)?;
@@ -1133,7 +1215,7 @@ pub(crate) fn write_settings_for_path(
     Ok(())
 }
 
-pub(crate) fn reconcile_deleted_layout_paths(
+pub fn reconcile_deleted_layout_paths(
     store: &mut CheckpointStore,
     folder: Option<&MarkdownRoot>,
     deleted_paths: &[String],

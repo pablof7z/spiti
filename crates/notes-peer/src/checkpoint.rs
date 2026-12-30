@@ -596,23 +596,6 @@ impl<'a> CheckpointReadTx<'a> {
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
     }
-
-    pub fn load_session_baseline_with_ts(
-        &self,
-        session_id: &str,
-        path_key: &str,
-    ) -> Result<Option<(String, i64)>> {
-        Ok(self
-            .tx
-            .prepare_cached(
-                "SELECT content_sha256, updated_at_ms FROM session_read_baseline
-                 WHERE session_id = ?1 AND path = ?2",
-            )?
-            .query_row(params![session_id, path_key], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .optional()?)
-    }
 }
 
 /// Concurrent read-only SQLite WAL reader for a `CheckpointStore` database.
@@ -679,81 +662,6 @@ impl CheckpointReader {
     /// lowest-UUID order (`ORDER BY room ASC`).
     pub fn search_catalog_entries(&self) -> Result<Vec<(String, String)>> {
         search_catalog_entries_from_conn(&self.db)
-    }
-}
-
-/// Dedicated WAL connection for recording ephemeral `session_read_baseline` rows
-/// without contending on `Mutex<CheckpointStore>` during folder reconciliation.
-pub struct SessionBaselineWriter {
-    db: Connection,
-}
-
-impl SessionBaselineWriter {
-    pub fn open(path: &Path) -> Result<Self> {
-        let db = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
-        // Ephemeral per-session edit-guard baselines in WAL mode do not need F_FULLFSYNC.
-        db.execute_batch("PRAGMA synchronous = NORMAL;")?;
-        Ok(Self { db })
-    }
-
-    /// Records a read baseline only if `room` is still active in `search_catalog`
-    /// and its `applied_version` in `room_checkpoint` still matches `expected_applied_version`.
-    /// Prevents a slow concurrent `Read` from regressing a newer `TreeEdit` baseline
-    /// or resurrecting a baseline after a concurrent delete.
-    pub fn record_if_room_version_matches(
-        &mut self,
-        session_id: &str,
-        path_key: &str,
-        room: &str,
-        expected_applied_version: &[u8],
-        content_sha256: &str,
-        updated_at_ms: i64,
-    ) -> Result<bool> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let active: bool = tx
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM search_catalog WHERE room = ?1)")?
-            .query_row([room], |row| row.get(0))?;
-        if !active {
-            return Ok(false);
-        }
-        let current_version: Option<Vec<u8>> = tx
-            .prepare_cached("SELECT applied_version FROM room_checkpoint WHERE room = ?1")?
-            .query_row([room], |row| row.get(0))
-            .optional()?;
-        if current_version.as_deref() != Some(expected_applied_version) {
-            return Ok(false);
-        }
-        let existing: Option<(String, i64)> = tx
-            .prepare_cached(
-                "SELECT content_sha256, updated_at_ms FROM session_read_baseline
-                 WHERE session_id = ?1 AND path = ?2",
-            )?
-            .query_row(params![session_id, path_key], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .optional()?;
-        if existing
-            .as_ref()
-            .is_some_and(|(h, ts)| h == content_sha256 && *ts == updated_at_ms)
-        {
-            return Ok(false);
-        }
-        tx.prepare_cached(
-            "INSERT INTO session_read_baseline (session_id, path, content_sha256, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(session_id, path) DO UPDATE SET
-                 content_sha256 = excluded.content_sha256,
-                 updated_at_ms = excluded.updated_at_ms",
-        )?
-        .execute(params![session_id, path_key, content_sha256, updated_at_ms])?;
-        tx.commit()?;
-        Ok(true)
     }
 }
 
@@ -975,13 +883,6 @@ impl CheckpointStore {
                  expected TEXT,
                  expected_version BLOB NOT NULL,
                  pending INTEGER NOT NULL CHECK (pending IN (0, 1))
-             ) STRICT;
-             CREATE TABLE IF NOT EXISTS session_read_baseline (
-                 session_id TEXT NOT NULL,
-                 path TEXT NOT NULL,
-                 content_sha256 TEXT NOT NULL,
-                 updated_at_ms INTEGER NOT NULL,
-                 PRIMARY KEY (session_id, path)
              ) STRICT;",
         )?;
         search_index::create_tables(&db)?;
@@ -1403,63 +1304,6 @@ impl CheckpointStore {
             })
         })
         .transpose()
-    }
-
-    pub fn record_session_baseline(
-        &self,
-        session_id: &str,
-        path_key: &str,
-        content_sha256: &str,
-        updated_at_ms: i64,
-    ) -> Result<()> {
-        let existing: Option<(String, i64)> = self
-            .db
-            .prepare_cached(
-                "SELECT content_sha256, updated_at_ms FROM session_read_baseline
-                 WHERE session_id = ?1 AND path = ?2",
-            )?
-            .query_row(params![session_id, path_key], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .optional()?;
-        if existing
-            .as_ref()
-            .is_some_and(|(h, ts)| h == content_sha256 && *ts == updated_at_ms)
-        {
-            return Ok(());
-        }
-        self.db.execute(
-            "INSERT INTO session_read_baseline (session_id, path, content_sha256, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(session_id, path) DO UPDATE SET
-                 content_sha256 = excluded.content_sha256,
-                 updated_at_ms = excluded.updated_at_ms",
-            params![session_id, path_key, content_sha256, updated_at_ms],
-        )?;
-        Ok(())
-    }
-
-    pub fn load_session_baseline(
-        &self,
-        session_id: &str,
-        path_key: &str,
-    ) -> Result<Option<String>> {
-        Ok(self
-            .db
-            .query_row(
-                "SELECT content_sha256 FROM session_read_baseline WHERE session_id = ?1 AND path = ?2",
-                params![session_id, path_key],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
-
-    pub fn delete_session_baseline(&self, session_id: &str, path_key: &str) -> Result<()> {
-        self.db.execute(
-            "DELETE FROM session_read_baseline WHERE session_id = ?1 AND path = ?2",
-            params![session_id, path_key],
-        )?;
-        Ok(())
     }
 
     pub fn save_with_projection(

@@ -31,7 +31,7 @@ use crate::{
         diff_indexed_plugin_props, read_all_indexed_plugin_props_by_uuid,
         read_indexed_plugin_props_for_note, resolve_current_plugin_version,
     },
-    write_tx::sha256_hex,
+    note_edit::sha256_hex,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

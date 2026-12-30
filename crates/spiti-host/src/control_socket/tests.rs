@@ -95,7 +95,7 @@ async fn control_socket_attachments_respects_kind_and_materialize() -> Result<()
     let body = "# Voice\n\n![Memo](voice/memo.m4a)\n![Shot](voice/shot.png)\n";
     entry.workspace.with_checkpoint(|store, files| {
         let wp = notes_peer::workspace_path::WorkspacePath::parse("inbox/voice.md")?;
-        crate::write_tx::write_live_note_to_store(store, files, &wp, body, None)?;
+        crate::note_edit::write_live_note_to_store(store, files, &wp, body, None)?;
         notes_peer::workspace_ops::import_asset_from_file(
             store,
             Some(files),
@@ -168,7 +168,7 @@ async fn doctor_rpc_detects_and_repairs_broken_attachment() -> Result<()> {
     fs::write(&src_img, b"rpc-png-bytes")?;
     entry.workspace.with_checkpoint(|store, files| {
         let wp = notes_peer::workspace_path::WorkspacePath::parse("projects/nav/foo.md")?;
-        crate::write_tx::write_live_note_to_store(
+        crate::note_edit::write_live_note_to_store(
             store,
             files,
             &wp,

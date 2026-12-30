@@ -109,18 +109,18 @@ async fn mac_control_host_serves_shared_live_local_notes_and_cleans_up_on_stop()
         "expected /Inbox in list response: {notes:?}"
     );
 
-    // 3. Write via ControlRequest::TreeEdit is immediately visible in `ui_peer`
+    // 3. Write via ControlRequest::Edit is immediately visible in `ui_peer`
     //    and bumps `data_revision` so co-hosted UI observers reload immediately.
     let mut s3 = UnixStream::connect(&sock).await.unwrap();
     s3.write_all(
-            b"{\"op\":\"tree_edit\",\"group\":\"personal\",\"patches\":{\"/from-cli\":{\"content\":\"# From CLI\\nshared store\\n\"}}}\n",
+            b"{\"op\":\"edit\",\"group\":\"personal\",\"patches\":[{\"path\":\"/from-cli\",\"content\":\"# From CLI\\nshared store\\n\"}]}\n",
         )
         .await
         .unwrap();
     let mut resp3 = String::new();
     BufReader::new(s3).read_line(&mut resp3).await.unwrap();
     let val3: serde_json::Value = serde_json::from_str(&resp3).unwrap();
-    assert_eq!(val3["ok"], true, "tree_edit response: {resp3}");
+    assert_eq!(val3["ok"], true, "edit response: {resp3}");
 
     let ui_paths: Vec<String> = ui_peer
         .notes()

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-use crate::{daemon::GroupManager, force::ForceFlags, tree_edit};
+use crate::{daemon::GroupManager, note_edit};
 
 use super::{
     dispatch::group_resolve_error_response,
@@ -14,28 +14,21 @@ pub(super) async fn handle_edits(
     manager: &Arc<GroupManager>,
 ) -> ControlResponse {
     match request {
-        ControlRequest::TreeEdit {
+        ControlRequest::Edit {
             group,
             patches,
-            dry_run,
-            force,
             session,
-            baseline_session_id,
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
                 Err(err) => return group_resolve_error_response(err),
             };
-            let force_flags = ForceFlags::from_slice(&force);
-            match tree_edit::apply_tree_edit(
+            match note_edit::apply_edits(
                 &entry.workspace,
                 &entry.peer,
                 &entry.edit_lock,
-                patches,
-                dry_run,
-                &force_flags,
+                patches.into_entries(),
                 session.as_ref(),
-                baseline_session_id.as_deref(),
             )
             .await
             {
@@ -71,11 +64,11 @@ pub(super) async fn handle_edits(
                     };
                 }
             };
-            match tree_edit::attach_photo(
+            match note_edit::attach_file(
                 &entry.workspace,
                 &entry.peer,
                 &entry.edit_lock,
-                path,
+                &path,
                 bytes,
                 &alt,
                 session.as_ref(),
@@ -97,26 +90,19 @@ pub(super) async fn handle_edits(
             group,
             from,
             to,
-            dry_run,
-            force,
             session,
-            baseline_session_id,
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
                 Err(err) => return group_resolve_error_response(err),
             };
-            let force_flags = ForceFlags::from_slice(&force);
-            match tree_edit::apply_move(
+            match note_edit::apply_move(
                 &entry.workspace,
                 &entry.peer,
                 &entry.edit_lock,
                 &from,
                 &to,
-                dry_run,
-                &force_flags,
                 session.as_ref(),
-                baseline_session_id.as_deref(),
             )
             .await
             {

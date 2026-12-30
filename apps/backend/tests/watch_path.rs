@@ -138,17 +138,7 @@ impl TestDaemon {
     fn write_note_human(&self, path: &str, content: &str) {
         let file = self.state_dir.join("tmp-note.md");
         std::fs::write(&file, content).expect("write tmp note");
-        let out = self.run(
-            &[
-                "edit",
-                path,
-                "--content-file",
-                file.to_str().unwrap(),
-                "--force",
-                "skip-read-check",
-            ],
-            &[],
-        );
+        let out = self.run(&["edit", path, "--content-file", file.to_str().unwrap()], &[]);
         assert!(
             out.status.success(),
             "human edit {path} failed: {}",
@@ -161,7 +151,7 @@ impl TestDaemon {
             Some(id) => vec![("SPITI_SESSION_ID", id)],
             None => Vec::new(),
         };
-        let out = self.run(&["edit", path, "--add", item], &envs);
+        let out = self.run(&["edit", path, "--content", item], &envs);
         assert!(
             out.status.success(),
             "edit {path} failed: {}",
@@ -342,16 +332,7 @@ fn watch_detects_move_out_of_subtree_as_deleted() {
     let watcher = daemon.spawn_watch(&["/projects/plan", "--json", "--timeout", "10"]);
     thread::sleep(Duration::from_millis(200));
 
-    let mv = daemon.run(
-        &[
-            "mv",
-            "/projects/plan/child",
-            "/archive/child",
-            "--force",
-            "skip-read-check",
-        ],
-        &[],
-    );
+    let mv = daemon.run(&["mv", "/projects/plan/child", "/archive/child"], &[]);
     assert!(
         mv.status.success(),
         "mv failed: {}",
@@ -378,13 +359,7 @@ fn watch_ignores_agent_move_and_delete_by_default() {
     thread::sleep(Duration::from_millis(200));
 
     let mv = daemon.run(
-        &[
-            "mv",
-            "/projects/plan/child",
-            "/archive/child",
-            "--force",
-            "skip-read-check",
-        ],
+        &["mv", "/projects/plan/child", "/archive/child"],
         &[("SPITI_SESSION_ID", "agent-mover-1")],
     );
     assert!(
@@ -394,13 +369,7 @@ fn watch_ignores_agent_move_and_delete_by_default() {
     );
 
     let del = daemon.run(
-        &[
-            "edit",
-            "/projects/plan/to-delete",
-            "--delete",
-            "--force",
-            "skip-read-check",
-        ],
+        &["edit", "/projects/plan/to-delete", "--delete"],
         &[("SPITI_SESSION_ID", "agent-deleter-1")],
     );
     assert!(
@@ -431,13 +400,7 @@ fn watch_ignores_agent_move_and_delete_by_default() {
     thread::sleep(Duration::from_millis(200));
 
     let mv = daemon.run(
-        &[
-            "mv",
-            "/projects/plan/opt-in-child",
-            "/archive/opt-in-child",
-            "--force",
-            "skip-read-check",
-        ],
+        &["mv", "/projects/plan/opt-in-child", "/archive/opt-in-child"],
         &[("SPITI_SESSION_ID", "agent-mover-2")],
     );
     assert!(

@@ -2304,7 +2304,6 @@ TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/ios/SpitiPluginKit/Sources/SpitiPluginKit/SingleShotAction.swift": 2,
     "crates/notes-peer/src/group_mobile.rs": 7,
     "crates/notes-peer/src/presence.rs": 4,
-    "crates/spiti-host/src/cli_session.rs": 1,
     "crates/spiti-host/src/daemon.rs": 1,
     "crates/spiti-host/src/hooks/subprocess.rs": 1,
     "crates/spiti-host/src/hooks/watcher.rs": 1,

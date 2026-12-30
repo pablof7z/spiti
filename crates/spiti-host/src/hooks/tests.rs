@@ -29,7 +29,7 @@ use crate::{
     mac_ipc::{DUPLICATE_COMMAND_OWNER_REASON, MacUiCommandBridge, new_ui_command_bridge_slot},
     search_engine::SearchRoster,
     workspace_peer::FolderWorkspace,
-    write_tx::sha256_hex,
+    note_edit::sha256_hex,
 };
 
 use super::{
@@ -2939,7 +2939,7 @@ fn adv_repro_1c_read_note_by_logical_path_returns_draft_when_published_checkpoin
         Ok(())
     })?;
 
-    let outcome = ws.read_note_by_logical_path("/inbox/todo", None, None, false, &peer)?;
+    let outcome = ws.read_note_by_logical_path("/inbox/todo", false, &peer)?;
     if let crate::workspace_peer::ReadNoteOutcome::Found {
         note_id,
         display_path,

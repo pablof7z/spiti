@@ -1,6 +1,5 @@
-use crate::force::{ForceFlags, ForceOption};
 use crate::search_engine::SearchEvalResponse;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use notes_peer::{
     checkpoint::CheckpointStore,
     logical_path::{LogicalPath, PathResolver, ResolvedWrite},
@@ -51,31 +50,10 @@ pub fn missing_note_error(logical: &LogicalPath, hint: Option<&LogicalPath>) -> 
     }
 }
 
-/// Resolves a logical path for write/create, enforcing the `accept-md-extension` guard whenever a
-/// new note's logical path ends in `.md`.
-pub fn resolve_for_write_checked(
-    raw: &str,
-    resolver: &PathResolver,
-    force: &ForceFlags,
-) -> Result<(LogicalPath, ResolvedWrite)> {
+/// Resolves a logical path for write/create, accepting literal `.md` names cleanly.
+pub fn resolve_for_write(raw: &str, resolver: &PathResolver) -> Result<(LogicalPath, ResolvedWrite)> {
     let logical = LogicalPath::parse(raw)?;
     let resolved = resolver.resolve_for_write(&logical)?;
-    if resolved.is_create()
-        && logical.ends_with_md_extension()
-        && !force.has(ForceOption::AcceptMdExtension)
-    {
-        let without_md = &logical.as_str()[..logical.as_str().len() - 3];
-        let suggested = if without_md.is_empty() {
-            "/"
-        } else {
-            without_md
-        };
-        let leaf = logical.leaf().unwrap_or(logical.as_str());
-        bail!(
-            "path \"{logical}\" ends in \".md\"; omit \".md\" to target \"{suggested}\", or pass --force accept-md-extension (or JSON \"force\": [\"accept-md-extension\"]) to create a note literally named \"{leaf}\" (stored as \"{}\").",
-            resolved.storage_path().as_str()
-        );
-    }
     Ok((logical, resolved))
 }
 

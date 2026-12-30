@@ -1732,13 +1732,6 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
-    pub fn acknowledge_edit_preview(&self, note_id: String, markdown: String) {
-        if let Ok(id) = Uuid::parse_str(&note_id) {
-            let room = crate::workspace::note_room(id);
-            self.peer.presence.acknowledge_previews(&room, &markdown);
-        }
-    }
-
     pub fn clear_external_presence(
         &self,
         path: String,
@@ -2520,45 +2513,6 @@ impl LocalNotes {
 }
 
 impl LocalNotes {
-    pub fn announce_edit(
-        &self,
-        room: String,
-        system: String,
-        id: String,
-        name: String,
-        targets: Vec<crate::presence::EditTarget>,
-    ) -> Result<crate::presence::EditPreview> {
-        self.peer.presence.publish_external_selection(
-            room,
-            system,
-            id,
-            name,
-            PresenceActivity::Editing,
-            Duration::from_secs(5),
-            targets,
-        )
-    }
-
-    pub fn finish_edit_preview(&self, preview: &crate::presence::EditPreview) {
-        self.peer.presence.finish_preview(preview);
-    }
-
-    pub fn edit_preview_ready(
-        &self,
-        preview: &crate::presence::EditPreview,
-        markdown: &str,
-    ) -> bool {
-        self.peer.presence.preview_ready(preview, markdown)
-    }
-
-    pub fn preview_ready_revision(&self) -> u64 {
-        self.peer.presence.preview_ready_revision()
-    }
-
-    pub async fn wait_for_preview_ready_change(&self, after: u64) -> u64 {
-        self.peer.presence.preview_ready_changed(after).await
-    }
-
     /// Publishes a local control-socket write to `SyncHub.data_revision` so
     /// co-hosted UI observers (`subscribe_sync_changes`) reload immediately without a relay round trip.
     pub fn notify_local_data_changed(&self) {
@@ -4418,7 +4372,7 @@ mod presence_lock_free_tests {
         let room = crate::workspace::note_room(Uuid::parse_str(&note_id)?);
 
         // Hold the CheckpointStore mutex across all presence calls so any attempt
-        // to acquire `self.store` from `set_open_note` or `acknowledge_edit_preview`
+        // to acquire `self.store` from `set_open_note` or `publish_external`
         // would block and fail the bounded timeout below.
         let _store_guard = notes.store.lock().unwrap();
 
@@ -4434,38 +4388,20 @@ mod presence_lock_free_tests {
                 Some(1),
                 Some(4),
             );
-            let preview = notes_for_thread
+            notes_for_thread
                 .peer
                 .presence
-                .publish_external_selection(
+                .publish_external(
                     room_for_thread.clone(),
                     "mosaico".into(),
                     "agent-1".into(),
                     "Agent".into(),
                     PresenceActivity::Editing,
                     Duration::from_secs(30),
-                    vec![crate::presence::EditTarget {
-                        start: 0,
-                        end: 5,
-                        inserted: 2,
-                    }],
                 )
-                .expect("publish external selection");
-            assert!(preview.observed);
-
-            notes_for_thread.acknowledge_edit_preview(
-                note_id_for_thread.clone(),
-                "# Home\nHello world\n".into(),
-            );
-            assert!(
-                notes_for_thread
-                    .peer
-                    .presence
-                    .preview_ready(&preview, "# Home\nHello world\n")
-            );
+                .expect("publish external presence");
 
             // Invalid note_ids are safe no-ops / clears without locking store.
-            notes_for_thread.acknowledge_edit_preview("not-a-uuid".into(), "ignored".into());
             notes_for_thread.set_open_note(
                 Some("not-a-uuid".into()),
                 "Alex".into(),

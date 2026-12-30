@@ -138,70 +138,29 @@ fn flags_are_strictly_scoped_and_never_leak() {
 }
 
 #[test]
-fn force_options_are_scoped_per_command() {
-    let edit_help =
-        String::from_utf8_lossy(&run_spiti(&["edit", "--help"], &[]).stdout).into_owned();
-    assert!(edit_help.contains("accept-md-extension"), "{edit_help}");
-    assert!(edit_help.contains("skip-read-check"), "{edit_help}");
-    assert!(edit_help.contains("allow-broken-links"), "{edit_help}");
-    assert!(!edit_help.contains("ignore-hook-filter"), "{edit_help}");
-
-    let hook_help =
-        String::from_utf8_lossy(&run_spiti(&["hook", "test", "--help"], &[]).stdout).into_owned();
-    assert!(hook_help.contains("ignore-hook-filter"), "{hook_help}");
-    assert!(!hook_help.contains("skip-read-check"), "{hook_help}");
-
-    let bad_edit = run_spiti(
-        &["edit", "/n", "--add", "x", "--force", "ignore-hook-filter"],
-        &[],
-    );
-    assert_eq!(bad_edit.status.code(), Some(2));
-
-    let bad_mv = run_spiti(&["mv", "/a", "/b", "--force", "ignore-hook-filter"], &[]);
-    assert_eq!(bad_mv.status.code(), Some(2));
-
-    // `spiti mv` does not accept list-editing flags (`--add-to` / `--remove-from`).
-    let mv_add_to = run_spiti(&["mv", "/a", "/b", "--add-to", "/c"], &[]);
-    assert_eq!(mv_add_to.status.code(), Some(2));
-    let mv_remove_from = run_spiti(&["mv", "/a", "/b", "--remove-from", "/c"], &[]);
-    assert_eq!(mv_remove_from.status.code(), Some(2));
-
-    let bad_hook = run_spiti(
-        &[
-            "hook",
-            "test",
-            "h1",
-            "--path",
-            "/n",
-            "--force",
-            "skip-read-check",
-        ],
-        &[],
-    );
-    assert_eq!(bad_hook.status.code(), Some(2));
-}
-
-#[test]
 fn edit_read_search_and_prop_validation_rules() {
-    // `read --depth` requires `--json`.
+    // `edit --delete` conflicts with content and property flags.
     assert_eq!(
-        run_spiti(&["read", "/note", "--depth", "2"], &[])
+        run_spiti(&["edit", "/note", "--delete", "--prop", "a=b"], &[])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_spiti(&["edit", "/note", "--delete", "--content", "body"], &[])
             .status
             .code(),
         Some(2)
     );
 
-    // `edit --delete` conflicts with additive flags.
+    // `edit --content` conflicts with `--content-file`.
     assert_eq!(
-        run_spiti(&["edit", "/note", "--delete", "--add", "x"], &[])
-            .status
-            .code(),
-        Some(2)
-    );
-    assert_eq!(
-        run_spiti(&["edit", "/note", "--delete", "--add-to", "/parent"], &[])
-            .status
-            .code(),
+        run_spiti(
+            &["edit", "/note", "--content", "body", "--content-file", "f.md"],
+            &[]
+        )
+        .status
+        .code(),
         Some(2)
     );
 

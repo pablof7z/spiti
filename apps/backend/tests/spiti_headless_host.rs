@@ -9,13 +9,11 @@ use std::{
 use serde_json::Value;
 use spiti_host::{
     config::{HookAction, HookConfig, HookEvent},
-    force::ForceFlags,
     hooks::{
         EditOrigin, HOOK_LOOPBACK_SESSION_ID, HookPayload, NoteEventContext, evaluate_hook,
         execute_hook,
     },
-    outline::OrderedPatches,
-    tree_edit::apply_tree_edit,
+    note_edit::{ApplyBatch, apply_edits},
     workspace_peer::FolderWorkspace,
 };
 use tempfile::TempDir;
@@ -184,25 +182,15 @@ async fn shared_local_notes_bumps_data_revision_on_note_and_plugin_writes() {
     assert_eq!(snap0.data_revision, 0);
     assert_eq!(snap0.plugin_data_revision, 0);
 
-    // 1. Local tree_edit note write bumps SyncHub.data_revision (not plugin_data_revision).
-    let patches: OrderedPatches = serde_json::from_value(serde_json::json!({
-        "/inbox/wakeup": { "content": "# Wakeup\n\nHello world.\n" }
-    }))
+    // 1. Local note_edit note write bumps SyncHub.data_revision (not plugin_data_revision).
+    let patches: ApplyBatch = serde_json::from_value(serde_json::json!([
+        { "path": "/inbox/wakeup", "content": "# Wakeup\n\nHello world.\n" }
+    ]))
     .unwrap();
     let edit_lock = tokio::sync::Mutex::new(());
-    let resp = apply_tree_edit(
-        &ws,
-        &peer,
-        &edit_lock,
-        patches,
-        false,
-        &ForceFlags::default(),
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(!resp.has_blocked());
+    apply_edits(&ws, &peer, &edit_lock, patches.into_entries(), None)
+        .await
+        .unwrap();
     let snap1 = peer.sync_snapshot();
     assert!(
         snap1.data_revision > snap0.data_revision,
@@ -240,35 +228,31 @@ async fn shared_local_notes_bumps_data_revision_on_note_and_plugin_writes() {
         "local plugin write must not bump SyncHub.data_revision"
     );
 
-    // 3. Plugin-only CLI tree_edit (setting a plugin-owned property with no markdown/catalog changes)
+    // 3. Plugin-only CLI edit (setting a plugin-owned property with no markdown/catalog changes)
     // bumps plugin_data_revision WITHOUT bumping data_revision.
-    let plugin_only_patches: OrderedPatches = serde_json::from_value(serde_json::json!({
-        "/inbox/wakeup": { "properties": { "mosaico": true } }
-    }))
+    let plugin_only_patches: ApplyBatch = serde_json::from_value(serde_json::json!([
+        { "path": "/inbox/wakeup", "properties": { "mosaico": true } }
+    ]))
     .unwrap();
-    let plugin_only_resp = apply_tree_edit(
+    apply_edits(
         &ws,
         &peer,
         &edit_lock,
-        plugin_only_patches,
-        false,
-        &ForceFlags::default(),
-        None,
+        plugin_only_patches.into_entries(),
         None,
     )
     .await
     .unwrap();
-    assert!(!plugin_only_resp.has_blocked());
     let snap3 = peer.sync_snapshot();
     assert!(
         snap3.plugin_data_revision > snap2.plugin_data_revision,
-        "plugin-only CLI tree_edit must bump plugin_data_revision ({} -> {})",
+        "plugin-only CLI edit must bump plugin_data_revision ({} -> {})",
         snap2.plugin_data_revision,
         snap3.plugin_data_revision
     );
     assert_eq!(
         snap3.data_revision, snap2.data_revision,
-        "plugin-only CLI tree_edit must not bump data_revision"
+        "plugin-only CLI edit must not bump data_revision"
     );
 }
 

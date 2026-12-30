@@ -6,9 +6,7 @@ use std::{
 use anyhow::Result;
 use notes_peer::{
     LocalNotes,
-    checkpoint::{
-        CheckpointReader, CheckpointStore, RoomCheckpoint, RoomStore, SessionBaselineWriter,
-    },
+    checkpoint::{CheckpointReader, CheckpointStore, RoomCheckpoint, RoomStore},
     folder::FolderProjection,
     group::{PEOPLE_ROOM, People},
     logical_path::{LogicalPath, PathResolver},
@@ -17,11 +15,7 @@ use notes_peer::{
     workspace_path::WorkspacePath,
 };
 
-use crate::{
-    cli_path::resolve_existing_with_hint,
-    outline::{CapturedReadNote, DocumentOutline, canonical_tree_path_with_resolver},
-    write_tx::sha256_hex,
-};
+use crate::{cli_path::resolve_existing_with_hint, note_edit::sha256_hex};
 
 /// Result of resolving and reading a note by logical path.
 pub enum ReadNoteOutcome {
@@ -44,7 +38,6 @@ pub enum ReadNoteOutcome {
 pub struct FolderWorkspace {
     store: Arc<Mutex<CheckpointStore>>,
     reader: Mutex<CheckpointReader>,
-    baseline_writer: Mutex<SessionBaselineWriter>,
     files: MarkdownRoot,
     reconcile_lock: Mutex<()>,
 }
@@ -64,11 +57,9 @@ impl FolderWorkspace {
         store.ensure_search_index_populated()?;
         let files = MarkdownRoot::open_for_store(notes, &store)?;
         let reader = CheckpointReader::open(state)?;
-        let baseline_writer = SessionBaselineWriter::open(state)?;
         Ok(Self {
             store: Arc::new(Mutex::new(store)),
             reader: Mutex::new(reader),
-            baseline_writer: Mutex::new(baseline_writer),
             files,
             reconcile_lock: Mutex::new(()),
         })
@@ -89,11 +80,9 @@ impl FolderWorkspace {
             MarkdownRoot::open_for_store(notes, &guard)?
         };
         let reader = CheckpointReader::open(state)?;
-        let baseline_writer = SessionBaselineWriter::open(state)?;
         Ok(Self {
             store,
             reader: Mutex::new(reader),
-            baseline_writer: Mutex::new(baseline_writer),
             files,
             reconcile_lock: Mutex::new(()),
         })
@@ -274,134 +263,70 @@ impl FolderWorkspace {
         })
     }
 
-    /// Resolves and reads a note using a single consistent WAL read transaction,
-    /// avoiding catalog Loro deserialization, torn parent/child reads, and writer-mutex contention.
+    /// Resolves and reads a note using a single consistent WAL read transaction.
     pub fn read_note_by_logical_path(
         &self,
         raw_path: &str,
-        session_id: Option<&str>,
-        depth: Option<u32>,
         structured: bool,
         peer: &LocalNotes,
     ) -> Result<ReadNoteOutcome> {
-        let (outcome, baseline_write) = {
-            let mut reader = self
-                .reader
-                .lock()
-                .map_err(|_| anyhow::anyhow!("could not open folder reader"))?;
-            reader.with_read_transaction(|tx| {
-                let catalog = tx.file_catalog()?;
-                let resolver = catalog.resolver();
-                let (logical, existing, hint) = match resolve_existing_with_hint(raw_path, resolver)
-                {
-                    Ok(v) => v,
-                    Err(err) => {
-                        return Ok((ReadNoteOutcome::InvalidPath(err.to_string()), None));
-                    }
-                };
-                let found = existing.as_ref().and_then(|path| catalog.exact(path));
-                let Some(entry) = found else {
-                    let hint = hint.filter(|path| {
-                        resolver
-                            .resolve_existing(path)
-                            .is_some_and(|resolved| !catalog.is_archived(&resolved))
-                    });
-                    return Ok((ReadNoteOutcome::Missing { logical, hint }, None));
-                };
-                let parsed = &entry.path;
-                let room = &entry.room;
-                let (checkpoint, applied_version) = tx.load_with_version(room)?;
-                let text = checkpoint.document.get_text("content").to_string();
-                let created_at_ms = notes_peer::note_created_at_ms(&checkpoint.document);
-                let updated_at_ms = notes_peer::note_updated_at_ms(&checkpoint.document);
+        let mut reader = self
+            .reader
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open folder reader"))?;
+        reader.with_read_transaction(|tx| {
+            let catalog = tx.file_catalog()?;
+            let resolver = catalog.resolver();
+            let (logical, existing, hint) = match resolve_existing_with_hint(raw_path, resolver) {
+                Ok(v) => v,
+                Err(err) => {
+                    return Ok(ReadNoteOutcome::InvalidPath(err.to_string()));
+                }
+            };
+            let found = existing.as_ref().and_then(|path| catalog.exact(path));
+            let Some(entry) = found else {
+                let hint = hint.filter(|path| {
+                    resolver
+                        .resolve_existing(path)
+                        .is_some_and(|resolved| !catalog.is_archived(&resolved))
+                });
+                return Ok(ReadNoteOutcome::Missing { logical, hint });
+            };
+            let parsed = &entry.path;
+            let room = &entry.room;
+            let checkpoint = tx.load(room)?;
+            let text = checkpoint.document.get_text("content").to_string();
+            let created_at_ms = notes_peer::note_created_at_ms(&checkpoint.document);
+            let updated_at_ms = notes_peer::note_updated_at_ms(&checkpoint.document);
+            let display_path = resolver.logical_for_storage(parsed).as_str().to_owned();
+            let note_id = room.strip_prefix("note/").unwrap_or(room).to_string();
+            let structured_map = if structured {
+                let context = peer.property_read_context(tx)?;
+                let (properties, _) =
+                    peer.project_note_properties(tx, &context, room, &text, &checkpoint.document)?;
+                let mut props_json = serde_json::Map::new();
+                for (k, obs) in &properties.values {
+                    props_json.insert(k.clone(), property_value_json(&obs.raw));
+                }
+                let mut map = serde_json::Map::new();
+                map.insert("path".into(), serde_json::Value::String(display_path.clone()));
+                map.insert("properties".into(), serde_json::Value::Object(props_json));
+                map.insert("markdown".into(), serde_json::Value::String(text.clone()));
+                map.insert("sha256".into(), serde_json::Value::String(sha256_hex(&text)));
+                Some(map)
+            } else {
+                None
+            };
 
-                let baseline_write = if let (Some(sid), Some(ver)) = (
-                    session_id.map(str::trim).filter(|s| !s.is_empty()),
-                    applied_version,
-                ) {
-                    let hash = sha256_hex(&text);
-                    let key = parsed.comparison_key();
-                    let unchanged = tx
-                        .load_session_baseline_with_ts(sid, &key)?
-                        .is_some_and(|(h, ts)| h == hash && ts == updated_at_ms);
-                    if unchanged {
-                        None
-                    } else {
-                        Some((sid.to_owned(), key, room.clone(), ver, hash, updated_at_ms))
-                    }
-                } else {
-                    None
-                };
-
-                let display_path = canonical_tree_path_with_resolver(parsed, resolver);
-                let note_id = room.strip_prefix("note/").unwrap_or(&room).to_string();
-                let structured_map = if structured {
-                    let context = peer.property_read_context(tx)?;
-                    let (properties, _) = peer.project_note_properties(
-                        tx,
-                        &context,
-                        room,
-                        &text,
-                        &checkpoint.document,
-                    )?;
-                    let rendered = DocumentOutline::render_captured_note(
-                        parsed,
-                        &text,
-                        depth.unwrap_or(0),
-                        resolver,
-                        &properties.values,
-                        &|path| !catalog.is_archived(path),
-                        &|child_path| {
-                            let Some(child) = catalog.exact(child_path) else {
-                                return Ok(None);
-                            };
-                            if catalog.is_archived(child_path) {
-                                return Ok(None);
-                            }
-                            let cp = tx.load(&child.room)?;
-                            let markdown = cp.document.get_text("content").to_string();
-                            let (projection, _) = peer.project_note_properties(
-                                tx,
-                                &context,
-                                &child.room,
-                                &markdown,
-                                &cp.document,
-                            )?;
-                            Ok(Some(CapturedReadNote {
-                                markdown,
-                                properties: projection.values,
-                            }))
-                        },
-                    )?;
-                    match rendered {
-                        serde_json::Value::Object(map) => Some(map),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-
-                Ok((
-                    ReadNoteOutcome::Found {
-                        note_id,
-                        display_path,
-                        text,
-                        created_at_ms,
-                        updated_at_ms,
-                        structured: structured_map,
-                    },
-                    baseline_write,
-                ))
-            })?
-        };
-
-        if let Some((sid, key, room, ver, hash, ts)) = baseline_write
-            && let Ok(mut writer) = self.baseline_writer.lock()
-        {
-            let _ = writer.record_if_room_version_matches(&sid, &key, &room, &ver, &hash, ts);
-        }
-
-        Ok(outcome)
+            Ok(ReadNoteOutcome::Found {
+                note_id,
+                display_path,
+                text,
+                created_at_ms,
+                updated_at_ms,
+                structured: structured_map,
+            })
+        })
     }
 
     pub fn write_live_note(
@@ -414,7 +339,7 @@ impl FolderWorkspace {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
-        crate::write_tx::write_live_note_to_store(
+        crate::note_edit::write_live_note_to_store(
             &mut store,
             &self.files,
             path,
@@ -460,4 +385,9 @@ impl RoomStore for FolderWorkspace {
     fn persist_room(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()> {
         self.with_projection(|projection| projection.persist_room(room, checkpoint))
     }
+}
+
+pub(crate) fn property_value_json(raw: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .unwrap_or_else(|_| serde_json::Value::String(raw.to_owned()))
 }

@@ -25,7 +25,7 @@ use crate::{
     plugin_prop_delta::{diff_indexed_plugin_props, resolve_current_plugin_version},
     search_engine::SearchRoster,
     workspace_peer::FolderWorkspace,
-    write_tx::sha256_hex,
+    note_edit::sha256_hex,
 };
 
 use super::{

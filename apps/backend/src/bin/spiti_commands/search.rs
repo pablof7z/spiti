@@ -101,7 +101,6 @@ pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArg
         args.path.is_none(),
         "use either a note path or query options"
     );
-    ensure!(args.depth.is_none(), "--depth requires an exact note path");
     let evaluated = evaluate(socket, group, Query::notes(args.query, None, false)?).await?;
     match evaluated.read(args.json)? {
         QueryRead::Json(note) => print_json(&note)?,

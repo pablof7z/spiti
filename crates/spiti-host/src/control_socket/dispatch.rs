@@ -34,7 +34,7 @@ pub(super) async fn dispatch(
         | ControlRequest::Read { .. }
         | ControlRequest::Attachments { .. }
         | ControlRequest::Doctor { .. } => handle_notes(request, manager).await,
-        ControlRequest::TreeEdit { .. }
+        ControlRequest::Edit { .. }
         | ControlRequest::Attach { .. }
         | ControlRequest::Move { .. } => handle_edits(request, manager).await,
         ControlRequest::RunCommand { .. }
