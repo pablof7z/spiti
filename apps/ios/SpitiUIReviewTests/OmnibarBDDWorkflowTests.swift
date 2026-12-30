@@ -1,6 +1,5 @@
 #if canImport(AppKit)
 import AppKit
-import CoreGraphics
 #elseif canImport(UIKit)
 import UIKit
 #endif
@@ -11,8 +10,9 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
 
     // MARK: - Helpers
 
-    #if os(macOS)
-    private var builtCatalystApp: URL {
+    @MainActor
+    private func makeApplication() -> XCUIApplication {
+        #if os(macOS)
         let testBundleURL = Bundle(for: OmnibarBDDWorkflowTests.self).bundleURL
         let productsDir = testBundleURL
             .deletingLastPathComponent() // PlugIns
@@ -20,17 +20,11 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
             .deletingLastPathComponent() // Runner.app
             .deletingLastPathComponent() // Debug
             .deletingLastPathComponent() // Products
-        return productsDir
+        let catalystApp = productsDir
             .appendingPathComponent("Debug-maccatalyst", isDirectory: true)
             .appendingPathComponent("Spiti.app", isDirectory: true)
-    }
-    #endif
-
-    @MainActor
-    private func makeApplication() -> XCUIApplication {
-        #if os(macOS)
-        if FileManager.default.fileExists(atPath: builtCatalystApp.path) {
-            return XCUIApplication(url: builtCatalystApp)
+        if FileManager.default.fileExists(atPath: catalystApp.path) {
+            return XCUIApplication(url: catalystApp)
         }
         return XCUIApplication(bundleIdentifier: "app.pfer.spiti")
         #else
@@ -64,49 +58,12 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         #endif
     }
 
-    @MainActor
     private func capture(_ name: String, in app: XCUIApplication) {
-        #if os(macOS)
-        let attachment = captureReviewWindow().map { XCTAttachment(data: $0, uniformTypeIdentifier: "public.png") }
-            ?? XCTAttachment(screenshot: app.screenshot())
-        #else
         let attachment = XCTAttachment(screenshot: app.screenshot())
-        #endif
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
     }
-
-    #if os(macOS)
-    /// Capture the synthetic app's front workspace window directly. XCTest's app screenshot
-    /// includes any overlapping macOS windows, including system permission dialogs.
-    @MainActor
-    private func captureReviewWindow() -> Data? {
-        let appPath = builtCatalystApp.resolvingSymlinksInPath().path
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "app.pfer.spiti").first(where: {
-            $0.bundleURL?.resolvingSymlinksInPath().path == appPath
-        }), let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return nil
-        }
-        let frontWindow = windows.first { window in
-            guard window[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier,
-                  window[kCGWindowLayer as String] as? Int == 0,
-                  let bounds = window[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
-            return rect.width >= 640 && rect.height >= 480
-        }
-        guard let windowID = frontWindow?[kCGWindowNumber as String] as? UInt32 else { return nil }
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent("omnibar-\(UUID()).png")
-        defer { try? FileManager.default.removeItem(at: path) }
-        let capture = Process()
-        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        capture.arguments = ["-x", "-o", "-l\(windowID)", path.path]
-        do { try capture.run() } catch { return nil }
-        capture.waitUntilExit()
-        guard capture.terminationStatus == 0 else { return nil }
-        return try? Data(contentsOf: path)
-    }
-    #endif
 
     @MainActor
     private func openOmnibar(in app: XCUIApplication) -> XCUIElement {
