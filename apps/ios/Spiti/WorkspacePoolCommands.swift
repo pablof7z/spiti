@@ -209,8 +209,15 @@ extension WorkspacePool {
             let result = try await Task.detached(priority: .utility) {
                 try Self.applyCommandFileRequest(request, to: notes)
             }.value
-            if [.create, .replace, .delete].contains(request.operation) {
+            switch request.operation {
+            case .replace, .delete:
+                if let path = request.path {
+                    session.store.settings.commandFileDidChange(at: path)
+                }
+            case .create:
                 session.store.pinnedCommandsRevisionTick += 1
+            default:
+                break
             }
             return .success(result: result)
         } catch {

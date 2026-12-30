@@ -566,6 +566,17 @@ final class LauncherSessionController {
         }
     }
 
+    @discardableResult
+    func invalidateSavedCommand(
+        at path: String, isCurrent: (WorkspaceCommandRevision) -> Bool
+    ) -> Bool {
+        guard isOpen,
+              let revision = presentation.commandSession?.snapshot?.savedCommandRevision,
+              revision.path == path, !isCurrent(revision) else { return false }
+        dismiss()
+        return true
+    }
+
     func completionDismissal() -> (@MainActor () -> Void)? {
         guard isOpen else { return nil }
         let token = presentation.selectionToken

@@ -209,7 +209,7 @@ extension WorkspaceSceneCommandDispatcher {
             do {
                 for file in files {
                     try store.notes.deleteCommandFile(path: file.id, revision: file.revision.revision)
-                    store.pinnedCommandsRevisionTick += 1
+                    store.settings.commandFileDidChange(at: file.id)
                 }
             } catch {
                 return .failed(reason: error.localizedDescription)
@@ -309,7 +309,7 @@ extension WorkspaceSceneCommandDispatcher {
                 try WorkspaceCommandFileBridge.updateMetadata(
                     file, title: newName, icon: newIcon, replaceIcon: hasIconArgument, in: store.notes
                 )
-                store.pinnedCommandsRevisionTick += 1
+                store.settings.commandFileDidChange(at: file.id)
             } catch {
                 return .failed(reason: error.localizedDescription)
             }

@@ -324,7 +324,7 @@ struct LauncherView: View {
                 if !trimmed.isEmpty, let target = commandRenameTarget {
                     switch target {
                     case .workspace(let command):
-                        mutateWorkspaceCommand {
+                        mutateWorkspaceCommand(at: command.id) {
                             try WorkspaceCommandFileBridge.rename(command, to: trimmed, in: store.notes)
                         }
                     case .pipeline(let id):
@@ -1485,7 +1485,7 @@ struct LauncherView: View {
             guard let command = store.commandCatalog.savedCommand(id: id) else { return nil }
             return {
                 if recordingTarget == item.target { stopRecording(restoreFocus: false) }
-                mutateWorkspaceCommand {
+                mutateWorkspaceCommand(at: command.id) {
                     try store.notes.deleteCommandFile(path: command.id, revision: command.revision.revision)
                 }
             }
@@ -1499,10 +1499,10 @@ struct LauncherView: View {
         }
     }
 
-    private func mutateWorkspaceCommand(_ mutation: () throws -> Void) {
+    private func mutateWorkspaceCommand(at path: String, _ mutation: () throws -> Void) {
         do {
             try mutation()
-            store.pinnedCommandsRevisionTick += 1
+            store.settings.commandFileDidChange(at: path)
             refreshTabs(resetSelection: false)
         } catch {
             urlFeedback = error.localizedDescription

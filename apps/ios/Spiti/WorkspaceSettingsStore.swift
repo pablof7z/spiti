@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Observation
 
@@ -32,6 +33,17 @@ final class WorkspaceSettingsStore {
         didSet {
             cachedResolvedPinnedCommands.removeAll()
         }
+    }
+
+    @ObservationIgnored private let commandFileChanges = PassthroughSubject<String, Never>()
+
+    var commandFileChangePublisher: AnyPublisher<String, Never> {
+        commandFileChanges.eraseToAnyPublisher()
+    }
+
+    func commandFileDidChange(at path: String) {
+        pinnedCommandsRevisionTick += 1
+        commandFileChanges.send(path)
     }
 
     var showHiddenPaths: Bool = false

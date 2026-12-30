@@ -1,3 +1,4 @@
+import Combine
 import NotesPeer
 import SpitiPluginKit
 import SwiftUI
@@ -858,8 +859,27 @@ final class CommandPipelineTests: XCTestCase {
         let session = try XCTUnwrap(workspace.launcherSession.presentation.commandSession)
         XCTAssertEqual(session.activeParameter?.id, LayoutSwitchArgs.layout)
         XCTAssertTrue(switched.isEmpty)
+        var checkedPaths: [String] = []
+        let subscription = store.settings.commandFileChangePublisher.sink { path in
+            workspace.launcherSession.invalidateSavedCommand(at: path) { revision in
+                checkedPaths.append(revision.path)
+                return revision.matches(store.notes)
+            }
+        }
+        defer { subscription.cancel() }
+
+        store.edit("projects/other.md", text: "# Unrelated\n")
+        store.settings.commandFileDidChange(at: "/.commands/another-command")
+        XCTAssertTrue(workspace.launcherSession.isOpen)
+        XCTAssertTrue(checkedPaths.isEmpty)
+
         let original = try WorkspaceCommandFileBridge.read(file.path, from: store.notes)
+        store.settings.commandFileDidChange(at: file.path)
+        XCTAssertTrue(workspace.launcherSession.isOpen, "A notice for the accepted revision must leave its prompt open")
         try WorkspaceCommandFileBridge.rename(original, to: "Deep Focus", in: store.notes)
+        store.settings.commandFileDidChange(at: file.path)
+        XCTAssertFalse(workspace.launcherSession.isOpen)
+        XCTAssertEqual(checkedPaths, [file.path, file.path])
         XCTAssertThrowsError(try WorkspaceCommandFileBridge.rename(original, to: "Stale Title", in: store.notes))
         let updated = try WorkspaceCommandFileBridge.read(file.path, from: store.notes)
         XCTAssertEqual(updated.id, original.id)
@@ -872,7 +892,6 @@ final class CommandPipelineTests: XCTestCase {
         let stale = await workspace.executePipelineSteps(accepted, snapshot: try XCTUnwrap(session.snapshot))
         XCTAssertEqual(stale, .unavailable(reason: "The saved command changed. Run it again."))
         XCTAssertTrue(switched.isEmpty)
-        workspace.launcherSession.dismiss()
         let ready = await workspace.dispatchCommandTargetAsync(
             pin.target, input: .interactive(arguments: ["4.layout": .string(focus.rawValue)])
         )
