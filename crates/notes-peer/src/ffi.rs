@@ -1527,10 +1527,10 @@ impl LocalNotes {
         observer: Arc<dyn crate::subscription::RevisionObserver>,
     ) -> Arc<crate::subscription::StreamSubscription> {
         let mut rx = self.commit_rx.clone();
+        let mut last_seq = rx.borrow_and_update().commit_seq;
         let store = Arc::clone(&self.store);
         let origin_id = self.origin_id;
         let handle = tokio::spawn(async move {
-            let mut last_seq = rx.borrow().commit_seq;
             while rx.changed().await.is_ok() {
                 let current_seq = rx.borrow_and_update().commit_seq;
                 if current_seq <= last_seq {
