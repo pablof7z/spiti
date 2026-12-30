@@ -205,4 +205,3 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
         "unexpected --print-url output: {printed}"
     );
 }
-

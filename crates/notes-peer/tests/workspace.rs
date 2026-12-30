@@ -894,3 +894,36 @@ fn plugin_sidecar_orphans_cleaned_on_delete_copy_and_search_rebuild() -> Result<
     Ok(())
 }
 
+#[test]
+fn list_assets_materializes_extension_preserving_view_under_state_dir() -> Result<()> {
+    let state_dir = tempfile::tempdir()?;
+    let source_dir = tempfile::tempdir()?;
+    let pdf_src = source_dir.path().join("manual.pdf");
+    std::fs::write(&pdf_src, b"%PDF-1.4 sample")?;
+
+    let db = state_dir.path().join("workspace.sqlite");
+    let local = LocalNotes::open(db.to_string_lossy().into_owned())?;
+    local.import_asset_from_file(
+        pdf_src.to_string_lossy().into_owned(),
+        "docs/manual.pdf".into(),
+    )?;
+
+    let assets = local.list_assets()?;
+    assert_eq!(assets.len(), 1);
+    let local_path = std::path::PathBuf::from(assets[0].local_path.as_deref().unwrap());
+    assert_eq!(
+        local_path.extension().and_then(|s| s.to_str()),
+        Some("pdf"),
+        "expected .pdf extension in {local_path:?}"
+    );
+    assert!(
+        local_path.starts_with(state_dir.path().join(".views")),
+        "expected view path under workspace state .views/, got {local_path:?}"
+    );
+    assert!(
+        !local_path.starts_with(std::env::temp_dir().join("spiti-blob-views")),
+        "view path must not use global temp dir: {local_path:?}"
+    );
+    assert_eq!(std::fs::read(&local_path)?, b"%PDF-1.4 sample");
+    Ok(())
+}

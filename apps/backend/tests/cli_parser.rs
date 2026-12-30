@@ -156,7 +156,14 @@ fn edit_read_search_and_prop_validation_rules() {
     // `edit --content` conflicts with `--content-file`.
     assert_eq!(
         run_spiti(
-            &["edit", "/note", "--content", "body", "--content-file", "f.md"],
+            &[
+                "edit",
+                "/note",
+                "--content",
+                "body",
+                "--content-file",
+                "f.md"
+            ],
             &[]
         )
         .status

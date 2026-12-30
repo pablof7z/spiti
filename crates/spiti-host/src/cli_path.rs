@@ -51,7 +51,10 @@ pub fn missing_note_error(logical: &LogicalPath, hint: Option<&LogicalPath>) -> 
 }
 
 /// Resolves a logical path for write/create, accepting literal `.md` names cleanly.
-pub fn resolve_for_write(raw: &str, resolver: &PathResolver) -> Result<(LogicalPath, ResolvedWrite)> {
+pub fn resolve_for_write(
+    raw: &str,
+    resolver: &PathResolver,
+) -> Result<(LogicalPath, ResolvedWrite)> {
     let logical = LogicalPath::parse(raw)?;
     let resolved = resolver.resolve_for_write(&logical)?;
     Ok((logical, resolved))

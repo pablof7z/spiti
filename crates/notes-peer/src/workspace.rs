@@ -896,6 +896,9 @@ impl SettingsCatalog {
         }
         match document.get_map(PATHS).get(&key) {
             Some(ValueOrContainer::Value(LoroValue::String(raw))) => {
+                if raw.starts_with(".commands/") {
+                    return Ok(None);
+                }
                 Ok(Some(SettingsPath::parse(&raw)?))
             }
             _ => Ok(None),
@@ -918,16 +921,19 @@ impl SettingsCatalog {
         let LoroValue::Map(tombstones) = document.get_map(TOMBSTONES).get_deep_value() else {
             bail!("invalid settings tombstones");
         };
-        let paths = paths
-            .iter()
-            .map(|(key, value)| {
-                let id = canonical_id(key)?;
-                let LoroValue::String(path) = value else {
-                    bail!("invalid settings catalog entry");
-                };
-                Ok((id, SettingsPath::parse(path)?))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut parsed_paths = BTreeMap::new();
+        for (key, value) in paths.iter() {
+            let id = canonical_id(key)?;
+            let LoroValue::String(path) = value else {
+                bail!("invalid settings catalog entry");
+            };
+            // Legacy saved command files remain in CRDT history after removal; ignore them.
+            if path.starts_with(".commands/") {
+                continue;
+            }
+            parsed_paths.insert(id, SettingsPath::parse(path.as_str())?);
+        }
+        let paths = parsed_paths;
         let tombstones = tombstones
             .iter()
             .map(|(key, value)| {

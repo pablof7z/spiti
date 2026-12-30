@@ -15,8 +15,8 @@ use uuid::Uuid;
 use crate::{
     change_attribution::{hook_frontmatter, now_epoch_ms},
     config::{HookEvent, slugify_group_name},
-    search_engine::SearchRoster,
     note_edit::sha256_hex,
+    search_engine::SearchRoster,
 };
 
 use super::{

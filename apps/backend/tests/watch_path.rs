@@ -28,6 +28,9 @@ const ALL_SESSION_ENV_VARS: &[&str] = &[
     "MOSAICO_PTY_SESSION",
     "MOSAICO_ENDPOINT_ID",
     "MOSAICO_PUBKEY",
+    "MOSAICO_HANDLE",
+    "SPITI_ACTOR_HANDLE",
+    "AGENT_NSEC",
     "TMUX",
     "TMUX_PANE",
     "ZELLIJ_PANE_ID",
@@ -138,7 +141,10 @@ impl TestDaemon {
     fn write_note_human(&self, path: &str, content: &str) {
         let file = self.state_dir.join("tmp-note.md");
         std::fs::write(&file, content).expect("write tmp note");
-        let out = self.run(&["edit", path, "--content-file", file.to_str().unwrap()], &[]);
+        let out = self.run(
+            &["edit", path, "--content-file", file.to_str().unwrap()],
+            &[],
+        );
         assert!(
             out.status.success(),
             "human edit {path} failed: {}",
@@ -444,5 +450,38 @@ fn watch_timeout_exits_with_124_without_hanging() {
         String::from_utf8_lossy(&out_text.stderr).contains("timed out"),
         "stderr: {}",
         String::from_utf8_lossy(&out_text.stderr)
+    );
+}
+
+#[test]
+fn watch_ignores_actor_handle_edit_without_session_id() {
+    let daemon = TestDaemon::start();
+    daemon.write_note_human("/projects/handle", "# Handle\n");
+
+    let watcher = daemon.spawn_watch(&["/projects/handle", "--json", "--timeout", "2"]);
+    thread::sleep(Duration::from_millis(200));
+
+    let out = daemon.run(
+        &[
+            "edit",
+            "/projects/handle",
+            "--content",
+            "# Handle\nBot edit\n",
+        ],
+        &[("SPITI_ACTOR_HANDLE", "helper-bot")],
+    );
+    assert!(
+        out.status.success(),
+        "actor handle edit failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let out = wait_for_watch_output(watcher, Duration::from_secs(6));
+    assert_eq!(
+        out.status.code(),
+        Some(124),
+        "default watcher must ignore SPITI_ACTOR_HANDLE edits; stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
 }

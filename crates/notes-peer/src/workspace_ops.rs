@@ -489,18 +489,21 @@ pub fn move_note_tree(
         raw_dest_dir,
         None,
         None,
+        None,
         scope,
     )
 }
 
 /// Atomically moves or renames a single note (and its companion-directory subtree and assets)
 /// to the exact `dest_note_path`, failing if another note already occupies the target.
+#[allow(clippy::too_many_arguments)]
 pub fn move_note_to_path(
     store: &mut CheckpointStore,
     folder: Option<&MarkdownRoot>,
     source_note_path: &str,
     dest_note_path: &WorkspacePath,
     commit_message: Option<&str>,
+    loro_peer_id: Option<u64>,
     scope: &PathScope,
 ) -> Result<WorkspaceMoveOutcome> {
     move_note_tree_inner(
@@ -512,6 +515,7 @@ pub fn move_note_to_path(
         "",
         Some(dest_note_path),
         commit_message,
+        loro_peer_id,
         scope,
     )
 }
@@ -526,6 +530,7 @@ fn move_note_tree_inner(
     raw_dest_dir: &str,
     explicit_dest_path: Option<&WorkspacePath>,
     commit_message: Option<&str>,
+    loro_peer_id: Option<u64>,
     scope: &PathScope,
 ) -> Result<WorkspaceMoveOutcome> {
     let dest_dir = raw_dest_dir.trim().trim_matches('/');
@@ -726,7 +731,10 @@ fn move_note_tree_inner(
     }
 
     // Apply note catalog in-place moves/updates (preserving note UUID, history, and `created_by`).
-    let catalog_doc = store.load(CATALOG_ROOM)?;
+    let catalog_doc = match loro_peer_id {
+        Some(peer_id) => store.load_with_author(CATALOG_ROOM, peer_id, 0)?,
+        None => store.load(CATALOG_ROOM)?,
+    };
     let mut catalog = Catalog::load(&catalog_doc.document)?;
     let claimed_dest_keys: HashSet<String> = note_mapping
         .values()
@@ -999,6 +1007,31 @@ pub(crate) fn plan_linked_deletion_assets(
         .collect();
     notes.insert(source.as_str().to_owned(), replacement.to_owned());
     plan_deleted_note_assets(store, &notes, &PathResolver::new(&paths), deleted)
+}
+
+/// Tombstones companion-directory assets owned by already-deleted notes when no remaining
+/// live note references them, and removes materialized disk copies when folder-backed.
+pub fn delete_unreferenced_assets_for_deleted_notes(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    deleted: &[WorkspacePath],
+) -> Result<()> {
+    if deleted.is_empty() {
+        return Ok(());
+    }
+    let all_notes = load_all_live_notes(store)?;
+    let mut resolver_paths: Vec<WorkspacePath> = all_notes
+        .keys()
+        .filter_map(|p| WorkspacePath::parse(p).ok())
+        .collect();
+    resolver_paths.extend(deleted.iter().cloned());
+    let resolver = PathResolver::new(&resolver_paths);
+    let Some(assets) = plan_deleted_note_assets(store, &all_notes, &resolver, deleted)? else {
+        return Ok(());
+    };
+    store.save(ASSETS_ROOM, &assets.checkpoint)?;
+    assets.remove_materialized(store, folder);
+    Ok(())
 }
 
 /// Atomically tombstones the specified notes AND tombstones any companion-directory assets

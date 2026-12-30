@@ -522,3 +522,61 @@ fn compact_external_settings_json_does_not_rewrite_on_second_reconcile() {
             .contains("\"mono\"")
     );
 }
+
+#[test]
+fn settings_catalog_skips_legacy_command_file_entries() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("workspace.sqlite");
+    let mut store = CheckpointStore::open(&db).unwrap();
+    let cat_doc = store.load(SETTINGS_ROOM).unwrap();
+    let valid_id = Uuid::from_u128(10);
+    let legacy_tombstoned_id = Uuid::from_u128(11);
+    let legacy_live_id = Uuid::from_u128(12);
+
+    cat_doc
+        .document
+        .get_map("paths")
+        .insert(&valid_id.to_string(), ".settings.json")
+        .unwrap();
+    cat_doc
+        .document
+        .get_map("paths")
+        .insert(&legacy_tombstoned_id.to_string(), ".commands/focus.json")
+        .unwrap();
+    cat_doc
+        .document
+        .get_map("tombstones")
+        .insert(&legacy_tombstoned_id.to_string(), true)
+        .unwrap();
+    cat_doc
+        .document
+        .get_map("paths")
+        .insert(&legacy_live_id.to_string(), ".commands/daily.json")
+        .unwrap();
+    cat_doc.document.commit();
+
+    let room_doc = store.load(&format!("settings/{valid_id}")).unwrap();
+    apply_settings_json(
+        &room_doc.document,
+        json!({ "appearance": { "font": "mono" } })
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap();
+    store
+        .save_all(&[
+            (SETTINGS_ROOM, &cat_doc),
+            (&format!("settings/{valid_id}"), &room_doc),
+        ])
+        .unwrap();
+
+    assert!(
+        SettingsCatalog::active_path(&cat_doc.document, legacy_live_id)
+            .unwrap()
+            .is_none()
+    );
+    let peer = LocalNotes::open(db.to_string_lossy().into_owned()).unwrap();
+    let loaded = peer.path_settings().unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert!(loaded["/"].contains("\"mono\""));
+}

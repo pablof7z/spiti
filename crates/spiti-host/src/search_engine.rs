@@ -18,9 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    cli_path::sanitize_search_result,
-    note_edit::sha256_hex,
-    workspace_peer::{NoteListItem, property_value_json},
+    cli_path::sanitize_search_result, note_edit::sha256_hex, workspace_peer::NoteListItem,
 };
 
 /// A member record passed to `spiti-search-engine` for `"me"` / `@mention` / `assigned` rules.
@@ -471,7 +469,7 @@ impl EvaluatedSearch {
         let display_path = self.resolver.logical_for_storage(&path).as_str().to_owned();
         let mut props_json = serde_json::Map::new();
         for (k, obs) in &captured.properties {
-            props_json.insert(k.clone(), property_value_json(&obs.raw));
+            props_json.insert(k.clone(), obs.json_scalar());
         }
         let rendered = serde_json::json!({
             "path": display_path,

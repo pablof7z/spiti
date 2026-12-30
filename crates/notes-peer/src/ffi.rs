@@ -3312,19 +3312,12 @@ impl LocalNotes {
                     if !own_scope.matches_asset_path(&entry.path) {
                         continue;
                     }
-                    // Keep list_assets() strictly O(1) metadata-only (no full-file hashing or
-                    // eager materialization during workspace reload); callers obtain materialized
-                    // OS-viewer paths lazily via local_asset_path().
-                    let local_path = if blobs.has_blob(&entry.blake3_hash) {
-                        Some(
-                            blobs
-                                .blob_path(&entry.blake3_hash)
-                                .to_string_lossy()
-                                .into_owned(),
-                        )
-                    } else {
-                        None
-                    };
+                    // O(1) hardlink/inode check under `<state_dir>/.views/<hex>/<file_name>` so
+                    // OS viewers preserve filename and extension (for MIME resolution) without
+                    // hashing during workspace reload.
+                    let local_path = blobs
+                        .materialize_for_asset(&entry.path, &entry.blake3_hash)?
+                        .map(|p| p.to_string_lossy().into_owned());
                     metas.push(PeerAssetMeta {
                         path: entry.path.as_str().to_owned(),
                         blake3_hash: entry.blake3_hex(),

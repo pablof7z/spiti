@@ -27,9 +27,9 @@ use crate::{
     config::{HookAction, HookAppCommand, HookConfig, HookContextField, HookEvent},
     hook_store::ActiveHookSnapshot,
     mac_ipc::{DUPLICATE_COMMAND_OWNER_REASON, MacUiCommandBridge, new_ui_command_bridge_slot},
+    note_edit::sha256_hex,
     search_engine::SearchRoster,
     workspace_peer::FolderWorkspace,
-    note_edit::sha256_hex,
 };
 
 use super::{

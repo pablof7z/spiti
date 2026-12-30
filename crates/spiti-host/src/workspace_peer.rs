@@ -306,13 +306,19 @@ impl FolderWorkspace {
                     peer.project_note_properties(tx, &context, room, &text, &checkpoint.document)?;
                 let mut props_json = serde_json::Map::new();
                 for (k, obs) in &properties.values {
-                    props_json.insert(k.clone(), property_value_json(&obs.raw));
+                    props_json.insert(k.clone(), obs.json_scalar());
                 }
                 let mut map = serde_json::Map::new();
-                map.insert("path".into(), serde_json::Value::String(display_path.clone()));
+                map.insert(
+                    "path".into(),
+                    serde_json::Value::String(display_path.clone()),
+                );
                 map.insert("properties".into(), serde_json::Value::Object(props_json));
                 map.insert("markdown".into(), serde_json::Value::String(text.clone()));
-                map.insert("sha256".into(), serde_json::Value::String(sha256_hex(&text)));
+                map.insert(
+                    "sha256".into(),
+                    serde_json::Value::String(sha256_hex(&text)),
+                );
                 Some(map)
             } else {
                 None
@@ -385,9 +391,4 @@ impl RoomStore for FolderWorkspace {
     fn persist_room(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()> {
         self.with_projection(|projection| projection.persist_room(room, checkpoint))
     }
-}
-
-pub(crate) fn property_value_json(raw: &str) -> serde_json::Value {
-    serde_json::from_str::<serde_json::Value>(raw)
-        .unwrap_or_else(|_| serde_json::Value::String(raw.to_owned()))
 }

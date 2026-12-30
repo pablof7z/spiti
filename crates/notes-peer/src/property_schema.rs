@@ -243,7 +243,16 @@ pub struct PropertyObservation {
 impl PropertyObservation {
     pub fn json_scalar(&self) -> serde_json::Value {
         match parse_property_value_str(&self.raw, self.property_type) {
-            FfiParsedPropertyValue::Number { value, .. } => serde_json::json!(value),
+            FfiParsedPropertyValue::Number { value, .. } => {
+                let trimmed = self.raw.trim();
+                if !trimmed.contains(['.', 'e', 'E'])
+                    && let Ok(int_val) = trimmed.parse::<i64>()
+                {
+                    serde_json::json!(int_val)
+                } else {
+                    serde_json::json!(value)
+                }
+            }
             FfiParsedPropertyValue::Boolean { value } => serde_json::Value::Bool(value),
             FfiParsedPropertyValue::EntityMember { fallback_label, .. }
                 if self.provider == PropertyProvider::History =>
@@ -276,7 +285,7 @@ pub fn resolve_note_properties(
             && registry.property_owner(&key).is_none()
     });
     let mut values = HashMap::new();
-    let mut observe = |key: &str, raw: String, provider| {
+    let mut observe = |key: &str, raw: String, yaml: Option<&str>, provider| {
         let key = normalize_property_key_str(key);
         let property_type = match provider {
             PropertyProvider::Presence => return,
@@ -291,7 +300,16 @@ pub fn resolve_note_properties(
             PropertyProvider::Authored => property_types
                 .get(&key)
                 .and_then(|wire| FfiPropertyType::from_wire(wire))
-                .unwrap_or_else(|| infer_property_type_str(&raw)),
+                .unwrap_or_else(|| {
+                    if yaml
+                        .map(str::trim)
+                        .is_some_and(|y| y.starts_with('"') || y.starts_with('\''))
+                    {
+                        FfiPropertyType::String
+                    } else {
+                        infer_property_type_str(&raw)
+                    }
+                }),
         };
         values.insert(
             key,
@@ -306,14 +324,15 @@ pub fn resolve_note_properties(
         observe(
             &property.key,
             property.value.clone(),
+            Some(property.yaml.as_str()),
             PropertyProvider::Authored,
         );
     }
     for (key, value) in plugin_values {
-        observe(key, value.clone(), PropertyProvider::Plugin);
+        observe(key, value.clone(), None, PropertyProvider::Plugin);
     }
     for (key, value) in history_property_values(history) {
-        observe(&key, value, PropertyProvider::History);
+        observe(&key, value, None, PropertyProvider::History);
     }
     values.extend(presence);
     ResolvedNoteProperties { values, authored }

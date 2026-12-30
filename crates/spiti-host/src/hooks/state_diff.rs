@@ -22,10 +22,10 @@ use crate::{
         has_non_agent_change_since, hook_frontmatter, load_plugin_room_doc, now_epoch_ms,
     },
     config::{HookConfig, HookEvent},
+    note_edit::sha256_hex,
     plugin_prop_delta::{diff_indexed_plugin_props, resolve_current_plugin_version},
     search_engine::SearchRoster,
     workspace_peer::FolderWorkspace,
-    note_edit::sha256_hex,
 };
 
 use super::{

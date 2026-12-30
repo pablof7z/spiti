@@ -27,11 +27,11 @@ use crate::{
         hook_frontmatter, load_plugin_room_doc, now_epoch_ms,
     },
     daemon::RunningGroup,
+    note_edit::sha256_hex,
     plugin_prop_delta::{
         diff_indexed_plugin_props, read_all_indexed_plugin_props_by_uuid,
         read_indexed_plugin_props_for_note, resolve_current_plugin_version,
     },
-    note_edit::sha256_hex,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

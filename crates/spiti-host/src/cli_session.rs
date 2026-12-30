@@ -64,7 +64,9 @@ pub fn resolve_current_cli_session() -> Option<EditSession> {
     resolve_cli_session_from(|key| env::var(key).ok())
 }
 
-pub(crate) fn resolve_cli_session_from(env_get: impl Fn(&str) -> Option<String>) -> Option<EditSession> {
+pub(crate) fn resolve_cli_session_from(
+    env_get: impl Fn(&str) -> Option<String>,
+) -> Option<EditSession> {
     let agent_proof = trimmed_var(&env_get, "AGENT_NSEC")
         .and_then(|nsec| NostrKeypair::from_nsec(&nsec).ok())
         .map(|kp| {
@@ -95,7 +97,12 @@ pub(crate) fn resolve_cli_session_from(env_get: impl Fn(&str) -> Option<String>)
 
     let id = explicit_id
         .or_else(|| pubkey.map(|pk| format!("mosaico:{pk}")))
-        .or_else(|| agent_proof.as_ref().map(|p| format!("agent:{}", p.npub)))?;
+        .or_else(|| agent_proof.as_ref().map(|p| format!("agent:{}", p.npub)))
+        .or_else(|| {
+            actor
+                .as_ref()
+                .map(|a| format!("{}:{}", a.system, a.handle.trim_start_matches('@')))
+        })?;
 
     Some(EditSession {
         id,
@@ -142,7 +149,10 @@ mod tests {
         .expect("resolved");
         assert_eq!(session.id, "s-42");
         assert_eq!(
-            session.actor.as_ref().map(|a| (a.system.as_str(), a.handle.as_str())),
+            session
+                .actor
+                .as_ref()
+                .map(|a| (a.system.as_str(), a.handle.as_str())),
             Some(("mosaico", "@pace-agy"))
         );
     }
@@ -155,5 +165,30 @@ mod tests {
             ("CODEX_THREAD_ID", "thread-9"),
         ]));
         assert!(session.is_none());
+    }
+
+    #[test]
+    fn handle_without_session_id_still_produces_agent_session() {
+        let spiti_actor = resolve_cli_session_from(env_of(&[("SPITI_ACTOR_HANDLE", "helper-bot")]))
+            .expect("resolved from SPITI_ACTOR_HANDLE");
+        assert_eq!(spiti_actor.id, "agent:helper-bot");
+        assert_eq!(
+            spiti_actor
+                .actor
+                .as_ref()
+                .map(|a| (a.system.as_str(), a.handle.as_str())),
+            Some(("agent", "helper-bot"))
+        );
+
+        let mosaico_actor = resolve_cli_session_from(env_of(&[("MOSAICO_HANDLE", "@gale-agy")]))
+            .expect("resolved from MOSAICO_HANDLE");
+        assert_eq!(mosaico_actor.id, "agent:gale-agy");
+        assert_eq!(
+            mosaico_actor
+                .actor
+                .as_ref()
+                .map(|a| (a.system.as_str(), a.handle.as_str())),
+            Some(("agent", "@gale-agy"))
+        );
     }
 }

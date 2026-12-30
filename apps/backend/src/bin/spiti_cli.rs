@@ -194,7 +194,7 @@ pub(crate) enum Command {
     )]
     Apply(ApplyArgs),
 
-    /// Attach an image to an existing note or the linked note for a checklist item
+    /// Attach an image to an existing note
     #[command(
         display_order = 105,
         after_long_help = styled_examples(&[
@@ -771,7 +771,12 @@ pub(crate) struct EditArgs {
     pub(crate) replace: Vec<String>,
 
     /// Replace note body with inline Markdown (body only — pass properties via `--prop` / `--prop-json`)
-    #[arg(long, value_name = "MARKDOWN", conflicts_with = "content_file", allow_hyphen_values = true)]
+    #[arg(
+        long,
+        value_name = "MARKDOWN",
+        conflicts_with = "content_file",
+        allow_hyphen_values = true
+    )]
     pub(crate) content: Option<String>,
 
     /// Replace note body from FILE (or `-` for stdin; body only — pass properties via `--prop` / `--prop-json`)
@@ -795,7 +800,7 @@ pub(crate) struct EditArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct AttachArgs {
-    /// Logical path to an existing note or checklist item
+    /// Logical path to an existing note
     pub(crate) path: String,
     /// JPEG, PNG, WebP or HEIC file, or "-" for stdin (up to 3 MiB)
     pub(crate) file: PathBuf,

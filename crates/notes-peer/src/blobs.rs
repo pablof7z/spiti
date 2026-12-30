@@ -108,9 +108,10 @@ impl LocalBlobStore {
     }
 
     /// Materializes a verified blob as an ephemeral filename-preserving hard-link
-    /// (with streaming copy fallback) in the system temp directory so OS viewers
-    /// receive the exact filename and extension without maintaining a persistent
-    /// `attachments/` mirror tree. Returns `Ok(None)` if the blob is not yet present locally.
+    /// (with streaming copy fallback) under `<blobs_dir>/../.views/<hex>/<file_name>`
+    /// so OS viewers (including Android `FileProvider` scoped to `files/spiti/`) receive
+    /// the exact filename and extension without maintaining a persistent `attachments/`
+    /// mirror tree. Returns `Ok(None)` if the blob is not yet present locally.
     pub fn materialize_for_asset(
         &self,
         asset_path: &AssetPath,
@@ -127,9 +128,12 @@ impl LocalBlobStore {
         let file_name = Path::new(asset_path.as_str())
             .file_name()
             .unwrap_or_else(|| std::ffi::OsStr::new("attachment"));
-        let preview_dir = std::env::temp_dir()
-            .join("spiti-blob-views")
-            .join(&hex);
+        let state_root = self
+            .blobs_dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let preview_dir = state_root.join(".views").join(&hex);
         let target = preview_dir.join(file_name);
         fs::create_dir_all(&preview_dir)?;
         if let Ok(target_meta) = target.metadata() {
@@ -192,7 +196,11 @@ pub fn hash_file_blake3(path: &Path) -> Result<([u8; 32], u64)> {
 pub async fn connect_blob(endpoint: &Endpoint, address: EndpointAddr) -> Result<Connection> {
     use crate::transport::BLOB_ALPN_V2;
 
-    Ok(timeout(BLOB_CONNECT_TIMEOUT, endpoint.connect(address, BLOB_ALPN_V2)).await??)
+    Ok(timeout(
+        BLOB_CONNECT_TIMEOUT,
+        endpoint.connect(address, BLOB_ALPN_V2),
+    )
+    .await??)
 }
 
 /// Serves incoming blob streams on an already-authorized peer connection.

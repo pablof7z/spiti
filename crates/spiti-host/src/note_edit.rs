@@ -47,12 +47,14 @@ pub fn sha256_hex(text: &str) -> String {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReplaceSpec {
     pub old: String,
     pub new: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct NotePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
@@ -68,11 +70,47 @@ pub struct NotePatch {
     pub if_match: Option<String>,
 }
 
+// Separate wire representation because serde ignores deny_unknown_fields across #[serde(flatten)].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNotePatchEntry {
+    path: String,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    replace: Vec<ReplaceSpec>,
+    #[serde(default)]
+    properties: BTreeMap<String, Value>,
+    #[serde(default)]
+    unset_properties: Vec<String>,
+    #[serde(default)]
+    delete: bool,
+    #[serde(default)]
+    if_match: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(from = "RawNotePatchEntry")]
 pub struct NotePatchEntry {
     pub path: String,
     #[serde(flatten)]
     pub patch: NotePatch,
+}
+
+impl From<RawNotePatchEntry> for NotePatchEntry {
+    fn from(raw: RawNotePatchEntry) -> Self {
+        Self {
+            path: raw.path,
+            patch: NotePatch {
+                content: raw.content,
+                replace: raw.replace,
+                properties: raw.properties,
+                unset_properties: raw.unset_properties,
+                delete: raw.delete,
+                if_match: raw.if_match,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -171,153 +209,246 @@ pub async fn apply_edits(
     session: Option<&EditSession>,
 ) -> Result<EditResponse> {
     let _guard = edit_lock.lock().await;
-    let plugin_owners: HashMap<String, String> = peer
-        .plugin_owned_property_descriptors()
-        .into_iter()
-        .map(|d| (d.key.to_ascii_lowercase(), d.plugin_id))
-        .collect();
+    let plugin_owners: HashMap<String, notes_peer::plugins::ffi::FfiPluginPropertyDescriptor> =
+        peer.plugin_owned_property_descriptors()
+            .into_iter()
+            .map(|d| (d.key.to_ascii_lowercase(), d))
+            .collect();
 
-    let (results, presence_paths, plugin_mutations, has_note_mutations) =
-        workspace.with_checkpoint(|store, files| {
-            let actor = resolve_actor(store, session)?;
-            let catalog_doc = store.load(CATALOG_ROOM)?;
-            let catalog = Catalog::load(&catalog_doc.document)?;
-            let existing_paths: Vec<WorkspacePath> = catalog.entries().map(|e| e.path).collect();
-            let resolver = notes_peer::logical_path::PathResolver::new(&existing_paths);
-            let claims = catalog.claims();
+    struct PreparedEdit {
+        staged: Vec<StagedNote>,
+        existing_plugin_mutations: Vec<(String, String, String, Value)>,
+        created_plugin_mutations: Vec<(String, String, String, Value)>,
+        if_match_checks: Vec<(String, String)>,
+        has_note_mutations: bool,
+    }
 
-            let mut staged: Vec<StagedNote> = Vec::new();
-            let mut plugin_mutations: Vec<(String, String, String, Value)> = Vec::new();
-            let mut seen_keys = HashSet::new();
+    let prepared = workspace.with_checkpoint(|store, _files| {
+        let _actor = resolve_actor(store, session)?;
+        let catalog_doc = store.load(CATALOG_ROOM)?;
+        let catalog = Catalog::load(&catalog_doc.document)?;
+        let existing_paths: Vec<WorkspacePath> = catalog.entries().map(|e| e.path).collect();
+        let resolver = notes_peer::logical_path::PathResolver::new(&existing_paths);
+        let claims = catalog.claims();
 
-            for entry in entries {
-                let (logical, resolved) = resolve_for_write(&entry.path, &resolver)?;
-                let storage = resolved.storage_path().clone();
-                let key = storage.comparison_key();
-                ensure!(seen_keys.insert(key.clone()), "duplicate patch path: {logical}");
-                let display_path = resolver.logical_for_storage(&storage).as_str().to_owned();
-                let original = claims
-                    .get(&key)
-                    .and_then(|g| g.first())
-                    .map(|e| store.load(&note_room(e.document)))
-                    .transpose()?
-                    .map(|cp| read_note_content(&cp.document));
+        let mut staged: Vec<StagedNote> = Vec::new();
+        let mut existing_plugin_mutations: Vec<(String, String, String, Value)> = Vec::new();
+        let mut created_plugin_mutations: Vec<(String, String, String, Value)> = Vec::new();
+        let mut if_match_checks: Vec<(String, String)> = Vec::new();
+        let mut seen_keys = HashSet::new();
 
-                if let Some(expected) = entry.patch.if_match.as_deref() {
-                    let current = original
-                        .as_deref()
-                        .with_context(|| format!("if_match failed: note not found: {logical}"))?;
-                    let actual = sha256_hex(current);
-                    ensure!(
-                        actual.eq_ignore_ascii_case(expected.trim()),
-                        "if_match conflict on {logical}: expected {expected}, actual {actual}"
-                    );
-                }
+        for entry in entries {
+            let (logical, resolved) = resolve_for_write(&entry.path, &resolver)?;
+            let storage = resolved.storage_path().clone();
+            let key = storage.comparison_key();
+            ensure!(
+                seen_keys.insert(key.clone()),
+                "duplicate patch path: {logical}"
+            );
+            let display_path = resolver.logical_for_storage(&storage).as_str().to_owned();
+            let original = claims
+                .get(&key)
+                .and_then(|g| g.first())
+                .map(|e| store.load(&note_room(e.document)))
+                .transpose()?
+                .map(|cp| read_note_content(&cp.document));
 
-                if entry.patch.delete {
-                    ensure!(original.is_some(), "note not found: {logical}");
-                    staged.push(StagedNote {
-                        path: storage,
-                        display_path,
-                        original,
-                        next: None,
-                    });
-                    continue;
-                }
-
-                let mut regular_props = BTreeMap::new();
-                for (k, v) in entry.patch.properties {
-                    if let Some(plugin_id) = plugin_owners.get(&k.to_ascii_lowercase()) {
-                        ensure!(
-                            original.is_some()
-                                || entry.patch.content.is_some()
-                                || !entry.patch.replace.is_empty(),
-                            "note not found: {logical}"
-                        );
-                        plugin_mutations.push((display_path.clone(), plugin_id.clone(), k, v));
-                    } else {
-                        regular_props.insert(k, v);
-                    }
-                }
-                for k in entry.patch.unset_properties {
-                    if let Some(plugin_id) = plugin_owners.get(&k.to_ascii_lowercase()) {
-                        plugin_mutations.push((
-                            display_path.clone(),
-                            plugin_id.clone(),
-                            k,
-                            Value::Null,
-                        ));
-                    } else {
-                        regular_props.insert(k, Value::Null);
-                    }
-                }
-
-                let touches_markdown = entry.patch.content.is_some()
-                    || !entry.patch.replace.is_empty()
-                    || !regular_props.is_empty()
-                    || original.is_none();
-                if !touches_markdown {
-                    continue;
-                }
-
-                let mut text = original.clone().unwrap_or_default();
-                if let Some(new_body) = entry.patch.content {
-                    ensure!(
-                        !FrontmatterDoc::parse(&new_body)?.has_frontmatter(),
-                        "content must be body markdown without leading YAML frontmatter; pass properties via --prop / \"properties\""
-                    );
-                    let parsed = FrontmatterDoc::parse(&text)?;
-                    text = if parsed.has_frontmatter() {
-                        let prefix_len = text.len() - parsed.body().len();
-                        format!("{}{new_body}", &text[..prefix_len])
-                    } else {
-                        new_body
-                    };
-                }
-                for rep in entry.patch.replace {
-                    ensure!(!rep.old.is_empty(), "replace target must not be empty");
-                    let count = text.matches(&rep.old).count();
-                    ensure!(count > 0, "replace target not found in {logical}");
-                    ensure!(count == 1, "replace target matches {count} times in {logical}");
-                    text = text.replacen(&rep.old, &rep.new, 1);
-                }
-                if !regular_props.is_empty() {
-                    let parsed = FrontmatterDoc::parse(&text)?;
-                    text = parsed.apply_patches(&regular_props)?;
-                }
+            if let Some(expected) = entry.patch.if_match.as_deref() {
+                let current = original
+                    .as_deref()
+                    .with_context(|| format!("if_match failed: note not found: {logical}"))?;
+                let actual = sha256_hex(current);
                 ensure!(
-                    text.len() <= MAX_NOTE_BYTES,
-                    "note exceeds 8 MiB size limit: {logical}"
+                    actual.eq_ignore_ascii_case(expected.trim()),
+                    "if_match conflict on {logical}: expected {expected}, actual {actual}"
                 );
+                if_match_checks.push((storage.as_str().to_owned(), expected.trim().to_owned()));
+            }
+
+            if entry.patch.delete {
+                ensure!(original.is_some(), "note not found: {logical}");
                 staged.push(StagedNote {
                     path: storage,
                     display_path,
                     original,
-                    next: Some(text),
+                    next: None,
                 });
+                continue;
             }
 
-            let has_note_mutations = !staged.is_empty();
-            let presence_paths: Vec<String> = staged
+            let mut regular_props = BTreeMap::new();
+            let mut note_plugin_mutations = Vec::new();
+            for (k, v) in entry.patch.properties {
+                if let Some(desc) = plugin_owners.get(&k.to_ascii_lowercase()) {
+                    ensure!(
+                        original.is_some()
+                            || entry.patch.content.is_some()
+                            || !entry.patch.replace.is_empty(),
+                        "note not found: {logical}"
+                    );
+                    validate_plugin_property_value(desc, &k, &v)?;
+                    note_plugin_mutations.push((
+                        display_path.clone(),
+                        desc.plugin_id.clone(),
+                        k,
+                        v,
+                    ));
+                } else {
+                    regular_props.insert(k, v);
+                }
+            }
+            for k in entry.patch.unset_properties {
+                if let Some(desc) = plugin_owners.get(&k.to_ascii_lowercase()) {
+                    ensure!(
+                        original.is_some()
+                            || entry.patch.content.is_some()
+                            || !entry.patch.replace.is_empty(),
+                        "note not found: {logical}"
+                    );
+                    validate_plugin_property_value(desc, &k, &Value::Null)?;
+                    note_plugin_mutations.push((
+                        display_path.clone(),
+                        desc.plugin_id.clone(),
+                        k,
+                        Value::Null,
+                    ));
+                } else {
+                    regular_props.insert(k, Value::Null);
+                }
+            }
+
+            let has_regular_set = regular_props.values().any(|v| !v.is_null());
+            if original.is_none() && entry.patch.content.is_none() && !has_regular_set {
+                bail!("note not found: {logical}");
+            }
+
+            if original.is_some() {
+                existing_plugin_mutations.extend(note_plugin_mutations);
+            } else {
+                created_plugin_mutations.extend(note_plugin_mutations);
+            }
+
+            let touches_markdown = entry.patch.content.is_some()
+                || !entry.patch.replace.is_empty()
+                || !regular_props.is_empty();
+            if !touches_markdown {
+                continue;
+            }
+
+            let initial = original.clone().unwrap_or_default();
+            let parsed = FrontmatterDoc::parse(&initial)?;
+            let prefix_len = if parsed.has_frontmatter() {
+                initial.len() - parsed.body().len()
+            } else {
+                0
+            };
+            let mut prefix = initial[..prefix_len].to_owned();
+            let mut body = initial[prefix_len..].to_owned();
+
+            if let Some(new_body) = entry.patch.content {
+                ensure!(
+                    !notes_peer::markdown::body_argument_has_frontmatter(&new_body, true),
+                    "content must be body markdown without leading YAML frontmatter; pass properties via --prop / \"properties\""
+                );
+                body = new_body;
+            }
+            for rep in entry.patch.replace {
+                ensure!(!rep.old.is_empty(), "replace target must not be empty");
+                let count = body.matches(&rep.old).count();
+                ensure!(count > 0, "replace target not found in {logical}");
+                ensure!(
+                    count == 1,
+                    "replace target matches {count} times in {logical}"
+                );
+                body = body.replacen(&rep.old, &rep.new, 1);
+            }
+            if !regular_props.is_empty() {
+                let had_frontmatter = !prefix.is_empty();
+                let bom = if prefix.starts_with('\u{feff}') {
+                    "\u{feff}"
+                } else {
+                    ""
+                };
+                prefix = FrontmatterDoc::parse(&prefix)?.apply_patches(&regular_props)?;
+                if had_frontmatter && prefix.is_empty() {
+                    body = format!("{bom}{}", body.trim_start_matches(['\r', '\n']));
+                }
+            }
+            let text = format!("{prefix}{body}");
+            ensure!(
+                text.len() <= MAX_NOTE_BYTES,
+                "note exceeds 8 MiB size limit: {logical}"
+            );
+            staged.push(StagedNote {
+                path: storage,
+                display_path,
+                original,
+                next: Some(text),
+            });
+        }
+
+        let has_note_mutations = !staged.is_empty();
+        Ok(PreparedEdit {
+            staged,
+            existing_plugin_mutations,
+            created_plugin_mutations,
+            if_match_checks,
+            has_note_mutations,
+        })
+    })?;
+
+    // Apply plugin mutations for existing notes before committing markdown so plugin-specific
+    // validation errors (such as invalid handle syntax) cannot leave partial markdown commits.
+    let mut plugin_results: Vec<EditResult> = Vec::new();
+    apply_plugin_mutations(
+        peer,
+        session,
+        &prepared.existing_plugin_mutations,
+        &mut plugin_results,
+    )?;
+
+    let (mut results, presence_paths) = if prepared.has_note_mutations {
+        workspace.with_checkpoint(|store, files| {
+            let actor = resolve_actor(store, session)?;
+            for (storage_str, expected) in &prepared.if_match_checks {
+                let wp = WorkspacePath::parse(storage_str)?;
+                let current = read_existing_note(store, &wp)?
+                    .with_context(|| format!("if_match failed: note not found: /{storage_str}"))?;
+                let actual = sha256_hex(&current);
+                ensure!(
+                    actual.eq_ignore_ascii_case(expected),
+                    "if_match conflict on /{storage_str}: expected {expected}, actual {actual}"
+                );
+            }
+            let presence_paths: Vec<String> = prepared
+                .staged
                 .iter()
                 .filter(|s| s.next.is_some())
                 .map(|s| s.path.as_str().to_owned())
                 .collect();
-            let results = if has_note_mutations {
-                let expanded = expand_checked_sync(store, staged)?;
-                commit_staged_notes(store, files, expanded, &actor)?
-            } else {
-                Vec::new()
-            };
-            Ok((results, presence_paths, plugin_mutations, has_note_mutations))
-        })?;
+            let expanded = expand_checked_sync(store, prepared.staged)?;
+            let results = commit_staged_notes(store, files, expanded, &actor)?;
+            Ok((results, presence_paths))
+        })?
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
-    let mut results = results;
-    apply_plugin_mutations(peer, session, &plugin_mutations, &mut results)?;
+    for pr in plugin_results {
+        if !results.iter().any(|r| r.path == pr.path) {
+            results.push(pr);
+        }
+    }
+    apply_plugin_mutations(
+        peer,
+        session,
+        &prepared.created_plugin_mutations,
+        &mut results,
+    )?;
     for path in presence_paths {
         publish_presence(peer, &path, session);
     }
-    if has_note_mutations {
+    if prepared.has_note_mutations {
         peer.notify_local_data_changed();
         peer.nudge_sync();
     }
@@ -335,27 +466,34 @@ pub async fn apply_move(
     let _guard = edit_lock.lock().await;
     let (outcome, from_display, to_display, primary_storage) =
         workspace.with_checkpoint(|store, files| {
+            let actor = resolve_actor(store, session)?;
             let resolver = crate::cli_path::load_path_resolver(store)?;
             let (from_logical, existing, hint) = resolve_existing_with_hint(from, &resolver)?;
             let Some(src_storage) = existing else {
                 bail!("{}", missing_note_error(&from_logical, hint.as_ref()));
             };
             let (dst_logical, _) = resolve_for_write(to, &resolver)?;
-            ensure!(!dst_logical.is_root(), "cannot move a note onto the workspace root");
+            ensure!(
+                !dst_logical.is_root(),
+                "cannot move a note onto the workspace root"
+            );
             let dst_storage = dst_logical.storage_path_for_create()?;
-            let msg = session.map(EditSession::commit_message);
             let outcome = workspace_ops::move_note_to_path(
                 store,
                 Some(files),
                 src_storage.as_str(),
                 &dst_storage,
-                msg.as_deref(),
+                actor.commit_message.as_deref(),
+                actor.loro_peer_id,
                 &PathScope::unrestricted(),
             )?;
             let primary = outcome.primary_new_path.clone();
             Ok((
                 outcome,
-                resolver.logical_for_storage(&src_storage).as_str().to_owned(),
+                resolver
+                    .logical_for_storage(&src_storage)
+                    .as_str()
+                    .to_owned(),
                 dst_logical.as_str().to_owned(),
                 primary,
             ))
@@ -389,12 +527,16 @@ pub async fn attach_file(
         "provide 1–512 bytes of attachment description"
     );
     let alt = alt.replace('[', "(").replace(']', ")");
-    let filename = format!("{}.{extension}", notes_peer::workspace_path::slugify_label(&alt));
+    let filename = format!(
+        "{}.{extension}",
+        notes_peer::workspace_path::slugify_label(&alt)
+    );
     let tmp = TempBytesFile::write(&bytes, extension)?;
 
     let _guard = edit_lock.lock().await;
     let (display_path, storage_str, asset_path_str) =
         workspace.with_checkpoint(|store, files| {
+            let actor = resolve_actor(store, session)?;
             let resolver = crate::cli_path::load_path_resolver(store)?;
             let (logical, existing, hint) = resolve_existing_with_hint(path, &resolver)?;
             let Some(note_storage) = existing else {
@@ -402,20 +544,20 @@ pub async fn attach_file(
             };
             let companion_dir = resolver.companion_dir_for_storage(&note_storage);
             let hash_hex = blake3::hash(&bytes).to_hex().to_string();
-            let existing_assets = workspace_ops::live_assets_in_checkpoint(
-                &store.load(notes_peer::workspace::ASSETS_ROOM)?,
-            )
-            .unwrap_or_default();
-            let existing_pairs: Vec<(String, String)> = existing_assets
-                .values()
-                .map(|p| (p.as_str().to_owned(), String::new()))
-                .collect();
-            let asset_path = AssetPath::propose_in_dir(
-                &companion_dir,
-                &filename,
-                &existing_pairs,
-                &hash_hex,
-            )?;
+            let existing_pairs: Vec<(String, String)> =
+                if store.contains(notes_peer::workspace::ASSETS_ROOM)? {
+                    let catalog = notes_peer::workspace::AssetsCatalog::load(
+                        &store.load(notes_peer::workspace::ASSETS_ROOM)?.document,
+                    )?;
+                    catalog
+                        .entries()
+                        .map(|entry| (entry.path.as_str().to_owned(), entry.blake3_hex()))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let asset_path =
+                AssetPath::propose_in_dir(&companion_dir, &filename, &existing_pairs, &hash_hex)?;
             workspace_ops::import_asset_from_file(store, Some(files), &tmp.path, &asset_path)?;
 
             let text = read_existing_note(store, &note_storage)?.unwrap_or_default();
@@ -433,10 +575,23 @@ pub async fn attach_file(
             } else {
                 text
             };
-            let msg = session.map(EditSession::commit_message);
-            write_live_note_to_store(store, files, &note_storage, &updated, msg.as_deref())?;
+            let display_path = resolver
+                .logical_for_storage(&note_storage)
+                .as_str()
+                .to_owned();
+            commit_staged_notes(
+                store,
+                files,
+                vec![StagedNote {
+                    path: note_storage.clone(),
+                    display_path: display_path.clone(),
+                    original: Some(read_existing_note(store, &note_storage)?.unwrap_or_default()),
+                    next: Some(updated),
+                }],
+                &actor,
+            )?;
             Ok((
-                resolver.logical_for_storage(&note_storage).as_str().to_owned(),
+                display_path,
                 note_storage.as_str().to_owned(),
                 asset_path.as_str().to_owned(),
             ))
@@ -480,6 +635,7 @@ fn expand_checked_sync(
     if propagated.is_empty() {
         return Ok(staged);
     }
+    let resolver = crate::cli_path::load_path_resolver(store)?;
     for (path, new_md) in propagated {
         if let Some(existing) = staged
             .iter_mut()
@@ -490,7 +646,7 @@ fn expand_checked_sync(
             let original = read_existing_note(store, &path)?;
             if original.as_deref() != Some(new_md.as_str()) {
                 staged.push(StagedNote {
-                    display_path: format!("/{}", path.as_str()),
+                    display_path: resolver.logical_for_storage(&path).as_str().to_owned(),
                     path,
                     original,
                     next: Some(new_md),
@@ -525,6 +681,7 @@ fn commit_staged_notes(
     let mut checkpoints: Vec<(String, RoomCheckpoint)> = Vec::new();
     let mut projections: Vec<FileProjection> = Vec::new();
     let mut disk_deletes: Vec<(WorkspacePath, Option<blake3::Hash>)> = Vec::new();
+    let mut deleted_wps: Vec<WorkspacePath> = Vec::new();
     let mut deleted_paths: Vec<String> = Vec::new();
     let mut results: Vec<EditResult> = Vec::new();
 
@@ -553,6 +710,7 @@ fn commit_staged_notes(
                         pending: false,
                     });
                     disk_deletes.push((write.path.clone(), prev_expected));
+                    deleted_wps.push(write.path.clone());
                     deleted_paths.push(write.path.as_str().to_owned());
                 }
                 results.push(EditResult {
@@ -584,8 +742,11 @@ fn commit_staged_notes(
                 };
                 let is_empty = note_cp.document.oplog_vv().is_empty();
                 let text = note_cp.document.get_text("content");
-                if text.to_string() != new_text {
-                    text.update(&new_text, Default::default())?;
+                let text_changed = text.to_string() != new_text;
+                if text_changed || is_empty {
+                    if text_changed {
+                        text.update(&new_text, Default::default())?;
+                    }
                     let meta = note_cp.document.get_map("note");
                     if is_empty {
                         meta.insert("created", true)?;
@@ -645,9 +806,57 @@ fn commit_staged_notes(
         let _ = folder.load_room(room);
     }
     if !deleted_paths.is_empty() {
+        workspace_ops::delete_unreferenced_assets_for_deleted_notes(
+            store,
+            Some(files),
+            &deleted_wps,
+        )?;
         let _ = workspace_ops::reconcile_deleted_layout_paths(store, Some(files), &deleted_paths);
     }
     Ok(results)
+}
+
+fn validate_plugin_property_value(
+    desc: &notes_peer::plugins::ffi::FfiPluginPropertyDescriptor,
+    key: &str,
+    value: &Value,
+) -> Result<()> {
+    ensure!(
+        !desc.live_only,
+        "property `{key}` is read-only (computed by plugin `{}`)",
+        desc.plugin_id
+    );
+    if value.is_null() {
+        return Ok(());
+    }
+    match desc.property_type {
+        notes_peer::property_schema::FfiPropertyType::Boolean => match value {
+            Value::Bool(_) => Ok(()),
+            Value::String(s)
+                if matches!(
+                    s.trim().to_ascii_lowercase().as_str(),
+                    "" | "false" | "0" | "no" | "true" | "1" | "yes"
+                ) =>
+            {
+                Ok(())
+            }
+            _ => bail!("invalid boolean value `{value}` for plugin property `{key}`"),
+        },
+        notes_peer::property_schema::FfiPropertyType::Number => {
+            ensure!(
+                value.is_number(),
+                "invalid number value `{value}` for plugin property `{key}`"
+            );
+            Ok(())
+        }
+        _ => {
+            ensure!(
+                value.is_string(),
+                "invalid string value `{value}` for plugin property `{key}`"
+            );
+            Ok(())
+        }
+    }
 }
 
 fn apply_plugin_mutations(
@@ -701,7 +910,10 @@ fn publish_presence(peer: &LocalNotes, path: &str, session: Option<&EditSession>
     );
 }
 
-fn resolve_actor(store: &mut CheckpointStore, session: Option<&EditSession>) -> Result<ActorContext> {
+fn resolve_actor(
+    store: &mut CheckpointStore,
+    session: Option<&EditSession>,
+) -> Result<ActorContext> {
     let commit_message = session.map(EditSession::commit_message);
     let verified_npub = session
         .and_then(|s| s.agent_proof.as_ref())
@@ -783,5 +995,117 @@ impl TempBytesFile {
 impl Drop for TempBytesFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use notes_peer::nostr_identity::{NostrKeypair, SignedAgentProof};
+
+    use super::*;
+
+    fn minimal_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
+        bytes.extend_from_slice(&[0u8; 32]);
+        bytes.extend_from_slice(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82");
+        bytes
+    }
+
+    #[tokio::test]
+    async fn non_member_agent_proof_is_rejected_on_edit_move_and_attach() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = dir.path().join("workspace.sqlite");
+        let notes = dir.path().join("notes");
+        std::fs::create_dir_all(&notes)?;
+
+        let founder = NostrKeypair::generate();
+        let outsider = NostrKeypair::generate();
+        let peer = Arc::new(LocalNotes::open_with_folder(
+            state.to_string_lossy().into_owned(),
+            notes.to_string_lossy().into_owned(),
+        )?);
+        let store = Arc::new(Mutex::new(CheckpointStore::open(&state)?));
+        let workspace = FolderWorkspace::from_shared_store(store.clone(), &state, &notes)?;
+        {
+            let mut guard = store.lock().unwrap();
+            let ep = iroh::SecretKey::generate().public();
+            notes_peer::group::create_with_nostr(
+                &mut guard,
+                "Team",
+                ep,
+                &founder.npub(),
+                "Founder",
+            )?;
+        }
+        peer.save_note("docs/plan.md".into(), "# Plan\n".into())?;
+
+        let edit_lock = tokio::sync::Mutex::new(());
+        let outsider_session = EditSession {
+            id: format!("agent:{}", outsider.npub()),
+            title: Some("Outsider".into()),
+            agent_proof: Some(SignedAgentProof::sign(&outsider, now_epoch_ms())),
+            actor: None,
+        };
+
+        let edit_err = apply_edits(
+            &workspace,
+            &peer,
+            &edit_lock,
+            vec![NotePatchEntry {
+                path: "/docs/plan".into(),
+                patch: NotePatch {
+                    content: Some("# Hijacked\n".into()),
+                    ..Default::default()
+                },
+            }],
+            Some(&outsider_session),
+        )
+        .await
+        .expect_err("non-member edit must fail");
+        assert!(
+            edit_err.to_string().contains("not an active member"),
+            "{edit_err}"
+        );
+
+        let move_err = apply_move(
+            &workspace,
+            &peer,
+            &edit_lock,
+            "/docs/plan",
+            "/archive/plan",
+            Some(&outsider_session),
+        )
+        .await
+        .expect_err("non-member move must fail");
+        assert!(
+            move_err.to_string().contains("not an active member"),
+            "{move_err}"
+        );
+
+        let attach_err = attach_file(
+            &workspace,
+            &peer,
+            &edit_lock,
+            "/docs/plan",
+            minimal_png(),
+            "Outsider Image",
+            Some(&outsider_session),
+        )
+        .await
+        .expect_err("non-member attach must fail");
+        assert!(
+            attach_err.to_string().contains("not an active member"),
+            "{attach_err}"
+        );
+
+        let content = workspace.with_checkpoint(|store, _| {
+            read_existing_note(store, &WorkspacePath::parse("docs/plan.md")?)
+        })?;
+        assert_eq!(content.as_deref(), Some("# Plan\n"));
+        assert!(peer.list_assets()?.is_empty());
+        Ok(())
     }
 }

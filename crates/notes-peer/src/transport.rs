@@ -25,8 +25,7 @@ pub enum PeerNetwork {
 
 impl PeerNetwork {
     pub async fn bind(&self, key: SecretKey, port: u16) -> Result<Endpoint> {
-        self.bind_with_alpns(key, port, &[ALPN, BLOB_ALPN_V2])
-            .await
+        self.bind_with_alpns(key, port, &[ALPN, BLOB_ALPN_V2]).await
     }
 
     pub async fn bind_with_alpn(&self, key: SecretKey, port: u16, alpn: &[u8]) -> Result<Endpoint> {
