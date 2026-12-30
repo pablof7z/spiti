@@ -207,6 +207,66 @@ fn spiti_open_resolves_local_dirs_files_drafts_and_bare_slash_without_daemon() {
 }
 
 #[test]
+fn saved_command_run_passes_registered_workspace_and_prompt_policy_over_ipc() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("Home");
+    let descendant = home.join("Projects");
+    let studio = tmp.path().join("Studio");
+    fs::create_dir_all(&descendant).unwrap();
+    fs::create_dir(&studio).unwrap();
+    let ws_base = tmp.path().join("spiti");
+    let home_id = spiti_host::local_workspaces::register_or_resolve_in(&ws_base, &home)
+        .unwrap()
+        .record
+        .id;
+    spiti_host::local_workspaces::register_or_resolve_in(&ws_base, &studio).unwrap();
+    let socket = tmp.path().join("mac-app.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let peer = thread::spawn(move || {
+        for allow_prompt in [false, true] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["command"], "run-local-command");
+            assert_eq!(request["params"]["local_workspace_id"], home_id);
+            assert!(request["params"]["workspace_address"].is_null());
+            assert_eq!(request["params"]["id"], "/.commands/capture");
+            assert_eq!(request["params"]["path"], "/Projects/Trip");
+            assert_eq!(request["params"]["allow_prompt"], allow_prompt);
+            assert_eq!(request["params"]["arguments"]["1.uri"], "/Inbox");
+            writeln!(stream, "{{\"ok\":true,\"result\":\"home\"}}").unwrap();
+        }
+    });
+    for flags in [&["--no-prompt"][..], &[]] {
+        let run = Command::new(spiti_bin())
+            .env("SPITI_APP_SOCKET", &socket)
+            .env("SPITI_WORKSPACES_BASE_DIR", &ws_base)
+            .env("SPITI_NO_AUTOSTART", "1")
+            .env("SPITI_WORKSPACE", "Studio")
+            .args([
+                "run",
+                "/.commands/capture",
+                "1.uri=/Inbox",
+                "--path",
+                "/Projects/Trip",
+                "--folder",
+            ])
+            .arg(&descendant)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "home");
+    }
+    peer.join().unwrap();
+}
+
+#[test]
 fn command_file_cli_routes_descendants_to_the_registered_workspace_and_passes_revisions() {
     let tmp = TempDir::new().unwrap();
     let workspace = tmp.path().join("Workspace");

@@ -563,6 +563,10 @@ pub(crate) struct RunArgs {
     #[arg(long, value_name = "PATH")]
     pub(crate) path: Option<String>,
 
+    /// Run a saved command in the registered local workspace containing this folder
+    #[arg(long, value_name = "DIRECTORY", conflicts_with_all = ["group", "list", "complete"])]
+    pub(crate) folder: Option<PathBuf>,
+
     /// Optional author identity for plugin actions (defaults to SPITI_SESSION_ID or "agent")
     #[arg(long, value_name = "AUTHOR")]
     pub(crate) author: Option<String>,
@@ -1597,6 +1601,40 @@ pub(crate) fn generate_completions(shell: Shell) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_picks_a_local_folder_or_a_linked_workspace() {
+        let parsed = parse_cli_from([
+            "spiti",
+            "run",
+            "/.commands/capture",
+            "1.uri=/Inbox",
+            "--folder",
+            "/tmp/Home/Projects",
+            "--no-prompt",
+        ]);
+        let ParseOutcome::Run(cli) = parsed else {
+            panic!("expected run command");
+        };
+        let Some(Command::Run(args)) = cli.command else {
+            panic!("expected command arguments");
+        };
+        assert_eq!(args.folder, Some(PathBuf::from("/tmp/Home/Projects")));
+        assert_eq!(args.args, ["1.uri=/Inbox"]);
+        assert!(args.no_prompt);
+        assert!(!matches!(
+            parse_cli_from([
+                "spiti",
+                "run",
+                "/.commands/capture",
+                "--folder",
+                "/tmp/Home",
+                "--workspace",
+                "Studio",
+            ]),
+            ParseOutcome::Run(_)
+        ));
+    }
 
     #[test]
     fn clap_schema_is_valid() {

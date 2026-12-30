@@ -39,6 +39,8 @@ pub struct MacUiRunParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_address: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invocation_context: Option<CommandInvocationContext>,
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub arguments: serde_json::Map<String, serde_json::Value>,

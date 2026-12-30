@@ -64,19 +64,9 @@ pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
 
     use super::{MAX_STDIN_BYTES, print_json, read_text};
 
-    let folder = args
-        .folder
-        .canonicalize()
-        .context("resolve workspace folder")?;
-    ensure!(folder.is_dir(), "workspace path is not a directory");
     let base = local_workspaces::default_workspaces_base_dir()?;
     let records = local_workspaces::load_registry(&base)?;
-    let (workspace, _) = local_workspaces::find_enclosing_workspace(&records, &folder)
-        .context("open this workspace in Spiti+ before editing command files")?;
-    ensure!(
-        workspace.group_id.is_none(),
-        "shared command files are unavailable"
-    );
+    let workspace = resolve_registered_folder(&args.folder, &records)?;
     let mut params = match args.action {
         Action::List => json!({"operation": "list"}),
         Action::Read { path } => json!({"operation": "read", "path": path}),
@@ -169,6 +159,24 @@ pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
     };
     params["workspace"] = json!(workspace.id);
     print_json(&send_request(params).await?)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn resolve_registered_folder<'a>(
+    folder: &std::path::Path,
+    records: &'a [spiti_host::local_workspaces::LocalWorkspaceRecord],
+) -> Result<&'a spiti_host::local_workspaces::LocalWorkspaceRecord> {
+    use anyhow::{Context, ensure};
+
+    let folder = folder.canonicalize().context("resolve workspace folder")?;
+    ensure!(folder.is_dir(), "workspace path is not a directory");
+    let (workspace, _) = spiti_host::local_workspaces::find_enclosing_workspace(records, &folder)
+        .context("open this workspace in Spiti+ before using saved commands")?;
+    ensure!(
+        workspace.group_id.is_none(),
+        "shared command files are unavailable"
+    );
+    Ok(workspace)
 }
 
 #[cfg(target_os = "macos")]

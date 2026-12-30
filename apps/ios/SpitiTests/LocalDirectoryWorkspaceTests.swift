@@ -159,6 +159,69 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
     }
 
     #if targetEnvironment(macCatalyst)
+    func testMacSavedCommandRunUsesTheRequestedLocalWorkspaceWindow() async throws {
+        final class Recorder: WorkspaceCommandDispatcher, CommandTargetCatalog {
+            var requests: [(CommandTarget, CommandInvocationInput)] = []
+
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+                requests.append((target, input))
+                return .executed(.string("home"))
+            }
+
+            func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+                ResolvedCommandTargetInfo(title: "Capture", subtitle: nil, systemImage: "command", isStale: false)
+            }
+        }
+
+        let temp = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let pool = WorkspacePool(storageDirectory: temp.appendingPathComponent("State"), sharingEnabled: false)
+        let router = WorkspaceCommandRouter()
+        pool.commandRouter = router
+
+        var recorders: [Recorder] = []
+        var workspaceIDs: [String] = []
+        var windows: [UUID] = []
+        for name in ["Home", "Studio"] {
+            let folder = temp.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let opened = try await pool.openLocalFolder(at: folder)
+            workspaceIDs.append(try XCTUnwrap(opened.location.localFolderShortID))
+            let window = UUID()
+            let scene = window.uuidString
+            let recorder = Recorder()
+            _ = router.register(
+                sceneID: scene, dispatcher: recorder,
+                capabilities: CommandMenuCapabilities(hasActiveWorkspace: true), catalog: recorder
+            )
+            pool.registerWindow(window, location: opened.location, isActive: true, windowSceneID: scene)
+            recorders.append(recorder)
+            windows.append(window)
+        }
+        let id = "/.commands/capture"
+        let request = try JSONSerialization.data(withJSONObject: [
+            "command": "run-local-command",
+            "params": [
+                "id": id, "activate": false, "local_workspace_id": workspaceIDs[0],
+                "path": "/Projects/Trip", "arguments": ["1.uri": "/Inbox"],
+            ],
+        ])
+        let command = try JSONDecoder().decode(MacAppCommand.self, from: request)
+        let response = await pool.handleCommand(command)
+        XCTAssertEqual(response.result, .string("home"))
+        XCTAssertEqual(recorders[0].requests.count, 1)
+        XCTAssertEqual(recorders[0].requests.first?.0, .command(id: id))
+        XCTAssertEqual(recorders[0].requests.first?.1.logicalPath, "/Projects/Trip")
+        XCTAssertEqual(recorders[0].requests.first?.1.arguments, ["1.uri": .string("/Inbox")])
+        XCTAssertTrue(recorders[1].requests.isEmpty)
+
+        _ = pool.windowRegistry.unregisterWindow(id: windows[0])
+        let unavailable = await pool.handleCommand(command)
+        XCTAssertTrue(unavailable.unavailable)
+        XCTAssertEqual(recorders[0].requests.count, 1)
+        XCTAssertTrue(recorders[1].requests.isEmpty)
+    }
+
     func testMacCommandFileIngressEditsTheRegisteredLocalWorkspace() async throws {
         let temp = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: temp) }

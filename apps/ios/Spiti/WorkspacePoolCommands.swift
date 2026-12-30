@@ -323,6 +323,15 @@ extension WorkspacePool {
         input.workspaceGroupID = targetGroupID
         input.allowPrompt = command.allowPrompt && command.activate
 
+        if let localWorkspaceID = command.localWorkspaceID {
+            guard targetGroupID == nil, WorkspaceCommandFileBridge.contains(command.id) else {
+                return .failure("A local workspace requires a saved command ID and no linked workspace.")
+            }
+            return await runLocalSavedCommand(
+                target, in: .localFolder(localWorkspaceID), input: input, activate: command.activate
+            )
+        }
+
         let destination = router.dispatchDestination(
             for: target, allowUnmanagedWindow: targetGroupID == nil
         )
@@ -365,6 +374,34 @@ extension WorkspacePool {
 
         let result = await router.dispatch(target, input: input, activate: command.activate)
         return finishCommand(result, activate: command.activate)
+    }
+
+    private func runLocalSavedCommand(
+        _ target: CommandTarget, in location: WorkspaceLocation, input: CommandInvocationInput, activate: Bool
+    ) async -> MacAppCommandResponse {
+        guard groupRegistry.entry(forLocation: location)?.isLocalOnly == true else {
+            return .unavailable("The requested local command workspace is unavailable.")
+        }
+        let windowID: UUID?
+        if let existingWindowID = windowRegistry.primaryWindowID(for: location) {
+            windowID = existingWindowID
+        } else if activate, commandRouter.openWorkspaceWindowIfAvailable(location) {
+            windowID = await windowRegistry.waitForWindow(at: location)
+        } else {
+            windowID = nil
+        }
+        guard let windowID, let sceneID = await waitForCommandScene(windowID: windowID),
+              windowRegistry.location(for: windowID) == location,
+              windowRegistry.sceneID(for: windowID) == sceneID,
+              groupRegistry.entry(forLocation: location)?.isLocalOnly == true,
+              let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) else {
+            return .unavailable("No command window for the requested local workspace.")
+        }
+        if input.allowPrompt,
+           let session = UIApplication.shared.openSessions.first(where: { $0.persistentIdentifier == sceneID }) {
+            UIApplication.shared.requestSceneSessionActivation(session, userActivity: nil, options: nil, errorHandler: nil)
+        }
+        return finishCommand(await dispatcher.dispatch(target, input: input), activate: activate)
     }
 
     func finishCommand(_ result: CommandDispatchResult, activate: Bool = false) -> MacAppCommandResponse {
