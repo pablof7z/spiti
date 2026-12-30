@@ -551,7 +551,7 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(session.boundArguments[CommandParameterID.disposition], .string("new-tab"))
     }
 
-    func testRuntimePromptingContractSingleMissingJumpsAndLeftArrowUnwindsToFullParameterList() throws {
+    func testRuntimePromptingFocusesFirstMissingInputAndSupportsBackNavigation() throws {
         let params: [CommandParameter] = [
             CommandParameter(id: "action", placeholder: "action", kind: .entity, isOptional: false),
             CommandParameter(id: "agent", placeholder: "agent", kind: .entity, isOptional: false),
@@ -605,7 +605,7 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(singleMissingExec.activate(row: agentChoice, via: .select), .execute(refreshSelectorID: nil))
         XCTAssertEqual(singleMissingExec.boundArguments["agent"], .string("delta"))
 
-        // 3. Multiple required parameters missing -> opens .parameterList focused on the first missing parameter.
+        // 3. Multiple missing inputs start in the first input’s picker.
         let multiMissingStep = CommandBindingStep(
             commandID: "plugin.demo.send",
             title: "Send",
@@ -616,8 +616,7 @@ final class LauncherDrillDownTests: XCTestCase {
             steps: [multiMissingStep],
             baseTarget: .command(id: "plugin.demo.send")
         ))
-        XCTAssertEqual(multiMissing.mode, .parameterList)
-        XCTAssertEqual(multiMissing.selectedRowID, "option.param.action")
+        XCTAssertEqual(multiMissing.mode, .parameterValue(parameterID: "action", executeWhenReady: true))
     }
 
     func testRightArrowOnSavedCommandOpensBoundParametersAndRefreshesPluginDynamicParameters() async throws {

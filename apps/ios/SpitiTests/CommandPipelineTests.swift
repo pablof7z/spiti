@@ -761,6 +761,11 @@ final class CommandPipelineTests: XCTestCase {
 
     func testSavedCaptureAndOpenUsesTheCreatedNotesURIWithoutPrompting() async throws {
         let store = try makeCommandPipelineTestStore()
+        #if targetEnvironment(macCatalyst)
+        let pool = WorkspacePool(storageDirectory: store.markdownFolderURL.deletingLastPathComponent(), sharingEnabled: false)
+        pool.registerPoolAppCommands()
+        defer { withExtendedLifetime(pool) {} }
+        #endif
         store.edit("projects/seed.md", text: "# Seed\n")
         let workspace = WorkspaceRootView(
             store: store,
@@ -809,6 +814,11 @@ final class CommandPipelineTests: XCTestCase {
 
     func testPipelineReadinessRejectsMissingAndUnknownInputsBeforeDispatch() async throws {
         let store = try makeCommandPipelineTestStore()
+        #if targetEnvironment(macCatalyst)
+        let pool = WorkspacePool(storageDirectory: store.markdownFolderURL.deletingLastPathComponent(), sharingEnabled: false)
+        pool.registerPoolAppCommands()
+        defer { withExtendedLifetime(pool) {} }
+        #endif
         store.edit("projects/first.md", text: "# First\n")
         store.edit("projects/second.md", text: "# Second\n")
         let focus = WorkspaceLayoutID(rawValue: "focus")

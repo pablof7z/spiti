@@ -236,10 +236,7 @@ struct LauncherCommandSession: Equatable, Sendable {
         )
     }
 
-    /// Opens a session following the interactive runtime prompting contract:
-    /// - 0 missing required parameters -> returns `nil` (caller executes immediately)
-    /// - 1 missing required parameter -> jumps straight to `.parameterValue(..., executeWhenReady: true)`
-    /// - >1 missing required parameters -> opens `.parameterList` focused on the first missing parameter
+    /// Opens the first required input and advances through missing inputs before execution.
     static func promptingForMissingRequired(
         steps: [CommandBindingStep],
         baseTarget: CommandTarget,
@@ -258,17 +255,7 @@ struct LauncherCommandSession: Equatable, Sendable {
             canSaveAsCommand: canSaveAsCommand,
             snapshot: snapshot
         )
-        let missing = session.unboundRequiredSlots
-        guard !missing.isEmpty else { return nil }
-        if missing.count == 1 {
-            session.activeStepIndex = missing[0].stepIndex
-            session.enterParameterValue(parameterID: missing[0].parameter.id, executeWhenReady: true)
-        } else {
-            session.activeStepIndex = missing[0].stepIndex
-            session.mode = .parameterList
-            session.selectedRowID = session.parameterRowID(stepIndex: missing[0].stepIndex, parameterID: missing[0].parameter.id)
-        }
-        return session
+        return session.focusNextRequiredInput() ? session : nil
     }
 
     // MARK: - Active Step Accessors
@@ -916,21 +903,10 @@ struct LauncherCommandSession: Equatable, Sendable {
                 : .updatedValue(refreshSelectorID: refreshSelectorID)
         }
         if executeWhenReady {
-            let missing = unboundRequiredSlots
-            if missing.isEmpty {
-                mode = .parameterList
-                selectedRowID = nextSelection
-                return .execute(refreshSelectorID: nil)
-            }
-            if missing.count == 1 {
-                activeStepIndex = missing[0].stepIndex
-                enterParameterValue(parameterID: missing[0].parameter.id, executeWhenReady: true)
-                return .drilled
-            }
-            activeStepIndex = missing[0].stepIndex
+            if focusNextRequiredInput() { return .drilled }
             mode = .parameterList
-            selectedRowID = parameterRowID(stepIndex: missing[0].stepIndex, parameterID: missing[0].parameter.id)
-            return .updatedValue(refreshSelectorID: nil)
+            selectedRowID = nextSelection
+            return .execute(refreshSelectorID: nil)
         }
         mode = .parameterList
         selectedRowID = nextSelection
@@ -983,24 +959,16 @@ struct LauncherCommandSession: Equatable, Sendable {
         }
     }
 
-    /// Attempts to run from `.parameterList`:
-    /// - 0 missing required -> ready to execute (`true`)
-    /// - 1 missing required -> jumps straight into `.parameterValue(..., executeWhenReady: true)`
-    /// - >1 missing required -> stays in `.parameterList` and selects the first missing parameter
+    /// Runs immediately when ready. Otherwise it opens the next required input.
     mutating func prepareForExecution() -> Bool {
-        let missing = unboundRequiredSlots
-        if missing.isEmpty {
-            return true
-        }
-        if missing.count == 1 {
-            activeStepIndex = missing[0].stepIndex
-            enterParameterValue(parameterID: missing[0].parameter.id, executeWhenReady: true)
-            return false
-        }
-        activeStepIndex = missing[0].stepIndex
-        mode = .parameterList
-        selectedRowID = parameterRowID(stepIndex: missing[0].stepIndex, parameterID: missing[0].parameter.id)
-        return false
+        !focusNextRequiredInput()
+    }
+
+    private mutating func focusNextRequiredInput() -> Bool {
+        guard let missing = unboundRequiredSlots.first else { return false }
+        activeStepIndex = missing.stepIndex
+        enterParameterValue(parameterID: missing.parameter.id, executeWhenReady: true)
+        return true
     }
 
     /// Updates `workspace.open-uri` base parameters after its URI changes and prunes any bound
