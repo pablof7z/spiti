@@ -1,6 +1,10 @@
 #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
 import NotesPeer
 import SwiftUI
+#if targetEnvironment(macCatalyst)
+import CoreFoundation
+import UIKit
+#endif
 
 enum UIReviewScenario: String {
     case inviteWelcome = "invite-welcome"
@@ -41,6 +45,38 @@ enum UIReviewScenario: String {
 }
 
 enum SpitiReviewFixtures {
+    #if targetEnvironment(macCatalyst)
+    @MainActor private static var nextCapture = 1
+
+    /// Exports the actual synthetic UIKit window for the macOS UI review runner.
+    @MainActor
+    private static func registerWindowCapture() {
+        guard let directory = reviewStorageDirectory(), UIReviewScenario.current == .sidebarShowcase else { return }
+        let notification = "app.pfer.spiti.ui-review.capture.\(directory.lastPathComponent)"
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
+            Task { @MainActor in SpitiReviewFixtures.captureWindow() }
+        }, notification as CFString, nil, .deliverImmediately)
+    }
+
+    @MainActor
+    private static func captureWindow() {
+        let sceneID = ActiveSceneTracker.shared.currentKeySceneID()
+        guard let directory = reviewStorageDirectory(),
+              let window = DocumentPickerPresenter.topMostViewController(preferredSceneID: sceneID)?.view.window,
+              !window.bounds.isEmpty else { return }
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let file = directory.appendingPathComponent("review-window-\(nextCapture).png")
+        guard let data = image.pngData(), (try? data.write(to: file, options: .atomic)) != nil else { return }
+        nextCapture += 1
+        let acknowledgment = "app.pfer.spiti.ui-review.captured.\(directory.lastPathComponent)"
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: acknowledgment as CFString), nil, nil, true
+        )
+    }
+    #endif
+
     static var downloadStatus: WorkspaceDownload.Status? {
         guard reviewStorageDirectory() != nil,
               UIReviewScenario.current == .sampleWorkspace,
@@ -54,6 +90,9 @@ enum SpitiReviewFixtures {
 
     @MainActor
     static func configurePool(_ pool: WorkspacePool) {
+        #if targetEnvironment(macCatalyst)
+        registerWindowCapture()
+        #endif
         if reviewStorageDirectory() != nil, UIReviewScenario.current == .sampleWorkspace,
            ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_AGENT_EDITS"] == "1" {
             pool.onSessionCreated = { session in

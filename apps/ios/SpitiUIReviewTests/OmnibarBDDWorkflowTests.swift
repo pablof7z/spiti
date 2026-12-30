@@ -1,5 +1,6 @@
 #if canImport(AppKit)
 import AppKit
+import CoreFoundation
 #elseif canImport(UIKit)
 import UIKit
 #endif
@@ -58,8 +59,37 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         #endif
     }
 
+    #if os(macOS)
+    private var nextCapture = 1
+    #endif
+
+    @MainActor
     private func capture(_ name: String, in app: XCUIApplication) {
+        #if os(macOS)
+        guard let reviewID = app.launchEnvironment["SPITI_UI_REVIEW_ID"], UUID(uuidString: reviewID) != nil else {
+            XCTFail("Missing synthetic workspace identifier for \(name)")
+            return
+        }
+        let arrived = XCTestExpectation(description: "App captured \(name)")
+        let observer = Unmanaged.passUnretained(arrived).toOpaque()
+        let notification = CFNotificationName(rawValue: "app.pfer.spiti.ui-review.capture.\(reviewID)" as CFString)
+        let acknowledgment = CFNotificationName(rawValue: "app.pfer.spiti.ui-review.captured.\(reviewID)" as CFString)
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterAddObserver(center, observer, { _, observer, _, _, _ in
+            guard let observer else { return }
+            Unmanaged<XCTestExpectation>.fromOpaque(observer).takeUnretainedValue().fulfill()
+        }, acknowledgment.rawValue, nil, .deliverImmediately)
+        defer { CFNotificationCenterRemoveObserver(center, observer, acknowledgment, nil) }
+        CFNotificationCenterPostNotification(center, notification, nil, nil, true)
+        guard XCTWaiter.wait(for: [arrived], timeout: 5) == .completed else {
+            XCTFail("Synthetic app window did not produce \(name)")
+            return
+        }
+        let attachment = XCTAttachment(string: "\(reviewID)/review-window-\(nextCapture).png")
+        nextCapture += 1
+        #else
         let attachment = XCTAttachment(screenshot: app.screenshot())
+        #endif
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
