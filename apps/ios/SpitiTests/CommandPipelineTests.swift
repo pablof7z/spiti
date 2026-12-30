@@ -2297,6 +2297,98 @@ final class CommandPipelineTests: XCTestCase {
             XCTFail("Expected .workspace when keySceneIDProvider returns a registered scene")
         }
     }
+
+    @MainActor
+    func testMacCatalystLiveMultiWindowInteractiveHotkeysRouteToFocusedScene() async throws {
+        final class SceneRecordingDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
+            var dispatchedTargets: [CommandTarget] = []
+            func dispatch(_ target: CommandTarget, input: CommandInvocationInput) async -> CommandDispatchResult {
+                dispatchedTargets.append(target)
+                return .executed(nil)
+            }
+            func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+                ResolvedCommandTargetInfo(title: "LiveScene", subtitle: nil, systemImage: "command", isStale: false)
+            }
+        }
+
+        func connectedWindowScenes() -> [UIWindowScene] {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        }
+
+        let initialScenes = connectedWindowScenes()
+        guard let sceneA = initialScenes.first else {
+            XCTFail("Expected at least one connected UIWindowScene in Mac Catalyst test host")
+            return
+        }
+        let initialIDs = Set(initialScenes.map { $0.session.persistentIdentifier })
+
+        UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil, errorHandler: nil)
+
+        var createdScene: UIWindowScene?
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if let found = connectedWindowScenes().first(where: { !initialIDs.contains($0.session.persistentIdentifier) }),
+               found.keyWindow != nil {
+                createdScene = found
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let sceneB = try XCTUnwrap(createdScene, "Expected second UIWindowScene to open in Mac Catalyst test host")
+        defer {
+            UIApplication.shared.requestSceneSessionDestruction(sceneB.session, options: nil, errorHandler: nil)
+        }
+
+        let sceneAID = sceneA.session.persistentIdentifier
+        let sceneBID = sceneB.session.persistentIdentifier
+
+        var didBecomeKeyCount = 0
+        let keyObs = NotificationCenter.default.addObserver(
+            forName: UIWindow.didBecomeKeyNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            didBecomeKeyCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(keyObs) }
+
+        let tracker = ActiveSceneTracker()
+        let router = WorkspaceCommandRouter(tracker: tracker)
+        let dispA = SceneRecordingDispatcher()
+        let dispB = SceneRecordingDispatcher()
+        let tokenA = router.register(sceneID: sceneAID, dispatcher: dispA, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true, hasToggleSidebar: true), catalog: dispA)
+        let tokenB = router.register(sceneID: sceneBID, dispatcher: dispB, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true, hasToggleSidebar: true), catalog: dispB)
+        defer {
+            router.unregister(sceneID: sceneAID, token: tokenA)
+            router.unregister(sceneID: sceneBID, token: tokenB)
+        }
+
+        // Focus sceneB
+        UIApplication.shared.requestSceneSessionActivation(sceneB.session, userActivity: nil, options: nil, errorHandler: nil)
+        sceneB.keyWindow?.makeKeyAndVisible()
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        let diagB = "after-focus-B: sceneA.isKey=\(String(describing: sceneA.keyWindow?.isKeyWindow)) sceneB.isKey=\(String(describing: sceneB.keyWindow?.isKeyWindow)) sceneA.state=\(sceneA.activationState.rawValue) sceneB.state=\(sceneB.activationState.rawValue) didBecomeKeyCount=\(didBecomeKeyCount)"
+        _ = await router.dispatch(.command(id: CommandID.launcher), input: .interactive())
+        _ = await router.dispatch(.command(id: CommandID.toggleSidebar), input: .interactive())
+
+        XCTAssertEqual(dispB.dispatchedTargets, [.command(id: CommandID.launcher), .command(id: CommandID.toggleSidebar)], "Expected sceneB to receive hotkeys while focused (\(diagB))")
+        XCTAssertTrue(dispA.dispatchedTargets.isEmpty, "Expected sceneA not to receive hotkeys while sceneB is focused (\(diagB))")
+
+        // Now focus sceneA
+        dispA.dispatchedTargets.removeAll()
+        dispB.dispatchedTargets.removeAll()
+        UIApplication.shared.requestSceneSessionActivation(sceneA.session, userActivity: nil, options: nil, errorHandler: nil)
+        sceneA.keyWindow?.makeKeyAndVisible()
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        let diagA = "after-focus-A: sceneA.isKey=\(String(describing: sceneA.keyWindow?.isKeyWindow)) sceneB.isKey=\(String(describing: sceneB.keyWindow?.isKeyWindow)) sceneA.state=\(sceneA.activationState.rawValue) sceneB.state=\(sceneB.activationState.rawValue) didBecomeKeyCount=\(didBecomeKeyCount)"
+        _ = await router.dispatch(.command(id: CommandID.launcher), input: .interactive())
+        _ = await router.dispatch(.command(id: CommandID.toggleSidebar), input: .interactive())
+
+        XCTAssertEqual(dispA.dispatchedTargets, [.command(id: CommandID.launcher), .command(id: CommandID.toggleSidebar)], "Expected sceneA to receive hotkeys while focused (\(diagA))")
+        XCTAssertTrue(dispB.dispatchedTargets.isEmpty, "Expected sceneB not to receive hotkeys while sceneA is focused (\(diagA))")
+    }
     #endif
 }
 
