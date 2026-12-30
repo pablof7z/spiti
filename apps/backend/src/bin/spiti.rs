@@ -1467,7 +1467,8 @@ fn has_blocked_tree_result(resp: &serde_json::Value) -> bool {
 
 async fn run_move(socket: &Path, group: Option<String>, args: MoveArgs) -> Result<()> {
     ensure!(
-        !notes_peer::is_command_file_path(&args.src) && !notes_peer::is_command_file_path(&args.dst),
+        !notes_peer::is_command_file_path(&args.src)
+            && !notes_peer::is_command_file_path(&args.dst),
         "Use the command file editor to change a command title. Command file paths are immutable."
     );
     let resolved = resolved_cli_write_session();

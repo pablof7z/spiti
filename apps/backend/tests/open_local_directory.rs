@@ -280,7 +280,8 @@ fn command_file_copy_routes_only_to_a_registered_local_destination() {
     let home = tmp.path().join("Home");
     let studio = tmp.path().join("Studio");
     let archive = tmp.path().join("Archive");
-    for folder in [&home, &studio, &archive] {
+    let denied_folder = tmp.path().join("Denied");
+    for folder in [&home, &studio, &archive, &denied_folder] {
         fs::create_dir(folder).unwrap();
     }
     let base = tmp.path().join("spiti");
@@ -290,33 +291,45 @@ fn command_file_copy_routes_only_to_a_registered_local_destination() {
     let destination = spiti_host::local_workspaces::register_or_resolve_in(&base, &studio)
         .unwrap()
         .record;
+    let archive_record = spiti_host::local_workspaces::register_or_resolve_in(&base, &archive)
+        .unwrap()
+        .record;
     let socket = tmp.path().join("mac-app.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let peer = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line).unwrap();
-        let request: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(request["command"], "command-file");
-        assert_eq!(request["params"]["operation"], "copy");
-        assert_eq!(request["params"]["workspace"], source.id);
-        assert_eq!(request["params"]["destination"], destination.id);
-        assert_eq!(request["params"]["path"], "/.commands/focus-layout");
-        assert_eq!(request["params"]["revision"], "approved");
+        let copied = serde_json::json!({"ok": true, "result": {"path": "/.commands/studio-copy"}});
+        let conflict = serde_json::json!({"ok": false, "error": "Command file revision conflict"});
+        for (destination_id, response) in [
+            (&destination.id, &copied),
+            (&destination.id, &copied),
+            (&archive_record.id, &conflict),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["command"], "command-file");
+            assert_eq!(request["params"]["operation"], "copy");
+            assert_eq!(request["params"]["workspace"], source.id);
+            assert_eq!(request["params"]["destination"], destination_id.as_str());
+            assert_eq!(request["params"]["path"], "/.commands/focus-layout");
+            assert_eq!(request["params"]["revision"], "approved");
+            assert_eq!(
+                request["params"]["operation_id"],
+                "59d7404b-fbbb-4aa3-8a4c-42d107cb227a"
+            );
+            writeln!(stream, "{response}").unwrap();
+        }
+        listener.set_nonblocking(true).unwrap();
         assert_eq!(
-            request["params"]["operation_id"],
-            "59d7404b-fbbb-4aa3-8a4c-42d107cb227a"
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
         );
-        writeln!(
-            stream,
-            "{}",
-            serde_json::json!({"ok": true, "result": {"path": "/.commands/studio-copy"}})
-        )
-        .unwrap();
     });
 
-    let copy = |to: &PathBuf| {
-        Command::new(spiti_bin())
+    let copy = |destinations: &[&PathBuf]| {
+        let mut command = Command::new(spiti_bin());
+        command
             .env("SPITI_APP_SOCKET", &socket)
             .env("SPITI_WORKSPACES_BASE_DIR", &base)
             .env("SPITI_NO_AUTOSTART", "1")
@@ -329,13 +342,13 @@ fn command_file_copy_routes_only_to_a_registered_local_destination() {
                 "approved",
                 "--operation-id",
                 "59d7404b-fbbb-4aa3-8a4c-42d107cb227a",
-                "--to",
-            ])
-            .arg(to)
-            .output()
-            .unwrap()
+            ]);
+        for destination in destinations {
+            command.arg("--to").arg(destination);
+        }
+        command.output().unwrap()
     };
-    let copied = copy(&studio);
+    let copied = copy(&[&studio]);
     assert!(
         copied.status.success(),
         "{}",
@@ -345,9 +358,19 @@ fn command_file_copy_routes_only_to_a_registered_local_destination() {
         serde_json::from_slice::<Value>(&copied.stdout).unwrap()["path"],
         "/.commands/studio-copy"
     );
+    let retried = copy(&[&denied_folder, &studio, &archive]);
+    assert!(!retried.status.success());
+    let outcomes: Value = serde_json::from_slice(&retried.stdout).unwrap();
+    assert_eq!(outcomes[0]["destination"], denied_folder.to_str().unwrap());
+    assert_eq!(
+        outcomes[0]["error"],
+        "The requested destination workspace is unavailable."
+    );
+    assert_eq!(outcomes[1]["receipt"]["path"], "/.commands/studio-copy");
+    assert_eq!(outcomes[2]["error"], "Command file revision conflict");
     peer.join().unwrap();
 
-    let denied = copy(&archive);
+    let denied = copy(&[&denied_folder]);
     assert!(!denied.status.success());
     let error = String::from_utf8_lossy(&denied.stderr);
     assert!(error.contains("destination workspace is unavailable"));

@@ -33,15 +33,16 @@ enum Action {
         revision: String,
         document: PathBuf,
     },
-    /// Copy an approved revision to another registered local workspace
+    /// Copy an approved revision to registered local workspaces
     Copy {
         path: String,
         #[arg(long)]
         revision: String,
         #[arg(long)]
         operation_id: Uuid,
-        #[arg(long)]
-        to: PathBuf,
+        /// Destination workspace directory. Repeat for multiple destinations.
+        #[arg(long, required = true)]
+        to: Vec<PathBuf>,
     },
     /// Delete a command using its read revision
     Delete {
@@ -55,12 +56,9 @@ enum Action {
 pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
     use anyhow::{Context, ensure};
     use serde_json::json;
-    use spiti_host::{
-        local_workspaces,
-        mac_ipc::{MAX_MAC_UI_REQUEST_BYTES, MacUiCommandRequest},
-    };
+    use spiti_host::local_workspaces;
 
-    use super::{MAX_STDIN_BYTES, mac_app, print_json, read_text};
+    use super::{MAX_STDIN_BYTES, print_json, read_text};
 
     let folder = args
         .folder
@@ -99,19 +97,51 @@ pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
             operation_id,
             to,
         } => {
-            let denied = || anyhow::anyhow!("The requested destination workspace is unavailable.");
-            let to = to.canonicalize().map_err(|_| denied())?;
-            ensure!(to.is_dir(), denied());
-            let (destination, _) =
-                local_workspaces::find_enclosing_workspace(&records, &to).ok_or_else(denied)?;
-            ensure!(destination.group_id.is_none(), denied());
-            json!({
-                "operation": "copy",
-                "path": path,
-                "revision": revision,
-                "operation_id": operation_id,
-                "destination": destination.id,
-            })
+            let multiple = to.len() > 1;
+            let mut outcomes = Vec::new();
+            let mut all_copied = true;
+            for target in to {
+                let destination = target.canonicalize().ok().filter(|path| path.is_dir());
+                let destination = destination
+                    .as_deref()
+                    .and_then(|path| local_workspaces::find_enclosing_workspace(&records, path))
+                    .map(|(record, _)| record)
+                    .filter(|record| record.group_id.is_none());
+                let result = if let Some(destination) = destination {
+                    send_request(json!({
+                        "operation": "copy",
+                        "workspace": workspace.id,
+                        "path": path,
+                        "revision": revision,
+                        "operation_id": operation_id,
+                        "destination": destination.id,
+                    }))
+                    .await
+                } else {
+                    Err(anyhow::anyhow!(
+                        "The requested destination workspace is unavailable."
+                    ))
+                };
+                if !multiple {
+                    return print_json(&result?);
+                }
+                let destination = target.to_string_lossy();
+                match result {
+                    Ok(receipt) => {
+                        outcomes.push(json!({"destination": destination, "receipt": receipt}));
+                    }
+                    Err(error) => {
+                        all_copied = false;
+                        outcomes.push(json!({
+                            "destination": destination,
+                            "error": error.to_string(),
+                        }));
+                    }
+                }
+            }
+            print_json(&outcomes)?;
+            ensure!(all_copied, "One or more command copies did not complete.");
+            return Ok(());
         }
         Action::Delete { path, revision } => json!({
             "operation": "delete",
@@ -120,6 +150,16 @@ pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
         }),
     };
     params["workspace"] = json!(workspace.id);
+    print_json(&send_request(params).await?)
+}
+
+#[cfg(target_os = "macos")]
+async fn send_request(params: serde_json::Value) -> Result<serde_json::Value> {
+    use anyhow::{Context, ensure};
+    use spiti_host::mac_ipc::{MAX_MAC_UI_REQUEST_BYTES, MacUiCommandRequest};
+
+    use super::mac_app;
+
     let request = MacUiCommandRequest {
         command: "command-file".into(),
         params: Some(params),
@@ -135,11 +175,9 @@ pub(crate) async fn run(args: CommandFileArgs) -> Result<()> {
         mac_app::ResponseWait::UntilComplete,
     )
     .await?;
-    print_json(
-        &response
-            .result
-            .context("Spiti+ returned no command file result")?,
-    )
+    response
+        .result
+        .context("Spiti+ returned no command file result")
 }
 
 #[cfg(not(target_os = "macos"))]
