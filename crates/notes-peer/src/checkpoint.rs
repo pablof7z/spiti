@@ -16,7 +16,7 @@ use crate::{
     group::PEOPLE_ROOM,
     logical_path::{LogicalPath, PathResolver},
     search_index,
-    workspace::CATALOG_ROOM,
+    workspace::{CATALOG_ROOM, SETTINGS_ROOM},
     workspace_path::WorkspacePath,
 };
 
@@ -1824,7 +1824,7 @@ impl CheckpointStore {
         }
         if checkpoints
             .iter()
-            .any(|(room, _)| matches!(*room, PEOPLE_ROOM | CATALOG_ROOM))
+            .any(|(room, _)| matches!(*room, PEOPLE_ROOM | CATALOG_ROOM | SETTINGS_ROOM))
         {
             self.access.send_replace(());
         }

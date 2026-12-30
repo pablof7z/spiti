@@ -241,6 +241,28 @@ impl Catalog {
         contains_active_id(document, id)
     }
 
+    pub(crate) fn active_ids(document: &LoroDoc) -> Result<HashSet<Uuid>> {
+        let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
+            bail!("invalid workspace catalog");
+        };
+        let LoroValue::Map(tombstones) = document.get_map(TOMBSTONES).get_deep_value() else {
+            bail!("invalid workspace tombstones");
+        };
+        let mut active = HashSet::with_capacity(paths.len());
+        for (key, value) in paths.iter() {
+            if !matches!(value, LoroValue::String(_)) {
+                continue;
+            }
+            if matches!(tombstones.get(key), Some(LoroValue::Bool(true))) {
+                continue;
+            }
+            if let Ok(id) = canonical_id(key) {
+                active.insert(id);
+            }
+        }
+        Ok(active)
+    }
+
     pub(crate) fn note_download_counts(
         document: &LoroDoc,
         store: &CheckpointStore,

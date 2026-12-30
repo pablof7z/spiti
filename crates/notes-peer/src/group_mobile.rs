@@ -1068,9 +1068,15 @@ struct RestrictedCatalogIndex {
     resolver: PathResolver,
 }
 
+enum CatalogScopeIndex {
+    Unrestricted(HashSet<Uuid>),
+    Restricted(RestrictedCatalogIndex),
+}
+
 struct ScopeSnapshot {
     effective_scope: EffectiveScope,
-    restricted_catalog: Option<RestrictedCatalogIndex>,
+    catalog: CatalogScopeIndex,
+    active_settings: HashMap<Uuid, crate::workspace_path::SettingsPath>,
 }
 
 impl ScopeSnapshot {
@@ -1092,8 +1098,13 @@ impl ScopeSnapshot {
         let effective_scope = people
             .peer_scope(&own)
             .intersect(people.peer_scope(&remote));
-        let restricted_catalog = if effective_scope.is_unrestricted() {
-            None
+        let catalog = if effective_scope.is_unrestricted() {
+            let active_ids = if storage.contains(CATALOG_ROOM)? {
+                Catalog::active_ids(&storage.load(CATALOG_ROOM)?.document)?
+            } else {
+                HashSet::new()
+            };
+            CatalogScopeIndex::Unrestricted(active_ids)
         } else if storage.contains(CATALOG_ROOM)? {
             let catalog = Catalog::load(&storage.load(CATALOG_ROOM)?.document)?;
             let paths: Vec<WorkspacePath> = catalog.entries().map(|entry| entry.path).collect();
@@ -1102,56 +1113,59 @@ impl ScopeSnapshot {
                 .map(|entry| (entry.document, entry.path))
                 .collect();
             let resolver = PathResolver::new(&paths);
-            Some(RestrictedCatalogIndex {
+            CatalogScopeIndex::Restricted(RestrictedCatalogIndex {
                 active_notes,
                 resolver,
             })
         } else {
-            Some(RestrictedCatalogIndex {
+            CatalogScopeIndex::Restricted(RestrictedCatalogIndex {
                 active_notes: HashMap::new(),
                 resolver: PathResolver::new(std::iter::empty()),
             })
         };
+        let active_settings = if storage.contains(SETTINGS_ROOM)? {
+            SettingsCatalog::load(&storage.load(SETTINGS_ROOM)?.document)?
+                .entries()
+                .map(|entry| (entry.document, entry.path))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         Ok(Some(Self {
             effective_scope,
-            restricted_catalog,
+            catalog,
+            active_settings,
         }))
     }
 
-    fn note_access(&self, storage: &CheckpointStore, id: Uuid) -> Result<RoomAccess> {
-        if self.effective_scope.is_unrestricted() {
-            return if storage.contains(CATALOG_ROOM)?
-                && Catalog::contains_active(&storage.load(CATALOG_ROOM)?.document, id)
-            {
-                Ok(RoomAccess::Allowed(Permission::Write))
-            } else {
-                Ok(RoomAccess::NotFound)
-            };
-        }
-        let Some(index) = &self.restricted_catalog else {
-            return Ok(RoomAccess::NotFound);
-        };
-        match index.active_notes.get(&id) {
-            None => Ok(RoomAccess::NotFound),
-            Some(wp)
-                if self
-                    .effective_scope
-                    .matches_workspace_path(wp, &index.resolver) =>
-            {
-                Ok(RoomAccess::Allowed(Permission::Write))
+    fn note_access(&self, id: Uuid) -> RoomAccess {
+        match &self.catalog {
+            CatalogScopeIndex::Unrestricted(active_ids) => {
+                if active_ids.contains(&id) {
+                    RoomAccess::Allowed(Permission::Write)
+                } else {
+                    RoomAccess::NotFound
+                }
             }
-            Some(_) => Ok(RoomAccess::OutOfScope),
+            CatalogScopeIndex::Restricted(index) => match index.active_notes.get(&id) {
+                None => RoomAccess::NotFound,
+                Some(wp)
+                    if self
+                        .effective_scope
+                        .matches_workspace_path(wp, &index.resolver) =>
+                {
+                    RoomAccess::Allowed(Permission::Write)
+                }
+                Some(_) => RoomAccess::OutOfScope,
+            },
         }
     }
 
-    fn note_is_in_scope(&self, storage: &CheckpointStore, id: Uuid) -> Result<bool> {
-        Ok(matches!(
-            self.note_access(storage, id)?,
-            RoomAccess::Allowed(_)
-        ))
+    fn note_is_in_scope(&self, id: Uuid) -> bool {
+        matches!(self.note_access(id), RoomAccess::Allowed(_))
     }
 
-    fn room_access(&self, storage: &CheckpointStore, room: &str) -> Result<RoomAccess> {
+    fn room_access(&self, room: &str) -> RoomAccess {
         if matches!(
             room,
             PEOPLE_ROOM
@@ -1161,51 +1175,43 @@ impl ScopeSnapshot {
                 | PLUGIN_DATA_ROOM
                 | PROPERTY_SCHEMA_ROOM
         ) {
-            return Ok(RoomAccess::Allowed(Permission::Write));
+            return RoomAccess::Allowed(Permission::Write);
         }
         if let Some(id) = room
             .strip_prefix("note/")
             .and_then(|raw| Uuid::parse_str(raw).ok())
         {
             if room != format!("note/{id}") {
-                return Ok(RoomAccess::NotFound);
+                return RoomAccess::NotFound;
             }
-            return self.note_access(storage, id);
+            return self.note_access(id);
         }
         if let Some(id) = room
             .strip_prefix("settings/")
             .and_then(|raw| Uuid::parse_str(raw).ok())
         {
             if room != format!("settings/{id}") {
-                return Ok(RoomAccess::NotFound);
+                return RoomAccess::NotFound;
             }
-            if !storage.contains(SETTINGS_ROOM)? {
-                return Ok(RoomAccess::NotFound);
-            }
-            let doc = storage.load(SETTINGS_ROOM)?.document;
-            if self.effective_scope.is_unrestricted() {
-                return if SettingsCatalog::contains_active(&doc, id) {
-                    Ok(RoomAccess::Allowed(Permission::Write))
-                } else {
-                    Ok(RoomAccess::NotFound)
-                };
-            }
-            return match SettingsCatalog::active_path(&doc, id)? {
-                None => Ok(RoomAccess::NotFound),
-                Some(sp) if self.effective_scope.matches_settings_path(&sp) => {
-                    Ok(RoomAccess::Allowed(Permission::Write))
-                }
-                Some(_) => Ok(RoomAccess::OutOfScope),
+            let Some(sp) = self.active_settings.get(&id) else {
+                return RoomAccess::NotFound;
+            };
+            return if self.effective_scope.is_unrestricted()
+                || self.effective_scope.matches_settings_path(sp)
+            {
+                RoomAccess::Allowed(Permission::Write)
+            } else {
+                RoomAccess::OutOfScope
             };
         }
         if let Some(id) = parse_plugin_data_room(room) {
-            return self.note_access(storage, id);
+            return self.note_access(id);
         }
-        Ok(RoomAccess::NotFound)
+        RoomAccess::NotFound
     }
 
     fn in_scope_note_ids(&self) -> BTreeSet<Uuid> {
-        let Some(index) = &self.restricted_catalog else {
+        let CatalogScopeIndex::Restricted(index) = &self.catalog else {
             return BTreeSet::new();
         };
         index
@@ -1220,27 +1226,28 @@ impl ScopeSnapshot {
     }
 
     fn note_rooms(&self, storage: &CheckpointStore) -> Result<Vec<(bool, String)>> {
-        if self.effective_scope.is_unrestricted() {
-            return Catalog::load(&storage.load(CATALOG_ROOM)?.document)?.note_rooms(storage);
+        match &self.catalog {
+            CatalogScopeIndex::Unrestricted(_) => {
+                Catalog::load(&storage.load(CATALOG_ROOM)?.document)?.note_rooms(storage)
+            }
+            CatalogScopeIndex::Restricted(index) => {
+                let present = storage.present_note_rooms()?;
+                let start_key = crate::start_page::resolve_store_start_page_storage_path(storage)
+                    .ok()
+                    .flatten()
+                    .map(|wp| wp.comparison_key());
+                let in_scope = index.active_notes.iter().filter_map(|(id, wp)| {
+                    self.effective_scope
+                        .matches_workspace_path(wp, &index.resolver)
+                        .then_some((*id, wp))
+                });
+                Ok(crate::start_page::prioritize_note_rooms(
+                    in_scope,
+                    &present,
+                    start_key.as_deref(),
+                ))
+            }
         }
-        let Some(index) = &self.restricted_catalog else {
-            return Ok(Vec::new());
-        };
-        let present = storage.present_note_rooms()?;
-        let start_key = crate::start_page::resolve_store_start_page_storage_path(storage)
-            .ok()
-            .flatten()
-            .map(|wp| wp.comparison_key());
-        let in_scope = index.active_notes.iter().filter_map(|(id, wp)| {
-            self.effective_scope
-                .matches_workspace_path(wp, &index.resolver)
-                .then_some((*id, wp))
-        });
-        Ok(crate::start_page::prioritize_note_rooms(
-            in_scope,
-            &present,
-            start_key.as_deref(),
-        ))
     }
 }
 
@@ -1513,16 +1520,12 @@ async fn catch_up(
     }
     match exchange(conn, PLUGIN_DATA_ROOM, auth, true, &mut rooms).await {
         Ok(()) => {
-            let note_ids = {
+            let note_ids: Vec<Uuid> = {
                 let catalog = rooms.load_room(PLUGIN_DATA_ROOM)?;
-                let storage = lock(store)?;
-                let mut ids = Vec::new();
-                for id in PluginDataCatalog::active_note_ids(&catalog.document) {
-                    if scope_snapshot.note_is_in_scope(&storage, id)? {
-                        ids.push(id);
-                    }
-                }
-                ids
+                PluginDataCatalog::active_note_ids(&catalog.document)
+                    .into_iter()
+                    .filter(|&id| scope_snapshot.note_is_in_scope(id))
+                    .collect()
             };
             for note_id in note_ids {
                 if let Err(err) =
@@ -1583,16 +1586,12 @@ async fn push_rooms(
     ordered_rooms.sort_by_key(|r| match r.as_str() {
         PEOPLE_ROOM => 0u8,
         CATALOG_ROOM => 1u8,
-        ASSETS_ROOM => 2u8,
+        ASSETS_ROOM | SETTINGS_ROOM => 2u8,
         _ => 3u8,
     });
     let mut pushed_notes = Vec::new();
     for room in ordered_rooms {
-        let access = {
-            let storage = lock(store)?;
-            scope_snapshot.room_access(&storage, room)?
-        };
-        match access {
+        match scope_snapshot.room_access(room) {
             RoomAccess::Allowed(_) => {}
             RoomAccess::OutOfScope | RoomAccess::NotFound => continue,
             RoomAccess::Denied => return Err(RoomDeclined::AuthFailed.into()),
@@ -1611,7 +1610,7 @@ async fn push_rooms(
         {
             pushed_notes.push(id);
         }
-        if room == PEOPLE_ROOM || room == CATALOG_ROOM {
+        if matches!(room.as_str(), PEOPLE_ROOM | CATALOG_ROOM | SETTINGS_ROOM) {
             let storage = lock(store)?;
             scope_snapshot = ScopeSnapshot::load(&storage, group_id, own, remote)?
                 .context("peer was removed from the group")?;
@@ -2569,18 +2568,18 @@ async fn serve_documents(
             if !authorized_auth {
                 return Ok(RoomAccess::Denied);
             }
-            let storage = lock(rooms.store)?;
             if access_rx.has_changed().unwrap_or(true) {
-                let _ = access_rx.borrow_and_update();
                 cached_scope = None;
             }
             if cached_scope.is_none() {
+                let storage = lock(rooms.store)?;
+                let _ = access_rx.borrow_and_update();
                 cached_scope = Some(ScopeSnapshot::load(&storage, group_id, own, remote)?);
             }
-            match cached_scope.as_ref().and_then(Option::as_ref) {
-                Some(snapshot) => snapshot.room_access(&storage, room),
-                None => Ok(RoomAccess::Denied),
-            }
+            Ok(match cached_scope.as_ref().and_then(Option::as_ref) {
+                Some(snapshot) => snapshot.room_access(room),
+                None => RoomAccess::Denied,
+            })
         })
         .await?;
         join = accept_next_join(&connection).await?;
@@ -2915,6 +2914,112 @@ mod tests {
             (true, false),
             "established group room auth must defer membership checks to ScopeSnapshot"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unrestricted_scope_snapshot_caches_catalog_and_settings_access() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let founder_path = directory.path().join("founder.sqlite");
+        let guest_path = directory.path().join("guest.sqlite");
+        let founder = LocalNotes::open(founder_path.to_string_lossy().into_owned())?;
+        founder.create_group("Scope cache".into(), "Alex".into(), true)?;
+        founder.start_presence().await?;
+        let token = founder.issue_invite("Casey".into())?;
+        let group_id = GroupInvite::decode(&token)?.group.id;
+        let guest = LocalNotes::open(guest_path.to_string_lossy().into_owned())?;
+        guest.enroll(token, true).await?;
+        founder.synchronize().await?;
+
+        let own: EndpointId = founder.endpoint_id().parse()?;
+        let remote: EndpointId = guest.endpoint_id().parse()?;
+        founder.pause().await;
+        guest.pause().await;
+
+        let mut store = CheckpointStore::open(&founder_path)?;
+        let active_note_id = Uuid::new_v4();
+        let tombstoned_note_id = Uuid::new_v4();
+        let catalog_cp = store.load(CATALOG_ROOM)?;
+        {
+            let mut catalog = Catalog::load(&catalog_cp.document)?;
+            catalog.insert(
+                &catalog_cp.document,
+                active_note_id,
+                &WorkspacePath::parse("active.md")?,
+            )?;
+            catalog.record_insert(active_note_id, WorkspacePath::parse("active.md")?);
+            catalog.insert(
+                &catalog_cp.document,
+                tombstoned_note_id,
+                &WorkspacePath::parse("deleted.md")?,
+            )?;
+            catalog.record_insert(tombstoned_note_id, WorkspacePath::parse("deleted.md")?);
+            catalog.delete(&catalog_cp.document, tombstoned_note_id)?;
+        }
+        store.save(CATALOG_ROOM, &catalog_cp)?;
+
+        let active_settings_id = Uuid::new_v4();
+        let tombstoned_settings_id = Uuid::new_v4();
+        let settings_cp = store.load(SETTINGS_ROOM)?;
+        {
+            let mut settings = SettingsCatalog::load(&settings_cp.document)?;
+            let active_sp = crate::workspace_path::SettingsPath::parse(".settings.json")?;
+            settings.insert(&settings_cp.document, active_settings_id, &active_sp)?;
+            settings.record_insert(active_settings_id, active_sp);
+            let dead_sp = crate::workspace_path::SettingsPath::parse("sub/.settings.json")?;
+            settings.insert(&settings_cp.document, tombstoned_settings_id, &dead_sp)?;
+            settings.record_insert(tombstoned_settings_id, dead_sp);
+            settings.tombstone(&settings_cp.document, tombstoned_settings_id)?;
+        }
+        store.save(SETTINGS_ROOM, &settings_cp)?;
+
+        let snapshot = ScopeSnapshot::load(&store, group_id, own, remote)?
+            .context("unrestricted active peer should produce a ScopeSnapshot")?;
+
+        assert!(matches!(
+            snapshot.room_access(&format!("note/{active_note_id}")),
+            RoomAccess::Allowed(Permission::Write)
+        ));
+        assert!(matches!(
+            snapshot.room_access(&plugin_data_room(active_note_id)),
+            RoomAccess::Allowed(Permission::Write)
+        ));
+        assert!(matches!(
+            snapshot.room_access(&format!("note/{tombstoned_note_id}")),
+            RoomAccess::NotFound
+        ));
+        assert!(matches!(
+            snapshot.room_access(&format!("settings/{active_settings_id}")),
+            RoomAccess::Allowed(Permission::Write)
+        ));
+        assert!(matches!(
+            snapshot.room_access(&format!("settings/{tombstoned_settings_id}")),
+            RoomAccess::NotFound
+        ));
+
+        let mut access_rx = store.access_changes();
+        let _ = access_rx.borrow_and_update();
+        let new_settings_id = Uuid::new_v4();
+        let settings_cp = store.load(SETTINGS_ROOM)?;
+        {
+            let settings = SettingsCatalog::load(&settings_cp.document)?;
+            settings.insert(
+                &settings_cp.document,
+                new_settings_id,
+                &crate::workspace_path::SettingsPath::parse("new/.settings.json")?,
+            )?;
+        }
+        store.save(SETTINGS_ROOM, &settings_cp)?;
+        assert!(
+            access_rx.has_changed().unwrap_or(false),
+            "saving SETTINGS_ROOM must invalidate cached ScopeSnapshots via access_changes"
+        );
+        let refreshed = ScopeSnapshot::load(&store, group_id, own, remote)?
+            .context("refreshed ScopeSnapshot should load")?;
+        assert!(matches!(
+            refreshed.room_access(&format!("settings/{new_settings_id}")),
+            RoomAccess::Allowed(Permission::Write)
+        ));
         Ok(())
     }
 
