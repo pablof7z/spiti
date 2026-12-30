@@ -21,7 +21,8 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
         placeholder: String,
         logicalPath: String,
         session: PluginMarkdownComposerSession,
-        autoFocus: Bool
+        autoFocus: Bool,
+        showsFormattingToolbar: Bool
     ) -> AnyView {
         guard let host, let store = host.hostStore,
               let path = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
@@ -33,7 +34,8 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
             text: text,
             placeholder: placeholder,
             session: session,
-            autoFocus: autoFocus
+            autoFocus: autoFocus,
+            showsFormattingToolbar: showsFormattingToolbar
         ))
     }
 

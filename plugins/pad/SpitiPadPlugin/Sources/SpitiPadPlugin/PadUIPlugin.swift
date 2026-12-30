@@ -785,7 +785,7 @@ private struct PadInlineQuestion: View {
             PadQuestionView(
                 thread: thread, review: state.review, logicalPath: input.noteLogicalPath,
                 context: context, allowsEditing: input.allowsEditing, focusActions: actions,
-                focusRequest: input.focusRequest
+                focusRequest: input.focusRequest, isBlockFocused: input.isFocused
             )
         }
     }

@@ -8,6 +8,7 @@ import SpitiPadPlugin
 enum PadReviewFixture {
     static func seed(in store: WorkspaceStore) async {
         let padID = PadUIPlugin.id
+        let keyboardReview = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_PAD_KEYBOARD"] == "1"
         let homeMarkdown = """
         # Home
 
@@ -40,7 +41,8 @@ enum PadReviewFixture {
 
         Below the fold highlighted target passage for scrolled tap testing.
         """
-        store.edit("home.md", text: homeMarkdown)
+        let followUpLink = "\n- [Review the handoff](tests/pad-tests/handoff.md)"
+        store.edit("home.md", text: homeMarkdown + (keyboardReview ? followUpLink : ""))
         try? store.notes.saveNote(path: "tests/pad-tests/test-1.md", markdown: testMarkdown)
         try? store.reload()
         struct PadCreateSeedPayload: Encodable, Sendable {
@@ -67,24 +69,27 @@ enum PadReviewFixture {
         store.pluginHost.notifyScopedNoteDataMutation(logicalPath: "/tests/pad-tests/test-1", pluginID: padID)
 
         let reviewPath = "/tests/pad-tests/review"
-        let reviewMarkdown = "# Review the plan\n\nThe delivery window is Tuesday morning.\n\nThe notice goes to everyone on the team."
-        try? store.notes.saveNote(path: "tests/pad-tests/review.md", markdown: reviewMarkdown)
-        try? store.reload()
+        let reviewIntro = keyboardReview ? """
+
+        The team has agreed on the delivery checklist. Please review the remaining decision before sharing the plan.
+
+        The handoff includes a short briefing and a written summary. The coordinator will send both after we settle on the delivery window.
+
+        The support team will be available throughout the handoff. They have asked for the final schedule to include time to verify the checklist and answer questions.
+
+        """ : ""
+        let reviewMarkdown = "# Review the plan\n" + reviewIntro
+            + "\nThe delivery window is Tuesday morning.\n\nThe notice goes to everyone on the team."
+        await seedQuestion(in: store, path: reviewPath, markdown: reviewMarkdown, passage: "Tuesday morning",
+                           prompt: "When should we deliver?", options: ["Keep Tuesday", "Move to Wednesday"])
+        if keyboardReview {
+            await seedQuestion(
+                in: store, path: "/tests/pad-tests/handoff",
+                markdown: "# Review the handoff\n\nThe handoff is currently in the team room.",
+                passage: "team room", prompt: "Where should we meet?", options: ["Keep the team room", "Move outside"]
+            )
+        }
         let reviewText = reviewMarkdown as NSString
-        let passage = reviewText.range(of: "Tuesday morning")
-        let question: CommandValue = .object([
-            "body": .string("When should we deliver?"),
-            "question": .object(["options": .array([
-                .object(["wording": .string("Keep Tuesday")]),
-                .object(["wording": .string("Move to Wednesday")]),
-            ])]),
-            "utf16_start": .int(Int64(passage.location)),
-            "utf16_end": .int(Int64(NSMaxRange(passage))),
-        ])
-        try? await store.pluginHost.noteData.invokeNoteAction(
-            for: reviewPath, pluginID: padID, actionID: "create",
-            payload: question, author: "Reviewer", role: "agent"
-        )
         let commentPassage = reviewText.range(of: "everyone on the team")
         try? await store.pluginHost.noteData.invokeNoteAction(
             for: reviewPath, pluginID: padID, actionID: "create",
@@ -102,6 +107,25 @@ enum PadReviewFixture {
                 throw PluginNoteActionRejection(detail: "The workspace couldn’t save replies. Try again.")
             }
         }
+    }
+
+    private static func seedQuestion(
+        in store: WorkspaceStore, path: String, markdown: String, passage: String, prompt: String, options: [String]
+    ) async {
+        try? store.notes.saveNote(path: String(path.dropFirst()) + ".md", markdown: markdown)
+        try? store.reload()
+        let range = (markdown as NSString).range(of: passage)
+        let optionValues: [CommandValue] = options.map { .object(["wording": .string($0)]) }
+        let question: CommandValue = .object([
+            "body": .string(prompt),
+            "question": .object(["options": .array(optionValues)]),
+            "utf16_start": .int(Int64(range.location)),
+            "utf16_end": .int(Int64(NSMaxRange(range))),
+        ])
+        try? await store.pluginHost.noteData.invokeNoteAction(
+            for: path, pluginID: PadUIPlugin.id, actionID: "create",
+            payload: question, author: "Reviewer", role: "agent"
+        )
     }
 }
 #endif

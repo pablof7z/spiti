@@ -15,6 +15,7 @@ struct AnchoredVirtualPluginBlockRow: View {
     let pluginHost: SpitiPluginHost
     let pluginBlockBoxRegistry: PluginBlockBoxRegistry
     let onFocusChange: (Bool) -> Void
+    let reveal: (UnitPoint) -> Void
 
     @State private var currentBlock: HostAnchoredBlock
 
@@ -26,7 +27,8 @@ struct AnchoredVirtualPluginBlockRow: View {
         session: SegmentedEditorSession,
         pluginHost: SpitiPluginHost,
         pluginBlockBoxRegistry: PluginBlockBoxRegistry,
-        onFocusChange: @escaping (Bool) -> Void
+        onFocusChange: @escaping (Bool) -> Void,
+        reveal: @escaping (UnitPoint) -> Void
     ) {
         self.initialBlock = initialBlock
         self.logicalNotePath = logicalNotePath
@@ -36,6 +38,7 @@ struct AnchoredVirtualPluginBlockRow: View {
         self.pluginHost = pluginHost
         self.pluginBlockBoxRegistry = pluginBlockBoxRegistry
         self.onFocusChange = onFocusChange
+        self.reveal = reveal
         let resolvedInitial = session.projectionController.liveAnchoredBlock(for: initialBlock.id) ?? initialBlock
         _currentBlock = State(initialValue: resolvedInitial)
     }
@@ -56,6 +59,7 @@ struct AnchoredVirtualPluginBlockRow: View {
                     onFocusChange(false)
                 }
             }
+            box.onReveal = reveal
             box.onExitFocus = { direction in
                 session.exitPluginBlockFocus(target: target, direction: direction)
             }

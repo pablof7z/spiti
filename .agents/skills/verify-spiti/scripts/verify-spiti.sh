@@ -437,6 +437,7 @@ configure_drive_pad-review-ui() {
     only_testing=(
       "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadMixedReviewShowsInlineQuestionAndSavedDecision"
       "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadEditsSuggestionInPlaceAndSavesItsWording"
+      "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadInlineOptionEditingKeepsOtherNoteAndRetryIndependent"
       "-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPadCompactDiscussionShowsItsPassage"
     )
   fi

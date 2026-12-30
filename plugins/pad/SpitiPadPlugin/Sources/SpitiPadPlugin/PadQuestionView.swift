@@ -10,21 +10,37 @@ struct PadQuestionView: View {
     var showsPrompt = true
     var focusActions: PluginBlockFocusActions?
     var focusRequest: PluginBlockFocusRequest?
+    var isBlockFocused = false
+
+    private struct EditingViewport: Equatable, Sendable {
+        let height: CGFloat
+        let fitsCard: Bool
+    }
 
     @State private var presentation = UUID()
-    @State private var editedOption: String?
     @State private var showWrittenAnswer = false
     @AccessibilityFocusState private var promptFocused: Bool
     @Environment(\.displayScale) private var displayScale
 
     private var draft: PadReview.Draft? { review.drafts[thread.id] }
+    private var isInlineOnPhone: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        focusActions != nil && UIDevice.current.userInterfaceIdiom == .phone
+        #endif
+    }
+    private var isEditingInlineOption: Bool {
+        draft?.owner == presentation && draft?.optionEditor == .inlinePhone
+    }
     private var mayEdit: Bool {
         allowsEditing && !review.isSending && !review.isUncertain
             && (draft?.owner == nil || draft?.owner == presentation)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let editingInline = isEditingInlineOption
+        return VStack(alignment: .leading, spacing: 10) {
             if let saved = thread.savedAnswer {
                 DisclosureGroup {
                     PadMessageBody(text: saved.body)
@@ -63,7 +79,7 @@ struct PadQuestionView: View {
                         guard draft.wordingSession.settleIfMounted() else { return }
                         draft.wordingSession.retire()
                         draft.optionID = nil
-                        editedOption = nil
+                        draft.optionEditor = nil
                         showWrittenAnswer = true
                         focusActions?.claimFocus()
                     }
@@ -84,7 +100,9 @@ struct PadQuestionView: View {
                 } else if thread.question?.options.isEmpty == true || draft?.entry != nil || draft?.hasRecovery == true {
                     Button(draft == nil ? "Write an answer" : "Edit answer draft") {
                         guard let draft = review.acquire(thread, isAnswer: true, owner: presentation) else { return }
-                        editedOption = draft.wordingSession.recovery == nil ? nil : draft.optionID
+                        if draft.wordingSession.recovery != nil && draft.optionID != nil {
+                            draft.optionEditor = isInlineOnPhone ? .inlinePhone : .standard
+                        }
                         showWrittenAnswer = draft.optionID == nil
                         focusActions?.claimFocus()
                     }
@@ -99,6 +117,18 @@ struct PadQuestionView: View {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(Color(uiColor: .separator), lineWidth: 1 / displayScale)
                 .allowsHitTesting(false)
+        }
+        .onGeometryChange(for: EditingViewport?.self) { geometry in
+            guard editingInline, let viewport = geometry.bounds(of: .scrollView(axis: .vertical)) else { return nil }
+            return EditingViewport(height: viewport.height, fitsCard: geometry.size.height <= viewport.height)
+        } action: { viewport in
+            guard let viewport else { return }
+            focusActions?.reveal(viewport.fitsCard ? .center : .top)
+        }
+        .onChange(of: isBlockFocused) { _, focused in
+            guard !focused, isEditingInlineOption, let draft else { return }
+            draft.wordingSession.retire()
+            draft.optionEditor = nil
         }
         .onChange(of: focusRequest) { _, value in
             if value != nil { promptFocused = true }
@@ -125,7 +155,7 @@ struct PadQuestionView: View {
     @ViewBuilder
     private func optionRow(_ option: PadQuestionDTO.Option) -> some View {
         let selected = draft?.optionID == option.id
-        if let draft, draft.owner == presentation, selected, editedOption == option.id {
+        if let draft, draft.owner == presentation, selected, draft.optionEditor != nil {
             PadReviewField(
                 text: fieldBinding(draft, \.wording),
                 placeholder: "Option wording",
@@ -133,6 +163,7 @@ struct PadQuestionView: View {
                 session: draft.wordingSession,
                 context: context,
                 autoFocus: true,
+                showsFormattingToolbar: draft.optionEditor != .inlinePhone,
                 isInputDisabled: !mayEdit
             )
         } else {
@@ -168,8 +199,10 @@ struct PadQuestionView: View {
             draft.wording = option.wording
         }
         showWrittenAnswer = false
-        editedOption = editing ? option.id : nil
-        focusActions?.claimFocus()
+        draft.optionEditor = editing ? (isInlineOnPhone ? .inlinePhone : .standard) : nil
+        if editing || !isInlineOnPhone {
+            focusActions?.claimFocus()
+        }
     }
 }
 

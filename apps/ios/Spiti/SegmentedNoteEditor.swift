@@ -360,7 +360,8 @@ struct SegmentedNoteEditor: View {
     @ViewBuilder
     private func virtualPluginBlockView(
         hostBlock: HostAnchoredBlock,
-        logicalNotePath: String
+        logicalNotePath: String,
+        proxy: ScrollViewProxy
     ) -> some View {
         AnchoredVirtualPluginBlockRow(
             initialBlock: hostBlock,
@@ -370,7 +371,10 @@ struct SegmentedNoteEditor: View {
             session: session,
             pluginHost: store.pluginHost,
             pluginBlockBoxRegistry: pluginBlockBoxRegistry,
-            onFocusChange: onFocusChange
+            onFocusChange: onFocusChange,
+            reveal: { anchor in
+                proxy.scrollTo(EditorDisplayItemID.virtualPluginBlock(hostBlock.id), anchor: anchor)
+            }
         )
         .id(EditorDisplayItemID.virtualPluginBlock(hostBlock.id))
     }
@@ -1028,7 +1032,7 @@ struct SegmentedNoteEditor: View {
                                     .id(EditorDisplayItemID.imageGallery(galleryID))
 
                             case .virtualPluginBlock(let hostBlock):
-                                virtualPluginBlockView(hostBlock: hostBlock, logicalNotePath: logicalNotePath)
+                                virtualPluginBlockView(hostBlock: hostBlock, logicalNotePath: logicalNotePath, proxy: proxy)
 
                             case .proseSlice(let slice):
                                 proseSliceView(

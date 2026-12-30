@@ -16,6 +16,7 @@ final class PluginBlockCallbackBox {
     var onUpdateSource: ((String, String?) -> Void)?
     var onClaimFocus: (() -> Void)?
     var onReleaseFocus: (() -> Void)?
+    var onReveal: ((UnitPoint) -> Void)?
     var onExitFocus: ((PluginBlockVerticalDirection) -> Void)?
     var onRequestBlockSelection: (() -> Void)?
     var onUndo: (() -> Void)?
@@ -33,6 +34,9 @@ final class PluginBlockCallbackBox {
         },
         requestBlockSelection: { [weak self] in
             self?.onRequestBlockSelection?()
+        },
+        reveal: { [weak self] anchor in
+            self?.onReveal?(anchor)
         }
     )
 

@@ -94,12 +94,15 @@ final class PadReview {
     @MainActor
     @Observable
     final class Draft {
+        enum OptionEditor { case standard, inlinePhone }
+
         let id: String
         let title: String
         let isAnswer: Bool
         var body = ""
         var wording = ""
         var optionID: String?
+        var optionEditor: OptionEditor?
         var owner: UUID?
         let isNewComment: Bool
         let waiter: SingleShotAction<PadCommentOutcome>?
@@ -177,6 +180,10 @@ final class PadReview {
             .sorted { $0.id < $1.id }
     }
 
+    var isEditingInlinePhoneOption: Bool {
+        drafts.values.contains { $0.optionEditor == .inlinePhone }
+    }
+
     var hasPending: Bool {
         !pending.isEmpty
     }
@@ -227,6 +234,7 @@ final class PadReview {
         guard let draft = drafts[id], draft.owner == owner else { return }
         draft.bodySession.retire()
         draft.wordingSession.retire()
+        draft.optionEditor = nil
         draft.owner = nil
     }
 
@@ -377,7 +385,9 @@ struct PadEditorReviewAccessory: View {
     private func accessory(_ review: PadReview) -> some View {
         let covered = showsAnnotations || review.showsAnnotations(from: origin)
         return VStack(spacing: 0) {
-            if covered {
+            if review.isEditingInlinePhoneOption {
+                EmptyView()
+            } else if covered {
                 Color.clear.frame(height: 44).accessibilityHidden(true)
             } else if review.hasPending || review.error != nil {
                 PadSendAccessory(review: review, annotations: { showsAnnotations = true }) {
@@ -452,6 +462,7 @@ struct PadReviewField: View {
     let session: PluginMarkdownComposerSession
     let context: any PluginHostContext
     var autoFocus = false
+    var showsFormattingToolbar = true
     var isInputDisabled = false
 
     var body: some View {
@@ -474,7 +485,8 @@ struct PadReviewField: View {
                 placeholder: placeholder,
                 logicalPath: logicalPath,
                 session: session,
-                autoFocus: autoFocus || session.restoredSelection != nil
+                autoFocus: autoFocus || session.restoredSelection != nil,
+                showsFormattingToolbar: showsFormattingToolbar
             )
             .disabled(isInputDisabled)
         }

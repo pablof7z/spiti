@@ -7,6 +7,7 @@ import SwiftUI
 public struct PluginBlockFocusActions {
     public let claimFocus: () -> Void
     public let releaseFocus: () -> Void
+    public let reveal: (_ anchor: UnitPoint) -> Void
     public let exitFocus: (_ direction: PluginBlockVerticalDirection) -> Void
     public let requestBlockSelection: () -> Void
 
@@ -14,10 +15,12 @@ public struct PluginBlockFocusActions {
         claimFocus: @escaping () -> Void,
         releaseFocus: @escaping () -> Void,
         exitFocus: @escaping (_ direction: PluginBlockVerticalDirection) -> Void,
-        requestBlockSelection: @escaping () -> Void
+        requestBlockSelection: @escaping () -> Void,
+        reveal: @escaping (UnitPoint) -> Void = { _ in }
     ) {
         self.claimFocus = claimFocus
         self.releaseFocus = releaseFocus
+        self.reveal = reveal
         self.exitFocus = exitFocus
         self.requestBlockSelection = requestBlockSelection
     }

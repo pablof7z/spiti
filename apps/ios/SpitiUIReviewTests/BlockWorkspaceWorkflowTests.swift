@@ -158,58 +158,148 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
     @MainActor
     func testPadEditsSuggestionInPlaceAndSavesItsWording() throws {
+        let app = try launchPadPhoneReview()
+        openPadReviewNote("Review the plan", in: app)
+        let choice = app.buttons["Keep Tuesday"].firstMatch
+        XCTAssertTrue(scrollToFind(choice, in: app), app.debugDescription)
+        choice.tap()
+
+        let annotations = app.buttons["Annotations"].firstMatch
+        let send = app.buttons["Send replies"].firstMatch
+        let done = app.buttons["note-edit-toggle"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertTrue(annotations.isHittable)
+        XCTAssertTrue(choice.isSelected)
+        XCTAssertFalse(done.exists)
+        let unscrolledOptionBottom = app.buttons["Move to Wednesday"].firstMatch.frame.maxY
+
+        let wording = openPadOptionEditor(choice, in: app)
+        let keyboard = app.keyboards.firstMatch
+        let prompt = app.staticTexts["When should we deliver?"].firstMatch
+        wording.typeText(" morning")
+        XCTAssertTrue(keyboard.isHittable)
+        XCTAssertEqual(wording.value as? String, "Keep Tuesday morning")
+        XCTAssertFalse(send.exists)
+        XCTAssertFalse(annotations.exists)
+        XCTAssertFalse(app.buttons["Bold"].firstMatch.exists)
+        XCTAssertTrue(prompt.isHittable)
+        XCTAssertTrue(wording.isHittable)
+        XCTAssertGreaterThan(unscrolledOptionBottom, keyboard.frame.minY, "The fixture must exercise keyboard occlusion")
+        XCTAssertGreaterThanOrEqual(prompt.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThanOrEqual(prompt.frame.maxY, keyboard.frame.minY)
+        XCTAssertLessThanOrEqual(wording.frame.maxY, keyboard.frame.minY)
+        XCTAssertTrue(done.isHittable)
+        capture("Pad editing a suggestion in its row", in: app)
+
+        finishPadOptionEdit(wording, in: app)
+        XCTAssertTrue(send.isHittable)
+        send.tap()
+        assertSavedPadAnswer(in: app)
+        capture("Pad saved the edited option", in: app)
+    }
+
+    @MainActor
+    func testPadInlineOptionEditingKeepsOtherNoteAndRetryIndependent() throws {
+        let app = try launchPadPhoneReview(failFirstSend: true)
+        let back = app.buttons["nav-back-button"].firstMatch
+        let annotations = app.buttons["Annotations"].firstMatch
+        let send = app.buttons["Send replies"].firstMatch
+        let done = app.buttons["note-edit-toggle"].firstMatch
+
+        openPadReviewNote("Review the handoff", in: app)
+        let secondNoteChoice = app.buttons["Keep the team room"].firstMatch
+        XCTAssertTrue(scrollToFind(secondNoteChoice, in: app), app.debugDescription)
+        secondNoteChoice.tap()
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        back.tap()
+
+        openPadReviewNote("Review the plan", in: app)
+        let firstNoteChoice = app.buttons["Keep Tuesday"].firstMatch
+        XCTAssertTrue(scrollToFind(firstNoteChoice, in: app), app.debugDescription)
+        let firstEditor = openPadOptionEditor(firstNoteChoice, in: app)
+        XCTAssertTrue(done.isHittable)
+        back.tap()
+
+        openPadReviewNote("Review the handoff", in: app)
+        XCTAssertTrue(secondNoteChoice.waitForExistence(timeout: 5))
+        XCTAssertTrue(secondNoteChoice.isSelected)
+        XCTAssertTrue(annotations.isHittable)
+        XCTAssertTrue(send.isHittable)
+        XCTAssertFalse(done.exists)
+        XCTAssertFalse(firstEditor.exists)
+        back.tap()
+
+        openPadReviewNote("Review the plan", in: app)
+        XCTAssertTrue(scrollToFind(firstNoteChoice, in: app), app.debugDescription)
+        let wording = openPadOptionEditor(firstNoteChoice, in: app)
+        wording.typeText(" morning")
+        finishPadOptionEdit(wording, in: app)
+        send.tap()
+
+        let retry = app.buttons["Retry Send replies"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["The workspace couldn’t save replies. Try again."].firstMatch.isHittable)
+        XCTAssertTrue(app.buttons["Keep Tuesday morning"].firstMatch.isSelected)
+        XCTAssertFalse(wording.exists)
+        XCTAssertFalse(done.exists)
+        XCTAssertTrue(retry.isHittable)
+        capture("Pad retains the edited option after send failure", in: app)
+        retry.tap()
+        assertSavedPadAnswer(in: app)
+    }
+
+    @MainActor
+    private func launchPadPhoneReview(failFirstSend: Bool = false) throws -> XCUIApplication {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires an iPhone software keyboard")
         continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pad-showcase"
+        app.launchEnvironment["SPITI_UI_REVIEW_PAD_KEYBOARD"] = "1"
+        if failFirstSend {
+            app.launchEnvironment["SPITI_UI_REVIEW_FAIL_FIRST_SEND"] = "1"
+        }
         app.launch()
+        return app
+    }
 
-        let note = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Review the plan")).firstMatch
+    @MainActor
+    private func openPadReviewNote(_ title: String, in app: XCUIApplication) {
+        let note = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 20), app.debugDescription)
         note.tap()
-        let choice = app.buttons["Keep Tuesday"].firstMatch
-        XCTAssertTrue(choice.waitForExistence(timeout: 15), app.debugDescription)
-        choice.tap()
-        let send = app.buttons["Send replies"].firstMatch
-        XCTAssertTrue(send.waitForExistence(timeout: 5), "Selecting an option should make Send replies available")
-        choice.press(forDuration: 0.8)
+    }
 
+    @MainActor
+    private func openPadOptionEditor(_ choice: XCUIElement, in app: XCUIApplication) -> XCUIElement {
+        choice.press(forDuration: 0.8)
         let edit = app.buttons["Edit option"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 5), app.debugDescription)
         edit.tap()
         let wording = app.textViews["Option wording"].firstMatch
         XCTAssertTrue(wording.waitForExistence(timeout: 5), app.debugDescription)
-        wording.typeText(" morning")
-        capture("Pad editing a suggestion in its row", in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Expected the software keyboard")
+        return wording
+    }
 
-        #if !targetEnvironment(macCatalyst)
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            let keyboard = app.keyboards.firstMatch
-            XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "The software keyboard should stay open during in-row editing")
-            XCTAssertFalse(send.isHittable, "Send replies should be unavailable while editing an option in its row")
-            XCTAssertFalse(app.buttons["Annotations"].firstMatch.isHittable, "Annotations should be unavailable while editing an option in its row")
+    @MainActor
+    private func finishPadOptionEdit(_ wording: XCUIElement, in app: XCUIApplication) {
+        app.buttons["note-edit-toggle"].firstMatch.tap()
+        XCTAssertTrue(wording.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let editedChoice = app.buttons["Keep Tuesday morning"].firstMatch
+        XCTAssertTrue(editedChoice.waitForExistence(timeout: 5))
+        XCTAssertTrue(editedChoice.isSelected)
+        XCTAssertFalse(app.buttons["Saved answer: Keep Tuesday morning"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Send replies"].firstMatch.waitForExistence(timeout: 5))
+    }
 
-            let prompt = app.staticTexts["When should we deliver?"].firstMatch
-            XCTAssertTrue(prompt.isHittable, "The question prompt should remain visible while editing")
-            XCTAssertTrue(wording.isHittable, "The active option should remain reachable while editing")
-            XCTAssertLessThanOrEqual(prompt.frame.maxY, keyboard.frame.minY)
-            XCTAssertLessThanOrEqual(wording.frame.maxY, keyboard.frame.minY)
-
-            let done = app.buttons["Done"].firstMatch
-            XCTAssertTrue(done.isHittable, "Done should be available while editing an option in its row")
-            done.tap()
-            XCTAssertTrue(wording.waitForNonExistence(timeout: 5), "Done should end in-row editing")
-            let editedChoice = app.buttons["Keep Tuesday morning"].firstMatch
-            XCTAssertTrue(editedChoice.waitForExistence(timeout: 5))
-            XCTAssertTrue(editedChoice.isSelected, "Done should retain the edited option as the pending reply")
-            XCTAssertTrue(send.waitForExistence(timeout: 5), "Send replies should return after Done")
-        }
-        #endif
-
-        XCTAssertTrue(send.isHittable, app.debugDescription)
-        send.tap()
-        let saved = NSPredicate(format: "label CONTAINS %@", "Saved answer: Keep Tuesday morning")
-        XCTAssertTrue(app.descendants(matching: .any).matching(saved).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+    @MainActor
+    private func assertSavedPadAnswer(in app: XCUIApplication) {
+        let saved = app.buttons.matching(NSPredicate(format: "label == %@", "Saved answer: Keep Tuesday morning"))
+        XCTAssertTrue(saved.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(saved.count, 1)
     }
 
     @MainActor

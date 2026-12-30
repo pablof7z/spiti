@@ -425,6 +425,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var referenceContextPublisher: PassthroughSubject<(blockID: UUID, changedKeys: Set<Data>), Never>? = nil
     var composerSession: PluginMarkdownComposerSession? = nil
     var composerAccessibilityLabel: String? = nil
+    var showsNativeFormattingToolbar = true
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     @Environment(\.navigationHoverPreview) private var hoverPreview
@@ -525,7 +526,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         #endif
 
         #if !targetEnvironment(macCatalyst)
-        let suppressed = toolbarSuppressionSession?.suppressesKeyboardEditingToolbar == true
+        let suppressed = !showsNativeFormattingToolbar || toolbarSuppressionSession?.suppressesKeyboardEditingToolbar == true
         tv.inputAccessoryView = suppressed ? nil : context.coordinator.makeNativeKeyboardToolbar()
         if let session = toolbarSuppressionSession {
             context.coordinator.bindToolbarSuppression(session: session, textView: tv)

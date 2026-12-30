@@ -10,6 +10,7 @@ struct PluginMarkdownComposerView: View {
     let placeholder: String
     let session: PluginMarkdownComposerSession
     let autoFocus: Bool
+    let showsFormattingToolbar: Bool
 
     @Environment(\.openURL) private var openURL
     @Environment(\.pluginNavigation) private var pluginNavigation
@@ -38,7 +39,8 @@ struct PluginMarkdownComposerView: View {
             roster: store.roster,
             autocompleteItems: { SegmentedAutocompleteItem.items(for: $0, store: store, currentPath: storagePath) },
             composerSession: session,
-            composerAccessibilityLabel: placeholder
+            composerAccessibilityLabel: placeholder,
+            showsNativeFormattingToolbar: showsFormattingToolbar
         )
         .frame(minHeight: 44)
         .overlay(alignment: .topLeading) {
