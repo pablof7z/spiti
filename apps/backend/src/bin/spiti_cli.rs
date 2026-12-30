@@ -209,9 +209,6 @@ impl From<HookForce> for ForceOption {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Read and edit typed command files in a registered local workspace
-    CommandFile(crate::spiti_commands::command_file::CommandFileArgs),
-
     /// List note paths in a group
     #[command(
         display_order = 101,
@@ -321,9 +318,14 @@ pub(crate) enum Command {
             "spiti run plugin.pad.reply thread_id=t1 'body=Looks good' --path /projects/spiti/work/plugins/pad-plugin -g personal",
             "spiti run app.add-device --background",
             "spiti run workspace.new-note",
+            "spiti run /.commands/focus-layout-ID --folder ~/Notes --no-prompt",
         ])
     )]
     Run(RunArgs),
+
+    /// Read and edit saved commands in a registered local workspace
+    #[command(display_order = 112)]
+    CommandFile(crate::spiti_commands::command_file::CommandFileArgs),
 
     /// Wait for the next change to a note or any of its descendants
     #[command(
