@@ -501,7 +501,9 @@ mod tests {
         };
         let first = notes.read_note_observations(None, targets()).unwrap();
         assert!(first.updates.iter().all(|note| note.revision.is_some()));
-        notes.set_path_scope(vec!["/allowed".into()]).unwrap();
+        notes
+            .delete_notes_with_assets(vec!["restricted.md".into()])
+            .unwrap();
         assert_ne!(first.watermark, notes.note_observation_watermark());
         let next = notes
             .read_note_observations(Some(first.watermark), targets())

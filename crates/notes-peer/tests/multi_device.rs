@@ -586,7 +586,7 @@ async fn pairing_host_leaves_no_ghost_peers_when_transfer_fails() {
 }
 
 #[tokio::test]
-async fn selective_pairing_commits_only_selected_group_with_path_scope_and_syncs_in_scope() {
+async fn selective_pairing_commits_only_selected_group_and_syncs() {
     use notes_peer::{GroupPairingSelection, start_selective_pairing};
 
     let dir = tempdir().unwrap();
@@ -683,11 +683,10 @@ async fn selective_pairing_commits_only_selected_group_with_path_scope_and_syncs
         1
     );
 
-    // Commit ONLY Personal with path_scope = ["/journal"].
+    // Commit ONLY Personal.
     let transfer = session
         .commit(vec![GroupPairingSelection {
             group_id: personal_id.clone(),
-            path_scope: vec!["/journal".into()],
         }])
         .await
         .unwrap();
@@ -707,10 +706,10 @@ async fn selective_pairing_commits_only_selected_group_with_path_scope_and_syncs
     );
     assert_eq!(personal_host.linked_devices().unwrap().len(), 2);
 
-    // Enroll scoped client and verify path scope is active from initial snapshot before sync.
-    let (scoped_path, scoped_client) = open_notes(&dir, "scoped.sqlite");
+    // Enroll paired client and verify all notes in Personal sync.
+    let (_paired_path, paired_client) = open_notes(&dir, "scoped.sqlite");
     let bundle = &transfer.groups[0];
-    scoped_client
+    paired_client
         .enroll_paired(
             bundle.secret_key.clone(),
             bundle.people_snapshot.clone(),
@@ -720,52 +719,31 @@ async fn selective_pairing_commits_only_selected_group_with_path_scope_and_syncs
             true,
         )
         .unwrap();
-    assert_eq!(
-        scoped_client.path_scope().unwrap(),
-        vec!["/journal".to_owned()]
-    );
 
-    scoped_client.synchronize().await.unwrap();
-    assert!(scoped_client.sync_snapshot().is_initial_sync_complete);
+    paired_client.synchronize().await.unwrap();
+    assert!(paired_client.sync_snapshot().is_initial_sync_complete);
 
-    let scoped_notes: Vec<String> = scoped_client
+    let mut paired_notes: Vec<String> = paired_client
         .notes()
         .unwrap()
         .into_iter()
         .map(|n| n.path)
         .collect();
-    assert_eq!(scoped_notes, vec!["journal/2026-12-21.md".to_owned()]);
-
-    // Out-of-scope notes never replicated to disk and out-of-scope writes are blocked.
-    let host_catalog = notes_peer::workspace::Catalog::load(
-        &notes_peer::checkpoint::CheckpointStore::open(&dir.path().join("personal.sqlite"))
-            .unwrap()
-            .load(notes_peer::workspace::CATALOG_ROOM)
-            .unwrap()
-            .document,
-    )
-    .unwrap();
-    let secret_id = host_catalog
-        .entries()
-        .find(|e| e.path.as_str() == "secret/taxes.md")
-        .unwrap()
-        .document;
-    assert!(
-        !notes_peer::checkpoint::CheckpointStore::open(std::path::Path::new(&scoped_path))
-            .unwrap()
-            .contains(&format!("note/{secret_id}"))
-            .unwrap()
+    paired_notes.sort();
+    assert_eq!(
+        paired_notes,
+        vec![
+            "home.md".to_owned(),
+            "journal/2026-12-21.md".to_owned(),
+            "secret/taxes.md".to_owned(),
+        ]
     );
-    assert!(matches!(
-        scoped_client.save_note("secret/leak.md".into(), "blocked".into()),
-        Err(WorkspaceError::Save)
-    ));
 
-    // In-scope write syncs cleanly back to Personal host.
-    scoped_client
+    // Paired client write syncs cleanly back to Personal host.
+    paired_client
         .save_note("journal/2026-12-22.md".into(), "# Dec 22\nRun".into())
         .unwrap();
-    scoped_client.synchronize().await.unwrap();
+    paired_client.synchronize().await.unwrap();
     assert!(
         personal_host
             .notes()
@@ -774,7 +752,7 @@ async fn selective_pairing_commits_only_selected_group_with_path_scope_and_syncs
             .any(|n| n.path == "journal/2026-12-22.md" && n.markdown == "# Dec 22\nRun")
     );
 
-    scoped_client.pause().await;
+    paired_client.pause().await;
     personal_host.pause().await;
 }
 
@@ -916,7 +894,6 @@ async fn selective_pairing_cancel_drop_and_stalled_session_allow_clean_retries()
     let transfer = retry
         .commit(vec![GroupPairingSelection {
             group_id: personal_id.clone(),
-            path_scope: vec![],
         }])
         .await
         .unwrap();
@@ -930,7 +907,6 @@ async fn selective_pairing_cancel_drop_and_stalled_session_allow_clean_retries()
     let late_commit = stalled
         .commit(vec![GroupPairingSelection {
             group_id: personal_id,
-            path_scope: vec![],
         }])
         .await;
     assert!(matches!(late_commit, Err(WorkspaceError::Unavailable)));
@@ -989,10 +965,7 @@ async fn selective_pairing_allows_concurrent_host_people_room_edits_during_selec
 
     // Committing must succeed cleanly without LoroError::UsedOpID and carry all live edits.
     let transfer = session
-        .commit(vec![GroupPairingSelection {
-            group_id,
-            path_scope: vec![],
-        }])
+        .commit(vec![GroupPairingSelection { group_id }])
         .await
         .unwrap();
     assert_eq!(host_task.await.unwrap().unwrap(), "Alice Mac");
@@ -1052,7 +1025,7 @@ async fn selective_pairing_retry_with_same_device_id_revokes_prior_peer_without_
     phone.start_sync().await.unwrap();
     let group_id = phone.group_id().unwrap().unwrap();
 
-    // First pairing with shared_device_id and scope ["/journal"].
+    // First pairing with shared_device_id.
     let host1 = DevicePairingHost::start(Some(phone.clone()), vec![], "Alice".into(), None, true)
         .await
         .unwrap();
@@ -1074,7 +1047,6 @@ async fn selective_pairing_retry_with_same_device_id_revokes_prior_peer_without_
     let t1 = s1
         .commit(vec![GroupPairingSelection {
             group_id: group_id.clone(),
-            path_scope: vec!["/journal".into()],
         }])
         .await
         .unwrap();
@@ -1092,7 +1064,7 @@ async fn selective_pairing_retry_with_same_device_id_revokes_prior_peer_without_
     first_client.synchronize().await.unwrap();
     assert_eq!(phone.linked_devices().unwrap().len(), 2);
 
-    // Retry pairing with the SAME device_id and new scope ["/work"].
+    // Retry pairing with the SAME device_id.
     let host2 = DevicePairingHost::start(Some(phone.clone()), vec![], "Alice".into(), None, true)
         .await
         .unwrap();
@@ -1112,10 +1084,7 @@ async fn selective_pairing_retry_with_same_device_id_revokes_prior_peer_without_
     .await
     .unwrap();
     let t2 = s2
-        .commit(vec![GroupPairingSelection {
-            group_id,
-            path_scope: vec!["/work".into()],
-        }])
+        .commit(vec![GroupPairingSelection { group_id }])
         .await
         .unwrap();
     assert_eq!(host2_task.await.unwrap().unwrap(), "Rocking Life");
@@ -1132,7 +1101,7 @@ async fn selective_pairing_retry_with_same_device_id_revokes_prior_peer_without_
         "prior peer for same device_id must be revoked, got {revoked_sync:?}"
     );
 
-    // New peer syncs cleanly under the new ["/work"] scope.
+    // New peer syncs cleanly.
     second_client
         .enroll_paired(
             t2.groups[0].secret_key.clone(),
@@ -1143,18 +1112,18 @@ async fn selective_pairing_retry_with_same_device_id_revokes_prior_peer_without_
             true,
         )
         .unwrap();
-    assert_eq!(
-        second_client.path_scope().unwrap(),
-        vec!["/work".to_owned()]
-    );
     second_client.synchronize().await.unwrap();
-    let paths: Vec<String> = second_client
+    let mut paths: Vec<String> = second_client
         .notes()
         .unwrap()
         .into_iter()
         .map(|n| n.path)
         .collect();
-    assert_eq!(paths, vec!["work/task1.md".to_owned()]);
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec!["journal/day1.md".to_owned(), "work/task1.md".to_owned()]
+    );
 
     first_client.pause().await;
     second_client.pause().await;
@@ -1228,7 +1197,6 @@ async fn selective_pairing_explicit_empty_selections_and_validation() {
         session2
             .commit(vec![GroupPairingSelection {
                 group_id: Uuid::new_v4().to_string(),
-                path_scope: vec![],
             }])
             .await,
         Err(WorkspaceError::Save)
@@ -1239,23 +1207,9 @@ async fn selective_pairing_explicit_empty_selections_and_validation() {
             .commit(vec![
                 GroupPairingSelection {
                     group_id: group_id.clone(),
-                    path_scope: vec![],
                 },
-                GroupPairingSelection {
-                    group_id: group_id.clone(),
-                    path_scope: vec![],
-                },
+                GroupPairingSelection { group_id },
             ])
-            .await,
-        Err(WorkspaceError::Save)
-    ));
-    // Invalid path scope rejected.
-    assert!(matches!(
-        session2
-            .commit(vec![GroupPairingSelection {
-                group_id,
-                path_scope: vec!["".into()],
-            }])
             .await,
         Err(WorkspaceError::Save)
     ));
@@ -1363,8 +1317,8 @@ async fn selective_pairing_phase2_ack_failure_revokes_minted_peers_and_consumes_
 
         let commit = serde_json::json!({
             "selections": [
-                { "group_id": personal_id.clone(), "path_scope": ["/journal"] },
-                { "group_id": family_id, "path_scope": [] }
+                { "group_id": personal_id.clone() },
+                { "group_id": family_id }
             ]
         });
         writer
@@ -1406,7 +1360,6 @@ async fn selective_pairing_phase2_ack_failure_revokes_minted_peers_and_consumes_
     let second_attempt = device_b
         .commit(vec![notes_peer::GroupPairingSelection {
             group_id: personal_id,
-            path_scope: vec![],
         }])
         .await;
     assert!(matches!(second_attempt, Err(WorkspaceError::Unavailable)));
@@ -1474,15 +1427,10 @@ async fn selective_pairing_prevalidates_inactive_stores_before_committing_any_gr
         .commit(vec![
             GroupPairingSelection {
                 group_id: personal_id,
-                path_scope: vec!["/journal".into()],
             },
-            GroupPairingSelection {
-                group_id: work_id,
-                path_scope: vec![],
-            },
+            GroupPairingSelection { group_id: work_id },
             GroupPairingSelection {
                 group_id: family_id,
-                path_scope: vec![],
             },
         ])
         .await;

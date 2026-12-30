@@ -20,13 +20,11 @@ use crate::{
 const FRAGMENT_SIZE: usize = 240 * 1024;
 const MAX_BATCH_SIZE: usize = 8 * 1024 * 1024;
 const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
-const APP_CODE_OUT_OF_SCOPE: &str = "out_of_scope";
 const APP_CODE_ROOM_NOT_FOUND: &str = "room_not_found";
 const APP_CODE_STORAGE_UNAVAILABLE: &str = "storage_unavailable";
 
 pub(crate) enum RoomAccess {
     Allowed(Permission),
-    OutOfScope,
     NotFound,
     Denied,
 }
@@ -35,8 +33,6 @@ pub(crate) enum RoomAccess {
 pub(crate) enum RoomDeclined {
     #[error("room access denied")]
     AuthFailed,
-    #[error("room outside peer path scope")]
-    OutOfScope,
     #[error("room not found")]
     NotFound,
     #[error("room join declined ({code:?}, {app_code:?})")]
@@ -77,7 +73,6 @@ pub(crate) async fn exchange(
         ensure!(room_id == room, "unexpected room response");
         let declined = match (code, app_code.as_deref()) {
             (JoinErrorCode::AuthFailed, _) => RoomDeclined::AuthFailed,
-            (JoinErrorCode::AppError, Some(APP_CODE_OUT_OF_SCOPE)) => RoomDeclined::OutOfScope,
             (JoinErrorCode::AppError, Some(APP_CODE_ROOM_NOT_FOUND)) => RoomDeclined::NotFound,
             _ => RoomDeclined::Other { code, app_code },
         };
@@ -202,7 +197,6 @@ async fn document_wave_control(connection: &Connection, room: &str, auth: &[u8])
             ensure!(room_id == room, "unexpected room response");
             let declined = match (code, app_code.as_deref()) {
                 (JoinErrorCode::AuthFailed, _) => RoomDeclined::AuthFailed,
-                (JoinErrorCode::AppError, Some(APP_CODE_OUT_OF_SCOPE)) => RoomDeclined::OutOfScope,
                 (JoinErrorCode::AppError, Some(APP_CODE_ROOM_NOT_FOUND)) => return Ok(false),
                 _ => RoomDeclined::Other { code, app_code },
             };
@@ -319,19 +313,6 @@ pub(crate) async fn receive_document<S: RoomStore>(
     ensure!(crdt == CrdtType::Loro, "unexpected room type");
     let permission = match authorize(store, &room_id, &auth) {
         Ok(RoomAccess::Allowed(permission)) => permission,
-        Ok(RoomAccess::OutOfScope) => {
-            stream
-                .send(&ProtocolMessage::JoinError {
-                    crdt: CrdtType::Loro,
-                    room_id,
-                    code: JoinErrorCode::AppError,
-                    message: "Room outside peer path scope".to_owned(),
-                    receiver_version: None,
-                    app_code: Some(APP_CODE_OUT_OF_SCOPE.to_owned()),
-                })
-                .await?;
-            return Ok(());
-        }
         Ok(RoomAccess::NotFound) => {
             stream
                 .send(&ProtocolMessage::JoinError {

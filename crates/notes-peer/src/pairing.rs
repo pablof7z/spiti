@@ -27,7 +27,6 @@ use crate::{
     checkpoint::CheckpointStore,
     ffi::{LocalNotes, WorkspaceError},
     group::{self, Group, MAX_AVATAR_BYTES, PEOPLE_ROOM, People},
-    path_scope::PathScope,
     transport::{PAIRING_ALPN, PeerNetwork},
 };
 
@@ -332,8 +331,6 @@ struct PairOffer {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct GroupSelection {
     group_id: Uuid,
-    #[serde(default)]
-    path_scope: PathScope,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -367,7 +364,6 @@ pub struct PairedGroupPreview {
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct GroupPairingSelection {
     pub group_id: String,
-    pub path_scope: Vec<String>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -761,7 +757,7 @@ async fn handle_connection(
         serde_json::from_slice(&commit_raw).map_err(|_| PairingAttemptError::Client)?;
 
     let mut selected_ids = BTreeSet::new();
-    let mut resolved_selections: Vec<(usize, OfferedTarget, PathScope)> =
+    let mut resolved_selections: Vec<(usize, OfferedTarget)> =
         Vec::with_capacity(commit_req.selections.len());
     for (idx, selection) in commit_req.selections.into_iter().enumerate() {
         if !selected_ids.insert(selection.group_id) {
@@ -770,7 +766,7 @@ async fn handle_connection(
         let Some(target) = offered_targets.get(&selection.group_id) else {
             return Err(PairingAttemptError::Client);
         };
-        resolved_selections.push((idx, target.clone(), selection.path_scope));
+        resolved_selections.push((idx, target.clone()));
     }
 
     if *cancel_rx.borrow() {
@@ -783,15 +779,15 @@ async fn handle_connection(
         return Err(PairingAttemptError::Client);
     }
 
-    let mut active_selection: Option<(usize, PathScope)> = None;
-    let mut inactive_to_commit: Vec<(usize, String, PathScope)> = Vec::new();
-    for (idx, target, path_scope) in resolved_selections {
+    let mut active_selection: Option<usize> = None;
+    let mut inactive_to_commit: Vec<(usize, String)> = Vec::new();
+    for (idx, target) in resolved_selections {
         match target {
             OfferedTarget::Active => {
-                active_selection = Some((idx, path_scope));
+                active_selection = Some(idx);
             }
             OfferedTarget::Inactive(path) => {
-                inactive_to_commit.push((idx, path, path_scope));
+                inactive_to_commit.push((idx, path));
             }
         }
     }
@@ -822,7 +818,7 @@ async fn handle_connection(
         let committed_inactive = tokio::task::spawn_blocking(move || {
             // Phase 2a: Open and validate every selected inactive store before mutating any of them.
             let mut prepared = Vec::with_capacity(inactive_to_commit.len());
-            for (idx, path, path_scope) in inactive_to_commit {
+            for (idx, path) in inactive_to_commit {
                 let state_path = Path::new(&path);
                 if !state_path.exists() {
                     return Err(WorkspaceError::Open);
@@ -833,7 +829,7 @@ async fn handle_connection(
                     .ok_or(WorkspaceError::Save)?;
                 group::validate_linked_device_issuer(&store, issuer)
                     .map_err(|_| WorkspaceError::Save)?;
-                prepared.push((idx, path, store, issuer, path_scope));
+                prepared.push((idx, path, store, issuer));
             }
 
             // Phase 2b: Commit each selected inactive group; if a later group fails,
@@ -842,7 +838,7 @@ async fn handle_connection(
                 Vec::with_capacity(prepared.len());
             let mut committed_stores: Vec<(CheckpointStore, EndpointId, EndpointId)> =
                 Vec::with_capacity(prepared.len());
-            for (idx, path, mut store, issuer, path_scope) in prepared {
+            for (idx, path, mut store, issuer) in prepared {
                 let commit_step = (|| -> Result<PairedGroupBundle> {
                     let local_route = if local_fixture {
                         crate::group_mobile::read_local_route(&store)?
@@ -855,7 +851,6 @@ async fn handle_connection(
                         req_device_id,
                         &clean_name_bg,
                         clean_class_bg.as_deref(),
-                        &path_scope,
                     )?;
                     Ok(PairedGroupBundle {
                         group_id: group.id,
@@ -902,7 +897,7 @@ async fn handle_connection(
         }
     }
 
-    if let Some((idx, path_scope)) = active_selection {
+    if let Some(idx) = active_selection {
         let active = config
             .active_group
             .as_ref()
@@ -911,7 +906,6 @@ async fn handle_connection(
             req.device_id,
             &clean_name,
             clean_class.as_deref(),
-            &path_scope,
             config.local_fixture,
         ) {
             Ok(bundle) => {
@@ -1140,12 +1134,7 @@ impl PendingPairingSession {
             if !offered_ids.contains(&group_id) || !selected_ids.insert(group_id) {
                 return Err(WorkspaceError::Save);
             }
-            let path_scope =
-                PathScope::parse(selection.path_scope).map_err(|_| WorkspaceError::Save)?;
-            wire_selections.push(GroupSelection {
-                group_id,
-                path_scope,
-            });
+            wire_selections.push(GroupSelection { group_id });
         }
 
         let live = {
@@ -1347,7 +1336,6 @@ pub async fn pair_with_device(
         .into_iter()
         .map(|preview| GroupPairingSelection {
             group_id: preview.group_id,
-            path_scope: Vec::new(),
         })
         .collect();
     session.commit(selections).await

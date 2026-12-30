@@ -12,7 +12,6 @@ use spiti_plugin_api::{
 use crate::checkpoint::CheckpointStore;
 use crate::ffi::LocalNotes;
 use crate::logical_path::{LogicalPath, PathResolver};
-use crate::path_scope::PathScope;
 use crate::plugins::config::{
     MountBinding, MountMatcher, MountOptionsUpdate, active_mount_scope, parse_exact_mount_path,
     parse_group_mounts, parse_group_mounts_from_map, parse_group_plugin_settings,
@@ -363,22 +362,14 @@ impl From<ProviderActionResult> for FfiProviderActionResult {
     }
 }
 
-fn snapshot_namespace_inputs_for_scope(
+fn snapshot_namespace_inputs_locked(
     store: &mut crate::checkpoint::CheckpointStore,
-    own_scope: PathScope,
-) -> Result<(Vec<WorkspacePath>, Vec<MountBinding>, String, PathScope), FfiPluginError> {
-    let settings_map = LocalNotes::path_settings_locked(store, &own_scope).map_err(|e| {
-        FfiPluginError::ProviderFailure {
+) -> Result<(Vec<WorkspacePath>, Vec<MountBinding>, String), FfiPluginError> {
+    let settings_map =
+        LocalNotes::path_settings_locked(store).map_err(|e| FfiPluginError::ProviderFailure {
             detail: e.to_string(),
-        }
-    })?;
-    let mut mounts = parse_group_mounts_from_map(&settings_map);
-    if !own_scope.is_unrestricted() {
-        mounts.retain(|binding| match &binding.matcher {
-            MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
-            MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
-        });
-    }
+        })?;
+    let mounts = parse_group_mounts_from_map(&settings_map);
     let file_catalog = store
         .file_catalog()
         .map_err(|e| FfiPluginError::ProviderFailure {
@@ -389,35 +380,24 @@ fn snapshot_namespace_inputs_for_scope(
         .map(|e| e.path.clone())
         .collect();
     let group_id = LocalNotes::group_id_locked(store);
-    Ok((paths, mounts, group_id, own_scope))
+    Ok((paths, mounts, group_id))
 }
 
 fn open_virtual_stream_blocking(
     store: std::sync::Arc<std::sync::Mutex<crate::checkpoint::CheckpointStore>>,
-    peer: std::sync::Arc<crate::group_mobile::GroupMobile>,
+    _peer: std::sync::Arc<crate::group_mobile::GroupMobile>,
     plugins: crate::plugins::PluginRegistry,
     logical_path: String,
 ) -> Result<Box<dyn spiti_plugin_api::PluginRevisionStream>, FfiPluginError> {
     let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
         detail: format!("invalid logical path: {logical_path}"),
     })?;
-    let (paths, config, group_id, own_scope) = {
+    let (paths, config, group_id) = {
         let mut guard = store.lock().map_err(|_| FfiPluginError::ProviderFailure {
             detail: "could not lock notes store".to_string(),
         })?;
-        let own_scope =
-            crate::group_mobile::read_own_scope_locked(&guard, Some(peer.endpoint_id())).map_err(
-                |e| FfiPluginError::ProviderFailure {
-                    detail: e.to_string(),
-                },
-            )?;
-        snapshot_namespace_inputs_for_scope(&mut guard, own_scope)?
+        snapshot_namespace_inputs_locked(&mut guard)?
     };
-    if !own_scope.matches_logical(&lp) {
-        return Err(FfiPluginError::NotFound {
-            detail: format!("path outside peer path scope: {}", lp.as_str()),
-        });
-    }
     let resolver = PathResolver::new(&paths);
     let router = NamespaceRouter::new(&resolver, &config, &plugins, group_id);
     let (provider, ctx, _mount_root, rel_path) = router.resolve_provider(&lp)?;
@@ -429,7 +409,7 @@ impl LocalNotes {
     /// brief lock, then drops the lock before any provider I/O executes.
     fn snapshot_namespace_inputs(
         &self,
-    ) -> Result<(Vec<WorkspacePath>, Vec<MountBinding>, String, PathScope), FfiPluginError> {
+    ) -> Result<(Vec<WorkspacePath>, Vec<MountBinding>, String), FfiPluginError> {
         let mut store = self
             .store_lock()
             .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
@@ -439,13 +419,8 @@ impl LocalNotes {
     fn namespace_inputs_locked(
         &self,
         store: &mut crate::checkpoint::CheckpointStore,
-    ) -> Result<(Vec<WorkspacePath>, Vec<MountBinding>, String, PathScope), FfiPluginError> {
-        let own_scope =
-            self.own_scope_locked(store)
-                .map_err(|e| FfiPluginError::ProviderFailure {
-                    detail: e.to_string(),
-                })?;
-        snapshot_namespace_inputs_for_scope(store, own_scope)
+    ) -> Result<(Vec<WorkspacePath>, Vec<MountBinding>, String), FfiPluginError> {
+        snapshot_namespace_inputs_locked(store)
     }
 
     fn check_unoccupied_mount_path(
@@ -453,12 +428,7 @@ impl LocalNotes {
         store: &mut crate::checkpoint::CheckpointStore,
         path: &LogicalPath,
     ) -> Result<(), FfiPluginError> {
-        let (paths, config, group, own_scope) = self.namespace_inputs_locked(store)?;
-        if !own_scope.matches_logical(path) {
-            return Err(FfiPluginError::CapabilityDenied {
-                detail: format!("mount path outside peer path scope: {}", path.as_str()),
-            });
-        }
+        let (paths, config, group) = self.namespace_inputs_locked(store)?;
         let resolver = PathResolver::new(&paths);
         let directories = Self::collect_existing_logical_dirs(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group);
@@ -474,19 +444,14 @@ impl LocalNotes {
         Ok(())
     }
 
-    /// Returns synced plugin mounts visible within this peer's `PathScope` paired with their source tokens.
+    /// Returns synced plugin mounts paired with their source tokens.
     pub(crate) fn plugin_mounts_internal(
         &self,
     ) -> Result<Vec<(String, MountBinding)>, FfiPluginError> {
         let store = self
             .store_lock()
             .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
-        let own_scope =
-            self.own_scope_locked(&store)
-                .map_err(|error| FfiPluginError::ProviderFailure {
-                    detail: error.to_string(),
-                })?;
-        let settings = Self::path_settings_locked(&store, &own_scope).map_err(|error| {
+        let settings = Self::path_settings_locked(&store).map_err(|error| {
             FfiPluginError::ProviderFailure {
                 detail: error.to_string(),
             }
@@ -495,10 +460,6 @@ impl LocalNotes {
         let mounts = parse_group_mounts(&settings);
         Ok(mounts
             .into_values()
-            .filter(|(_, binding)| match &binding.matcher {
-                MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
-                MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
-            })
             .map(|(scope, binding)| (mount_source_token(&group, scope), binding))
             .collect())
     }
@@ -529,12 +490,7 @@ impl LocalNotes {
             {
                 return Ok(cached);
             }
-            let own_scope =
-                self.own_scope_locked(&store)
-                    .map_err(|error| FfiPluginError::ProviderFailure {
-                        detail: error.to_string(),
-                    })?;
-            let settings = Self::path_settings_locked(&store, &own_scope).map_err(|error| {
+            let settings = Self::path_settings_locked(&store).map_err(|error| {
                 FfiPluginError::ProviderFailure {
                     detail: error.to_string(),
                 }
@@ -584,13 +540,7 @@ impl LocalNotes {
         self.mutate_settings_map(
             store_failure,
             |store| {
-                let own_scope =
-                    self.own_scope_locked(store)
-                        .map_err(|e| FfiPluginError::ProviderFailure {
-                            detail: e.to_string(),
-                        })?;
-                let scopes =
-                    Self::path_settings_locked(store, &own_scope).map_err(store_failure)?;
+                let scopes = Self::path_settings_locked(store).map_err(store_failure)?;
                 let scope = active_mount_scope(&scopes, &expected.id).ok_or_else(missing)?;
                 let current_token = mount_source_token(&Self::group_id_locked(store), &scope);
                 if source_token != Some(current_token.as_str()) {
@@ -668,7 +618,7 @@ impl LocalNotes {
         }))
     }
 
-    /// Returns synced plugin mounts visible within this peer's `PathScope`.
+    /// Returns synced plugin mounts.
     pub fn plugin_mounts(&self) -> Result<Vec<FfiMountBinding>, FfiPluginError> {
         Ok(self
             .plugin_mounts_internal()?
@@ -853,14 +803,13 @@ impl LocalNotes {
     }
 
     pub fn workspace_mount_points(&self) -> Result<Vec<FfiMountPointNode>, FfiPluginError> {
-        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
+        let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
         let dirs = Self::collect_existing_logical_dirs(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
         Ok(router
             .workspace_mount_points(&dirs)
             .into_iter()
-            .filter(|node| own_scope.matches_logical(&node.logical_path))
             .map(Into::into)
             .collect())
     }
@@ -869,12 +818,7 @@ impl LocalNotes {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
         })?;
-        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
-        if !own_scope.matches_logical(&lp) {
-            return Ok(FfiResolvedPath::NotFound {
-                logical_path: lp.as_str().to_string(),
-            });
-        }
+        let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
         let router =
             NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id.clone());
@@ -942,12 +886,7 @@ impl LocalNotes {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
         })?;
-        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
-        if !own_scope.matches_logical(&lp) {
-            return Err(FfiPluginError::NotFound {
-                detail: format!("path outside peer path scope: {}", lp.as_str()),
-            });
-        }
+        let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
         let (provider, ctx, mount_root, rel_path) = router.resolve_provider(&lp)?;
@@ -956,9 +895,6 @@ impl LocalNotes {
         let mut nodes = Vec::with_capacity(page.nodes.len());
         for n in page.nodes {
             let joined = NamespaceRouter::join_mount_rel_path(&mount_root, &n.rel_path)?;
-            if !own_scope.matches_logical(&joined) {
-                continue;
-            }
             nodes.push(FfiVirtualNode {
                 logical_path: joined.as_str().to_string(),
                 rel_path: n.rel_path,
@@ -983,12 +919,7 @@ impl LocalNotes {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
         })?;
-        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
-        if !own_scope.matches_logical(&lp) {
-            return Err(FfiPluginError::NotFound {
-                detail: format!("path outside peer path scope: {}", lp.as_str()),
-            });
-        }
+        let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
         let (provider, ctx, _mount_root, rel_path) = router.resolve_provider(&lp)?;
@@ -1005,12 +936,7 @@ impl LocalNotes {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
         })?;
-        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
-        if !own_scope.matches_logical(&lp) {
-            return Err(FfiPluginError::CapabilityDenied {
-                detail: format!("path outside peer path scope: {}", lp.as_str()),
-            });
-        }
+        let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
         let (provider, ctx, _mount_root, rel_path) = router.resolve_provider(&lp)?;
@@ -1101,16 +1027,6 @@ impl LocalNotes {
         let mut store = self
             .store_lock()
             .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
-        let own_scope =
-            self.own_scope_locked(&store)
-                .map_err(|e| FfiPluginError::ProviderFailure {
-                    detail: e.to_string(),
-                })?;
-        let file_catalog = store
-            .file_catalog()
-            .map_err(|e| FfiPluginError::ProviderFailure {
-                detail: e.to_string(),
-            })?;
         let indexed = store
             .read_all_indexed_plugin_properties(false)
             .map_err(|e| FfiPluginError::ProviderFailure {
@@ -1119,14 +1035,6 @@ impl LocalNotes {
         let registry = self.plugin_registry();
         let mut out = Vec::with_capacity(indexed.len());
         for prop in indexed {
-            if !own_scope.is_unrestricted() {
-                let Ok(wp) = WorkspacePath::parse(&prop.storage_path) else {
-                    continue;
-                };
-                if !own_scope.matches_workspace_path(&wp, file_catalog.resolver()) {
-                    continue;
-                }
-            }
             let Some(desc) = registry.property_descriptor(&prop.plugin_id, &prop.key) else {
                 continue;
             };
@@ -1302,7 +1210,6 @@ pub(super) struct NoteActionPrincipal {
     endpoint: iroh::EndpointId,
     group: String,
     workspace: String,
-    scope: PathScope,
 }
 
 impl NoteActionPrincipal {
@@ -1310,23 +1217,19 @@ impl NoteActionPrincipal {
         store: &CheckpointStore,
         endpoint: iroh::EndpointId,
     ) -> Result<Self, PluginError> {
-        let (group, workspace, scope) = match crate::group_mobile::GroupMobile::people(store)
+        let (group, workspace) = match crate::group_mobile::GroupMobile::people(store)
             .map_err(|_| unavailable_note())?
         {
             Some(people) if people.is_active_peer(&endpoint) => {
                 let group = people.group.id.to_string();
-                (group.clone(), group, people.peer_scope(&endpoint).clone())
+                (group.clone(), group)
             }
             None if store
                 .setting("has-group-roster")
                 .map_err(|_| unavailable_note())?
                 .is_none() =>
             {
-                (
-                    String::new(),
-                    format!("local:{}", store.author()),
-                    PathScope::default(),
-                )
+                (String::new(), format!("local:{}", store.author()))
             }
             _ => return Err(unavailable_note()),
         };
@@ -1334,7 +1237,6 @@ impl NoteActionPrincipal {
             endpoint,
             group,
             workspace,
-            scope,
         })
     }
 
@@ -1343,10 +1245,7 @@ impl NoteActionPrincipal {
         store: &CheckpointStore,
         document: uuid::Uuid,
     ) -> Option<WorkspacePath> {
-        let path = store.live_claim_path(document).ok().flatten()?;
-        self.scope
-            .matches_logical(&PathResolver::canonical_logical_path(&path))
-            .then_some(path)
+        store.live_claim_path(document).ok().flatten()
     }
 
     fn admit(
@@ -1628,7 +1527,7 @@ impl LocalNotes {
     fn resolve_note_for_plugin_action(
         &self,
         logical_path: &str,
-        for_mutation: bool,
+        _for_mutation: bool,
     ) -> Result<(uuid::Uuid, String, String), FfiPluginError> {
         let lp = LogicalPath::parse(logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
@@ -1636,19 +1535,6 @@ impl LocalNotes {
         let mut store = self
             .store_lock()
             .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
-        let own_scope =
-            self.own_scope_locked(&store)
-                .map_err(|e| FfiPluginError::ProviderFailure {
-                    detail: e.to_string(),
-                })?;
-        if !own_scope.matches_logical(&lp) {
-            let detail = format!("note path outside peer path scope: {}", lp.as_str());
-            return Err(if for_mutation {
-                FfiPluginError::CapabilityDenied { detail }
-            } else {
-                FfiPluginError::NotFound { detail }
-            });
-        }
         let group_id = Self::group_id_locked(&store);
         let file_catalog = store
             .file_catalog()
@@ -2510,7 +2396,7 @@ mod tests {
     }
 
     #[test]
-    fn in_flight_projection_is_denied_after_scope_changes() {
+    fn in_flight_projection_is_denied_after_note_is_deleted() {
         let plugin = Arc::new(PausedProjection {
             read: std::sync::Barrier::new(2),
             resume: std::sync::Barrier::new(2),
@@ -2540,9 +2426,9 @@ mod tests {
         std::thread::scope(|scope| {
             let pending = scope.spawn(|| read("/restricted"));
             plugin.read.wait();
-            let changed_scope = notes.set_path_scope(vec!["/allowed".into()]);
+            let deleted = notes.delete_notes_with_assets(vec!["restricted.md".into()]);
             plugin.resume.wait();
-            changed_scope.unwrap();
+            deleted.unwrap();
             assert!(matches!(
                 pending.join().unwrap(),
                 Err(FfiPluginError::CapabilityDenied { ref detail }) if detail == "the note is unavailable"
@@ -2581,9 +2467,20 @@ mod tests {
                 )
             });
             plugin.read.wait();
-            let scope_result = notes.set_path_scope(vec!["/allowed".into()]);
+            {
+                let mut store = notes.store_lock().unwrap();
+                let cp = store.load(crate::group::PEOPLE_ROOM).unwrap();
+                cp.document
+                    .get_map("revoked_peers")
+                    .insert(
+                        &notes.peer_arc().endpoint_id().to_string(),
+                        loro::LoroValue::from(true),
+                    )
+                    .unwrap();
+                cp.document.commit();
+                store.save(crate::group::PEOPLE_ROOM, &cp).unwrap();
+            }
             plugin.resume.wait();
-            scope_result.unwrap();
             assert!(matches!(
                 pending.join().unwrap(),
                 Err(FfiPluginError::CapabilityDenied { ref detail }) if detail == "the note is unavailable"
@@ -2909,26 +2806,26 @@ mod tests {
     }
 
     #[test]
-    fn drain_plugin_data_changes_enforces_path_scope_on_incremental_and_full_refresh_and_drafts() {
+    fn drain_plugin_data_changes_includes_winners_and_drafts_and_excludes_losers() {
         let dir = tempfile::tempdir().unwrap();
-        let state_path = dir.path().join("scoped.sqlite");
+        let state_path = dir.path().join("drain.sqlite");
         let notes = LocalNotes::open(state_path.to_string_lossy().into_owned())
             .unwrap()
             .with_plugin_registry(PluginRegistry::new(vec![Arc::new(PropertyTestPlugin)]));
         notes
-            .create_group("Scoped drain".into(), "Alex".into(), true)
+            .create_group("Drain winners".into(), "Alex".into(), true)
             .unwrap();
         notes
             .save_note("allowed/in-scope.md".into(), "# Allowed".into())
             .unwrap();
         notes
-            .save_note("secret/hidden.md".into(), "# Secret".into())
+            .save_note("other/note.md".into(), "# Other".into())
             .unwrap();
 
         // Create an active draft in allowed/ as well as a losing published claim at allowed/in-scope.md.
         let draft_id = uuid::Uuid::new_v4();
         let loser_id = uuid::Uuid::max();
-        let (allowed_id, secret_id) = {
+        let (allowed_id, other_id) = {
             let mut store = notes.store_lock().unwrap();
             let catalog_cp = store.load(crate::workspace::CATALOG_ROOM).unwrap();
             let catalog = crate::workspace::Catalog::load(&catalog_cp.document).unwrap();
@@ -2937,9 +2834,9 @@ mod tests {
                 .find(|e| e.path.as_str() == "allowed/in-scope.md")
                 .unwrap()
                 .document;
-            let secret_id = catalog
+            let other_id = catalog
                 .entries()
-                .find(|e| e.path.as_str() == "secret/hidden.md")
+                .find(|e| e.path.as_str() == "other/note.md")
                 .unwrap()
                 .document;
             // Insert losing claim (larger UUID than allowed_id) at the same path.
@@ -2968,11 +2865,9 @@ mod tests {
                     (draft_room.as_str(), &draft_cp),
                 ])
                 .unwrap();
-            (allowed_id, secret_id)
+            (allowed_id, other_id)
         };
 
-        // Restrict this peer to /allowed.
-        notes.set_path_scope(vec!["/allowed".into()]).unwrap();
         let _ = notes.drain_plugin_data_changes().unwrap();
 
         // Helper to write a foreign (local_origin: None) plugin room directly into store.
@@ -2988,25 +2883,22 @@ mod tests {
             store.save(&room, &cp).unwrap();
         };
 
-        // 1. Incremental drain: write to allowed published note, allowed draft, loser claim, and secret note.
+        // 1. Incremental drain: write to published notes, draft, and loser claim.
         write_foreign_plugin(allowed_id, r#""in-scope-owner""#);
         write_foreign_plugin(draft_id, r#""draft-owner""#);
         write_foreign_plugin(loser_id, r#""loser-owner""#);
-        write_foreign_plugin(secret_id, r#""secret-owner""#);
+        write_foreign_plugin(other_id, r#""other-owner""#);
 
         let inc = notes.drain_plugin_data_changes().unwrap();
         assert!(!inc.full_refresh);
-        let paths: Vec<&str> = inc
+        let paths: BTreeSet<&str> = inc
             .changed_notes
             .iter()
             .map(|n| n.storage_path.as_str())
             .collect();
-        assert_eq!(paths, vec!["allowed/in-scope.md", "allowed/draft.md"]);
-        assert!(
-            inc.changed_notes
-                .iter()
-                .all(|n| !n.storage_path.starts_with("secret/")),
-            "incremental drain must filter out-of-scope notes"
+        assert_eq!(
+            paths,
+            BTreeSet::from(["allowed/in-scope.md", "allowed/draft.md", "other/note.md"])
         );
         let prop_values: BTreeSet<(&str, &str)> = inc
             .updated_properties
@@ -3018,12 +2910,13 @@ mod tests {
             BTreeSet::from([
                 ("allowed/in-scope.md", "in-scope-owner"),
                 ("allowed/draft.md", "draft-owner"),
+                ("other/note.md", "other-owner"),
             ])
         );
 
-        // 2. Full refresh (overflow > 256 foreign plugin writes): must STILL enforce PathScope.
+        // 2. Full refresh (overflow > 256 foreign plugin writes) keeps winners and drafts.
         for i in 0..270 {
-            let target = if i % 2 == 0 { allowed_id } else { secret_id };
+            let target = if i % 2 == 0 { allowed_id } else { other_id };
             write_foreign_plugin(target, &format!(r#""rev-{i}""#));
         }
         let full = notes.drain_plugin_data_changes().unwrap();
@@ -3032,21 +2925,20 @@ mod tests {
         assert!(
             full.updated_properties
                 .iter()
-                .all(|p| !p.storage_path.starts_with("secret/")),
-            "full_refresh drain must enforce PathScope, leaked: {:?}",
-            full.updated_properties
+                .any(|p| p.storage_path == "allowed/in-scope.md"),
+            "full_refresh must include published note"
         );
         assert!(
             full.updated_properties
                 .iter()
-                .any(|p| p.storage_path == "allowed/in-scope.md"),
-            "full_refresh must include in-scope published note"
+                .any(|p| p.storage_path == "other/note.md"),
+            "full_refresh must include other published note"
         );
         assert!(
             full.updated_properties
                 .iter()
                 .any(|p| p.storage_path == "allowed/draft.md"),
-            "full_refresh must include in-scope active draft"
+            "full_refresh must include active draft"
         );
     }
 

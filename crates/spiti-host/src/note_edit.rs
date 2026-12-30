@@ -12,7 +12,6 @@ use notes_peer::{
     frontmatter::Frontmatter as FrontmatterDoc,
     group::{PEOPLE_ROOM, People},
     markdown::MarkdownRoot,
-    path_scope::PathScope,
     presence::PresenceActivity,
     workspace::{CATALOG_ROOM, Catalog, note_room, read_note_content},
     workspace_ops,
@@ -478,7 +477,6 @@ pub async fn apply_move(
                 &dst_storage,
                 actor.commit_message.as_deref(),
                 actor.loro_peer_id,
-                &PathScope::unrestricted(),
             )?;
             let primary = outcome.primary_new_path.clone();
             Ok((

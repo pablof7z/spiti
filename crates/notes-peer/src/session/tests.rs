@@ -162,10 +162,6 @@ async fn room_access_variants_decode_to_typed_room_declined() -> Result<()> {
 
     for (access, check) in [
         (
-            RoomAccess::OutOfScope,
-            (|d: &RoomDeclined| matches!(d, RoomDeclined::OutOfScope)) as fn(&RoomDeclined) -> bool,
-        ),
-        (
             RoomAccess::NotFound,
             (|d: &RoomDeclined| matches!(d, RoomDeclined::NotFound)) as fn(&RoomDeclined) -> bool,
         ),

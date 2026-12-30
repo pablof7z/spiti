@@ -19,7 +19,6 @@ use crate::{
     },
     logical_path::PathResolver,
     markdown::MarkdownRoot,
-    path_scope::PathScope,
     workspace::{
         ASSETS_ROOM, AssetEntry, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM,
         SettingsCatalog, apply_settings_json, merge_settings_json, read_settings_json,
@@ -478,7 +477,6 @@ pub fn move_note_tree(
     source_dir: Option<&str>,
     is_directory: bool,
     raw_dest_dir: &str,
-    scope: &PathScope,
 ) -> Result<WorkspaceMoveOutcome> {
     move_note_tree_inner(
         store,
@@ -490,7 +488,6 @@ pub fn move_note_tree(
         None,
         None,
         None,
-        scope,
     )
 }
 
@@ -504,7 +501,6 @@ pub fn move_note_to_path(
     dest_note_path: &WorkspacePath,
     commit_message: Option<&str>,
     loro_peer_id: Option<u64>,
-    scope: &PathScope,
 ) -> Result<WorkspaceMoveOutcome> {
     move_note_tree_inner(
         store,
@@ -516,7 +512,6 @@ pub fn move_note_to_path(
         Some(dest_note_path),
         commit_message,
         loro_peer_id,
-        scope,
     )
 }
 
@@ -531,7 +526,6 @@ fn move_note_tree_inner(
     explicit_dest_path: Option<&WorkspacePath>,
     commit_message: Option<&str>,
     loro_peer_id: Option<u64>,
-    scope: &PathScope,
 ) -> Result<WorkspaceMoveOutcome> {
     let dest_dir = raw_dest_dir.trim().trim_matches('/');
     let all_notes = load_all_live_notes(store)?;
@@ -710,26 +704,6 @@ fn move_note_tree_inner(
         .collect();
     let post_resolver = PathResolver::new(&post_note_paths);
 
-    if !scope.is_unrestricted() {
-        for (old_p, new_p) in &note_mapping {
-            let old_wp = WorkspacePath::parse(old_p)?;
-            let new_wp = WorkspacePath::parse(new_p)?;
-            ensure!(
-                scope.matches_workspace_path(&old_wp, &pre_resolver)
-                    && scope.matches_workspace_path(&new_wp, &post_resolver),
-                "move note path outside peer path scope"
-            );
-        }
-        for (old_a, new_a) in &asset_mapping {
-            let old_ap = AssetPath::parse(old_a)?;
-            let new_ap = AssetPath::parse(new_a)?;
-            ensure!(
-                scope.matches_asset_path(&old_ap) && scope.matches_asset_path(&new_ap),
-                "move asset path outside peer path scope"
-            );
-        }
-    }
-
     // Apply note catalog in-place moves/updates (preserving note UUID, history, and `created_by`).
     let catalog_doc = match loro_peer_id {
         Some(peer_id) => store.load_with_author(CATALOG_ROOM, peer_id, 0)?,
@@ -773,7 +747,6 @@ fn move_note_tree_inner(
         &live_assets,
         &pre_resolver,
         &post_resolver,
-        scope,
         &deleted_note_rooms,
         dir_mapping.as_ref().map(|(s, d)| (s.as_str(), d.as_str())),
     )?;
@@ -809,7 +782,6 @@ pub(crate) fn rewrite_moved_note_links_and_save(
     live_assets: &HashMap<String, AssetPath>,
     pre_resolver: &PathResolver,
     post_resolver: &PathResolver,
-    scope: &PathScope,
     deleted_note_rooms: &[(String, WorkspacePath)],
     dir_mapping: Option<(&str, &str)>,
 ) -> Result<()> {
@@ -836,9 +808,6 @@ pub(crate) fn rewrite_moved_note_links_and_save(
             continue;
         }
         let wp = WorkspacePath::parse(other_p)?;
-        if !scope.is_unrestricted() && !scope.matches_workspace_path(&wp, pre_resolver) {
-            continue;
-        }
         let rewritten = rewrite_links_for_move(
             original,
             &wp,
@@ -892,21 +861,19 @@ pub(crate) fn rewrite_moved_note_links_and_save(
         store.save_all(&batch)?;
     }
 
-    if scope.is_unrestricted() {
-        let post_paths: Vec<WorkspacePath> = refreshed_catalog.entries().map(|e| e.path).collect();
-        let refreshed_post_resolver = PathResolver::new(&post_paths);
-        let _ = update_root_settings(store, folder, false, |root| {
-            let layouts_changed =
-                crate::layouts::reconcile_moved_paths(root, note_mapping, dir_mapping);
-            let start_changed = crate::start_page::reconcile_moved_start_page(
-                root,
-                pre_resolver,
-                &refreshed_post_resolver,
-                note_mapping,
-            );
-            layouts_changed || start_changed
-        });
-    }
+    let post_paths: Vec<WorkspacePath> = refreshed_catalog.entries().map(|e| e.path).collect();
+    let refreshed_post_resolver = PathResolver::new(&post_paths);
+    let _ = update_root_settings(store, folder, false, |root| {
+        let layouts_changed =
+            crate::layouts::reconcile_moved_paths(root, note_mapping, dir_mapping);
+        let start_changed = crate::start_page::reconcile_moved_start_page(
+            root,
+            pre_resolver,
+            &refreshed_post_resolver,
+            note_mapping,
+        );
+        layouts_changed || start_changed
+    });
 
     if let Some(files) = folder {
         let mut projection = FolderProjection::new(store, files);
@@ -1036,14 +1003,10 @@ pub fn delete_unreferenced_assets_for_deleted_notes(
 
 /// Atomically tombstones the specified notes AND tombstones any companion-directory assets
 /// owned by those notes that are not referenced in any remaining live note.
-/// When `scope` is restricted, out-of-scope note paths are rejected and companion asset
-/// auto-tombstoning is skipped because undownloaded out-of-scope notes cannot be scanned
-/// for shared asset references.
 pub fn delete_notes_with_assets(
     store: &mut CheckpointStore,
     folder: Option<&MarkdownRoot>,
     raw_paths: &[String],
-    scope: &PathScope,
 ) -> Result<()> {
     let all_notes = load_all_live_notes(store)?;
     let existing_note_paths: Vec<WorkspacePath> = all_notes
@@ -1062,12 +1025,6 @@ pub fn delete_notes_with_assets(
         let Ok(wp) = WorkspacePath::parse_normalized(raw) else {
             continue;
         };
-        if !scope.is_unrestricted() {
-            ensure!(
-                scope.matches_workspace_path(&wp, &resolver),
-                "delete note path outside peer path scope"
-            );
-        }
         if resolver.info_for_storage(&wp).logical_path.is_root() {
             continue;
         }
@@ -1086,7 +1043,7 @@ pub fn delete_notes_with_assets(
         return Ok(());
     }
 
-    let assets = if scope.is_unrestricted() && !published_deleted.is_empty() {
+    let assets = if !published_deleted.is_empty() {
         plan_deleted_note_assets(store, &all_notes, &resolver, &published_deleted)?
     } else {
         None
@@ -1122,7 +1079,7 @@ pub fn delete_notes_with_assets(
         assets.remove_materialized(store, folder);
     }
 
-    if scope.is_unrestricted() && !published_delete_keys.is_empty() {
+    if !published_delete_keys.is_empty() {
         let remaining_note_keys: HashSet<String> = all_notes
             .keys()
             .map(|k| key_fold(k))
@@ -1320,10 +1277,7 @@ pub(crate) fn update_root_settings(
 /// Resolves each directory's owning note (`<dir>.md`) via `PathResolver` and excludes
 /// `icon.<ext>` when that file is referenced as a body attachment in the owning note
 /// (preventing accidental icon hijacking).
-pub fn folder_icon_assets(
-    store: &CheckpointStore,
-    scope: &PathScope,
-) -> Result<BTreeMap<String, String>> {
+pub fn folder_icon_assets(store: &CheckpointStore) -> Result<BTreeMap<String, String>> {
     if !store.contains(ASSETS_ROOM)? {
         return Ok(BTreeMap::new());
     }
@@ -1339,9 +1293,6 @@ pub fn folder_icon_assets(
     let mut index = BTreeMap::<String, String>::new();
 
     for asset in live_assets.values() {
-        if !scope.matches_asset_path(asset) {
-            continue;
-        }
         if asset.kind() != AttachmentKind::Image {
             continue;
         }
@@ -1788,16 +1739,7 @@ mod tests {
         )?;
 
         // Move path1.md -> archive/path1.md
-        let unrestricted = PathScope::unrestricted();
-        let outcome = move_note_tree(
-            &mut store,
-            None,
-            "path1.md",
-            None,
-            false,
-            "archive",
-            &unrestricted,
-        )?;
+        let outcome = move_note_tree(&mut store, None, "path1.md", None, false, "archive")?;
         assert_eq!(outcome.primary_new_path, "archive/path1.md");
         assert_eq!(
             outcome
@@ -1834,12 +1776,7 @@ mod tests {
             &src_orphan,
             &AssetPath::parse("archive/path1/orphan.txt")?,
         )?;
-        delete_notes_with_assets(
-            &mut store,
-            None,
-            &["archive/path1.md".to_owned()],
-            &unrestricted,
-        )?;
+        delete_notes_with_assets(&mut store, None, &["archive/path1.md".to_owned()])?;
         let live_after = live_assets_map(&store)?;
         assert!(live_after.contains_key(&key_fold("archive/path1/photo (1).jpg")));
         assert!(!live_after.contains_key(&key_fold("archive/path1/orphan.txt")));
@@ -1854,7 +1791,7 @@ mod tests {
             &src_icon,
             &AssetPath::parse("proj/icon.png")?,
         )?;
-        let icons = folder_icon_assets(&store, &unrestricted)?;
+        let icons = folder_icon_assets(&store)?;
         assert!(!icons.contains_key("proj"));
 
         Ok(())

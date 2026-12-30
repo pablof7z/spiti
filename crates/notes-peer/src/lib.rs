@@ -21,7 +21,6 @@ pub mod logical_path;
 pub mod markdown;
 pub mod nostr_identity;
 pub mod pairing;
-pub mod path_scope;
 #[path = "placement_vocabulary.generated.rs"]
 pub mod placement_vocabulary;
 pub use ffi::{
@@ -39,7 +38,6 @@ pub use pairing::{
     PairedGroupResult, PairingTransferResult, PendingPairingSession, is_valid_pairing_token,
     pair_with_device, push_nostr_group_invite, start_selective_pairing,
 };
-pub use path_scope::{EffectiveScope, PathScope};
 pub mod plugins;
 pub mod presence;
 pub mod property_schema;

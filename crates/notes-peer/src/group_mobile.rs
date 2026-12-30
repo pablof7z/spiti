@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
@@ -28,8 +28,6 @@ use crate::{
     },
     ffi::{PeerNoteDownload, WorkspaceError},
     group::{self, Group, GroupInvite, PEOPLE_ROOM, People},
-    logical_path::PathResolver,
-    path_scope::{EffectiveScope, PathScope},
     plugins::note_data::{
         PLUGIN_DATA_ROOM, PluginDataCatalog, parse_plugin_data_room, plugin_data_room,
     },
@@ -43,7 +41,6 @@ use crate::{
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
     },
-    workspace_path::WorkspacePath,
 };
 
 const ENDPOINT_KEY: &str = "endpoint_key";
@@ -102,7 +99,6 @@ struct BlobLog {
 }
 
 pub(crate) struct SyncHub {
-    own_endpoint: RwLock<Option<EndpointId>>,
     peers: Mutex<BTreeMap<EndpointId, PeerLinkState>>,
     nudge: watch::Sender<u64>,
     peer_online: watch::Sender<(u64, Option<EndpointId>)>,
@@ -114,7 +110,6 @@ pub(crate) struct SyncHub {
 impl Default for SyncHub {
     fn default() -> Self {
         Self {
-            own_endpoint: RwLock::new(None),
             peers: Mutex::default(),
             nudge: watch::Sender::new(0),
             peer_online: watch::Sender::new((0, None)),
@@ -136,16 +131,6 @@ impl Default for SyncHub {
 }
 
 impl SyncHub {
-    pub fn set_own_endpoint(&self, endpoint: EndpointId) {
-        if let Ok(mut guard) = self.own_endpoint.write() {
-            *guard = Some(endpoint);
-        }
-    }
-
-    fn own_endpoint(&self) -> Option<EndpointId> {
-        self.own_endpoint.read().ok().and_then(|guard| *guard)
-    }
-
     pub fn snapshot(&self) -> PeerSyncSnapshot {
         self.state.borrow().clone()
     }
@@ -209,7 +194,7 @@ impl SyncHub {
 
     /// Returns `(next_seq, Some(newly_stored))` for blobs stored after `after_seq` whose
     /// `source != exclude_source`, or `(next_seq, None)` if the bounded log overflowed
-    /// and the caller should fall back to a full in-scope local blob sync.
+    /// and the caller should fall back to a full local blob sync.
     fn blobs_since(
         &self,
         after_seq: u64,
@@ -356,7 +341,7 @@ impl SyncHub {
             (current.download.clone(), current.is_initial_sync_complete)
         };
         let (download, is_initial_sync_complete) = if refresh_progress || cached.0.is_none() {
-            read_sync_progress(store, self.own_endpoint()).unwrap_or((None, false))
+            read_sync_progress(store).unwrap_or((None, false))
         } else {
             cached
         };
@@ -437,43 +422,23 @@ where
     }
 }
 
-pub(crate) fn read_own_scope_locked(
-    storage: &CheckpointStore,
-    own: Option<EndpointId>,
-) -> Result<PathScope> {
-    let Some(own) = own else {
-        return Ok(PathScope::unrestricted());
-    };
-    let Some(people) = GroupMobile::people(storage)? else {
-        return Ok(PathScope::unrestricted());
-    };
-    Ok(people.peer_scope(&own).clone())
-}
-
 pub(crate) fn read_note_download_locked(
     storage: &CheckpointStore,
-    scope: &PathScope,
 ) -> Result<Option<PeerNoteDownload>> {
     if !storage.contains(CATALOG_ROOM)? {
         return Ok(None);
     }
-    let (received, total) = match storage.note_download_counts_indexed(scope)? {
+    let (received, total) = match storage.note_download_counts_indexed()? {
         Some(counts) => counts,
-        None => {
-            Catalog::note_download_counts(&storage.load(CATALOG_ROOM)?.document, storage, scope)?
-        }
+        None => Catalog::note_download_counts(&storage.load(CATALOG_ROOM)?.document, storage)?,
     };
     Ok(Some(PeerNoteDownload { received, total }))
 }
 
-fn read_sync_progress(
-    store: &Mutex<CheckpointStore>,
-    own: Option<EndpointId>,
-) -> Result<(Option<PeerNoteDownload>, bool)> {
+fn read_sync_progress(store: &Mutex<CheckpointStore>) -> Result<(Option<PeerNoteDownload>, bool)> {
     maybe_block_in_place(|| {
         let storage = lock(store)?;
-        let scope = read_own_scope_locked(&storage, own)?;
-        let download = read_note_download_locked(&storage, &scope)?;
+        let download = read_note_download_locked(&storage)?;
         let is_initial_sync_complete = storage.contains(PEOPLE_ROOM)?
             && download.as_ref().is_some_and(|d| d.received == d.total);
         Ok((download, is_initial_sync_complete))
@@ -482,9 +447,9 @@ fn read_sync_progress(
 
 pub(crate) fn read_initial_sync_complete(
     store: &Mutex<CheckpointStore>,
-    own: EndpointId,
+    _own: EndpointId,
 ) -> Result<bool> {
-    Ok(read_sync_progress(store, Some(own))?.1)
+    Ok(read_sync_progress(store)?.1)
 }
 
 pub(crate) struct GroupMobile {
@@ -532,7 +497,6 @@ impl GroupMobile {
         let presence = Arc::new(Presence::default());
         presence.set_own_endpoint(key.public());
         let sync = Arc::new(SyncHub::default());
-        sync.set_own_endpoint(key.public());
         Ok(Self {
             key: RwLock::new(key),
             operation: tokio::sync::Mutex::new(()),
@@ -609,10 +573,6 @@ impl GroupMobile {
 
     pub fn rename_group(&self, store: &mut CheckpointStore, name: &str) -> Result<Group> {
         group::rename_group(store, self.endpoint_id(), name)
-    }
-
-    pub fn set_path_scope(&self, store: &mut CheckpointStore, scope: PathScope) -> Result<()> {
-        group::set_peer_path_scope(store, self.endpoint_id(), scope)
     }
 
     pub fn remove_member(&self, store: &mut CheckpointStore, person_id: Uuid) -> Result<()> {
@@ -724,7 +684,6 @@ impl GroupMobile {
         store.save(PEOPLE_ROOM, &checkpoint)?;
         *self.key.write().expect("endpoint key lock") = key.clone();
         self.presence.set_own_endpoint(key.public());
-        self.sync.set_own_endpoint(key.public());
         let _ = group::register_peer_author(store, key.public());
         let _ = group::register_device_metadata(
             store,
@@ -872,7 +831,6 @@ impl GroupMobile {
             }
             *self.key.write().expect("endpoint key lock") = key.clone();
             self.presence.set_own_endpoint(key.public());
-            self.sync.set_own_endpoint(key.public());
             {
                 let mut storage = lock(store)?;
                 let _ = group::register_peer_author(&mut storage, key.public());
@@ -1087,106 +1045,46 @@ async fn join_with(
     Err(last_error.context("invite contains no reachable peers")?)
 }
 
-struct RestrictedCatalogIndex {
-    active_notes: HashMap<Uuid, WorkspacePath>,
-    resolver: PathResolver,
+struct RoomAccessSnapshot {
+    active_notes: HashSet<Uuid>,
+    active_settings: HashSet<Uuid>,
 }
 
-enum CatalogScopeIndex {
-    Unrestricted(HashSet<Uuid>),
-    Restricted(RestrictedCatalogIndex),
-}
-
-struct ScopeSnapshot {
-    effective_scope: EffectiveScope,
-    catalog: CatalogScopeIndex,
-    active_settings: HashMap<Uuid, crate::workspace_path::SettingsPath>,
-}
-
-impl ScopeSnapshot {
+impl RoomAccessSnapshot {
     fn load(
         storage: &CheckpointStore,
         group_id: Uuid,
         own: EndpointId,
         remote: EndpointId,
     ) -> Result<Option<Self>> {
-        let Some(people) = GroupMobile::people(storage)? else {
-            return Ok(None);
-        };
-        if people.group.id != group_id
-            || !people.is_active_peer(&own)
-            || !people.is_active_peer(&remote)
-        {
+        if !is_active_group_peer(storage, group_id, own, remote)? {
             return Ok(None);
         }
-        let effective_scope = people
-            .peer_scope(&own)
-            .intersect(people.peer_scope(&remote));
-        let catalog = if effective_scope.is_unrestricted() {
-            let active_ids = if storage.contains(CATALOG_ROOM)? {
-                Catalog::active_ids(&storage.load(CATALOG_ROOM)?.document)?
-            } else {
-                HashSet::new()
-            };
-            CatalogScopeIndex::Unrestricted(active_ids)
-        } else if storage.contains(CATALOG_ROOM)? {
-            let catalog = Catalog::load(&storage.load(CATALOG_ROOM)?.document)?;
-            let paths: Vec<WorkspacePath> = catalog.entries().map(|entry| entry.path).collect();
-            let active_notes: HashMap<Uuid, WorkspacePath> = catalog
-                .all_entries()
-                .map(|entry| (entry.document, entry.path))
-                .collect();
-            let resolver = PathResolver::new(&paths);
-            CatalogScopeIndex::Restricted(RestrictedCatalogIndex {
-                active_notes,
-                resolver,
-            })
+        let active_notes = if storage.contains(CATALOG_ROOM)? {
+            Catalog::active_ids(&storage.load(CATALOG_ROOM)?.document)?
         } else {
-            CatalogScopeIndex::Restricted(RestrictedCatalogIndex {
-                active_notes: HashMap::new(),
-                resolver: PathResolver::new(std::iter::empty()),
-            })
+            HashSet::new()
         };
         let active_settings = if storage.contains(SETTINGS_ROOM)? {
             SettingsCatalog::load(&storage.load(SETTINGS_ROOM)?.document)?
                 .entries()
-                .map(|entry| (entry.document, entry.path))
+                .map(|entry| entry.document)
                 .collect()
         } else {
-            HashMap::new()
+            HashSet::new()
         };
         Ok(Some(Self {
-            effective_scope,
-            catalog,
+            active_notes,
             active_settings,
         }))
     }
 
     fn note_access(&self, id: Uuid) -> RoomAccess {
-        match &self.catalog {
-            CatalogScopeIndex::Unrestricted(active_ids) => {
-                if active_ids.contains(&id) {
-                    RoomAccess::Allowed(Permission::Write)
-                } else {
-                    RoomAccess::NotFound
-                }
-            }
-            CatalogScopeIndex::Restricted(index) => match index.active_notes.get(&id) {
-                None => RoomAccess::NotFound,
-                Some(wp)
-                    if self
-                        .effective_scope
-                        .matches_workspace_path(wp, &index.resolver) =>
-                {
-                    RoomAccess::Allowed(Permission::Write)
-                }
-                Some(_) => RoomAccess::OutOfScope,
-            },
+        if self.active_notes.contains(&id) {
+            RoomAccess::Allowed(Permission::Write)
+        } else {
+            RoomAccess::NotFound
         }
-    }
-
-    fn note_is_in_scope(&self, id: Uuid) -> bool {
-        matches!(self.note_access(id), RoomAccess::Allowed(_))
     }
 
     fn room_access(&self, room: &str) -> RoomAccess {
@@ -1217,15 +1115,10 @@ impl ScopeSnapshot {
             if room != format!("settings/{id}") {
                 return RoomAccess::NotFound;
             }
-            let Some(sp) = self.active_settings.get(&id) else {
-                return RoomAccess::NotFound;
-            };
-            return if self.effective_scope.is_unrestricted()
-                || self.effective_scope.matches_settings_path(sp)
-            {
+            return if self.active_settings.contains(&id) {
                 RoomAccess::Allowed(Permission::Write)
             } else {
-                RoomAccess::OutOfScope
+                RoomAccess::NotFound
             };
         }
         if let Some(id) = parse_plugin_data_room(room) {
@@ -1234,51 +1127,17 @@ impl ScopeSnapshot {
         RoomAccess::NotFound
     }
 
-    fn in_scope_note_ids(&self) -> BTreeSet<Uuid> {
-        let CatalogScopeIndex::Restricted(index) = &self.catalog else {
-            return BTreeSet::new();
-        };
-        index
-            .active_notes
-            .iter()
-            .filter(|(_, wp)| {
-                self.effective_scope
-                    .matches_workspace_path(wp, &index.resolver)
-            })
-            .map(|(id, _)| *id)
-            .collect()
-    }
-
     fn note_rooms(&self, storage: &CheckpointStore) -> Result<Vec<(bool, String)>> {
-        match &self.catalog {
-            CatalogScopeIndex::Unrestricted(_) => {
-                Catalog::load(&storage.load(CATALOG_ROOM)?.document)?.note_rooms(storage)
-            }
-            CatalogScopeIndex::Restricted(index) => {
-                let present = storage.present_note_rooms()?;
-                let start_key = crate::start_page::resolve_store_start_page_storage_path(storage)
-                    .ok()
-                    .flatten()
-                    .map(|wp| wp.comparison_key());
-                let in_scope = index.active_notes.iter().filter_map(|(id, wp)| {
-                    self.effective_scope
-                        .matches_workspace_path(wp, &index.resolver)
-                        .then_some((*id, wp))
-                });
-                Ok(crate::start_page::prioritize_note_rooms(
-                    in_scope,
-                    &present,
-                    start_key.as_deref(),
-                ))
-            }
+        if !storage.contains(CATALOG_ROOM)? {
+            return Ok(Vec::new());
         }
+        Catalog::load(&storage.load(CATALOG_ROOM)?.document)?.note_rooms(storage)
     }
 }
 
-fn collect_in_scope_blobs(
+fn collect_blobs(
     storage: &CheckpointStore,
     blobs: &LocalBlobStore,
-    effective_scope: &EffectiveScope,
 ) -> Result<(Vec<([u8; 32], u64)>, Vec<([u8; 32], u64)>)> {
     if !storage.contains(ASSETS_ROOM)? {
         return Ok((Vec::new(), Vec::new()));
@@ -1288,9 +1147,6 @@ fn collect_in_scope_blobs(
     let mut missing_blobs = Vec::new();
     let mut local_blobs = Vec::new();
     for asset in assets.entries() {
-        if !effective_scope.matches_asset_path(&asset.path) {
-            continue;
-        }
         if !seen.insert(asset.blake3_hash) {
             continue;
         }
@@ -1303,7 +1159,8 @@ fn collect_in_scope_blobs(
     Ok((missing_blobs, local_blobs))
 }
 
-fn spawn_in_scope_blob_sync(
+#[allow(clippy::too_many_arguments)]
+fn spawn_blob_sync(
     endpoint: &Endpoint,
     peer_addr: EndpointAddr,
     store: &Arc<Mutex<CheckpointStore>>,
@@ -1316,10 +1173,10 @@ fn spawn_in_scope_blob_sync(
 ) {
     let Ok((missing_blobs, local_blobs)) = (|| -> Result<_> {
         let storage = lock(store)?;
-        let Some(snapshot) = ScopeSnapshot::load(&storage, group_id, own, remote)? else {
+        if !is_active_group_peer(&storage, group_id, own, remote)? {
             return Ok((Vec::new(), Vec::new()));
-        };
-        collect_in_scope_blobs(&storage, blobs, &snapshot.effective_scope)
+        }
+        collect_blobs(&storage, blobs)
     })() else {
         return;
     };
@@ -1342,7 +1199,7 @@ fn spawn_in_scope_blob_sync(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_filtered_local_blob_push(
+fn spawn_local_blob_push(
     endpoint: &Endpoint,
     peer_addr: EndpointAddr,
     store: &Arc<Mutex<CheckpointStore>>,
@@ -1355,27 +1212,12 @@ fn spawn_filtered_local_blob_push(
 ) {
     let Ok(local_blobs) = (|| -> Result<Vec<([u8; 32], u64)>> {
         let storage = lock(store)?;
-        let Some(snapshot) = ScopeSnapshot::load(&storage, group_id, own, remote)? else {
-            return Ok(Vec::new());
-        };
-        if snapshot.effective_scope.is_unrestricted() {
-            return Ok(candidates
-                .into_iter()
-                .filter(|(hash, _)| blobs.has_blob(hash))
-                .collect());
-        }
-        if !storage.contains(ASSETS_ROOM)? {
+        if !is_active_group_peer(&storage, group_id, own, remote)? {
             return Ok(Vec::new());
         }
-        let assets = AssetsCatalog::load(&storage.load(ASSETS_ROOM)?.document)?;
-        let allowed_hashes: HashSet<[u8; 32]> = assets
-            .entries()
-            .filter(|entry| snapshot.effective_scope.matches_asset_path(&entry.path))
-            .map(|entry| entry.blake3_hash)
-            .collect();
         Ok(candidates
             .into_iter()
-            .filter(|(hash, _)| allowed_hashes.contains(hash) && blobs.has_blob(hash))
+            .filter(|(hash, _)| blobs.has_blob(hash))
             .collect())
     })() else {
         return;
@@ -1402,7 +1244,7 @@ async fn synchronize_with(
     blobs: LocalBlobStore,
 ) -> Result<()> {
     let conn = dial(endpoint, address.clone()).await?;
-    let _ = catch_up(
+    catch_up(
         &conn,
         endpoint,
         address,
@@ -1413,8 +1255,7 @@ async fn synchronize_with(
         blobs,
         true,
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1428,7 +1269,7 @@ async fn catch_up(
     sync: Option<Arc<SyncHub>>,
     blobs: LocalBlobStore,
     await_blobs: bool,
-) -> Result<(EffectiveScope, BTreeSet<Uuid>)> {
+) -> Result<()> {
     let remote = conn.remote_id();
     let mut rooms = SharedRooms {
         store: store.as_ref(),
@@ -1471,9 +1312,9 @@ async fn catch_up(
         );
     }
     exchange(conn, CATALOG_ROOM, auth, true, &mut rooms).await?;
-    let (scope_snapshot, note_rooms) = {
+    let (access_snapshot, note_rooms) = {
         let storage = lock(store)?;
-        let snapshot = ScopeSnapshot::load(&storage, group_id, own, remote)?
+        let snapshot = RoomAccessSnapshot::load(&storage, group_id, own, remote)?
             .context("peer was removed from the group")?;
         let note_rooms = snapshot.note_rooms(&storage)?;
         (snapshot, note_rooms)
@@ -1483,7 +1324,7 @@ async fn catch_up(
     exchange(conn, ASSETS_ROOM, auth, true, &mut rooms).await?;
     let (missing_blobs, local_blobs) = {
         let storage = lock(store)?;
-        collect_in_scope_blobs(&storage, &blobs, &scope_snapshot.effective_scope)?
+        collect_blobs(&storage, &blobs)?
     };
     let mut awaited_blobs = None;
     if !missing_blobs.is_empty() || !local_blobs.is_empty() {
@@ -1517,12 +1358,6 @@ async fn catch_up(
         Ok(()) => {
             let settings = SettingsCatalog::load(&rooms.load_room(SETTINGS_ROOM)?.document)?;
             for entry in settings.entries() {
-                if !scope_snapshot
-                    .effective_scope
-                    .matches_settings_path(&entry.path)
-                {
-                    continue;
-                }
                 if let Err(err) = exchange(
                     conn,
                     &format!("settings/{}", entry.document),
@@ -1548,7 +1383,7 @@ async fn catch_up(
                 let catalog = rooms.load_room(PLUGIN_DATA_ROOM)?;
                 PluginDataCatalog::active_note_ids(&catalog.document)
                     .into_iter()
-                    .filter(|&id| scope_snapshot.note_is_in_scope(id))
+                    .filter(|&id| access_snapshot.active_notes.contains(&id))
                     .collect()
             };
             for note_id in note_ids {
@@ -1570,12 +1405,11 @@ async fn catch_up(
         Err(err) if is_room_skipped(&err) => {}
         Err(err) => return Err(err),
     }
-    let synced_in_scope_notes = scope_snapshot.in_scope_note_ids();
     rooms.finish_remote_wave();
     if remote_batches {
         finish_document_wave(conn, DOCUMENT_WAVE_END, auth).await?;
     }
-    Ok((scope_snapshot.effective_scope, synced_in_scope_notes))
+    Ok(())
 }
 
 async fn push_rooms(
@@ -1585,7 +1419,7 @@ async fn push_rooms(
     group_id: Uuid,
     sync: Option<Arc<SyncHub>>,
     dirty_rooms: &[String],
-) -> Result<Vec<Uuid>> {
+) -> Result<()> {
     let remote = conn.remote_id();
     let mut rooms = SharedRooms {
         store,
@@ -1595,9 +1429,9 @@ async fn push_rooms(
         sync,
         wave: None,
     };
-    let mut scope_snapshot = {
+    let mut access_snapshot = {
         let storage = lock(store)?;
-        ScopeSnapshot::load(&storage, group_id, own, remote)?
+        RoomAccessSnapshot::load(&storage, group_id, own, remote)?
             .context("peer was removed from the group")?
     };
     let auth_bytes = build_join_auth(store, group_id, own);
@@ -1613,11 +1447,10 @@ async fn push_rooms(
         ASSETS_ROOM | SETTINGS_ROOM => 2u8,
         _ => 3u8,
     });
-    let mut pushed_notes = Vec::new();
     for room in ordered_rooms {
-        match scope_snapshot.room_access(room) {
+        match access_snapshot.room_access(room) {
             RoomAccess::Allowed(_) => {}
-            RoomAccess::OutOfScope | RoomAccess::NotFound => continue,
+            RoomAccess::NotFound => continue,
             RoomAccess::Denied => return Err(RoomDeclined::AuthFailed.into()),
         }
         let confirm = room != PEOPLE_ROOM;
@@ -1627,16 +1460,9 @@ async fn push_rooms(
             }
             return Err(err);
         }
-        if let Some(id) = room
-            .strip_prefix("note/")
-            .and_then(|raw| Uuid::parse_str(raw).ok())
-            && room == &format!("note/{id}")
-        {
-            pushed_notes.push(id);
-        }
         if matches!(room.as_str(), PEOPLE_ROOM | CATALOG_ROOM | SETTINGS_ROOM) {
             let storage = lock(store)?;
-            scope_snapshot = ScopeSnapshot::load(&storage, group_id, own, remote)?
+            access_snapshot = RoomAccessSnapshot::load(&storage, group_id, own, remote)?
                 .context("peer was removed from the group")?;
         }
     }
@@ -1644,7 +1470,7 @@ async fn push_rooms(
     if remote_batches {
         finish_document_wave(conn, DOCUMENT_WAVE_END, auth).await?;
     }
-    Ok(pushed_notes)
+    Ok(())
 }
 
 async fn maintain_sync(
@@ -1760,7 +1586,7 @@ async fn sync_with_peer(
         let mut last_seq = change_log.current_seq();
         let mut last_blob_seq = sync.current_blob_seq();
         let _ = blob_rx.borrow_and_update();
-        let (mut applied_scope, mut synced_in_scope_notes) = match catch_up(
+        if let Err(err) = catch_up(
             &conn,
             &endpoint,
             address.clone(),
@@ -1773,32 +1599,29 @@ async fn sync_with_peer(
         )
         .await
         {
-            Ok(result) => result,
-            Err(err) => {
-                let msg = format!("{err:#}");
-                if last_err.as_deref() != Some(msg.as_str()) {
-                    eprintln!(
-                        "[notes-peer] catch_up {} failed: {}",
-                        remote.fmt_short(),
-                        msg
-                    );
-                    last_err = Some(msg);
+            let msg = format!("{err:#}");
+            if last_err.as_deref() != Some(msg.as_str()) {
+                eprintln!(
+                    "[notes-peer] catch_up {} failed: {}",
+                    remote.fmt_short(),
+                    msg
+                );
+                last_err = Some(msg);
+            }
+            if is_approval_required(&err) {
+                sync.set_peer_state(remote, PeerLinkState::ApprovalRequired, &store);
+                tokio::select! {
+                    result = access_rx.changed() => { if result.is_err() { return; } }
+                    result = nudge_rx.changed() => { if result.is_err() { return; } }
+                    _ = sleep(MAX_SYNC_BACKOFF) => {}
                 }
-                if is_approval_required(&err) {
-                    sync.set_peer_state(remote, PeerLinkState::ApprovalRequired, &store);
-                    tokio::select! {
-                        result = access_rx.changed() => { if result.is_err() { return; } }
-                        result = nudge_rx.changed() => { if result.is_err() { return; } }
-                        _ = sleep(MAX_SYNC_BACKOFF) => {}
-                    }
-                    continue;
-                }
-                sync.set_peer_state(remote, PeerLinkState::BackingOff, &store);
-                sleep(backoff).await;
-                backoff = (backoff * 2).min(MAX_SYNC_BACKOFF);
                 continue;
             }
-        };
+            sync.set_peer_state(remote, PeerLinkState::BackingOff, &store);
+            sleep(backoff).await;
+            backoff = (backoff * 2).min(MAX_SYNC_BACKOFF);
+            continue;
+        }
         sync.set_peer_state(remote, PeerLinkState::Idle, &store);
 
         // Event-driven push loop over the persistent QUIC connection.
@@ -1809,20 +1632,14 @@ async fn sync_with_peer(
                 RoomDelta::Rooms { next_seq, rooms } if !rooms.is_empty() => {
                     last_seq = next_seq;
                     let local_assets_changed = rooms.iter().any(|r| r == ASSETS_ROOM);
-                    match push_rooms(&conn, own, &store, group_id, Some(sync.clone()), &rooms).await
+                    if let Err(err) =
+                        push_rooms(&conn, own, &store, group_id, Some(sync.clone()), &rooms).await
                     {
-                        Ok(pushed_notes) => {
-                            if !applied_scope.is_unrestricted() {
-                                synced_in_scope_notes.extend(pushed_notes);
-                            }
-                        }
-                        Err(err) => {
-                            approval_required = is_approval_required(&err);
-                            break;
-                        }
+                        approval_required = is_approval_required(&err);
+                        break;
                     }
                     if local_assets_changed || remote_assets_changed {
-                        spawn_in_scope_blob_sync(
+                        spawn_blob_sync(
                             &endpoint,
                             address.clone(),
                             &store,
@@ -1854,9 +1671,7 @@ async fn sync_with_peer(
                     )
                     .await
                     {
-                        Ok((scope, synced_notes)) => {
-                            applied_scope = scope;
-                            synced_in_scope_notes = synced_notes;
+                        Ok(()) => {
                             last_blob_seq = blob_seq_before;
                             sync.set_peer_state(remote, PeerLinkState::Idle, &store);
                         }
@@ -1870,7 +1685,7 @@ async fn sync_with_peer(
                 RoomDelta::Rooms { next_seq, .. } => {
                     last_seq = next_seq;
                     if remote_assets_changed {
-                        spawn_in_scope_blob_sync(
+                        spawn_blob_sync(
                             &endpoint,
                             address.clone(),
                             &store,
@@ -1895,7 +1710,7 @@ async fn sync_with_peer(
                     last_blob_seq = next_blob_seq;
                     match newly_stored {
                         None => {
-                            spawn_in_scope_blob_sync(
+                            spawn_blob_sync(
                                 &endpoint,
                                 address.clone(),
                                 &store,
@@ -1908,7 +1723,7 @@ async fn sync_with_peer(
                             );
                         }
                         Some(candidates) if !candidates.is_empty() => {
-                            spawn_filtered_local_blob_push(
+                            spawn_local_blob_push(
                                 &endpoint,
                                 address.clone(),
                                 &store,
@@ -1925,70 +1740,6 @@ async fn sync_with_peer(
                 }
                 _ = conn.closed() => {
                     break;
-                }
-                result = access_rx.changed() => {
-                    if result.is_err() { return; }
-                    let (next_scope, current_in_scope_notes, own_missing_in_scope) =
-                        match lock(&store) {
-                            Ok(storage) => {
-                                let snapshot =
-                                    ScopeSnapshot::load(&storage, group_id, own, remote)
-                                        .ok()
-                                        .flatten();
-                                let own_scope = read_own_scope_locked(&storage, Some(own))
-                                    .unwrap_or_else(|_| PathScope::unrestricted());
-                                let own_missing = !own_scope.is_unrestricted()
-                                    && read_note_download_locked(&storage, &own_scope)
-                                        .ok()
-                                        .flatten()
-                                        .is_some_and(|d| d.received < d.total);
-                                match snapshot {
-                                    Some(snap) => {
-                                        let ids = snap.in_scope_note_ids();
-                                        (Some(snap.effective_scope), ids, own_missing)
-                                    }
-                                    None => (None, BTreeSet::new(), own_missing),
-                                }
-                            }
-                            Err(_) => (None, BTreeSet::new(), false),
-                        };
-                    let scope_changed = next_scope.as_ref() != Some(&applied_scope);
-                    let newly_in_scope = !applied_scope.is_unrestricted()
-                        && current_in_scope_notes
-                            .iter()
-                            .any(|id| !synced_in_scope_notes.contains(id));
-                    if scope_changed || newly_in_scope || own_missing_in_scope {
-                        let seq_before = change_log.current_seq();
-                        let blob_seq_before = sync.current_blob_seq();
-                        sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
-                        match catch_up(
-                            &conn,
-                            &endpoint,
-                            address.clone(),
-                            own,
-                            &store,
-                            group_id,
-                            Some(sync.clone()),
-                            blobs.clone(),
-                            false,
-                        )
-                        .await
-                        {
-                            Ok((scope, synced_notes)) => {
-                                applied_scope = scope;
-                                synced_in_scope_notes = synced_notes;
-                                last_seq = seq_before;
-                                last_blob_seq = blob_seq_before;
-                                sync.set_peer_state(remote, PeerLinkState::Idle, &store);
-                            }
-                            Err(err) => {
-                                approval_required = is_approval_required(&err);
-                                break;
-                            }
-                        }
-                    } else if !applied_scope.is_unrestricted() {
-                        synced_in_scope_notes.retain(|id| current_in_scope_notes.contains(id));
-                    }
                 }
                 result = nudge_rx.changed() => {
                     if result.is_err() { return; }
@@ -2008,9 +1759,7 @@ async fn sync_with_peer(
                     )
                     .await
                     {
-                        Ok((scope, synced_notes)) => {
-                            applied_scope = scope;
-                            synced_in_scope_notes = synced_notes;
+                        Ok(()) => {
                             last_seq = seq_before;
                             last_blob_seq = blob_seq_before;
                         }
@@ -2059,7 +1808,7 @@ fn is_approval_required(error: &anyhow::Error) -> bool {
 fn is_room_skipped(error: &anyhow::Error) -> bool {
     matches!(
         error.downcast_ref::<RoomDeclined>(),
-        Some(RoomDeclined::OutOfScope | RoomDeclined::NotFound)
+        Some(RoomDeclined::NotFound)
     )
 }
 
@@ -2497,45 +2246,20 @@ fn group_presence_allowed(
     people.group.id == group_id && people.is_active_peer(&own) && people.is_active_peer(&remote)
 }
 
-struct BlobScopeSnapshot {
-    effective_scope: EffectiveScope,
-}
-
-impl BlobScopeSnapshot {
-    fn load(
-        storage: &impl CheckpointRead,
-        group_id: Uuid,
-        own: EndpointId,
-        remote: EndpointId,
-    ) -> Result<Option<Self>> {
-        let Some(people) = GroupMobile::people(storage)? else {
-            return Ok(None);
-        };
-        if people.group.id != group_id
-            || !people.is_active_peer(&own)
-            || !people.is_active_peer(&remote)
-        {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            effective_scope: people
-                .peer_scope(&own)
-                .intersect(people.peer_scope(&remote)),
-        }))
-    }
-
-    fn allows(&self, storage: &impl CheckpointRead, hash: [u8; 32]) -> Result<bool> {
-        if self.effective_scope.is_unrestricted() {
-            return Ok(true);
-        }
-        if !storage.contains(ASSETS_ROOM)? {
-            return Ok(false);
-        }
-        let assets = AssetsCatalog::load(&storage.load(ASSETS_ROOM)?.document)?;
-        Ok(assets.entries().any(|entry| {
-            entry.blake3_hash == hash && self.effective_scope.matches_asset_path(&entry.path)
-        }))
-    }
+fn is_active_group_peer(
+    storage: &impl CheckpointRead,
+    group_id: Uuid,
+    own: EndpointId,
+    remote: EndpointId,
+) -> Result<bool> {
+    let Some(people) = GroupMobile::people(storage)? else {
+        return Ok(false);
+    };
+    Ok(
+        people.group.id == group_id
+            && people.is_active_peer(&own)
+            && people.is_active_peer(&remote),
+    )
 }
 
 struct BlobAuthorization {
@@ -2543,7 +2267,7 @@ struct BlobAuthorization {
     reader: CheckpointReader,
     remote: EndpointId,
     membership_version: Option<Vec<u8>>,
-    scope: Option<BlobScopeSnapshot>,
+    authorized: bool,
     group_id: Uuid,
     own: EndpointId,
 }
@@ -2556,24 +2280,24 @@ impl BlobAuthorization {
         remote: EndpointId,
     ) -> Result<Option<Self>> {
         let mut reader = lock(&store)?.open_reader()?;
-        let (scope, membership_version) = reader.with_read_transaction(|storage| {
+        let (authorized, membership_version) = reader.with_read_transaction(|storage| {
             Ok((
-                BlobScopeSnapshot::load(storage, group_id, own, remote)?,
+                is_active_group_peer(storage, group_id, own, remote)?,
                 storage.applied_version(PEOPLE_ROOM)?,
             ))
         })?;
-        Ok(scope.map(|scope| Self {
+        Ok(authorized.then_some(Self {
             store,
             reader,
             remote,
             membership_version,
-            scope: Some(scope),
+            authorized: true,
             group_id,
             own,
         }))
     }
 
-    fn allowed(&mut self, remote: EndpointId, hash: [u8; 32]) -> bool {
+    fn allowed(&mut self, remote: EndpointId, _hash: [u8; 32]) -> bool {
         if remote != self.remote || self.store.is_poisoned() {
             return false;
         }
@@ -2581,18 +2305,15 @@ impl BlobAuthorization {
         let own = self.own;
         let expected_remote = self.remote;
         let membership_version = &mut self.membership_version;
-        let scope = &mut self.scope;
+        let authorized = &mut self.authorized;
         self.reader
             .with_read_transaction(|storage| {
                 let current_version = storage.applied_version(PEOPLE_ROOM)?;
                 if current_version != *membership_version {
-                    *scope = BlobScopeSnapshot::load(storage, group_id, own, expected_remote)?;
+                    *authorized = is_active_group_peer(storage, group_id, own, expected_remote)?;
                     *membership_version = current_version;
                 }
-                let Some(scope) = scope.as_ref() else {
-                    return Ok(false);
-                };
-                scope.allows(storage, hash)
+                Ok(*authorized)
             })
             .unwrap_or(false)
     }
@@ -2609,7 +2330,7 @@ async fn serve_documents(
     let remote = connection.remote_id();
     let mut access_rx = lock(store)?.access_changes();
     let _ = access_rx.borrow_and_update();
-    let mut cached_scope: Option<Option<ScopeSnapshot>> = None;
+    let mut cached_access: Option<Option<RoomAccessSnapshot>> = None;
     let mut rooms = SharedRooms {
         store,
         group_id,
@@ -2624,7 +2345,7 @@ async fn serve_documents(
             let (authorized_auth, registered) =
                 authorize_document_wave_auth(store, group_id, own, remote, &join.auth)?;
             if registered {
-                cached_scope = None;
+                cached_access = None;
             }
             acknowledge_document_wave(join, authorized_auth).await?;
             if authorized_auth {
@@ -2641,20 +2362,20 @@ async fn serve_documents(
             let (authorized_auth, registered) =
                 authorize_document_room_auth(rooms.store, group_id, own, remote, auth)?;
             if registered {
-                cached_scope = None;
+                cached_access = None;
             }
             if !authorized_auth {
                 return Ok(RoomAccess::Denied);
             }
             if access_rx.has_changed().unwrap_or(true) {
-                cached_scope = None;
+                cached_access = None;
             }
-            if cached_scope.is_none() {
+            if cached_access.is_none() {
                 let storage = lock(rooms.store)?;
                 let _ = access_rx.borrow_and_update();
-                cached_scope = Some(ScopeSnapshot::load(&storage, group_id, own, remote)?);
+                cached_access = Some(RoomAccessSnapshot::load(&storage, group_id, own, remote)?);
             }
-            Ok(match cached_scope.as_ref().and_then(Option::as_ref) {
+            Ok(match cached_access.as_ref().and_then(Option::as_ref) {
                 Some(snapshot) => snapshot.room_access(room),
                 None => RoomAccess::Denied,
             })
@@ -2671,7 +2392,7 @@ fn authorize_document_room_auth(
     remote: EndpointId,
     auth: &[u8],
 ) -> Result<(bool, bool)> {
-    // Established group peers are still checked against the cached ScopeSnapshot below. Avoid
+    // Established group peers are still checked against the cached RoomAccessSnapshot below. Avoid
     // reparsing PEOPLE_ROOM for every room in a document wave; large workspaces contain thousands.
     if auth == group_id.as_bytes() {
         return Ok((true, false));
@@ -2966,7 +2687,7 @@ impl RoomStore for SharedRooms<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::LocalNotes;
+    use crate::{LocalNotes, workspace_path::WorkspacePath};
 
     #[test]
     fn established_group_room_auth_skips_people_reload() -> Result<()> {
@@ -2990,13 +2711,13 @@ mod tests {
         assert_eq!(
             authorize_document_room_auth(&store, group_id, own, remote, group_id.as_bytes())?,
             (true, false),
-            "established group room auth must defer membership checks to ScopeSnapshot"
+            "established group room auth must defer membership checks to RoomAccessSnapshot"
         );
         Ok(())
     }
 
     #[tokio::test]
-    async fn unrestricted_scope_snapshot_caches_catalog_and_settings_access() -> Result<()> {
+    async fn room_access_snapshot_caches_catalog_and_settings_access() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let founder_path = directory.path().join("founder.sqlite");
         let guest_path = directory.path().join("guest.sqlite");
@@ -3051,8 +2772,8 @@ mod tests {
         }
         store.save(SETTINGS_ROOM, &settings_cp)?;
 
-        let snapshot = ScopeSnapshot::load(&store, group_id, own, remote)?
-            .context("unrestricted active peer should produce a ScopeSnapshot")?;
+        let snapshot = RoomAccessSnapshot::load(&store, group_id, own, remote)?
+            .context("active peer should produce a RoomAccessSnapshot")?;
 
         assert!(matches!(
             snapshot.room_access(&format!("note/{active_note_id}")),
@@ -3090,10 +2811,10 @@ mod tests {
         store.save(SETTINGS_ROOM, &settings_cp)?;
         assert!(
             access_rx.has_changed().unwrap_or(false),
-            "saving SETTINGS_ROOM must invalidate cached ScopeSnapshots via access_changes"
+            "saving SETTINGS_ROOM must invalidate cached RoomAccessSnapshots via access_changes"
         );
-        let refreshed = ScopeSnapshot::load(&store, group_id, own, remote)?
-            .context("refreshed ScopeSnapshot should load")?;
+        let refreshed = RoomAccessSnapshot::load(&store, group_id, own, remote)?
+            .context("refreshed RoomAccessSnapshot should load")?;
         assert!(matches!(
             refreshed.room_access(&format!("settings/{new_settings_id}")),
             RoomAccess::Allowed(Permission::Write)
@@ -3125,9 +2846,22 @@ mod tests {
             .context("active peer should be authorized")?;
         assert!(authorization.allowed(remote, [1; 32]));
 
+        let set_revoked = |store: &mut CheckpointStore, revoked: bool| -> Result<()> {
+            let cp = store.load(PEOPLE_ROOM)?;
+            let map = cp.document.get_map("revoked_peers");
+            let key = remote.to_string();
+            if revoked {
+                map.insert(&key, loro::LoroValue::from(true))?;
+            } else {
+                map.delete(&key)?;
+            }
+            cp.document.commit();
+            store.save(PEOPLE_ROOM, &cp)
+        };
+
         {
             let mut separate = CheckpointStore::open(&founder_path)?;
-            group::set_peer_path_scope(&mut separate, remote, PathScope::parse(["/private"])?)?;
+            set_revoked(&mut separate, true)?;
         }
         assert!(
             !authorization.allowed(remote, [2; 32]),
@@ -3135,12 +2869,12 @@ mod tests {
         );
         {
             let mut separate = CheckpointStore::open(&founder_path)?;
-            group::set_peer_path_scope(&mut separate, remote, PathScope::unrestricted())?;
+            set_revoked(&mut separate, false)?;
         }
         assert!(authorization.allowed(remote, [3; 32]));
         {
             let mut storage = lock(&store)?;
-            group::set_peer_path_scope(&mut storage, remote, PathScope::parse(["/private"])?)?;
+            set_revoked(&mut storage, true)?;
         }
         assert!(
             !authorization.allowed(remote, [4; 32]),
@@ -3148,7 +2882,7 @@ mod tests {
         );
         {
             let mut storage = lock(&store)?;
-            group::set_peer_path_scope(&mut storage, remote, PathScope::unrestricted())?;
+            set_revoked(&mut storage, false)?;
         }
         assert!(authorization.allowed(remote, [5; 32]));
         {

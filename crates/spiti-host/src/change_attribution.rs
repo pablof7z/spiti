@@ -162,7 +162,6 @@ mod tests {
             },
             people: BTreeMap::new(),
             peers: BTreeMap::new(),
-            peer_scopes: BTreeMap::new(),
             avatars: BTreeMap::new(),
             auto_hide_properties: Vec::new(),
             revoked_people: BTreeSet::new(),
