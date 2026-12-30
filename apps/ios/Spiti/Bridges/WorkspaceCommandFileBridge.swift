@@ -47,10 +47,13 @@ enum WorkspaceCommandFileBridge {
 
     private enum FileError: LocalizedError {
         case needsRepair
+        case changed
         case dynamicSchemaUnavailable(String)
 
         var errorDescription: String? {
             switch self {
+            case .changed:
+                return "The saved command changed. Reopen it before editing."
             case .needsRepair:
                 return "This saved command has a binding that needs repair."
             case .dynamicSchemaUnavailable(let id):
@@ -102,6 +105,21 @@ enum WorkspaceCommandFileBridge {
         return try notes.createCommandFile(
             operation: UUID().uuidString, body: String(decoding: data, as: UTF8.self)
         ).path
+    }
+
+    static func rename(_ command: SavedCommand, to title: String, in notes: LocalNotes) throws {
+        let file = try notes.readCommandFile(path: command.id)
+        guard file.revision == command.revision.revision else { throw FileError.changed }
+        let value = try JSONDecoder().decode(CommandValue.self, from: Data(file.document.utf8))
+        guard case .object(var document) = value, case .object(var body) = document["body"] else {
+            throw FileError.needsRepair
+        }
+        body["title"] = .string(title)
+        document["body"] = .object(body)
+        let data = try JSONEncoder().encode(CommandValue.object(document))
+        _ = try notes.replaceCommandFile(
+            path: command.id, revision: command.revision.revision, document: String(decoding: data, as: UTF8.self)
+        )
     }
 
     static func read(_ path: String, from notes: LocalNotes) throws -> SavedCommand {

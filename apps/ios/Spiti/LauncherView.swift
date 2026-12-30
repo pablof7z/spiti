@@ -108,7 +108,12 @@ struct LauncherView: View {
     @State private var isSearchFocused: Bool = true
 
     // Rename saved user command
-    @State private var renamingPipeline: CommandPipeline? = nil
+    private enum CommandRenameTarget {
+        case workspace(WorkspaceCommandFileBridge.SavedCommand)
+        case pipeline(UUID)
+    }
+
+    @State private var commandRenameTarget: CommandRenameTarget?
     @State private var renameCommandDraft: String = ""
 
     init(
@@ -308,21 +313,28 @@ struct LauncherView: View {
         .alert(
             "Rename Command",
             isPresented: Binding(
-                get: { renamingPipeline != nil },
-                set: { if !$0 { renamingPipeline = nil } }
+                get: { commandRenameTarget != nil },
+                set: { if !$0 { commandRenameTarget = nil } }
             )
         ) {
             TextField("Command name", text: $renameCommandDraft)
             Button("Save") {
                 let trimmed = renameCommandDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty, let pipeline = renamingPipeline {
-                    composites.rename(id: pipeline.id, title: trimmed)
+                if !trimmed.isEmpty, let target = commandRenameTarget {
+                    switch target {
+                    case .workspace(let command):
+                        mutateWorkspaceCommand {
+                            try WorkspaceCommandFileBridge.rename(command, to: trimmed, in: store.notes)
+                        }
+                    case .pipeline(let id):
+                        composites.rename(id: id, title: trimmed)
+                    }
                 }
-                renamingPipeline = nil
+                commandRenameTarget = nil
                 isSearchFocused = true
             }
             Button("Cancel", role: .cancel) {
-                renamingPipeline = nil
+                commandRenameTarget = nil
                 isSearchFocused = true
             }
         }
@@ -1439,20 +1451,54 @@ struct LauncherView: View {
     // MARK: - Saved User Commands (Rename & Delete)
 
     private func savedCommandRenameHandler(for item: LauncherItem) -> (() -> Void)? {
-        guard case .pipeline(let id) = item.target,
-              let pipeline = composites.pipeline(id: id) else { return nil }
+        let target: CommandRenameTarget
+        let title: String
+        switch item.target {
+        case .command(let id):
+            guard let command = store.commandCatalog.savedCommand(id: id) else { return nil }
+            target = .workspace(command)
+            title = command.title
+        case .pipeline(let id):
+            guard let pipeline = composites.pipeline(id: id) else { return nil }
+            target = .pipeline(id)
+            title = pipeline.title
+        default:
+            return nil
+        }
         return {
             stopRecording(restoreFocus: false)
-            renameCommandDraft = pipeline.title
-            renamingPipeline = pipeline
+            renameCommandDraft = title
+            commandRenameTarget = target
         }
     }
 
     private func savedCommandDeleteHandler(for item: LauncherItem) -> (() -> Void)? {
-        guard case .pipeline(let id) = item.target else { return nil }
-        return {
-            if recordingTarget == item.target { stopRecording(restoreFocus: false) }
-            composites.delete(id: id)
+        switch item.target {
+        case .command(let id):
+            guard let command = store.commandCatalog.savedCommand(id: id) else { return nil }
+            return {
+                if recordingTarget == item.target { stopRecording(restoreFocus: false) }
+                mutateWorkspaceCommand {
+                    try store.notes.deleteCommandFile(path: command.id, revision: command.revision.revision)
+                }
+            }
+        case .pipeline(let id):
+            return {
+                if recordingTarget == item.target { stopRecording(restoreFocus: false) }
+                composites.delete(id: id)
+            }
+        default:
+            return nil
+        }
+    }
+
+    private func mutateWorkspaceCommand(_ mutation: () throws -> Void) {
+        do {
+            try mutation()
+            store.pinnedCommandsRevisionTick += 1
+            refreshTabs(resetSelection: false)
+        } catch {
+            urlFeedback = error.localizedDescription
         }
     }
 
