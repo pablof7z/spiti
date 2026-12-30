@@ -598,6 +598,24 @@ pub trait SpitiRustPlugin: Send + Sync {
         Ok(())
     }
 
+    /// Notifies a compiled plugin whenever synced root plugin settings for this
+    /// plugin hydrate or change in `LocalSettingsIndex`.
+    fn on_plugin_settings_changed(&self, _revision: u64, _settings: Option<&JsonObject>) {}
+
+    /// Applies a semantic settings mutation (`upsert_action`, `rename_action`,
+    /// `delete_action`, etc.) against the current root plugin settings object
+    /// and returns the updated object to persist (or `None` to remove).
+    fn mutate_plugin_settings(
+        &self,
+        mutation_id: &str,
+        _params_json: &str,
+        _current: Option<&JsonObject>,
+    ) -> Result<Option<JsonObject>, PluginError> {
+        Err(PluginError::NotFound(format!(
+            "unsupported plugin settings mutation: {mutation_id}"
+        )))
+    }
+
     /// Executes a mount-independent read-only query against a compiled plugin
     /// (for example discovering available remote resources while configuring a mount).
     fn query_plugin(&self, query_id: &str, _params_json: &str) -> Result<Vec<u8>, PluginError> {

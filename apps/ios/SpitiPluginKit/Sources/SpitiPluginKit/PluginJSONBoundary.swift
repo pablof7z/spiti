@@ -360,13 +360,9 @@ public protocol PluginHostRawTransport: PluginHostContext {
         decode: @escaping @Sendable (Data) throws -> T
     ) async throws -> TypedPluginActionResult<T>
 
-    func pluginGroupSettingsRaw<T: Sendable>(
-        for pluginID: String,
-        decode: @Sendable (String) throws -> T
-    ) -> T?
-
-    func setPluginGroupSettingsRaw(
-        for pluginID: String,
+    func mutatePluginSettingsRaw(
+        pluginID: String,
+        mutationID: String,
         encode: @escaping @Sendable () throws -> String
     ) async throws
 
@@ -446,21 +442,13 @@ public extension PluginHostRawTransport {
         )
     }
 
-    func pluginGroupSettings<T: Decodable & Sendable>(
-        _ type: T.Type,
-        for pluginID: String
-    ) -> T? {
-        pluginGroupSettingsRaw(for: pluginID) { raw in
-            try SpitiPluginJSON.decode(type, from: raw)
-        }
-    }
-
-    func setPluginGroupSettings<T: Encodable & Sendable>(
-        _ value: T,
-        for pluginID: String
+    func mutatePluginSettings<Request: Encodable & Sendable>(
+        pluginID: String,
+        mutationID: String,
+        params: Request
     ) async throws {
-        try await setPluginGroupSettingsRaw(for: pluginID) {
-            try SpitiPluginJSON.encodeToString(value)
+        try await mutatePluginSettingsRaw(pluginID: pluginID, mutationID: mutationID) {
+            try SpitiPluginJSON.encodeToString(params)
         }
     }
 

@@ -57,7 +57,6 @@ final class SpitiPluginHost: ObservableObject {
     @Published private(set) var mountPoints: [PluginMountPoint] = []
     @Published private(set) var mounts: [PluginMountBinding] = []
     @Published private(set) var virtualChildrenByPath: [String: [PluginVirtualNode]] = [:]
-    let transportState = PluginHostTransportState()
     /// Rare local-config invalidation counter for `PluginBlockShell` (not `@Published`).
     private(set) var blockHostRevision: Int = 0
     let blockHostInvalidatedSubject = PassthroughSubject<Void, Never>()
@@ -199,7 +198,6 @@ final class SpitiPluginHost: ObservableObject {
         metadataBridge.shutdown(plugins: uiPlugins, context: self, store: store)
         lastSyncedPeerID = nil
         lastAttachedPeerID = nil
-        transportState.clear()
     }
 
     func acquireSidebarAccessoryObserver() {
@@ -415,7 +413,6 @@ final class SpitiPluginHost: ObservableObject {
         let needsAttach = (store != nil && lastAttachedPeerID != peerID)
         if store?.notes === peer { noteDataBridge.observe(peer) }
         lastSyncedPeerID = peerID
-        transportState.replaceGroupSettings(snapshot.groupSettingsByPlugin)
         if compiledDescriptors != snapshot.compiledDescriptors {
             compiledDescriptors = snapshot.compiledDescriptors
         }
@@ -465,7 +462,6 @@ final class SpitiPluginHost: ObservableObject {
             anchoredBlocksCache.clearEntries()
             lastSyncedPeerID = nil
             lastAttachedPeerID = nil
-            transportState.clear()
             if !compiledDescriptors.isEmpty { compiledDescriptors = [] }
             if !mountPoints.isEmpty { mountPoints = [] }
             if !mounts.isEmpty { mounts = [] }

@@ -378,7 +378,8 @@ pub struct LocalNotes {
     reconcile_lock: Mutex<()>,
     pub(crate) peer: Arc<GroupMobile>,
     pub(crate) folder: Option<Arc<MarkdownRoot>>,
-    plugins: crate::plugins::PluginRegistry,
+    plugins: Arc<crate::plugins::PluginRegistry>,
+    local_settings: Arc<crate::local_settings::LocalSettingsIndex>,
     origin_id: u64,
     plugin_changes: Arc<crate::checkpoint::BoundedRing<crate::checkpoint::PluginChange>>,
     last_drained_plugin_seq: Mutex<u64>,
@@ -388,6 +389,8 @@ pub struct LocalNotes {
 type LivePeerEntry = (
     std::sync::Weak<Mutex<CheckpointStore>>,
     std::sync::Weak<GroupMobile>,
+    std::sync::Weak<crate::plugins::PluginRegistry>,
+    std::sync::Weak<crate::local_settings::LocalSettingsIndex>,
 );
 
 static LIVE_PEERS: std::sync::LazyLock<Mutex<HashMap<PathBuf, LivePeerEntry>>> =
@@ -401,12 +404,19 @@ fn register_live_peer(
     state_path: &Path,
     store: &Arc<Mutex<CheckpointStore>>,
     peer: &Arc<GroupMobile>,
+    plugins: &Arc<crate::plugins::PluginRegistry>,
+    local_settings: &Arc<crate::local_settings::LocalSettingsIndex>,
 ) {
     if let Ok(mut map) = LIVE_PEERS.lock() {
-        map.retain(|_, (s, p)| s.strong_count() > 0 && p.strong_count() > 0);
+        map.retain(|_, (s, p, _, _)| s.strong_count() > 0 && p.strong_count() > 0);
         map.insert(
             canonical_state_key(state_path),
-            (Arc::downgrade(store), Arc::downgrade(peer)),
+            (
+                Arc::downgrade(store),
+                Arc::downgrade(peer),
+                Arc::downgrade(plugins),
+                Arc::downgrade(local_settings),
+            ),
         );
     }
 }
@@ -417,6 +427,8 @@ impl LocalNotes {
         peer: Arc<GroupMobile>,
         folder: Option<Arc<MarkdownRoot>>,
         plugin_changes: Arc<crate::checkpoint::BoundedRing<crate::checkpoint::PluginChange>>,
+        plugins: Arc<crate::plugins::PluginRegistry>,
+        local_settings: Arc<crate::local_settings::LocalSettingsIndex>,
     ) -> Self {
         let initial_plugin_seq = plugin_changes.current_seq();
         let note_observation = crate::plugins::note_observation::NoteObservation::new(
@@ -428,7 +440,8 @@ impl LocalNotes {
             reconcile_lock: Mutex::new(()),
             peer,
             folder,
-            plugins: crate::plugins::PluginRegistry::from_compiled(),
+            plugins,
+            local_settings,
             origin_id: NEXT_LOCAL_NOTES_ORIGIN_ID
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             plugin_changes,
@@ -437,19 +450,36 @@ impl LocalNotes {
     }
 
     /// Attaches to an already-open in-process `LocalNotes` for `state_path`, sharing
-    /// the exact `CheckpointStore`, `SyncHub`, `Presence`, and `LocalBlobStore`.
+    /// the exact `CheckpointStore`, `SyncHub`, `Presence`, `PluginRegistry`, `LocalSettingsIndex`,
+    /// and `LocalBlobStore`.
     pub fn attach_live_peer(
         state_path: &Path,
         folder: Option<Arc<MarkdownRoot>>,
     ) -> Option<(Arc<Mutex<CheckpointStore>>, Self)> {
         let key = canonical_state_key(state_path);
-        let (store, peer) = {
+        let (store, peer, plugins, local_settings) = {
             let map = LIVE_PEERS.lock().ok()?;
-            let (weak_store, weak_peer) = map.get(&key)?;
-            (weak_store.upgrade()?, weak_peer.upgrade()?)
+            let (weak_store, weak_peer, weak_plugins, weak_settings) = map.get(&key)?;
+            (
+                weak_store.upgrade()?,
+                weak_peer.upgrade()?,
+                weak_plugins
+                    .upgrade()
+                    .unwrap_or_else(|| Arc::new(crate::plugins::PluginRegistry::from_compiled())),
+                weak_settings
+                    .upgrade()
+                    .unwrap_or_else(|| Arc::new(crate::local_settings::LocalSettingsIndex::new())),
+            )
         };
         let plugin_changes = store.lock().ok()?.plugin_change_log();
-        let local = Self::build_local_notes(store.clone(), peer, folder, plugin_changes);
+        let local = Self::build_local_notes(
+            store.clone(),
+            peer,
+            folder,
+            plugin_changes,
+            plugins,
+            local_settings,
+        );
         Some((store, local))
     }
 
@@ -487,7 +517,11 @@ impl LocalNotes {
     }
 
     pub(crate) fn plugin_registry(&self) -> &crate::plugins::PluginRegistry {
-        &self.plugins
+        self.plugins.as_ref()
+    }
+
+    pub(crate) fn local_settings_index(&self) -> &crate::local_settings::LocalSettingsIndex {
+        self.local_settings.as_ref()
     }
 
     #[cfg(test)]
@@ -498,7 +532,7 @@ impl LocalNotes {
                 .set_plugin_registry(registry)
                 .expect("rebuild search index for test plugin registry");
         }
-        self.plugins = plugins;
+        self.plugins = Arc::new(plugins);
         self
     }
 
@@ -597,6 +631,9 @@ impl LocalNotes {
         }
         result.map_err(map_store_err)?;
         drop(store);
+        if scope == "/" {
+            self.local_settings.invalidate();
+        }
         self.peer.nudge_sync();
         Ok(())
     }
@@ -953,7 +990,13 @@ impl LocalNotes {
         let store = CheckpointStore::open(state_path).map_err(|_| WorkspaceError::Open)?;
         let local =
             Self::from_store(Arc::new(Mutex::new(store))).map_err(|_| WorkspaceError::Open)?;
-        register_live_peer(state_path, &local.store, &local.peer);
+        register_live_peer(
+            state_path,
+            &local.store,
+            &local.peer,
+            &local.plugins,
+            &local.local_settings,
+        );
         Ok(local)
     }
 
@@ -978,7 +1021,13 @@ impl LocalNotes {
         let local = Self::from_store_with_folder(Arc::new(Mutex::new(store)), Some(folder))
             .map_err(|_| WorkspaceError::Open)?;
         local.reconcile_folder().map_err(|_| WorkspaceError::Open)?;
-        register_live_peer(state_ref, &local.store, &local.peer);
+        register_live_peer(
+            state_ref,
+            &local.store,
+            &local.peer,
+            &local.plugins,
+            &local.local_settings,
+        );
         Ok(local)
     }
 
@@ -1011,7 +1060,13 @@ impl LocalNotes {
         let local = Self::from_store_with_folder(Arc::new(Mutex::new(store)), Some(folder))
             .map_err(|_| WorkspaceError::Open)?;
         local.reconcile_folder().map_err(|_| WorkspaceError::Open)?;
-        register_live_peer(state_ref, &local.store, &local.peer);
+        register_live_peer(
+            state_ref,
+            &local.store,
+            &local.peer,
+            &local.plugins,
+            &local.local_settings,
+        );
         Ok(local)
     }
 
@@ -2811,6 +2866,8 @@ impl LocalNotes {
             Arc::new(peer),
             folder,
             plugin_changes,
+            Arc::new(crate::plugins::PluginRegistry::from_compiled()),
+            Arc::new(crate::local_settings::LocalSettingsIndex::new()),
         ))
     }
 

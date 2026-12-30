@@ -260,6 +260,38 @@ impl PluginRegistry {
         })
     }
 
+    /// Notifies a compiled plugin of updated root plugin settings with panic containment.
+    pub fn notify_plugin_settings_changed(
+        &self,
+        plugin_id: &str,
+        revision: u64,
+        settings: Option<&JsonObject>,
+    ) {
+        let Some(plugin) = self.get(plugin_id) else {
+            return;
+        };
+        let _ = call_plugin(plugin_id, "on_plugin_settings_changed", || {
+            plugin.on_plugin_settings_changed(revision, settings);
+            Ok(())
+        });
+    }
+
+    /// Applies a semantic settings mutation on a compiled plugin with panic containment.
+    pub fn mutate_plugin_settings(
+        &self,
+        plugin_id: &str,
+        mutation_id: &str,
+        params_json: &str,
+        current: Option<&JsonObject>,
+    ) -> Result<Option<JsonObject>, PluginError> {
+        let plugin = self
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        call_plugin(plugin_id, "mutate_plugin_settings", || {
+            plugin.mutate_plugin_settings(mutation_id, params_json, current)
+        })
+    }
+
     /// Runs a mount-independent read-only query against a compiled plugin with panic containment.
     pub fn query_plugin(
         &self,

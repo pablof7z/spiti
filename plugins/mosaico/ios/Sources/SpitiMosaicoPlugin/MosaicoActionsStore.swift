@@ -40,14 +40,6 @@ public struct MosaicoActionDefinition: Identifiable, Equatable, Hashable, Codabl
     }
 }
 
-public struct MosaicoGroupSettingsDTO: Equatable, Codable, Sendable {
-    public var actions: [MosaicoActionDefinition]
-
-    public init(actions: [MosaicoActionDefinition] = []) {
-        self.actions = actions
-    }
-}
-
 public struct MosaicoAskPromptSpec: Identifiable, Equatable, Hashable, Codable, Sendable {
     public var id: String { key }
     public let key: String
@@ -66,15 +58,47 @@ public struct MosaicoActionInspection: Equatable, Codable, Sendable {
     }
 }
 
+public struct MosaicoActionProjectionDelta: Equatable, Decodable, Sendable {
+    public let revision: UInt64
+    public let fullSnapshot: Bool
+    public let actions: [MosaicoActionInspection]
+
+    enum CodingKeys: String, CodingKey {
+        case revision
+        case fullSnapshot = "full_snapshot"
+        case actions
+    }
+}
+
 @MainActor
 public enum MosaicoActionsStore {
+    private struct ProjectionDeltaRequest: Encodable, Sendable {
+        let sinceRevision: UInt64
+
+        enum CodingKeys: String, CodingKey {
+            case sinceRevision = "since_revision"
+        }
+    }
+
+    private struct RenameActionRequest: Encodable, Sendable {
+        let oldID: String
+        let action: MosaicoActionDefinition
+
+        enum CodingKeys: String, CodingKey {
+            case oldID = "old_id"
+            case action
+        }
+    }
+
+    private struct DeleteActionRequest: Encodable, Sendable {
+        let id: String
+    }
+
     private struct InvocationInspectionRequest: Encodable, Sendable {
-        let settings: MosaicoGroupSettingsDTO
         let actionID: String
         let hasSelection: Bool
 
         enum CodingKeys: String, CodingKey {
-            case settings
             case actionID = "action_id"
             case hasSelection = "has_selection"
         }
@@ -102,30 +126,77 @@ public enum MosaicoActionsStore {
         let rendered: String
     }
 
-    public static func loadActions(context: any PluginHostContext) -> [MosaicoActionDefinition] {
-        context.pluginGroupSettings(MosaicoGroupSettingsDTO.self, for: "mosaico")?.actions ?? []
+    private static var cachedRevision: UInt64 = 0
+    private static var cachedGroupID: String?
+    private static var cachedInspections: [MosaicoActionInspection] = []
+    private static var cachedTitlesByLowerID: [String: String] = [:]
+
+    public static func cachedTitle(for actionID: String) -> String? {
+        cachedTitlesByLowerID[actionID.lowercased()]
     }
 
-    public static func saveActions(
-        _ actions: [MosaicoActionDefinition],
+    public static func fetchInspectedActions(
+        context: any PluginHostContext
+    ) async -> [MosaicoActionInspection] {
+        let groupID = context.activeGroupID
+        if groupID != cachedGroupID {
+            cachedGroupID = groupID
+            cachedRevision = 0
+            cachedInspections = []
+            cachedTitlesByLowerID = [:]
+        }
+        guard let delta = try? await context.queryPlugin(
+            pluginID: "mosaico",
+            queryID: "actions_projection_delta",
+            params: ProjectionDeltaRequest(sinceRevision: cachedRevision),
+            as: MosaicoActionProjectionDelta.self
+        ) else {
+            return cachedInspections
+        }
+        if delta.fullSnapshot {
+            cachedInspections = delta.actions
+            cachedTitlesByLowerID = Dictionary(
+                delta.actions.map { ($0.action.id.lowercased(), $0.action.title) },
+                uniquingKeysWith: { first, _ in first }
+            )
+        }
+        cachedRevision = delta.revision
+        return cachedInspections
+    }
+
+    public static func upsertAction(
+        _ action: MosaicoActionDefinition,
+        replacingID: String?,
         context: any PluginHostContext
     ) async throws {
-        try await context.setPluginGroupSettings(
-            MosaicoGroupSettingsDTO(actions: actions),
-            for: "mosaico"
-        )
+        if let replacingID, replacingID.caseInsensitiveCompare(action.id) != .orderedSame {
+            try await context.mutatePluginSettings(
+                pluginID: "mosaico",
+                mutationID: "rename_action",
+                params: RenameActionRequest(oldID: replacingID, action: action)
+            )
+        } else {
+            try await context.mutatePluginSettings(
+                pluginID: "mosaico",
+                mutationID: "upsert_action",
+                params: action
+            )
+        }
+        cachedRevision = 0
+        _ = await fetchInspectedActions(context: context)
     }
 
-    public static func inspectAction(
-        _ action: MosaicoActionDefinition,
+    public static func deleteAction(
+        id: String,
         context: any PluginHostContext
-    ) async -> MosaicoActionInspection? {
-        try? await context.queryPlugin(
+    ) async throws {
+        try await context.mutatePluginSettings(
             pluginID: "mosaico",
-            queryID: "inspect_action",
-            params: action,
-            as: MosaicoActionInspection.self
+            mutationID: "delete_action",
+            params: DeleteActionRequest(id: id)
         )
+        cachedRevision = 0
+        _ = await fetchInspectedActions(context: context)
     }
 
     static func inspectInvokedAction(
@@ -137,12 +208,13 @@ public enum MosaicoActionsStore {
         let hasSelection = selection?.logicalPath == path
             && selection?.selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         let request = InvocationInspectionRequest(
-            settings: MosaicoGroupSettingsDTO(actions: loadActions(context: context)),
             actionID: id,
             hasSelection: hasSelection
         )
         return try? await context.queryPlugin(
-            pluginID: "mosaico", queryID: "inspect_invoked_action", params: request,
+            pluginID: "mosaico",
+            queryID: "inspect_invoked_action",
+            params: request,
             as: MosaicoActionInspection.self
         )
     }

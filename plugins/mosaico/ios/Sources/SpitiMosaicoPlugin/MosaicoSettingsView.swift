@@ -123,8 +123,8 @@ public struct MosaicoSettingsView: View {
         .formStyle(.grouped)
         .navigationTitle("Mosaico")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            actions = MosaicoActionsStore.loadActions(context: context)
+        .task {
+            actions = await MosaicoActionsStore.fetchInspectedActions(context: context).map(\.action)
         }
         .sheet(isPresented: $showingCreateAction) {
             NavigationStack {
@@ -220,21 +220,14 @@ public struct MosaicoSettingsView: View {
     }
 
     private func upsertAction(_ updated: MosaicoActionDefinition, replacingID: String?) async throws {
-        var next = actions
-        if let replacingID, let idx = next.firstIndex(where: { $0.id == replacingID }) {
-            next[idx] = updated
-        } else {
-            next.append(updated)
-        }
-        try await MosaicoActionsStore.saveActions(next, context: context)
-        actions = next
+        try await MosaicoActionsStore.upsertAction(updated, replacingID: replacingID, context: context)
+        actions = await MosaicoActionsStore.fetchInspectedActions(context: context).map(\.action)
         groupError = nil
     }
 
     private func deleteActionThrowing(id: String) async throws {
-        let next = actions.filter { $0.id != id }
-        try await MosaicoActionsStore.saveActions(next, context: context)
-        actions = next
+        try await MosaicoActionsStore.deleteAction(id: id, context: context)
+        actions = await MosaicoActionsStore.fetchInspectedActions(context: context).map(\.action)
         groupError = nil
     }
 

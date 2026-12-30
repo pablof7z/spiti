@@ -392,11 +392,14 @@ public final class MosaicoUIPlugin:
 
         switch parameterID {
         case "action":
-            let actions = MosaicoActionsStore.loadActions(context: context)
+            let inspectedActions = await MosaicoActionsStore.fetchInspectedActions(context: context)
             var result: [PluginCommandCompletion] = []
-            for action in actions where q.isEmpty || action.title.lowercased().contains(q) || action.id.lowercased().contains(q) {
-                let inspected = await MosaicoActionsStore.inspectAction(action, context: context)
-                let hasAsk = !(inspected?.askPrompts.isEmpty ?? true)
+            for inspected in inspectedActions {
+                let action = inspected.action
+                guard q.isEmpty || action.title.lowercased().contains(q) || action.id.lowercased().contains(q) else {
+                    continue
+                }
+                let hasAsk = !inspected.askPrompts.isEmpty
                 result.append(
                     PluginCommandCompletion(
                         id: action.id,
@@ -477,9 +480,7 @@ public final class MosaicoUIPlugin:
         guard commandID == "send-action", let raw = value.stringValue else { return nil }
         switch parameterID {
         case "action":
-            return MosaicoActionsStore.loadActions(context: context)
-                .first(where: { $0.id.caseInsensitiveCompare(raw) == .orderedSame })?
-                .title ?? raw
+            return MosaicoActionsStore.cachedTitle(for: raw) ?? raw
         case "agent":
             return raw
         default:

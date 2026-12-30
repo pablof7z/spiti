@@ -804,8 +804,11 @@ public protocol PluginHostContext: AnyObject {
     var activeGroupID: String? { get }
     var selectedLogicalPath: String? { get }
     var groupMembers: [PluginGroupMember] { get }
-    func pluginGroupSettings<T: Decodable & Sendable>(_ type: T.Type, for pluginID: String) -> T?
-    func setPluginGroupSettings<T: Encodable & Sendable>(_ value: T, for pluginID: String) async throws
+    func mutatePluginSettings<Request: Encodable & Sendable>(
+        pluginID: String,
+        mutationID: String,
+        params: Request
+    ) async throws
     func setPluginLocalConfig<T: Encodable>(_ value: T, for pluginID: String) throws
     func compiledHeadlessAction(pluginID: String, actionID: String) -> PluginHeadlessAction?
     func queryPlugin<Request: Encodable & Sendable, Response: Decodable & Sendable>(
@@ -870,8 +873,11 @@ public extension PluginHostContext {
     var editor: any PluginEditorHost { NoopPluginEditorHost() }
     var appLifecycle: any PluginAppLifecycleHost { NoopPluginAppLifecycleHost() }
     var localStore: SpitiLocalStore { .shared }
-    func pluginGroupSettings<T: Decodable & Sendable>(_ type: T.Type, for pluginID: String) -> T? { nil }
-    func setPluginGroupSettings<T: Encodable & Sendable>(_ value: T, for pluginID: String) async throws {
+    func mutatePluginSettings<Request: Encodable & Sendable>(
+        pluginID: String,
+        mutationID: String,
+        params: Request
+    ) async throws {
         throw PluginTransportError.unsupported
     }
     func setPluginLocalConfig<T: Encodable>(_ value: T, for pluginID: String) throws {

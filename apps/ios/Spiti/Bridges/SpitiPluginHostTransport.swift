@@ -15,7 +15,6 @@ struct PluginHostSnapshot: Sendable {
     let ownedPropertyDescriptors: [FfiPluginPropertyDescriptor]
     let mounts: [PluginMountBinding]
     let mountPoints: [PluginMountPoint]
-    let groupSettingsByPlugin: [String: String]
 
     nonisolated static func fetch(from peer: LocalNotes) -> PluginHostSnapshot {
         let compiled = peer.compiledPlugins()
@@ -31,56 +30,12 @@ struct PluginHostSnapshot: Sendable {
                 available: $0.available
             )
         }
-        let groupSettings = (try? peer.pluginGroupSettings()) ?? [:]
         return PluginHostSnapshot(
             compiledDescriptors: compiled,
             ownedPropertyDescriptors: ownedProps,
             mounts: mounts,
-            mountPoints: mountPoints,
-            groupSettingsByPlugin: groupSettings
+            mountPoints: mountPoints
         )
-    }
-}
-
-/// Per-host non-SwiftUI transport state for cached plugin group settings decoding.
-@MainActor
-final class PluginHostTransportState {
-    private static let logger = Logger(subsystem: "app.pfer.spiti", category: "PluginHostTransport")
-    private var groupSettingsByPlugin: [String: String] = [:]
-    private let settingsDecodeCache = OpaqueJSONDecodeCache()
-    private var loggedCorruptSettingsKeys: Set<String> = []
-
-    func replaceGroupSettings(_ updated: [String: String]) {
-        guard groupSettingsByPlugin != updated else { return }
-        groupSettingsByPlugin = updated
-        settingsDecodeCache.clear()
-        loggedCorruptSettingsKeys.removeAll()
-    }
-
-    func clear() {
-        groupSettingsByPlugin.removeAll()
-        settingsDecodeCache.clear()
-        loggedCorruptSettingsKeys.removeAll()
-    }
-
-    func decodeGroupSettings<T: Sendable>(
-        for pluginID: String,
-        decode: @Sendable (String) throws -> T
-    ) -> T? {
-        guard let raw = groupSettingsByPlugin[pluginID] else { return nil }
-        do {
-            return try settingsDecodeCache.decode(T.self, rawJSON: raw) {
-                try decode(raw)
-            }
-        } catch {
-            let logKey = "\(pluginID)::\(raw)"
-            if loggedCorruptSettingsKeys.insert(logKey).inserted {
-                Self.logger.error(
-                    "Failed to decode plugin group settings for \(pluginID, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                )
-            }
-            return nil
-        }
     }
 }
 
@@ -301,31 +256,26 @@ extension SpitiPluginHost: PluginHostRawTransport {
         }
     }
 
-    func pluginGroupSettingsRaw<T: Sendable>(
-        for pluginID: String,
-        decode: @Sendable (String) throws -> T
-    ) -> T? {
-        transportState.decodeGroupSettings(for: pluginID, decode: decode)
-    }
-
-    func setPluginGroupSettingsRaw(
-        for pluginID: String,
+    func mutatePluginSettingsRaw(
+        pluginID: String,
+        mutationID: String,
         encode: @escaping @Sendable () throws -> String
     ) async throws {
         guard let peer = hostStore?.notes else {
             throw PluginTransportError.unavailable("Open a group before saving plugin settings.")
         }
-        let snapshot = try await BlockingFFIRunner.call {
+        try await BlockingFFIRunner.call {
             let json = try encode()
             do {
-                try peer.setPluginGroupSettingsJson(pluginId: pluginID, settingsJson: json)
+                try peer.mutatePluginSettings(
+                    pluginId: pluginID,
+                    mutationId: mutationID,
+                    paramsJson: json
+                )
             } catch {
                 throw PluginTransportErrorTranslator.translate(error)
             }
-            return PluginHostSnapshot.fetch(from: peer)
         }
-        guard !isHostShutDown, hostStore?.notes === peer else { return }
-        applyHostSnapshot(snapshot, peer: peer)
     }
 
     func setPluginLocalConfigRaw(pluginID: String, configJSON: String) throws {

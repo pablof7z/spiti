@@ -17,6 +17,7 @@ pub use history::{
 pub use layouts::WorkspaceLayoutRecord;
 pub mod link_rewrite;
 pub mod linked_checklist;
+pub mod local_settings;
 pub mod logical_path;
 pub mod markdown;
 pub mod nostr_identity;

@@ -2,7 +2,7 @@
 //!
 //! All `PathProvider` I/O executes strictly OUTSIDE `LocalNotes.store` mutex.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use spiti_plugin_api::{
     ArtifactPayload, JsonObject, NodeCapabilities, PluginCapabilities, PluginDescriptor,
@@ -503,24 +503,46 @@ impl LocalNotes {
             .collect())
     }
 
-    /// Returns parsed synced per-plugin settings objects for this group.
+    /// Ensures `LocalSettingsIndex` is hydrated from root `.settings.json` (gated by `own_scope`)
+    /// and notifies compiled plugins when any plugin's settings changed.
+    pub(crate) fn ensure_local_settings_hydrated(
+        &self,
+    ) -> Result<(u64, BTreeMap<String, JsonObject>), FfiPluginError> {
+        if let Some(cached) = self.local_settings_index().snapshot_if_hydrated() {
+            return Ok(cached);
+        }
+        let parsed = {
+            let store = self
+                .store_lock()
+                .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
+            let own_scope =
+                self.own_scope_locked(&store)
+                    .map_err(|error| FfiPluginError::ProviderFailure {
+                        detail: error.to_string(),
+                    })?;
+            let settings = Self::path_settings_locked(&store, &own_scope).map_err(|error| {
+                FfiPluginError::ProviderFailure {
+                    detail: error.to_string(),
+                }
+            })?;
+            parse_group_plugin_settings(&settings)
+        };
+        let (rev, changed_plugins) = self.local_settings_index().replace_all(parsed.clone());
+        for plugin_id in changed_plugins {
+            self.plugin_registry().notify_plugin_settings_changed(
+                &plugin_id,
+                rev,
+                parsed.get(&plugin_id),
+            );
+        }
+        Ok((rev, parsed))
+    }
+
+    /// Returns parsed synced per-plugin settings objects for this group from `LocalSettingsIndex`.
     pub(crate) fn plugin_group_settings_internal(
         &self,
     ) -> Result<BTreeMap<String, JsonObject>, FfiPluginError> {
-        let store = self
-            .store_lock()
-            .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
-        let own_scope =
-            self.own_scope_locked(&store)
-                .map_err(|error| FfiPluginError::ProviderFailure {
-                    detail: error.to_string(),
-                })?;
-        let settings = Self::path_settings_locked(&store, &own_scope).map_err(|error| {
-            FfiPluginError::ProviderFailure {
-                detail: error.to_string(),
-            }
-        })?;
-        Ok(parse_group_plugin_settings(&settings))
+        Ok(self.ensure_local_settings_hydrated()?.1)
     }
 
     /// Replaces options only if the active binding still matches the caller's snapshot.
@@ -639,41 +661,49 @@ impl LocalNotes {
             .collect())
     }
 
-    /// Returns all synced per-plugin settings JSON objects for this group.
-    pub fn plugin_group_settings(&self) -> Result<HashMap<String, String>, FfiPluginError> {
-        let parsed = self.plugin_group_settings_internal()?;
-        let mut out = HashMap::with_capacity(parsed.len());
-        for (plugin_id, obj) in parsed {
-            let json = obj
-                .to_json_string()
-                .map_err(|e| FfiPluginError::ProviderFailure {
-                    detail: e.to_string(),
-                })?;
-            out.insert(plugin_id, json);
-        }
-        Ok(out)
-    }
-
-    pub fn set_plugin_group_settings_json(
+    /// Applies a semantic settings mutation (`upsert_action`, `rename_action`, `delete_action`, etc.)
+    /// owned by a compiled plugin, persists the updated root plugin settings, and refreshes `LocalSettingsIndex`.
+    pub fn mutate_plugin_settings(
         &self,
         plugin_id: String,
-        settings_json: String,
+        mutation_id: String,
+        params_json: String,
     ) -> Result<(), FfiPluginError> {
-        let parsed = if settings_json.trim().is_empty() {
-            None
-        } else {
-            Some(JsonObject::from_json_str(&settings_json)?)
-        };
+        let (_, mut current_all) = self.ensure_local_settings_hydrated()?;
+        let current = current_all.get(&plugin_id).cloned();
+        let next = self.plugin_registry().mutate_plugin_settings(
+            &plugin_id,
+            &mutation_id,
+            &params_json,
+            current.as_ref(),
+        )?;
         self.mutate_root_settings_map(
             |e| FfiPluginError::ProviderFailure {
                 detail: e.to_string(),
             },
             |existing| {
                 Ok(set_plugin_settings_in_root_map(
-                    existing, &plugin_id, parsed,
+                    existing,
+                    &plugin_id,
+                    next.clone(),
                 )?)
             },
-        )
+        )?;
+        match next {
+            Some(obj) => {
+                current_all.insert(plugin_id.clone(), obj);
+            }
+            None => {
+                current_all.remove(&plugin_id);
+            }
+        }
+        let (rev, _) = self.local_settings_index().replace_all(current_all.clone());
+        self.plugin_registry().notify_plugin_settings_changed(
+            &plugin_id,
+            rev,
+            current_all.get(&plugin_id),
+        );
+        Ok(())
     }
 
     pub fn upsert_plugin_mount(&self, mount: FfiMountBinding) -> Result<(), FfiPluginError> {
@@ -1011,6 +1041,7 @@ impl LocalNotes {
         query_id: String,
         params_json: String,
     ) -> Result<Vec<u8>, FfiPluginError> {
+        let _ = self.ensure_local_settings_hydrated();
         let bytes = self
             .plugin_registry()
             .query_plugin(&plugin_id, &query_id, &params_json)?;

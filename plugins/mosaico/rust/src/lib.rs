@@ -330,6 +330,7 @@ impl PluginRevisionStream for SessionRosterStream {
 /// Root compiled Rust plugin for Mosaico.
 pub struct MosaicoPlugin {
     provider: Arc<MosaicoPathProvider>,
+    action_projection: std::sync::Mutex<crate::actions::MosaicoActionProjection>,
 }
 
 impl Default for MosaicoPlugin {
@@ -344,12 +345,18 @@ impl MosaicoPlugin {
             provider: Arc::new(MosaicoPathProvider::new(
                 Arc::new(MosaicoNip29Client::new()),
             )),
+            action_projection: std::sync::Mutex::new(
+                crate::actions::MosaicoActionProjection::default(),
+            ),
         }
     }
 
     pub fn with_client(client: Arc<MosaicoNip29Client>) -> Self {
         Self {
             provider: Arc::new(MosaicoPathProvider::new(client)),
+            action_projection: std::sync::Mutex::new(
+                crate::actions::MosaicoActionProjection::default(),
+            ),
         }
     }
 }
@@ -391,6 +398,21 @@ impl SpitiRustPlugin for MosaicoPlugin {
         }
         self.provider.update_local_config(normalized);
         Ok(())
+    }
+
+    fn on_plugin_settings_changed(&self, revision: u64, settings: Option<&JsonObject>) {
+        if let Ok(mut proj) = self.action_projection.lock() {
+            proj.apply_settings(revision, settings);
+        }
+    }
+
+    fn mutate_plugin_settings(
+        &self,
+        mutation_id: &str,
+        params_json: &str,
+        current: Option<&JsonObject>,
+    ) -> Result<Option<JsonObject>, PluginError> {
+        crate::actions::mutate_actions_settings(mutation_id, params_json, current)
     }
 
     fn patch_mount_options(
@@ -453,30 +475,48 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 );
                 serde_json::to_vec(&delta).map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
-            "inspect_action" => {
-                let action: crate::actions::MosaicoAction = serde_json::from_str(params_json)
-                    .map_err(|e| {
-                        PluginError::InvalidAction(format!("invalid inspect_action params: {e}"))
-                    })?;
-                let inspection = crate::actions::inspect_action(action);
-                serde_json::to_vec(&inspection)
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
+            "actions_projection_delta" => {
+                #[derive(serde::Deserialize, Default)]
+                struct DeltaParams {
+                    #[serde(default)]
+                    since_revision: u64,
+                }
+                let params: DeltaParams = if params_json.trim().is_empty() {
+                    DeltaParams::default()
+                } else {
+                    serde_json::from_str(params_json).map_err(|e| {
+                        PluginError::InvalidAction(format!(
+                            "invalid actions_projection_delta params: {e}"
+                        ))
+                    })?
+                };
+                let delta = self
+                    .action_projection
+                    .lock()
+                    .map_err(|_| {
+                        PluginError::ProviderFailure("action projection lock poisoned".into())
+                    })?
+                    .delta(params.since_revision);
+                serde_json::to_vec(&delta).map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
             "inspect_invoked_action" => {
                 #[derive(serde::Deserialize)]
                 struct InspectionRequest {
-                    settings: crate::actions::MosaicoGroupSettings,
                     action_id: String,
                     has_selection: bool,
                 }
                 let request: InspectionRequest = serde_json::from_str(params_json)
                     .map_err(|error| PluginError::InvalidAction(error.to_string()))?;
-                let action = request
-                    .settings
+                let action = self
+                    .action_projection
+                    .lock()
+                    .map_err(|_| {
+                        PluginError::ProviderFailure("action projection lock poisoned".into())
+                    })?
                     .resolve_action(&request.action_id)
                     .ok_or_else(|| PluginError::NotFound(request.action_id.clone()))?;
                 let inspection =
-                    crate::actions::inspect_invoked_action(action.clone(), request.has_selection)?;
+                    crate::actions::inspect_invoked_action(action, request.has_selection)?;
                 serde_json::to_vec(&inspection)
                     .map_err(|error| PluginError::ProviderFailure(error.to_string()))
             }
@@ -740,21 +780,34 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     PluginError::InvalidAction("missing required `agent` parameter".into())
                 })?;
 
-                let group_settings: crate::actions::MosaicoGroupSettings = match &ctx.group_settings
-                {
-                    Some(obj) => obj.deserialize().map_err(|e| {
-                        PluginError::InvalidConfig(format!(
-                            "invalid Mosaico group settings JSON: {e}"
-                        ))
-                    })?,
-                    None => crate::actions::MosaicoGroupSettings::default(),
+                let projected_action = self
+                    .action_projection
+                    .lock()
+                    .ok()
+                    .and_then(|proj| proj.resolve_action(&send.action));
+                let action = match projected_action {
+                    Some(found) => found,
+                    None => {
+                        let group_settings: crate::actions::MosaicoGroupSettings =
+                            match &ctx.group_settings {
+                                Some(obj) => obj.deserialize().map_err(|e| {
+                                    PluginError::InvalidConfig(format!(
+                                        "invalid Mosaico group settings JSON: {e}"
+                                    ))
+                                })?,
+                                None => crate::actions::MosaicoGroupSettings::default(),
+                            };
+                        group_settings
+                            .resolve_action(&send.action)
+                            .cloned()
+                            .ok_or_else(|| {
+                                PluginError::NotFound(format!(
+                                    "Mosaico action `{}` not configured in group settings",
+                                    send.action
+                                ))
+                            })?
+                    }
                 };
-                let action = group_settings.resolve_action(&send.action).ok_or_else(|| {
-                    PluginError::NotFound(format!(
-                        "Mosaico action `{}` not configured in group settings",
-                        send.action
-                    ))
-                })?;
 
                 let invocation_context = ctx.invocation_context.clone().or_else(|| {
                     Some(spiti_plugin_api::CommandInvocationContext::Editor {
@@ -770,7 +823,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     invocation_context,
                     inputs: send.inputs,
                 };
-                let rendered = crate::actions::render_action(action, &render_ctx)?;
+                let rendered = crate::actions::render_action(&action, &render_ctx)?;
                 let workspace = send
                     .workspace
                     .as_deref()

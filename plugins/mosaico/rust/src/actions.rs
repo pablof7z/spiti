@@ -49,12 +49,164 @@ pub struct AskPromptSpec {
     pub question: String,
 }
 
-/// Structured inspection response returned to Swift via `query_plugin("inspect_action", ...)`.
+/// Structured inspection response returned to Swift via `actions_projection_delta` and `inspect_invoked_action`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionInspection {
     pub action: MosaicoAction,
     pub ask_prompts: Vec<AskPromptSpec>,
     pub uses_selection: bool,
+}
+
+/// Wire DTO returned by `query_plugin("actions_projection_delta", ...)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MosaicoActionProjectionDeltaDto {
+    pub revision: u64,
+    pub full_snapshot: bool,
+    pub actions: Vec<ActionInspection>,
+}
+
+/// Revisioned in-memory cache of inspected Mosaico actions owned by `MosaicoPlugin`.
+/// On a 1-action edit, re-inspects only the modified action rather than reparsing every action.
+#[derive(Debug, Default)]
+pub struct MosaicoActionProjection {
+    revision: u64,
+    ordered_ids: Vec<String>,
+    by_id: BTreeMap<String, ActionInspection>,
+    #[cfg(test)]
+    inspected_action_count: u64,
+}
+
+impl MosaicoActionProjection {
+    pub fn apply_settings(
+        &mut self,
+        revision: u64,
+        settings: Option<&spiti_plugin_api::JsonObject>,
+    ) {
+        let parsed: MosaicoGroupSettings = settings
+            .and_then(|obj| obj.deserialize().ok())
+            .unwrap_or_default();
+        let mut next_ids = Vec::with_capacity(parsed.actions.len());
+        let mut next_by_id = BTreeMap::new();
+        for action in parsed.actions {
+            let key = action.id.to_ascii_lowercase();
+            next_ids.push(key.clone());
+            if let Some(existing) = self.by_id.get(&key) {
+                if existing.action == action {
+                    next_by_id.insert(key, existing.clone());
+                    continue;
+                }
+            }
+            #[cfg(test)]
+            {
+                self.inspected_action_count += 1;
+            }
+            next_by_id.insert(key, inspect_action(action));
+        }
+        self.revision = revision;
+        self.ordered_ids = next_ids;
+        self.by_id = next_by_id;
+    }
+
+    pub fn delta(&self, since_revision: u64) -> MosaicoActionProjectionDeltaDto {
+        if since_revision != 0 && since_revision == self.revision {
+            return MosaicoActionProjectionDeltaDto {
+                revision: self.revision,
+                full_snapshot: false,
+                actions: Vec::new(),
+            };
+        }
+        let actions = self
+            .ordered_ids
+            .iter()
+            .filter_map(|id| self.by_id.get(id).cloned())
+            .collect();
+        MosaicoActionProjectionDeltaDto {
+            revision: self.revision,
+            full_snapshot: true,
+            actions,
+        }
+    }
+
+    pub fn resolve_action(&self, selector: &str) -> Option<MosaicoAction> {
+        let lower = selector.to_ascii_lowercase();
+        if let Some(found) = self.by_id.get(&lower) {
+            return Some(found.action.clone());
+        }
+        self.ordered_ids
+            .iter()
+            .filter_map(|id| self.by_id.get(id))
+            .find(|entry| entry.action.title.eq_ignore_ascii_case(selector))
+            .map(|entry| entry.action.clone())
+    }
+}
+
+pub(crate) fn mutate_actions_settings(
+    mutation_id: &str,
+    params_json: &str,
+    current: Option<&spiti_plugin_api::JsonObject>,
+) -> Result<Option<spiti_plugin_api::JsonObject>, PluginError> {
+    let mut settings: MosaicoGroupSettings = current
+        .and_then(|obj| obj.deserialize().ok())
+        .unwrap_or_default();
+
+    match mutation_id {
+        "upsert_action" => {
+            let action: MosaicoAction = serde_json::from_str(params_json).map_err(|e| {
+                PluginError::InvalidAction(format!("invalid upsert_action params: {e}"))
+            })?;
+            if let Some(slot) = settings
+                .actions
+                .iter_mut()
+                .find(|a| a.id.eq_ignore_ascii_case(&action.id))
+            {
+                *slot = action;
+            } else {
+                settings.actions.push(action);
+            }
+        }
+        "rename_action" => {
+            #[derive(Deserialize)]
+            struct RenameParams {
+                old_id: String,
+                action: MosaicoAction,
+            }
+            let params: RenameParams = serde_json::from_str(params_json).map_err(|e| {
+                PluginError::InvalidAction(format!("invalid rename_action params: {e}"))
+            })?;
+            if let Some(idx) = settings
+                .actions
+                .iter()
+                .position(|a| a.id.eq_ignore_ascii_case(&params.old_id))
+            {
+                settings.actions[idx] = params.action;
+            } else {
+                settings.actions.push(params.action);
+            }
+        }
+        "delete_action" => {
+            #[derive(Deserialize)]
+            struct DeleteParams {
+                id: String,
+            }
+            let params: DeleteParams = serde_json::from_str(params_json).map_err(|e| {
+                PluginError::InvalidAction(format!("invalid delete_action params: {e}"))
+            })?;
+            settings
+                .actions
+                .retain(|a| !a.id.eq_ignore_ascii_case(&params.id));
+        }
+        other => {
+            return Err(PluginError::NotFound(format!(
+                "unsupported Mosaico settings mutation: {other}"
+            )));
+        }
+    }
+
+    let value =
+        serde_json::to_value(&settings).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+    let obj = spiti_plugin_api::JsonObject::from_value(value)
+        .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+    Ok(Some(obj))
 }
 
 /// Context used to render a Mosaico Action prompt template.
@@ -873,5 +1025,40 @@ mod tests {
         assert!(rendered_updated.contains("    status: in-progress"));
         assert!(rendered_updated.contains("  Diff:\n    @@ -1,1 +1,2 @@\n    -old\n    +new"));
         assert!(!rendered_updated.contains("Body:"));
+    }
+
+    #[test]
+    fn action_projection_re_inspects_only_modified_action_on_single_edit() {
+        let mut projection = MosaicoActionProjection::default();
+        let initial = spiti_plugin_api::JsonObject::from_json_str(
+            r#"{"actions":[
+                {"id":"a1","title":"One","prompt":"Review {path}"},
+                {"id":"a2","title":"Two","prompt":"Fix {ask:what?}"},
+                {"id":"a3","title":"Three","prompt":"Summarize {path}"}
+            ]}"#,
+        )
+        .unwrap();
+        projection.apply_settings(1, Some(&initial));
+        assert_eq!(projection.inspected_action_count, 3);
+        assert_eq!(projection.delta(0).actions.len(), 3);
+        assert!(!projection.delta(1).full_snapshot);
+
+        // Editing only a2 via upsert_action must inspect only a2 (+1, total 4).
+        let updated = mutate_actions_settings(
+            "upsert_action",
+            r#"{"id":"a2","title":"Two v2","prompt":"Fix {ask:which bug?}"}"#,
+            Some(&initial),
+        )
+        .unwrap();
+        projection.apply_settings(2, updated.as_ref());
+        assert_eq!(projection.inspected_action_count, 4);
+        assert_eq!(projection.resolve_action("a2").unwrap().title, "Two v2");
+
+        // Deleting a3 leaves a1 and a2 intact with 0 extra inspections.
+        let after_delete =
+            mutate_actions_settings("delete_action", r#"{"id":"a3"}"#, updated.as_ref()).unwrap();
+        projection.apply_settings(3, after_delete.as_ref());
+        assert_eq!(projection.inspected_action_count, 4);
+        assert_eq!(projection.delta(0).actions.len(), 2);
     }
 }
