@@ -1,3 +1,4 @@
+import NotesPeer
 import SpitiPluginKit
 import SwiftUI
 import UIKit
@@ -794,14 +795,13 @@ final class CommandPipelineTests: XCTestCase {
             CommandPipelineStep(commandID: CommandID.newNote),
             CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .output(stepIndex: 0, field: "uri")]),
         ])
-        let registry = CompositeCommandRegistry.shared
-        let saved = try await saveBuiltInPipelineFixture(pipeline, to: registry)
-        XCTAssertTrue(saved)
-        defer { registry.delete(id: pipeline.id) }
+        let savedPath = try WorkspaceCommandFileBridge.create(
+            pipeline, descriptor: BuiltInExecutableCommands.descriptor(for:), in: store.notes
+        )
         let before = Set(store.paths)
 
         let result = await workspace.dispatchCommandTargetAsync(
-            .pipeline(id: pipeline.id),
+            .command(id: savedPath),
             input: .interactive(arguments: ["0.directory": .string("/projects"), "0.title": .string("Field notes")])
         )
         XCTAssertTrue(result.isExecuted, "\(result)")
@@ -810,6 +810,74 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertEqual(openedURI, result.returnedValue?.field("uri"))
         XCTAssertEqual(result.returnedValue?.field("path"), .string("/projects/field-notes"))
         XCTAssertFalse(workspace.launcherSession.isOpen)
+    }
+
+    func testLocalCommandFilePinPromptsAndRejectsAnEditedDefinition() async throws {
+        let store = try makeCommandPipelineTestStore()
+        store.edit("projects/trip.md", text: "# Trip\n")
+        let focus = WorkspaceLayoutID(rawValue: "focus")
+        try store.upsertLayout(
+            WorkspaceLayoutDefinition(id: focus, order: 1, name: "Focus", icon: "🎯", rootPaths: ["/projects"], pinnedPaths: [])
+        )
+        let file = try store.notes.createCommandFile(
+            operation: UUID().uuidString,
+            body: #"{"title":"Focus Layout","steps":[{"number":4,"command":"layout.switch","bindings":{"disposition":{"kind":"literal","value":"new-window"}}}],"next_input_number":5}"#
+        )
+        let cell = CommandPinCell.directory(at: "/projects")
+        let empty = try store.notes.readCommandPinCell(cell: cell)
+        _ = try store.writeCommandPins([file.path], against: CommandPinSnapshot(source: cell, value: empty))
+        let pins = store.resolvedPinnedCommands(in: CanonicalLogicalPath("/projects/trip"))
+        XCTAssertEqual(pins.map(\.commandID), [file.path])
+        let pin = try XCTUnwrap(pins.first)
+        XCTAssertEqual(store.commandCatalog.displayTitle(for: pin), "Focus Layout")
+
+        var switched: [WorkspaceLayoutID] = []
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {},
+            openLayoutInNewWindow: { switched.append($0) }
+        )
+        let scene = UUID().uuidString
+        workspace.commandBridge.dispatchHandler = { target, input in
+            await workspace.dispatchCommandTargetAsync(target, input: input)
+        }
+        workspace.syncSceneRegistrations(sceneID: scene, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true))
+        defer {
+            WorkspaceCommandRouter.shared.unregister(sceneID: scene, token: workspace.commandBridge.commandToken)
+            store.pluginHost.unregisterScene(sceneID: scene, token: workspace.commandBridge.pluginToken)
+        }
+
+        let missing = await workspace.dispatchCommandTargetAsync(pin.target, input: .programmatic())
+        XCTAssertEqual(missing, .failed(reason: "Missing required command inputs: 4.layout."))
+        let prompt = await workspace.dispatchCommandTargetAsync(pin.target, input: .interactive())
+        XCTAssertTrue(prompt.isExecuted, "\(prompt)")
+        let session = try XCTUnwrap(workspace.launcherSession.presentation.commandSession)
+        XCTAssertEqual(session.activeParameter?.id, LayoutSwitchArgs.layout)
+        XCTAssertTrue(switched.isEmpty)
+        let updated = try store.notes.replaceCommandFile(
+            path: file.path, revision: file.revision,
+            document: file.document.replacingOccurrences(of: "Focus Layout", with: "Deep Focus")
+        )
+        XCTAssertEqual(store.commandCatalog.displayTitle(for: pin), "Deep Focus")
+        var accepted = session.toPipelineSteps()
+        accepted[0].arguments[LayoutSwitchArgs.layout] = .literal(.string(focus.rawValue))
+        let stale = await workspace.executePipelineSteps(accepted, snapshot: try XCTUnwrap(session.snapshot))
+        XCTAssertEqual(stale, .unavailable(reason: "The saved command changed. Run it again."))
+        XCTAssertTrue(switched.isEmpty)
+        let ready = await workspace.dispatchCommandTargetAsync(
+            pin.target, input: .interactive(arguments: ["4.layout": .string(focus.rawValue)])
+        )
+        XCTAssertTrue(ready.isExecuted, "\(ready)")
+        XCTAssertEqual(switched, [focus])
+        try store.notes.deleteCommandFile(path: file.path, revision: updated.revision)
+        XCTAssertEqual(store.commandCatalog.displayTitle(for: pin), "Unavailable Saved Command")
+        let deleted = await workspace.dispatchCommandTargetAsync(pin.target, input: .interactive())
+        XCTAssertEqual(deleted, .staleTarget(label: "Saved command"))
+        XCTAssertEqual(switched, [focus])
     }
 
     func testPipelineReadinessRejectsMissingAndUnknownInputsBeforeDispatch() async throws {

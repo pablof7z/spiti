@@ -31,6 +31,9 @@ extension WorkspaceRootView {
         snapshot: CommandPipelineRunner.SnapshotContext,
         validatePipeline: Bool = true
     ) async -> CommandDispatchResult {
+        guard snapshot.savedCommandRevision?.matches(store.notes) != false else {
+            return .unavailable(reason: "The saved command changed. Run it again.")
+        }
         let execution = CommandPipelineExecution(
             snapshot: snapshot, workspaceSession: ObjectIdentifier(store.pluginHost),
             workspaceGroupID: store.groupID, isMultiStep: steps.count > 1
@@ -104,6 +107,9 @@ extension WorkspaceRootView {
                 return parameters.first(where: { $0.id == parameterID })?.isOptional == true
             },
             executeStep: { index, commandID, arguments, snap in
+                guard snap.savedCommandRevision?.matches(store.notes) != false else {
+                    return .unavailable(reason: "The saved command changed. Run it again.")
+                }
                 var stepInput = CommandInvocationInput(
                     mode: snap.mode,
                     logicalPath: snap.logicalPath,

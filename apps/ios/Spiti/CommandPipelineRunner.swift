@@ -51,6 +51,7 @@ enum CommandPipelineRunner {
         let invocationContext: CommandValue?
         let sourcePaneID: UUID?
         let creationDirectory: String?
+        var savedCommandRevision: WorkspaceCommandRevision? = nil
 
         init(
             mode: CommandInvocationMode = .interactive,

@@ -355,6 +355,20 @@ extension WorkspaceSceneCommandDispatcher {
 
         switch target {
         case .command(let id):
+            if WorkspaceCommandFileBridge.contains(id) {
+                guard store.groupID == nil else { return .staleTarget(label: "Saved command") }
+                do {
+                    let saved = try WorkspaceCommandFileBridge.read(id, from: store.notes)
+                    var accepted = snapshot
+                    accepted.savedCommandRevision = saved.revision
+                    return await dispatchSavedSteps(
+                        saved.steps, title: saved.title, target: target, input: input,
+                        snapshot: accepted, canPrompt: canPrompt, canProceed: canProceed
+                    )
+                } catch {
+                    return .staleTarget(label: "Saved command")
+                }
+            }
             let isDownstreamStep = (input.pipelineStepIndex ?? 0) > 0
             if let builtIn = CommandRegistry.builtInsByID[id], isDownstreamStep, builtIn.requiresMountedEditor {
                 _ = await environment.activeEditorTarget.waitUntilReady(
@@ -538,91 +552,122 @@ extension WorkspaceSceneCommandDispatcher {
                 }
                 return .staleTarget(label: label)
             }
-            let steps: [CommandPipelineStep]
-            do {
-                steps = try CommandPipelineRunner.bindRuntimeInputs(input.arguments, to: pipeline.steps)
-            } catch {
-                return .failed(reason: error.localizedDescription)
-            }
-            let descriptors = WorkspaceCommandRouter.shared.saveableCommandCatalog(pluginHost: store.pluginHost)
-            let byID = Dictionary(descriptors.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            if let reason = CommandPipeline.unavailableStepReason(in: steps, descriptor: { byID[$0] }) {
-                return .unavailable(reason: reason)
-            }
-            if let reason = CommandPipeline.validateBindings(in: steps, descriptor: { byID[$0] }) {
-                return .failed(reason: reason)
-            }
-            let stepInputs = steps.compactMap { step -> CommandPipelineStep.SchemaInput? in
-                guard let command = byID[step.commandID] else { return nil }
-                return step.schemaInput(
-                    for: command.parameters,
-                    implicitArguments: input.implicitArguments(for: command.parameters)
-                )
-            }
-            let schemaSnapshot = await store.commandCatalog.resolveStepSchemas(stepInputs, snapshot: snapshot)
-            guard !Task.isCancelled, canProceed() else { return .unavailable(reason: "Command cancelled") }
-            if let unknown = CommandPipeline.unrecognizedBindingKey(
-                in: steps, descriptor: { byID[$0] }, schemas: schemaSnapshot,
-                implicitArguments: { input.implicitArguments(for: $0.parameters) }
-            ) {
-                return .failed(reason: "Unknown command input '\(unknown)'.")
-            }
-            let schemasByStepID = schemaSnapshot.byStepID
-            let groupsByStepID = schemaSnapshot.groupsByStepID
-            let missing = CommandPipeline.unboundRequiredSlots(
-                in: steps,
-                descriptor: { byID[$0] },
-                dynamicParameters: schemasByStepID,
-                implicitInputs: { Set(input.implicitArguments(for: $0.parameters).keys) }
+            return await dispatchSavedSteps(
+                pipeline.steps, title: pipeline.title, target: target, input: input,
+                snapshot: snapshot, canPrompt: canPrompt, canProceed: canProceed
             )
-            if !missing.isEmpty {
-                if canPrompt {
-                    let bindingSteps = steps.map { step -> CommandBindingStep in
-                        let desc = byID[step.commandID]
-                        let params = store.commandCatalog.parameters(
-                            forCommandID: step.commandID,
-                            boundArguments: step.literalArguments
-                        )
-                        return CommandBindingStep(
-                            id: step.id,
-                            commandID: step.commandID,
-                            title: desc?.title ?? "Unavailable Command",
-                            systemImage: desc?.systemImage ?? "command",
-                            parameterSummary: desc?.parameterSummary,
-                            baseParameters: params.isEmpty ? (desc?.parameters ?? []) : params,
-                            pluginDynamicGroups: groupsByStepID[step.id] ?? [],
-                            outputFields: desc?.outputFields ?? [],
-                            arguments: step.arguments
-                        )
-                    }
-                    guard !Task.isCancelled, canProceed() else { return .unavailable(reason: "Command cancelled") }
-                    if let session = LauncherCommandSession.promptingForMissingRequired(
-                        steps: bindingSteps,
-                        baseTarget: .pipeline(id: pipeline.id),
-                        savedPipelineID: pipeline.id,
-                        savedPipelineTitle: pipeline.title,
-                        canSaveAsCommand: true,
-                        snapshot: snapshot
-                    ) {
-                        launcherSession.open(LauncherPresentationState(
-                            tab: .commands,
-                            pathScope: nil,
-                            query: "",
-                            querySelection: .end,
-                            selectionToken: UUID(),
-                            commandSession: session
-                        ))
-                        return .executed(nil)
-                    }
-                }
-                let keys = missing.map(\.runtimeInputKey).joined(separator: ", ")
-                return .failed(reason: "Missing required command inputs: \(keys).")
-            }
-            let keepsLauncherOpen = steps.count == 1 && steps[0].commandID == CommandID.launcher
-            if input.mode == .interactive && !keepsLauncherOpen {
-                await environment.dismissLauncherBeforeCommand()
-            }
-            return await environment.executePipelineSteps(steps, snapshot, true)
         }
+    }
+
+    private func dispatchSavedSteps(
+        _ savedSteps: [CommandPipelineStep],
+        title: String, target: CommandTarget, input: CommandInvocationInput,
+        snapshot: CommandPipelineRunner.SnapshotContext,
+        canPrompt: Bool, canProceed: () -> Bool
+    ) async -> CommandDispatchResult {
+        guard input.pipelineExecution == nil else {
+            return .failed(reason: "A saved command cannot contain another saved command.")
+        }
+        let pipelineID: UUID?
+        if case .pipeline(let id) = target { pipelineID = id } else { pipelineID = nil }
+        let steps: [CommandPipelineStep]
+        do {
+            steps = try CommandPipelineRunner.bindRuntimeInputs(input.arguments, to: savedSteps)
+        } catch {
+            return .failed(reason: error.localizedDescription)
+        }
+        let descriptors = WorkspaceCommandRouter.shared.saveableCommandCatalog(pluginHost: store.pluginHost)
+        let byID = Dictionary(descriptors.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if let reason = CommandPipeline.unavailableStepReason(in: steps, descriptor: { byID[$0] }) {
+            return .unavailable(reason: reason)
+        }
+        if snapshot.savedCommandRevision != nil,
+           let dynamicStep = steps.first(where: { step in
+               byID[step.commandID]?.parameters.contains { $0.definesDynamicParameters == true } == true
+           }) {
+            return .unavailable(reason: "Saved command schema verification is unavailable for \(dynamicStep.commandID).")
+        }
+        if let reason = CommandPipeline.validateBindings(in: steps, descriptor: { byID[$0] }) {
+            return .failed(reason: reason)
+        }
+        if let reason = steps.lazy.compactMap({ step in
+            byID[step.commandID].flatMap { CommandAdmission.modeUnavailableReason(for: $0, mode: input.mode) }
+        }).first {
+            return .unavailable(reason: reason)
+        }
+        let stepInputs = steps.compactMap { step -> CommandPipelineStep.SchemaInput? in
+            guard let command = byID[step.commandID] else { return nil }
+            return step.schemaInput(
+                for: command.parameters,
+                implicitArguments: input.implicitArguments(for: command.parameters)
+            )
+        }
+        let schemaSnapshot = await store.commandCatalog.resolveStepSchemas(stepInputs, snapshot: snapshot)
+        guard !Task.isCancelled, canProceed() else { return .unavailable(reason: "Command cancelled") }
+        guard snapshot.savedCommandRevision?.matches(store.notes) != false else {
+            return .unavailable(reason: "The saved command changed. Run it again.")
+        }
+        if let unknown = CommandPipeline.unrecognizedBindingKey(
+            in: steps, descriptor: { byID[$0] }, schemas: schemaSnapshot,
+            implicitArguments: { input.implicitArguments(for: $0.parameters) }
+        ) {
+            return .failed(reason: "Unknown command input '\(unknown)'.")
+        }
+        let schemasByStepID = schemaSnapshot.byStepID
+        let groupsByStepID = schemaSnapshot.groupsByStepID
+        let missing = CommandPipeline.unboundRequiredSlots(
+            in: steps,
+            descriptor: { byID[$0] },
+            dynamicParameters: schemasByStepID,
+            implicitInputs: { Set(input.implicitArguments(for: $0.parameters).keys) }
+        )
+        if !missing.isEmpty {
+            if canPrompt {
+                let bindingSteps = steps.map { step -> CommandBindingStep in
+                    let desc = byID[step.commandID]
+                    let params = store.commandCatalog.parameters(
+                        forCommandID: step.commandID,
+                        boundArguments: step.literalArguments
+                    )
+                    return CommandBindingStep(
+                        id: step.id,
+                        commandID: step.commandID,
+                        title: desc?.title ?? "Unavailable Command",
+                        systemImage: desc?.systemImage ?? "command",
+                        parameterSummary: desc?.parameterSummary,
+                        baseParameters: params.isEmpty ? (desc?.parameters ?? []) : params,
+                        pluginDynamicGroups: groupsByStepID[step.id] ?? [],
+                        outputFields: desc?.outputFields ?? [],
+                        arguments: step.arguments
+                    )
+                }
+                guard !Task.isCancelled, canProceed() else { return .unavailable(reason: "Command cancelled") }
+                if let session = LauncherCommandSession.promptingForMissingRequired(
+                    steps: bindingSteps,
+                    baseTarget: target,
+                    savedPipelineID: pipelineID,
+                    savedPipelineTitle: title,
+                    canSaveAsCommand: pipelineID != nil,
+                    snapshot: snapshot
+                ) {
+                    launcherSession.open(LauncherPresentationState(
+                        tab: .commands,
+                        pathScope: nil,
+                        query: "",
+                        querySelection: .end,
+                        selectionToken: UUID(),
+                        commandSession: session
+                    ))
+                    return .executed(nil)
+                }
+            }
+            let keys = missing.map(\.runtimeInputKey).joined(separator: ", ")
+            return .failed(reason: "Missing required command inputs: \(keys).")
+        }
+        let keepsLauncherOpen = steps.count == 1 && steps[0].commandID == CommandID.launcher
+        if input.mode == .interactive && !keepsLauncherOpen {
+            await environment.dismissLauncherBeforeCommand()
+        }
+        return await environment.executePipelineSteps(steps, snapshot, true)
     }
 }

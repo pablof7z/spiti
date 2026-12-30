@@ -1959,22 +1959,31 @@ struct LauncherView: View {
             pipeline,
             commands: commands,
             catalog: store.commandCatalog,
-            registry: composites,
             snapshot: session.snapshot,
-            isCurrent: { presentation.commandSession == session }
-        ) { saved in
-            bindingEngine.reset()
-            presentation.commandSession = nil
-            presentation.tab = .commands
-            presentation.pathScope = nil
-            presentation.query = saved.title
-            refreshTabs(resetSelection: false)
-            let savedTarget = CommandTarget.pipeline(id: saved.id)
-            let savedItemID = rankedItemsByTab[.commands]?.first(where: { $0.target == savedTarget })?.id
-            pendingRestoredSelectionID = savedItemID
-            selectedItemID = savedItemID
-            isSearchFocused = true
-        }
+            isCurrent: { presentation.commandSession == session },
+            persist: { pipeline, descriptor, schemas in
+                if store.groupID == nil {
+                    let path = try WorkspaceCommandFileBridge.create(pipeline, descriptor: descriptor, in: store.notes)
+                    store.pinnedCommandsRevisionTick += 1
+                    return .command(id: path)
+                }
+                guard composites.save(pipeline, descriptor: descriptor, schemas: schemas) else { return nil }
+                return .pipeline(id: pipeline.id)
+            },
+            onSaved: { savedTarget in
+                bindingEngine.reset()
+                presentation.commandSession = nil
+                presentation.tab = .commands
+                presentation.pathScope = nil
+                presentation.query = pipeline.title
+                refreshTabs(resetSelection: false)
+                let savedItemID = rankedItemsByTab[.commands]?.first(where: { $0.target == savedTarget })?.id
+                pendingRestoredSelectionID = savedItemID
+                selectedItemID = savedItemID
+                isSearchFocused = true
+            },
+            onFailure: { urlFeedback = $0 }
+        )
     }
 
     private func executeCommandSession(
@@ -2025,7 +2034,7 @@ struct LauncherView: View {
         clearMacKeyModifiers()
         recordSessionUse(readySession)
 
-        if steps.count == 1 && readySession.savedPipelineID == nil {
+        if steps.count == 1 && readySession.savedPipelineID == nil && readySession.snapshot?.savedCommandRevision == nil {
             let effectiveArgs = steps[0].literalArguments
             let commandID = steps[0].commandID
             if store.commandCatalog.command(id: commandID) != nil && !readySession.baseParameters.isEmpty {
@@ -2044,7 +2053,7 @@ struct LauncherView: View {
             return
         }
 
-        let validate = readySession.savedPipelineID != nil || steps.count > 1
+        let validate = readySession.savedPipelineID != nil || readySession.snapshot?.savedCommandRevision != nil || steps.count > 1
         dispatchRequest(.pipeline(
             steps: steps,
             snapshot: readySession.snapshot ?? presentation.invocationSnapshot,

@@ -83,12 +83,12 @@ struct PathPinnedCommandsSettingsView: View {
         .task(id: target.scopePath) { load() }
         .sheet(isPresented: $showsPicker) {
             NavigationStack {
-                List(store.commandCatalog.allCommands().filter { !ids.contains($0.id) }, id: \.id) { command in
-                    Button {
-                        guard let snapshot, save(ids + [command.id], against: snapshot) else { return }
-                        showsPicker = false
-                    } label: {
-                        Label(store.commandCatalog.pickerTitle(for: command), systemImage: command.systemImage)
+                List {
+                    ForEach(store.commandCatalog.savedCommands().filter { !ids.contains($0.id) }, id: \.id) { command in
+                        pickerRow(id: command.id, title: command.title, icon: store.commandCatalog.pinIcon(commandID: command.id))
+                    }
+                    ForEach(store.commandCatalog.allCommands().filter { !ids.contains($0.id) }) { command in
+                        pickerRow(id: command.id, title: store.commandCatalog.pickerTitle(for: command), icon: command.systemImage)
                     }
                 }
                 .navigationTitle("Choose Command")
@@ -136,11 +136,19 @@ struct PathPinnedCommandsSettingsView: View {
         }
     }
 
+    private func pickerRow(id: String, title: String, icon: String) -> some View {
+        Button {
+            guard let snapshot, save(ids + [id], against: snapshot) else { return }
+            showsPicker = false
+        } label: {
+            Label(title, systemImage: icon)
+        }
+    }
+
     private func pinLabel(_ commandID: String) -> some View {
-        let command = store.commandCatalog.command(id: commandID)
-        return Label(
-            command?.title ?? KeymapStore.shared.title(for: .command(id: commandID)),
-            systemImage: command?.systemImage ?? "pin.fill"
+        Label(
+            store.commandCatalog.pinTitle(commandID: commandID),
+            systemImage: store.commandCatalog.pinIcon(commandID: commandID)
         )
     }
 

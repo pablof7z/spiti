@@ -15,16 +15,18 @@ struct CommandPipelineStep: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
     var commandID: String
     var arguments: [String: CommandStepArgument]
-    fileprivate var inputNumber: Int?
+    fileprivate(set) var inputNumber: Int?
 
     init(
         id: UUID = UUID(),
         commandID: String,
-        arguments: [String: CommandStepArgument] = [:]
+        arguments: [String: CommandStepArgument] = [:],
+        inputNumber: Int? = nil
     ) {
         self.id = id
         self.commandID = CommandID.normalize(commandID)
         self.arguments = arguments
+        self.inputNumber = inputNumber
     }
 
     private enum CodingKeys: String, CodingKey {

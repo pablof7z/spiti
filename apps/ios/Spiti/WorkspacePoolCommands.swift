@@ -209,6 +209,9 @@ extension WorkspacePool {
             let result = try await Task.detached(priority: .utility) {
                 try Self.applyCommandFileRequest(request, to: notes)
             }.value
+            if [.create, .replace, .delete].contains(request.operation) {
+                session.store.pinnedCommandsRevisionTick += 1
+            }
             return .success(result: result)
         } catch {
             return .failure(String(describing: error))
@@ -248,6 +251,7 @@ extension WorkspacePool {
                     supportedLeaves: supportedLeaves
                 )
             }.value
+            destinationSession.store.pinnedCommandsRevisionTick += 1
             return .success(result: .object(["path": .string(copyID)]))
         } catch {
             return .failure(String(describing: error))
