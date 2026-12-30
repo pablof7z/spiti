@@ -203,16 +203,9 @@ extension WorkspacePool {
             invocationContext: command.invocationContext
         )
 
-        // Resolve opaque `workspace_address` strictly at the GroupRegistry boundary.
-        let targetGroupID: UUID?
-        if let rawAddress = command.workspaceAddress {
-            guard let address = SpitiWorkspaceAddress(wireHost: rawAddress),
-                  let entry = groupRegistry.entry(forWorkspaceAddress: address) else {
-                return .unavailable("Workspace '\(rawAddress)' is not linked on this device.")
-            }
-            targetGroupID = entry.groupID
-        } else {
-            targetGroupID = nil
+        let targetGroupID = command.workspaceGroupID
+        if let targetGroupID, groupRegistry.entry(forGroupID: targetGroupID) == nil {
+            return .unavailable("The requested workspace is not linked on this device.")
         }
         input.workspaceGroupID = targetGroupID
 

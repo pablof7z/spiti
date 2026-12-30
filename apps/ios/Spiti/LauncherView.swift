@@ -1551,7 +1551,7 @@ struct LauncherView: View {
             return
         }
         guard let item = selectedItem else { return }
-        let requiresPrompting = item.target.map { store.commandCatalog.requiresPrompting(for: $0) } ?? false
+        let requiresPrompting = item.target.map { !store.commandCatalog.missingRequiredInputs(for: $0).isEmpty } ?? false
         if item.isCommand, (mode == .rightArrow || !requiresPrompting), openCommandSessionIfSupported(for: item) {
             return
         }

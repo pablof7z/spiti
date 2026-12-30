@@ -1211,6 +1211,20 @@ final class LauncherTests: XCTestCase {
     }
 
     @MainActor
+    func testCommandCompletionDismissesOnlyItsOriginalPresentation() throws {
+        let launcher = LauncherSessionController(active: LauncherPresentationState(tab: .commands))
+        let completeOldCommand = try XCTUnwrap(launcher.completionDismissal())
+        launcher.open(LauncherPresentationState(tab: .commands))
+
+        completeOldCommand()
+        XCTAssertTrue(launcher.isOpen)
+
+        let completeCurrentCommand = try XCTUnwrap(launcher.completionDismissal())
+        completeCurrentCommand()
+        XCTAssertFalse(launcher.isOpen)
+    }
+
+    @MainActor
     func testLauncherSessionControllerDismissalFreezesSnapshotAndIgnoresLateBindingWrites() {
         let session = LauncherSessionController()
         XCTAssertFalse(session.isOpen)

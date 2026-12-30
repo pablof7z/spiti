@@ -40,7 +40,7 @@ final class CommandPipelineExecution: Equatable {
 /// Guarantees:
 /// - Snapshots `(logicalPath, selection, invocationContext)` once BEFORE Step 0 so a pane-opening
 ///   step cannot clobber the active note context for downstream steps.
-/// - Fails cleanly before Step 0 if any required parameter is unbound.
+/// - Executes steps after the accepting command path resolves required inputs.
 /// - Short-circuits immediately on `.failed` or `.unavailable`, invoking the rollback operation
 ///   to undo reversible effects registered by command owners.
 enum CommandPipelineRunner {
@@ -69,24 +69,33 @@ enum CommandPipelineRunner {
         }
     }
 
+    struct UnknownInput: LocalizedError {
+        let key: String
+
+        var errorDescription: String? { "Unknown command input '\(key)'." }
+    }
+
     /// Binds keyed runtime inputs (`"<stepInputNumber>.<parameterID>"`) onto matching steps.
     static func bindRuntimeInputs(
         _ runtimeInputs: [String: CommandValue],
         to steps: [CommandPipelineStep]
-    ) -> [CommandPipelineStep] {
+    ) throws -> [CommandPipelineStep] {
         guard !runtimeInputs.isEmpty else { return steps }
-        var stepIndexByPrefix: [String: Int] = [:]
-        stepIndexByPrefix.reserveCapacity(steps.count)
-        for (index, step) in steps.enumerated() {
-            stepIndexByPrefix[step.runtimeInputPrefix(stepIndex: index)] = index
+        let indicesByPrefix = Dictionary(grouping: steps.indices) { index in
+            steps[index].runtimeInputPrefix(stepIndex: index)
         }
         var bound = steps
-        for (key, value) in runtimeInputs where value.isBoundValue {
-            guard let dot = key.firstIndex(of: ".") else { continue }
-            let prefix = String(key[...dot])
+        for key in runtimeInputs.keys.sorted() {
+            guard let dot = key.firstIndex(of: "."),
+                  let indices = indicesByPrefix[String(key[...dot])],
+                  indices.count == 1, let index = indices.first else {
+                throw UnknownInput(key: key)
+            }
             let parameterID = String(key[key.index(after: dot)...])
-            guard !parameterID.isEmpty, let index = stepIndexByPrefix[prefix] else { continue }
-            bound[index].arguments[parameterID] = .literal(value)
+            guard !parameterID.isEmpty else { throw UnknownInput(key: key) }
+            if let value = runtimeInputs[key] {
+                bound[index].arguments[parameterID] = .literal(value)
+            }
         }
         return bound
     }
@@ -95,11 +104,8 @@ enum CommandPipelineRunner {
     static func run(
         steps: [CommandPipelineStep],
         snapshot: SnapshotContext,
-        descriptor: ((String) -> ExecutableCommandDescriptor?)? = nil,
-        dynamicParameters: [UUID: [CommandParameter]] = [:],
-        implicitInputs: (ExecutableCommandDescriptor) -> Set<String> = { _ in [] },
         readOutput: (_ commandID: String, _ field: String, _ value: CommandValue) -> CommandValue?,
-        isOptionalParameter: (_ commandID: String, _ parameterID: String) -> Bool = { _, _ in false },
+        isOptionalParameter: (_ stepIndex: Int, _ parameterID: String) -> Bool = { _, _ in false },
         executeStep: @MainActor (
             _ stepIndex: Int,
             _ commandID: String,
@@ -110,16 +116,6 @@ enum CommandPipelineRunner {
     ) async -> CommandDispatchResult {
         guard !steps.isEmpty else {
             return .failed(reason: "Pipeline has no steps.")
-        }
-
-        if let descriptor,
-           let missing = CommandPipeline.unboundRequiredSlots(
-               in: steps,
-               descriptor: descriptor,
-               dynamicParameters: dynamicParameters,
-               implicitInputs: implicitInputs
-           ).first {
-            return .failed(reason: "Step \(missing.stepIndex + 1) requires a value for '\(missing.parameter.placeholder)'.")
         }
 
         var outputs: [CommandValue?] = []
@@ -145,7 +141,7 @@ enum CommandPipelineRunner {
                     let extracted = outputs[sourceIndex].flatMap { readOutput(steps[sourceIndex].commandID, field, $0) }
                     if let extracted, extracted.isBoundValue {
                         resolvedArgs[paramID] = extracted
-                    } else if isOptionalParameter(step.commandID, paramID) {
+                    } else if isOptionalParameter(stepIndex, paramID) {
                         continue
                     } else {
                         rollback()

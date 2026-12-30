@@ -88,7 +88,7 @@ final class CommandPipelineTests: XCTestCase {
         XCTAssertNil(decodedWithoutIcon.systemIcon)
     }
 
-    func testThreeStepInstantPanePipelineSnapshotsContextAndBindsOutputs() async {
+    func testThreeStepInstantPanePipelineSnapshotsContextAndBindsOutputs() async throws {
         var executedSteps: [(Int, String, [String: CommandValue], String?)] = []
         let steps: [CommandPipelineStep] = [
             // Step 0: Open empty right split immediately -> returns pane handle
@@ -126,7 +126,7 @@ final class CommandPipelineTests: XCTestCase {
         ]
 
         let result = await CommandPipelineRunner.run(
-            steps: CommandPipelineRunner.bindRuntimeInputs(runtimeInputs, to: steps),
+            steps: try CommandPipelineRunner.bindRuntimeInputs(runtimeInputs, to: steps),
             snapshot: snapshot,
             readOutput: { _, field, value in value.field(field) },
             executeStep: { idx, cmdID, args, snap in
@@ -626,13 +626,13 @@ final class CommandPipelineTests: XCTestCase {
         }
     }
 
-    func testSuppliedRuntimeInputsSurviveOpeningTheRemainingPrompt() {
+    func testSuppliedRuntimeInputsSurviveOpeningTheRemainingPrompt() throws {
         let command = BuiltInExecutableCommands.openURI
         let steps = [
             CommandPipelineStep(commandID: CommandID.openURI, arguments: [:]),
             CommandPipelineStep(commandID: CommandID.openURI, arguments: [:]),
         ]
-        let prepared = CommandPipelineRunner.bindRuntimeInputs(
+        let prepared = try CommandPipelineRunner.bindRuntimeInputs(
             ["0.uri": .string("/first"), "1.disposition": .string("split-right")],
             to: steps
         )
@@ -701,35 +701,155 @@ final class CommandPipelineTests: XCTestCase {
         )
     }
 
-    func testMissingLaterPromptStopsPipelineBeforeSideEffects() async {
-        let secondDesc = ExecutableCommandDescriptor(
-            id: "second",
-            title: "Second",
-            subtitle: nil,
-            systemImage: "command",
-            parameterSummary: nil,
-            parameters: [CommandParameter(id: "message", placeholder: "message", kind: .text, isOptional: false)],
-            outputFields: [],
-            scope: "window",
-            executionMode: "ui",
-            source: "mac_app"
-        )
-        let steps = [
-            CommandPipelineStep(commandID: "first"),
-            CommandPipelineStep(commandID: "second", arguments: [:]),
-        ]
-        let result = await CommandPipelineRunner.run(
-            steps: steps,
-            snapshot: .init(mode: .programmatic, logicalPath: nil, selection: nil, invocationContext: nil),
-            descriptor: { $0 == "second" ? secondDesc : nil },
-            readOutput: { _, _, _ in nil },
-            executeStep: { _, _, _, _ in
-                XCTFail("No step should execute when a required input is missing")
-                return .executed(nil)
+    func testLiveCommandDiscoveryDoesNotInspectSavedStepSchemas() async throws {
+        final class SchemaCountingPlugin: SpitiUIPlugin, PluginLauncherCommandProviding {
+            let pluginID = "schema-counter"
+            let displayName = "Schema Counter"
+            var inspections = 0
+
+            func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
+                [PluginLauncherCommand(
+                    id: "run", title: "Count", systemImage: "command",
+                    parameters: [CommandParameter(
+                        id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true
+                    )],
+                    perform: { _ in nil }
+                )]
             }
+
+            func dynamicParameters(
+                for commandID: String, selectorParameterID: String, selectorValue: CommandValue,
+                context: any PluginHostContext
+            ) async -> DynamicParameterGroup {
+                inspections += 1
+                return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [
+                    CommandParameter(id: "message", placeholder: "Message", kind: .text),
+                ])
+            }
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let plugin = SchemaCountingPlugin()
+        let store = try WorkspaceStore(rootDirectory: directory, uiPlugins: [plugin])
+        let bridge = WorkspaceSceneCommandBridge()
+        bridge.commandPluginHost = store.pluginHost
+        let router = WorkspaceCommandRouter()
+        let scene = UUID().uuidString
+        let token = router.register(
+            sceneID: scene, dispatcher: bridge,
+            capabilities: CommandMenuCapabilities(hasActiveWorkspace: true), catalog: bridge
         )
-        guard case .failed(let reason) = result else { return XCTFail("Expected failure") }
-        XCTAssertEqual(reason, "Step 2 requires a value for 'message'.")
+        defer { router.unregister(sceneID: scene, token: token) }
+
+        let id = CommandID.plugin(pluginID: plugin.pluginID, commandID: "run")
+        let command = try XCTUnwrap(store.commandCatalog.command(id: id))
+        let step = CommandPipelineStep(commandID: id, arguments: ["action": .literal(.string("example"))])
+        let pipeline = CommandPipeline(title: "Discovery test", steps: [step])
+        let schemas = await store.commandCatalog.resolveStepSchemas([step.schemaInput(for: command.parameters)])
+        let registry = CompositeCommandRegistry.shared
+        XCTAssertTrue(registry.save(pipeline, descriptor: { store.commandCatalog.command(id: $0) }, schemas: schemas))
+        defer { registry.delete(id: pipeline.id) }
+
+        let inspectionsBeforeDiscovery = plugin.inspections
+        XCTAssertGreaterThan(inspectionsBeforeDiscovery, 0)
+        let listed = router.listCommandDescriptors()
+        XCTAssertTrue(listed.contains { $0.id == pipeline.commandID })
+        XCTAssertEqual(plugin.inspections, inspectionsBeforeDiscovery)
+    }
+
+    func testPipelineReadinessRejectsMissingAndUnknownInputsBeforeDispatch() async throws {
+        let store = try makeCommandPipelineTestStore()
+        store.edit("projects/first.md", text: "# First\n")
+        store.edit("projects/second.md", text: "# Second\n")
+        let focus = WorkspaceLayoutID(rawValue: "focus")
+        try store.upsertLayout(
+            WorkspaceLayoutDefinition(id: focus, order: 1, name: "Focus", icon: "🎯", rootPaths: ["/projects"], pinnedPaths: [])
+        )
+        var openedLayouts: [WorkspaceLayoutID] = []
+        let workspace = WorkspaceRootView(
+            store: store,
+            sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            switchGroup: { _ in },
+            openSettings: {},
+            openLayoutInNewWindow: { openedLayouts.append($0) }
+        )
+        let scene = UUID().uuidString
+        workspace.commandBridge.dispatchHandler = { target, input in
+            await workspace.dispatchCommandTargetAsync(target, input: input)
+        }
+        workspace.syncSceneRegistrations(sceneID: scene, capabilities: CommandMenuCapabilities(hasActiveWorkspace: true))
+        defer {
+            WorkspaceCommandRouter.shared.unregister(sceneID: scene, token: workspace.commandBridge.commandToken)
+            store.pluginHost.unregisterScene(sceneID: scene, token: workspace.commandBridge.pluginToken)
+        }
+
+        let pipeline = CommandPipeline(title: "Readiness test", steps: [
+            CommandPipelineStep(commandID: CommandID.layoutSwitch, arguments: [
+                LayoutSwitchArgs.layout: .literal(.string(focus.rawValue)),
+                CommandParameterID.disposition: .literal(.string(Disposition.newWindow.wireValue)),
+            ]),
+            CommandPipelineStep(commandID: CommandID.openURI),
+            CommandPipelineStep(commandID: CommandID.openURI),
+        ])
+        let saved = try await saveBuiltInPipelineFixture(pipeline, to: CompositeCommandRegistry.shared)
+        XCTAssertTrue(saved)
+        defer { CompositeCommandRegistry.shared.delete(id: pipeline.id) }
+
+        let target = CommandTarget.pipeline(id: pipeline.id)
+        let missing = await workspace.dispatchCommandTargetAsync(target, input: .programmatic())
+        XCTAssertEqual(missing, .failed(reason: "Missing required command inputs: 1.uri, 2.uri."))
+        let unknown = await workspace.dispatchCommandTargetAsync(
+            target,
+            input: .programmatic(arguments: [
+                "1.uri": .string("/projects/first"),
+                "2.uri": .string("/projects/second"),
+                "2.unknown": .string("unrecognized"),
+            ])
+        )
+        XCTAssertEqual(unknown, .failed(reason: "Unknown command input '2.unknown'."))
+        XCTAssertTrue(openedLayouts.isEmpty)
+        XCTAssertFalse(workspace.launcherSession.isOpen)
+    }
+
+    func testOutputBindingCannotSelectADynamicSchema() {
+        let selector = CommandParameter(id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true)
+        let action = ExecutableCommandDescriptor(
+            id: "fixture.send", title: "Send", subtitle: nil, systemImage: "command",
+            parameterSummary: nil, parameters: [selector], outputFields: [],
+            scope: "window", executionMode: "ui", source: "mac_app"
+        )
+        let pipeline = CommandPipeline(title: "Output selector", steps: [
+            CommandPipelineStep(commandID: CommandID.newNote),
+            CommandPipelineStep(commandID: action.id, arguments: ["action": .output(stepIndex: 0, field: "uri")]),
+        ])
+        let error = pipeline.authoringError { id in
+            id == action.id ? action : BuiltInExecutableCommands.descriptor(for: id)
+        }
+        XCTAssertEqual(error, "Step 2 requires an explicit value for 'Action' to determine its inputs.")
+    }
+
+    func testReorderedInputsKeepTheirNumbersAndReplacedOccurrencesRetireKeys() throws {
+        let open = CommandPipelineStep(commandID: CommandID.openURI)
+        let otherOpen = CommandPipelineStep(commandID: CommandID.openURI)
+        let original = CommandPipeline(title: "Open", steps: [open, otherOpen]).preparedForSaving(previous: nil)
+        let reordered = CommandPipeline(id: original.id, title: original.title, steps: [otherOpen, open])
+            .preparedForSaving(previous: original)
+        let bound = try CommandPipelineRunner.bindRuntimeInputs(
+            ["0.uri": .string("/first"), "1.uri": .string("/second")], to: reordered.steps
+        )
+        XCTAssertEqual(bound.map { $0.arguments["uri"] }, [.literal(.string("/second")), .literal(.string("/first"))])
+
+        let replacement = CommandPipelineStep(id: open.id, commandID: CommandID.layoutSwitch)
+        let replaced = CommandPipeline(id: original.id, title: original.title, steps: [otherOpen, replacement])
+            .preparedForSaving(previous: reordered)
+        XCTAssertEqual(replaced.steps[1].runtimeInputKey(parameterID: "layout", stepIndex: 1), "2.layout")
+        XCTAssertThrowsError(try CommandPipelineRunner.bindRuntimeInputs(["0.uri": .string("/stale")], to: replaced.steps)) {
+            XCTAssertEqual($0.localizedDescription, "Unknown command input '0.uri'.")
+        }
     }
 
     func testOptionalOutputBindingOmitsNullValueWithoutRollback() async {

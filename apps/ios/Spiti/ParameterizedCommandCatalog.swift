@@ -75,38 +75,19 @@ final class ParameterizedCommandCatalog {
             ?? pluginHost?.pluginExecutableCommandDescriptors().first { $0.id == id }
     }
 
-    /// True if executing `target` with `boundArguments` requires interactive prompting
-    /// for at least one required, unbound parameter without a default value.
-    func requiresPrompting(
-        for target: CommandTarget,
-        boundArguments: [String: CommandValue] = [:]
-    ) -> Bool {
+    /// Statically visible inputs for launcher navigation and display.
+    func missingRequiredInputs(for target: CommandTarget) -> [CommandPipeline.UnboundRequiredSlot] {
+        let steps: [CommandPipelineStep]
         switch target {
         case .command(let id):
-            return requiresPrompting(commandID: id, boundArguments: boundArguments)
-        case .parameterizedCommand(let id, let existing):
-            let merged = existing.merging(boundArguments) { _, incoming in incoming }
-            return requiresPrompting(commandID: id, boundArguments: merged)
+            steps = [CommandPipelineStep(commandID: id)]
+        case .parameterizedCommand(let id, let arguments):
+            steps = [CommandPipelineStep(commandID: id, arguments: arguments.mapValues(CommandStepArgument.literal))]
         case .pipeline(let id):
-            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return false }
-            return !CommandPipeline.unboundRequiredSlots(
-                in: pipeline.steps,
-                descriptor: { command(id: $0) }
-            ).isEmpty
+            guard let pipeline = CompositeCommandRegistry.shared.pipeline(id: id) else { return [] }
+            steps = pipeline.steps
         }
-    }
-
-    func requiresPrompting(
-        commandID: String,
-        boundArguments: [String: CommandValue] = [:]
-    ) -> Bool {
-        guard let desc = command(id: commandID) else { return false }
-        let resolved = ParameterTypeRegistry.shared.resolveSchema(
-            base: desc.parameters
-        )
-        return resolved.parameters.contains { param in
-            !param.isOptional && boundArguments[param.id] == nil && param.defaultValue == nil
-        }
+        return CommandPipeline.unboundRequiredSlots(in: steps, descriptor: { command(id: $0) })
     }
 
     func hasAnyParameters(for target: CommandTarget) -> Bool {
@@ -379,8 +360,11 @@ final class ParameterizedCommandCatalog {
             )
             return resolved.parameters
         }
+        guard let steps = try? CommandPipelineRunner.bindRuntimeInputs(boundArguments, to: pipeline.steps) else {
+            return []
+        }
         let schemas = await resolvedPipelineStepSchemas(
-            for: CommandPipelineRunner.bindRuntimeInputs(boundArguments, to: pipeline.steps),
+            for: steps,
             pluginHost: pluginHost, descriptor: lookup
         )
         return pipeline.promptParameters(descriptor: lookup, dynamicParameters: schemas)

@@ -258,8 +258,16 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
         descriptor: (String) -> ExecutableCommandDescriptor? = { _ in nil }
     ) -> String? {
         for (index, step) in steps.enumerated() {
-            for argument in step.arguments.values {
-                guard case .output(let source, let field) = argument else { continue }
+            let selectors = (descriptor(step.commandID)?.parameters ?? []).reduce(into: [String: String]()) { result, parameter in
+                if parameter.definesDynamicParameters == true {
+                    result[parameter.id] = parameter.placeholder
+                }
+            }
+            for parameterID in step.arguments.keys.sorted() {
+                guard case .output(let source, let field) = step.arguments[parameterID] else { continue }
+                if let title = selectors[parameterID] {
+                    return "Step \(index + 1) requires an explicit value for '\(title)' to determine its inputs."
+                }
                 guard steps.indices.contains(source), source < index else {
                     return "Step \(index + 1) must bind outputs from an earlier step."
                 }
@@ -267,6 +275,25 @@ struct CommandPipeline: Codable, Hashable, Identifiable, Sendable {
                    !upstream.outputFields.contains(where: { $0.id == field }) {
                     return "Step \(source + 1) does not return the selected output."
                 }
+            }
+        }
+        return nil
+    }
+
+    static func unrecognizedBindingKey(
+        in steps: [CommandPipelineStep],
+        descriptor: (String) -> ExecutableCommandDescriptor?,
+        schemas: PipelineSchemaSnapshot,
+        implicitArguments: (ExecutableCommandDescriptor) -> [String: CommandValue]
+    ) -> String? {
+        for (index, step) in steps.enumerated() {
+            guard let command = descriptor(step.commandID) else { continue }
+            let input = step.schemaInput(for: command.parameters, implicitArguments: implicitArguments(command))
+            guard let groups = schemas[input]?.groups else { continue }
+            let schema = ParameterTypeRegistry.shared.resolveSchema(base: command.parameters, pluginDynamic: groups)
+            let parameterIDs = Set(schema.parameters.map(\.id))
+            if let unknown = Set(step.arguments.keys).subtracting(parameterIDs).min() {
+                return step.runtimeInputKey(parameterID: unknown, stepIndex: index)
             }
         }
         return nil

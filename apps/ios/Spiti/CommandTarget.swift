@@ -566,6 +566,15 @@ final class LauncherSessionController {
         }
     }
 
+    func completionDismissal() -> (@MainActor () -> Void)? {
+        guard isOpen else { return nil }
+        let token = presentation.selectionToken
+        return { [weak self] in
+            guard let self, self.presentation.selectionToken == token else { return }
+            self.dismiss()
+        }
+    }
+
     func dismiss() {
         if isOpen {
             isOpen = false

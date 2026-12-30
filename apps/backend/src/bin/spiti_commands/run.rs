@@ -148,11 +148,7 @@ pub(crate) async fn run_app_command(
     }
 
     let workspace_address = match selector {
-        Some(group) => {
-            let (_, group_name) = resolve_group(daemon_socket, Some(group)).await?;
-            notes_peer::workspace_url::workspace_slug_for_name(group_name)
-                .or_else(|| notes_peer::workspace_url::workspace_slug_for_name(group.to_owned()))
-        }
+        Some(group) => Some(resolve_group(daemon_socket, Some(group)).await?.0),
         None => None,
     };
     let request = MacUiCommandRequest {
@@ -399,9 +395,9 @@ async fn query_mac_app_commands_connect_only(
             );
         }
     };
-    let req: MacUiCommandRequest<()> = MacUiCommandRequest {
+    let req = MacUiCommandRequest {
         command: "list-commands".to_owned(),
-        params: None,
+        params: Some(serde_json::json!({ "include_dynamic_parameters": false })),
     };
     match timeout(io_timeout, exchange_connect_only(&sock_path, &req)).await {
         Ok(Ok(resp)) if resp.ok => {

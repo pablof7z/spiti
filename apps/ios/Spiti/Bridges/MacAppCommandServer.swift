@@ -8,7 +8,7 @@ struct MacAppRunCommand: Equatable, Sendable {
     let id: String
     let activate: Bool
     let path: String?
-    let workspaceAddress: String?
+    let workspaceGroupID: UUID?
     let invocationContext: CommandValue?
     let arguments: [String: CommandValue]
 
@@ -16,14 +16,14 @@ struct MacAppRunCommand: Equatable, Sendable {
         id: String,
         activate: Bool = true,
         path: String? = nil,
-        workspaceAddress: String? = nil,
+        workspaceGroupID: UUID? = nil,
         invocationContext: CommandValue? = nil,
         arguments: [String: CommandValue] = [:]
     ) {
         self.id = id
         self.activate = activate
         self.path = path
-        self.workspaceAddress = workspaceAddress
+        self.workspaceGroupID = workspaceGroupID
         self.invocationContext = invocationContext
         self.arguments = arguments
     }
@@ -45,7 +45,7 @@ enum MacAppCommandError: LocalizedError, Equatable, Sendable {
 
 enum MacAppCommand: Decodable, Equatable, Sendable {
     case ping
-    case listCommands(includeDynamicParameters: Bool)
+    case listCommands
     case run(MacAppRunCommand)
 
     private enum CodingKeys: String, CodingKey {
@@ -53,19 +53,11 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         case params
     }
 
-    private struct RawListCommandsParams: Decodable {
-        let includeDynamicParameters: Bool?
-
-        private enum CodingKeys: String, CodingKey {
-            case includeDynamicParameters = "include_dynamic_parameters"
-        }
-    }
-
     private struct RawRunParams: Decodable {
         let id: String?
         let activate: Bool?
         let path: String?
-        let workspaceAddress: String?
+        let workspaceGroupID: UUID?
         let invocationContext: CommandValue?
         let arguments: [String: CommandValue]?
 
@@ -73,7 +65,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
             case id
             case activate
             case path
-            case workspaceAddress = "workspace_address"
+            case workspaceGroupID = "workspace_address"
             case invocationContext = "invocation_context"
             case arguments
         }
@@ -86,20 +78,18 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         case "ping":
             self = .ping
         case "list-commands":
-            let params = try container.decodeIfPresent(RawListCommandsParams.self, forKey: .params)
-            self = .listCommands(includeDynamicParameters: params?.includeDynamicParameters ?? true)
+            self = .listCommands
         case "run":
             let rawParams = try container.decodeIfPresent(RawRunParams.self, forKey: .params)
             let normalizedID = CommandID.normalize(rawParams?.id ?? "")
             guard !normalizedID.isEmpty else {
                 throw MacAppCommandError.invalidParameter("Missing or invalid 'id' parameter.")
             }
-            let trimmedAddress = rawParams?.workspaceAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
             self = .run(MacAppRunCommand(
                 id: normalizedID,
                 activate: rawParams?.activate ?? true,
                 path: rawParams?.path,
-                workspaceAddress: (trimmedAddress?.isEmpty == false) ? trimmedAddress : nil,
+                workspaceGroupID: rawParams?.workspaceGroupID,
                 invocationContext: rawParams?.invocationContext,
                 arguments: rawParams?.arguments ?? [:]
             ))

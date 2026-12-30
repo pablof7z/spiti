@@ -64,7 +64,6 @@ enum CommandDiscovery {
         capabilities caps: CommandMenuCapabilities,
         plugins: [ExecutableCommandDescriptor],
         pipelines: [CommandPipeline],
-        pipelineSchemas: [UUID: [CommandParameter]] = [:],
         excluding daemonCommandIDs: Set<String>,
         mode: CommandInvocationMode = .programmatic
     ) -> [AppCommandDescriptor] {
@@ -121,7 +120,7 @@ enum CommandDiscovery {
                 ?? (!hasWindow ? noWindowReason : nil)
                 ?? CommandPipeline.unavailableStepReason(in: pipeline.steps, descriptor: { saveableByID[$0] })
                 ?? firstStepReason
-            let inputSchema = pipeline.promptInputSchema(descriptor: { saveableByID[$0] }, dynamicParameters: pipelineSchemas)
+            let inputSchema = pipeline.promptInputSchema(descriptor: { saveableByID[$0] })
             let output = pipeline.steps.last.flatMap { saveableByID[$0.commandID] }
             byID[pipeline.commandID] = AppCommandDescriptor(
                 id: pipeline.commandID,

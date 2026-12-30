@@ -201,9 +201,7 @@ struct WorkspaceRootView: View {
             commandBridge.dispatchHandler = { target, input in
                 await dispatchCommandTargetAsync(target, input: input)
             }
-            commandBridge.dismissLauncherHandler = {
-                launcherSession.dismiss()
-            }
+            commandBridge.launcherSession = launcherSession
             commandBridge.catalogHandler = { target in
                 makeCommandDispatcher().catalog.resolveCatalogInfo(for: target)
             }

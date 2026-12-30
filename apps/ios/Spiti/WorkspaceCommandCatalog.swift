@@ -540,7 +540,7 @@ struct WorkspaceCommandCatalog {
                 continue
             }
             let allowsFreeformPath = Self.firstPathParameter(in: cmd.parameters)?.acceptsFreeformPath == true
-            let requiresPrompt = store.commandCatalog.requiresPrompting(commandID: hostCmd.canonicalCommandID)
+            let missingInputs = store.commandCatalog.missingRequiredInputs(for: .command(id: hostCmd.canonicalCommandID))
             let hasDisposition = OpenTargetCapabilities(from: cmd.parameters) != nil
             add(
                 hostCmd.canonicalCommandID,
@@ -549,7 +549,7 @@ struct WorkspaceCommandCatalog {
                 category: allowsFreeformPath ? .create : .navigation,
                 systemImage: cmd.systemImage,
                 keywords: ["plugin", cmd.title],
-                footerVerb: requiresPrompt ? "compose" : (hasDisposition ? "open" : "run")
+                footerVerb: missingInputs.isEmpty ? (hasDisposition ? "open" : "run") : "compose"
             )
         }
 

@@ -269,8 +269,7 @@ pub async fn execute_hook(
             }
         } else {
             let start = Instant::now();
-            let (Some(bridge), Some(_workspace_group_id)) =
-                (&ui_bridge, payload.workspace_group_id)
+            let (Some(bridge), Some(workspace_group_id)) = (&ui_bridge, payload.workspace_group_id)
             else {
                 let entry = HookLogEntry {
                     timestamp_ms: started_ms,
@@ -304,9 +303,7 @@ pub async fn execute_hook(
                 id: normalized_command_id.clone(),
                 activate: app_cmd.activate,
                 path: Some(note_path.clone()),
-                workspace_address: notes_peer::workspace_url::workspace_slug_for_name(
-                    group_label.clone(),
-                ),
+                workspace_address: Some(workspace_group_id),
                 invocation_context: Some(invocation_ctx),
                 arguments: rendered_arg_values,
             };

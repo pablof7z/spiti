@@ -433,6 +433,20 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertEqual(response, .success)
     }
 
+    func testMacDiscoveryAndWorkspaceAddressDecoding() throws {
+        let discovery = try JSONDecoder().decode(
+            MacAppCommand.self, from: Data(#"{"command":"list-commands"}"#.utf8)
+        )
+        XCTAssertEqual(discovery, .listCommands)
+
+        let group = UUID()
+        let request = """
+        {"command":"run","params":{"id":"layout.switch","workspace_address":"\(group.uuidString)"}}
+        """
+        let run = try JSONDecoder().decode(MacAppCommand.self, from: Data(request.utf8))
+        XCTAssertEqual(run, .run(MacAppRunCommand(id: "layout.switch", workspaceGroupID: group)))
+    }
+
     func testMacAppRunCommandDecodingAndRegistry() throws {
         let decoded = try JSONDecoder().decode(
             MacAppCommand.self,

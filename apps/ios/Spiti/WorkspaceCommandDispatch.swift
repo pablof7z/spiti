@@ -535,9 +535,20 @@ extension WorkspaceSceneCommandDispatcher {
                 }
                 return .staleTarget(label: label)
             }
-            let steps = CommandPipelineRunner.bindRuntimeInputs(input.arguments, to: pipeline.steps)
+            let steps: [CommandPipelineStep]
+            do {
+                steps = try CommandPipelineRunner.bindRuntimeInputs(input.arguments, to: pipeline.steps)
+            } catch {
+                return .failed(reason: error.localizedDescription)
+            }
             let descriptors = WorkspaceCommandRouter.shared.saveableCommandCatalog(pluginHost: store.pluginHost)
             let byID = Dictionary(descriptors.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if let reason = CommandPipeline.unavailableStepReason(in: steps, descriptor: { byID[$0] }) {
+                return .unavailable(reason: reason)
+            }
+            if let reason = CommandPipeline.validateBindings(in: steps, descriptor: { byID[$0] }) {
+                return .failed(reason: reason)
+            }
             let stepInputs = steps.compactMap { step -> CommandPipelineStep.SchemaInput? in
                 guard let command = byID[step.commandID] else { return nil }
                 return step.schemaInput(
@@ -546,6 +557,13 @@ extension WorkspaceSceneCommandDispatcher {
                 )
             }
             let schemaSnapshot = await store.commandCatalog.resolveStepSchemas(stepInputs, snapshot: snapshot)
+            guard !Task.isCancelled, canProceed() else { return .unavailable(reason: "Command cancelled") }
+            if let unknown = CommandPipeline.unrecognizedBindingKey(
+                in: steps, descriptor: { byID[$0] }, schemas: schemaSnapshot,
+                implicitArguments: { input.implicitArguments(for: $0.parameters) }
+            ) {
+                return .failed(reason: "Unknown command input '\(unknown)'.")
+            }
             let schemasByStepID = schemaSnapshot.byStepID
             let groupsByStepID = schemaSnapshot.groupsByStepID
             let missing = CommandPipeline.unboundRequiredSlots(
@@ -594,8 +612,8 @@ extension WorkspaceSceneCommandDispatcher {
                         return .executed(nil)
                     }
                 }
-                let first = missing[0]
-                return .failed(reason: "Step \(first.stepIndex + 1) requires a value for '\(first.parameter.placeholder)'.")
+                let keys = missing.map(\.runtimeInputKey).joined(separator: ", ")
+                return .failed(reason: "Missing required command inputs: \(keys).")
             }
             let keepsLauncherOpen = steps.count == 1 && steps[0].commandID == CommandID.launcher
             if input.mode == .interactive && !keepsLauncherOpen {

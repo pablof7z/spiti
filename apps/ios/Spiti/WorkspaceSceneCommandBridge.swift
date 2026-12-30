@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor
 final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTargetCatalog {
     var dispatchHandler: ((CommandTarget, CommandInvocationInput) async -> CommandDispatchResult)?
-    var dismissLauncherHandler: (() -> Void)?
+    weak var launcherSession: LauncherSessionController?
     var catalogHandler: ((CommandTarget) -> ResolvedCommandTargetInfo)?
     weak var commandPluginHost: SpitiPluginHost?
     var registeredSceneID: String?
@@ -94,8 +94,8 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
         )
     }
 
-    func dismissLauncherIfOpen() {
-        dismissLauncherHandler?()
+    func commandCompletionDismissal() -> (@MainActor () -> Void)? {
+        launcherSession?.completionDismissal()
     }
 
     func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
