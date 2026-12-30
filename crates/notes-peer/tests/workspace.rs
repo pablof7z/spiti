@@ -896,7 +896,7 @@ fn plugin_sidecar_orphans_cleaned_on_delete_copy_and_search_rebuild() -> Result<
 
 #[test]
 fn command_file_revision_survives_reopen_without_entering_the_note_catalog() -> Result<()> {
-    use notes_peer::CommandFileError;
+    use notes_peer::{CommandFileError, CommandPinCell};
 
     let temp = tempfile::tempdir()?;
     let database = temp
@@ -917,6 +917,12 @@ fn command_file_revision_survives_reopen_without_entering_the_note_catalog() -> 
     assert!(saved.path.starts_with("/.commands/focus-layout-"));
     let same = second.create_command_file(operation.clone(), body)?;
     assert_eq!(saved.path, same.path);
+    let cell = CommandPinCell {
+        settings_path: "Projects/.settings.json".into(),
+        child: None,
+    };
+    let pinned =
+        first.write_command_pin_cell(cell.clone(), None, Some(vec![saved.path.clone()]))?;
     let stale = second.read_command_file(saved.path.clone())?;
     let mut definition: serde_json::Value = serde_json::from_str(&saved.document)?;
     definition["body"]["title"] = "Deep Focus".into();
@@ -946,16 +952,29 @@ fn command_file_revision_survives_reopen_without_entering_the_note_catalog() -> 
         updated.revision
     );
     assert!(reopened.notes()?.is_empty());
+    assert_eq!(
+        reopened.effective_command_pins("/Projects/Trip".into())?[0].command_id,
+        updated.path
+    );
 
     reopened.delete_command_file(saved.path.clone(), updated.revision)?;
     let replacement =
         reopened.create_command_file(Uuid::new_v4().to_string(), definition["body"].to_string())?;
     assert_ne!(replacement.path, saved.path);
     assert!(matches!(
-        reopened.read_command_file(saved.path),
+        reopened.read_command_file(saved.path.clone()),
         Err(CommandFileError::Missing)
     ));
-    assert_eq!(reopened.list_command_files()?, [replacement.path]);
+    assert_eq!(reopened.list_command_files()?, [replacement.path.clone()]);
+    assert_eq!(
+        reopened.effective_command_pins("/Projects/Trip".into())?[0].command_id,
+        saved.path
+    );
+    reopened.write_command_pin_cell(cell, pinned.revision, Some(vec![replacement.path.clone()]))?;
+    assert_eq!(
+        reopened.effective_command_pins("/Projects/Trip".into())?[0].command_id,
+        replacement.path
+    );
     Ok(())
 }
 
