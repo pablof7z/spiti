@@ -30,6 +30,32 @@ struct DaemonHookError: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
+struct HookEnablementState: Equatable, Sendable {
+    let globalEnabled: Bool
+    let disabledHookIDs: Set<String>
+
+    static let allEnabled = HookEnablementState(globalEnabled: true, disabledHookIDs: [])
+
+    func isEnabled(hookID: String) -> Bool {
+        globalEnabled && !disabledHookIDs.contains(hookID)
+    }
+}
+
+private struct DaemonHookToggleEntry: Decodable {
+    let id: String
+    let enabled: Bool?
+}
+
+private struct DaemonHookConfigSummary: Decodable {
+    let hooksEnabled: Bool?
+    let hooks: [DaemonHookToggleEntry]?
+
+    enum CodingKeys: String, CodingKey {
+        case hooksEnabled = "hooks_enabled"
+        case hooks
+    }
+}
+
 enum DaemonHookErrorReader {
     static let overridePathEnvKey = "SPITI_HOOK_ERRORS_PATH"
 
@@ -78,28 +104,72 @@ enum DaemonHookErrorReader {
             return lhs.hook < rhs.hook
         }
     }
+
+    static func loadEnablement(in directoryURL: URL) -> HookEnablementState {
+        var globalEnabled = true
+        var disabledHookIDs: Set<String> = []
+
+        let configURL = directoryURL.appendingPathComponent("config.json", isDirectory: false)
+        if let data = try? Data(contentsOf: configURL),
+           !data.isEmpty,
+           let config = try? JSONDecoder().decode(DaemonHookConfigSummary.self, from: data) {
+            if let flag = config.hooksEnabled {
+                globalEnabled = flag
+            }
+            for hook in config.hooks ?? [] where hook.enabled == false {
+                disabledHookIDs.insert(hook.id)
+            }
+        }
+
+        let hooksURL = directoryURL.appendingPathComponent("hooks.json", isDirectory: false)
+        if let data = try? Data(contentsOf: hooksURL),
+           !data.isEmpty,
+           let hooks = try? JSONDecoder().decode([DaemonHookToggleEntry].self, from: data) {
+            for hook in hooks where hook.enabled == false {
+                disabledHookIDs.insert(hook.id)
+            }
+        }
+
+        return HookEnablementState(
+            globalEnabled: globalEnabled,
+            disabledHookIDs: disabledHookIDs
+        )
+    }
 }
 
 @MainActor
 final class MacHookErrorMonitor: ObservableObject {
+    static let defaultDismissedKey = "spiti.macHookErrors.dismissedTimestamps"
+
     @Published private(set) var visibleErrors: [DaemonHookError] = []
 
     private let fileURL: URL?
-    private var dismissedTimestamps: [String: Int64] = [:]
+    private let defaults: UserDefaults?
+    private let defaultsKey: String
+    private var dismissedTimestamps: [String: Int64]
     private var isStarted = false
     private var directoryWatcher: DispatchSourceFileSystemObject?
     private var watchedDirectoryPath: String?
-    private var fileWatcher: DispatchSourceFileSystemObject?
+    private var fileWatchers: [String: DispatchSourceFileSystemObject] = [:]
 
-    init(fileURL: URL? = DaemonHookErrorReader.defaultFileURL()) {
+    init(
+        fileURL: URL? = DaemonHookErrorReader.defaultFileURL(),
+        defaults: UserDefaults? = .standard,
+        defaultsKey: String = MacHookErrorMonitor.defaultDismissedKey
+    ) {
         self.fileURL = fileURL
+        self.defaults = defaults
+        self.defaultsKey = defaultsKey
+        self.dismissedTimestamps = Self.loadDismissedTimestamps(from: defaults, key: defaultsKey)
     }
 
     deinit {
         directoryWatcher?.cancel()
         directoryWatcher = nil
-        fileWatcher?.cancel()
-        fileWatcher = nil
+        for watcher in fileWatchers.values {
+            watcher.cancel()
+        }
+        fileWatchers.removeAll()
     }
 
     func start() {
@@ -117,8 +187,19 @@ final class MacHookErrorMonitor: ObservableObject {
         directoryWatcher?.cancel()
         directoryWatcher = nil
         watchedDirectoryPath = nil
-        fileWatcher?.cancel()
-        fileWatcher = nil
+        for watcher in fileWatchers.values {
+            watcher.cancel()
+        }
+        fileWatchers.removeAll()
+    }
+
+    private func watchedFileURLs(for fileURL: URL) -> [URL] {
+        let dir = fileURL.deletingLastPathComponent().standardizedFileURL
+        return [
+            fileURL.standardizedFileURL,
+            dir.appendingPathComponent("config.json", isDirectory: false),
+            dir.appendingPathComponent("hooks.json", isDirectory: false)
+        ]
     }
 
     private func rearmWatchers() {
@@ -162,9 +243,18 @@ final class MacHookErrorMonitor: ObservableObject {
             }
         }
 
-        // Also watch the file itself when present so in-place (non-atomic) overwrites fire immediately.
-        if fileWatcher == nil, FileManager.default.fileExists(atPath: fileURL.path) {
-            let fd = open(fileURL.path, O_EVTONLY)
+        // Also watch hook-errors.json, config.json, and hooks.json directly so
+        // in-place (non-atomic) overwrites fire immediately.
+        for watchedURL in watchedFileURLs(for: fileURL) {
+            let path = watchedURL.path
+            if !FileManager.default.fileExists(atPath: path) {
+                if let existing = fileWatchers.removeValue(forKey: path) {
+                    existing.cancel()
+                }
+                continue
+            }
+            guard fileWatchers[path] == nil else { continue }
+            let fd = open(path, O_EVTONLY)
             if fd >= 0 {
                 let source = DispatchSource.makeFileSystemObjectSource(
                     fileDescriptor: fd,
@@ -176,8 +266,9 @@ final class MacHookErrorMonitor: ObservableObject {
                     Task { @MainActor [weak self] in
                         guard let self, self.isStarted else { return }
                         if flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke) {
-                            self.fileWatcher?.cancel()
-                            self.fileWatcher = nil
+                            if let watcher = self.fileWatchers.removeValue(forKey: path) {
+                                watcher.cancel()
+                            }
                         }
                         self.rearmWatchers()
                         self.refresh()
@@ -186,7 +277,7 @@ final class MacHookErrorMonitor: ObservableObject {
                 source.setCancelHandler {
                     close(fd)
                 }
-                fileWatcher = source
+                fileWatchers[path] = source
                 source.resume()
             }
         }
@@ -213,15 +304,30 @@ final class MacHookErrorMonitor: ObservableObject {
             visibleErrors = []
             return
         }
-        let active = DaemonHookErrorReader.load(from: fileURL)
-        let activeHooks = Set(active.map(\.hook))
-        dismissedTimestamps = dismissedTimestamps.filter { activeHooks.contains($0.key) }
+        let rawActive = DaemonHookErrorReader.load(from: fileURL)
+        let activeHooks = Set(rawActive.map(\.hook))
+        let prunedDismissals = dismissedTimestamps.filter { activeHooks.contains($0.key) }
+        if prunedDismissals != dismissedTimestamps {
+            dismissedTimestamps = prunedDismissals
+            saveDismissedTimestamps()
+        }
 
-        let nextVisible = active.filter { entry in
-            guard let dismissedAt = dismissedTimestamps[entry.hook] else {
-                return true
+        let enablement = DaemonHookErrorReader.loadEnablement(
+            in: fileURL.deletingLastPathComponent()
+        )
+        let nextVisible: [DaemonHookError]
+        if !enablement.globalEnabled {
+            nextVisible = []
+        } else {
+            nextVisible = rawActive.filter { entry in
+                guard enablement.isEnabled(hookID: entry.hook) else {
+                    return false
+                }
+                guard let dismissedAt = dismissedTimestamps[entry.hook] else {
+                    return true
+                }
+                return entry.timestampMs > dismissedAt
             }
-            return entry.timestampMs > dismissedAt
         }
         if visibleErrors != nextVisible {
             visibleErrors = nextVisible
@@ -232,6 +338,33 @@ final class MacHookErrorMonitor: ObservableObject {
         for entry in visibleErrors {
             dismissedTimestamps[entry.hook] = entry.timestampMs
         }
+        saveDismissedTimestamps()
         visibleErrors = []
+    }
+
+    private static func loadDismissedTimestamps(
+        from defaults: UserDefaults?,
+        key: String
+    ) -> [String: Int64] {
+        guard let raw = defaults?.dictionary(forKey: key) else {
+            return [:]
+        }
+        var result: [String: Int64] = [:]
+        for (hook, value) in raw {
+            if let num = value as? NSNumber {
+                result[hook] = num.int64Value
+            }
+        }
+        return result
+    }
+
+    private func saveDismissedTimestamps() {
+        guard let defaults else { return }
+        if dismissedTimestamps.isEmpty {
+            defaults.removeObject(forKey: defaultsKey)
+        } else {
+            let boxed = dismissedTimestamps.mapValues { NSNumber(value: $0) }
+            defaults.set(boxed, forKey: defaultsKey)
+        }
     }
 }
