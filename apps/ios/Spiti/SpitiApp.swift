@@ -403,18 +403,6 @@ struct SpitiApp: App {
     init() {
         let dir = Self.resolvedStorageDirectory()
         let prefs = SpitiAppPreferences.resolve()
-        #if targetEnvironment(macCatalyst)
-        if !SpitiAppPreferences.isRunningUnitTestHost && !ProcessInfo.isBenchmarkIsolated && !ProcessInfo.isDevIsolated {
-            #if DEBUG
-            let isReview = SpitiReviewFixtures.reviewStorageDirectory() != nil
-            #else
-            let isReview = false
-            #endif
-            if !isReview {
-                _ = MacUnsandboxedMigration.migrateDefaultIfNeeded(preferences: prefs)
-            }
-        }
-        #endif
         var sharingEnabled = !SpitiAppPreferences.isRunningUnitTestHost
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if SpitiReviewFixtures.reviewStorageDirectory() != nil, UIReviewScenario.current == .sidebarShowcase {
@@ -669,9 +657,22 @@ private struct WorkspaceWindowHost: View {
     @State private var incomingURL: URL?
     @State private var pendingDeepLink: SpitiNoteDeepLink?
     @State private var uriErrorAlert: String?
-    @State private var activeLocation: WorkspaceLocation = .legacyRoot
+    @State private var activeLocation: WorkspaceLocation
     @State private var showingSettings = false
     @State private var showingAddDevice = false
+
+    init(
+        pool: WorkspacePool,
+        requestedWindow: WorkspaceWindowRequest?,
+        openSettingsWindow: @escaping () -> Void,
+        closeSettingsWindow: @escaping () -> Void
+    ) {
+        self.pool = pool
+        self.requestedWindow = requestedWindow
+        self.openSettingsWindow = openSettingsWindow
+        self.closeSettingsWindow = closeSettingsWindow
+        _activeLocation = State(initialValue: requestedWindow?.location ?? pool.lastActiveLocation)
+    }
 
     private var storageDirectory: URL { pool.storageDirectory }
     private var profileStore: UserProfileStore { pool.profileStore }
@@ -996,10 +997,7 @@ private struct WorkspaceWindowHost: View {
                 activeGroupLocation: activeLocation,
                 windowSceneID: windowSceneID,
                 initialLayoutID: requestedWindow?.initialLayoutID,
-                changeFolder: { url in
-                    let updated = try pool.changeFolderSync(url, for: activeLocation)
-                    applySession(updated)
-                },
+                openLocalFolder: openLocalFolderAction,
                 switchGroup: switchGroup(to:),
                 openGroupInNewWindow: supportsMultiWindow ? openGroupInNewWindow(_:) : nil,
                 openLayoutInNewWindow: supportsMultiWindow ? openLayoutInNewWindow(_:) : nil,
@@ -1044,10 +1042,6 @@ private struct WorkspaceWindowHost: View {
                     sync: sync,
                     joinedGroups: pool.groupRegistry.sortedGroups,
                     activeGroupLocation: activeLocation,
-                    changeFolder: { url in
-                        let updated = try pool.changeFolderSync(url, for: activeLocation)
-                        applySession(updated)
-                    },
                     switchGroup: switchGroup(to:),
                     createGroup: { name, displayName in
                         let created = try await pool.createGroup(name: name, displayName: displayName, in: windowID)
@@ -1087,20 +1081,7 @@ private struct WorkspaceWindowHost: View {
                         )
                         applySession(promoted)
                     },
-                    openLocalFolder: DevicePlatform.isMac ? {
-                        #if targetEnvironment(macCatalyst)
-                        Task { @MainActor in
-                            guard let url = await DocumentPickerPresenter.shared.pickFolder(preferredSceneID: windowSceneID) else { return }
-                            _ = await pool.openLocalFolderWindow(
-                                folderURL: url,
-                                relativePath: nil,
-                                disposition: .currentPane,
-                                activate: true,
-                                createIfMissing: false
-                            )
-                        }
-                        #endif
-                    } : nil
+                    openLocalFolder: openLocalFolderAction
                 )
             }
         case .failed(let failure):
@@ -1114,16 +1095,45 @@ private struct WorkspaceWindowHost: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color.spitiAccent)
+                #if targetEnvironment(macCatalyst)
                 if failure.showsChooseFolder {
-                    ChooseNotesFolderButton { result in
-                        recoverFolder(result)
+                    Button("Choose Folder…") {
+                        Task { @MainActor in
+                            guard let url = await DocumentPickerPresenter.shared.pickFolder(preferredSceneID: windowSceneID) else { return }
+                            recoverFolder(url)
+                        }
                     }
                 }
                 if failure.showsUseAppStorage {
-                    Button("Use app storage") { recoverFolder(.success(nil)) }
+                    Button("Use app storage") { recoverFolder(nil) }
+                }
+                #endif
+            }
+        }
+    }
+
+    private var openLocalFolderAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        return {
+            Task { @MainActor in
+                guard let url = await DocumentPickerPresenter.shared.pickFolder(preferredSceneID: windowSceneID) else { return }
+                switch await pool.openLocalFolderWindow(
+                    folderURL: url,
+                    relativePath: nil,
+                    disposition: .currentPane,
+                    activate: true,
+                    createIfMissing: false
+                ) {
+                case .success:
+                    break
+                case .failure(let error):
+                    uriErrorAlert = error.localizedDescription
                 }
             }
         }
+        #else
+        return nil
+        #endif
     }
 
     private func openInitialWorkspace() async {
@@ -1168,7 +1178,7 @@ private struct WorkspaceWindowHost: View {
             return
         } catch {
             if Task.isCancelled { return }
-            let hasFolder = pool.bookmarkData(for: activeLocation) != nil
+            let hasFolder = pool.hasLocalFolder(for: activeLocation)
             let failure = WorkspaceLoadFailure(
                 error: error,
                 hasFolder: hasFolder,
@@ -1186,12 +1196,13 @@ private struct WorkspaceWindowHost: View {
         applySession(session)
     }
 
-    private func recoverFolder(_ result: Result<URL?, Error>) {
+    #if targetEnvironment(macCatalyst)
+    private func recoverFolder(_ url: URL?) {
         do {
-            let updated = try pool.changeFolderSync(result.get(), for: activeLocation)
+            let updated = try pool.changeFolderSync(url, for: activeLocation)
             applySession(updated)
         } catch {
-            let hasFolder = pool.bookmarkData(for: activeLocation) != nil
+            let hasFolder = pool.hasLocalFolder(for: activeLocation)
             let failure = WorkspaceLoadFailure(
                 error: error,
                 hasFolder: hasFolder,
@@ -1203,6 +1214,7 @@ private struct WorkspaceWindowHost: View {
             loadState = .failed(failure)
         }
     }
+    #endif
 }
 
 #if targetEnvironment(macCatalyst)
@@ -1364,7 +1376,7 @@ private struct DetachedWorkspaceWindowHost: View {
             return
         } catch {
             if Task.isCancelled { return }
-            let hasFolder = pool.bookmarkData(for: target.location) != nil
+            let hasFolder = pool.hasLocalFolder(for: target.location)
             let failure = WorkspaceLoadFailure(
                 error: error,
                 hasFolder: hasFolder,
@@ -1503,7 +1515,7 @@ private struct SpitiRoot: View {
     let activeGroupLocation: WorkspaceLocation
     var windowSceneID: String? = nil
     var initialLayoutID: WorkspaceLayoutID? = nil
-    let changeFolder: (URL?) throws -> Void
+    let openLocalFolder: (() -> Void)?
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
     var openLayoutInNewWindow: ((WorkspaceLayoutID) -> Void)? = nil
@@ -1538,7 +1550,7 @@ private struct SpitiRoot: View {
                         )
                     },
                     createGroup: create,
-                    openLocalFolder: DevicePlatform.isMac ? openLocalFolder : nil
+                    openLocalFolder: openLocalFolder
                 )
             } else {
                 WorkspaceRootView(
@@ -1636,19 +1648,6 @@ private struct SpitiRoot: View {
             }
         } message: {
             Text("Switch to “\(pendingExternalSwitch?.name ?? "this workspace")” now?")
-        }
-    }
-
-    private func openLocalFolder(_ result: Result<URL?, Error>) {
-        do {
-            try changeFolder(result.get())
-        } catch {
-            alertState = RootAlert(
-                title: "Notes Folder",
-                message: (error as? NotesFolderError)?.errorDescription
-                    ?? NotesFolderError.unavailable.errorDescription
-                    ?? "Notes folder unavailable."
-            )
         }
     }
 

@@ -346,7 +346,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         // Register a primary window for in-app routing tests.
         let primaryID = UUID()
         pool.registerWindow(
-            primaryID, location: .legacyRoot, isActive: true,
+            primaryID, location: .workspace(UUID()), isActive: true,
             windowSceneID: "local-dir-uri-test-\(primaryID.uuidString)"
         )
 
@@ -443,9 +443,10 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         pool.registerPoolAppCommands()
 
         let windowID = UUID()
+        let location = WorkspaceLocation.workspace(UUID())
         let sceneID = "scene-open-uri-\(windowID.uuidString)"
         // Simulate applySession running before WindowSceneAccessor delivers windowSceneID.
-        pool.registerWindow(windowID, location: .legacyRoot, isActive: true, windowSceneID: nil)
+        pool.registerWindow(windowID, location: location, isActive: true, windowSceneID: nil)
 
         let recorder = SceneRecordingDispatcher()
         let token = isolatedRouter.register(
@@ -483,7 +484,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
 
         // Late windowSceneID binding updates windowRegistry reverse lookup.
         XCTAssertNil(pool.windowRegistry.windowID(for: sceneID))
-        pool.registerWindow(windowID, location: .legacyRoot, isActive: true, windowSceneID: sceneID)
+        pool.registerWindow(windowID, location: location, isActive: true, windowSceneID: sceneID)
         XCTAssertEqual(pool.windowRegistry.windowID(for: sceneID), windowID)
         XCTAssertEqual(pool.windowRegistry.sceneID(for: windowID), sceneID)
     }

@@ -223,7 +223,7 @@ final class CommandPipelineNativeUITests: XCTestCase {
                 store: store,
                 sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
                 joinedGroups: [],
-                activeGroupLocation: .legacyRoot,
+                activeGroupLocation: .workspace(UUID()),
                 selection: Binding(
                     get: { controller.activeSelection },
                     set: { if let selection = $0 { controller.navigateActivePane(to: selection) } }

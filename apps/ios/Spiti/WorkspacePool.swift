@@ -95,7 +95,6 @@ final class WorkspacePool: ObservableObject {
     let maxWarmGroups: Int
 
     private let preferences: UserDefaults
-    private let legacyBookmarkKey = "notes-folder-bookmark"
     private var sessions: [WorkspaceLocation: WorkspaceSession] = [:]
     private var inFlightLoads: [WorkspaceLocation: Task<WorkspaceSession, Error>] = [:]
     var windowLocations: [UUID: WorkspaceLocation] = [:]
@@ -104,7 +103,6 @@ final class WorkspacePool: ObservableObject {
     var detachedWindowIDs: Set<UUID> = []
     private var prewarmTask: Task<Void, Never>?
     private var memoryWarningObserver: NSObjectProtocol?
-    private var wasAnyWindowActive = false
 
     /// Optional custom review fixture hook invoked when a new session is activated.
     var onSessionCreated: ((WorkspaceSession) -> Void)?
@@ -120,8 +118,9 @@ final class WorkspacePool: ObservableObject {
         self.sharingEnabled = sharingEnabled
         self.maxWarmGroups = max(1, maxWarmGroups)
         self.pairingCoordinator = DevicePairingCoordinator(storageDirectory: storageDirectory)
-        self.groupRegistry = (try? GroupRegistryStore(storageDirectory: storageDirectory).load()) ?? GroupRegistry()
-        self.lastActiveLocation = Self.loadSelectedLocation(in: storageDirectory)
+        let loadedRegistry = (try? GroupRegistryStore(storageDirectory: storageDirectory).load()) ?? GroupRegistry()
+        self.groupRegistry = loadedRegistry
+        self.lastActiveLocation = Self.loadSelectedLocation(in: storageDirectory, registry: loadedRegistry)
         GroupRegistry.activeGroupsProvider = { [weak self] in
             self?.groupRegistry.groups ?? []
         }
@@ -182,71 +181,39 @@ final class WorkspacePool: ObservableObject {
     }
 
     func reloadRegistryFromDisk() {
-        groupRegistry = (try? registryStore.load()) ?? GroupRegistry()
-        lastActiveLocation = Self.loadSelectedLocation(in: storageDirectory)
+        let loadedRegistry = (try? registryStore.load()) ?? GroupRegistry()
+        groupRegistry = loadedRegistry
+        lastActiveLocation = Self.loadSelectedLocation(
+            in: storageDirectory,
+            registry: loadedRegistry,
+            fallback: lastActiveLocation
+        )
     }
 
-    // MARK: - Folder Bookmarks
+    // MARK: - Local Folder Resolution
 
-    private func bookmarkKey(for location: WorkspaceLocation) -> String {
-        "notes-folder-bookmark.\(location.storageIdentifier)"
-    }
-
-    func bookmarkData(for location: WorkspaceLocation) -> Data? {
-        let scopedKey = bookmarkKey(for: location)
-        if let scoped = preferences.data(forKey: scopedKey) {
-            return scoped
-        }
-        if location == .legacyRoot, let legacy = preferences.data(forKey: legacyBookmarkKey) {
-            preferences.set(legacy, forKey: scopedKey)
-            preferences.removeObject(forKey: legacyBookmarkKey)
-            return legacy
-        }
-        return nil
-    }
-
-    func setBookmark(_ data: Data?, for location: WorkspaceLocation) {
-        let scopedKey = bookmarkKey(for: location)
-        if let data {
-            preferences.set(data, forKey: scopedKey)
-        } else {
-            preferences.removeObject(forKey: scopedKey)
-        }
-        if location == .legacyRoot {
-            preferences.removeObject(forKey: legacyBookmarkKey)
-        }
+    func hasLocalFolder(for location: WorkspaceLocation) -> Bool {
+        #if targetEnvironment(macCatalyst)
+        guard let localPath = groupRegistry.entry(forLocation: location)?.localFolderPath else { return false }
+        return !localPath.isEmpty
+        #else
+        return false
+        #endif
     }
 
     func resolveFolder(for location: WorkspaceLocation) throws -> NotesFolder? {
-        if let localPath = groupRegistry.entry(forLocation: location)?.localFolderPath,
-           !localPath.isEmpty {
-            let folderURL = URL(fileURLWithPath: localPath, isDirectory: true)
-            let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
-            try folder.validateAccessible()
-            return folder
+        #if targetEnvironment(macCatalyst)
+        guard let localPath = groupRegistry.entry(forLocation: location)?.localFolderPath,
+              !localPath.isEmpty else {
+            return nil
         }
-        guard let data = bookmarkData(for: location) else { return nil }
-        do {
-            var stale = false
-            let url = try URL(
-                resolvingBookmarkData: data,
-                options: [.withoutUI],
-                relativeTo: nil,
-                bookmarkDataIsStale: &stale
-            )
-            #if targetEnvironment(macCatalyst)
-            let folder = try NotesFolder(url: url, requiresSecurityAccess: false)
-            #else
-            let folder = try NotesFolder(url: url)
-            #endif
-            try folder.validateAccessible()
-            if stale, let updated = try? folder.bookmark() {
-                setBookmark(updated, for: location)
-            }
-            return folder
-        } catch {
-            throw NotesFolderError.unavailable
-        }
+        let folderURL = URL(fileURLWithPath: localPath, isDirectory: true)
+        let folder = NotesFolder(url: folderURL)
+        try folder.validateAccessible()
+        return folder
+        #else
+        return nil
+        #endif
     }
 
     // MARK: - Selection & Registry Persistence
@@ -265,14 +232,26 @@ final class WorkspacePool: ObservableObject {
         return nil
     }
 
-    private static func loadSelectedLocation(in storageDirectory: URL) -> WorkspaceLocation {
+    private static func loadSelectedLocation(
+        in storageDirectory: URL,
+        registry: GroupRegistry,
+        fallback: WorkspaceLocation? = nil
+    ) -> WorkspaceLocation {
         let file = storageDirectory.appendingPathComponent("active-workspace")
-        guard let raw = try? String(contentsOf: file, encoding: .utf8)
+        if let raw = try? String(contentsOf: file, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines),
-              let location = parseLocationSelection(raw) else {
-            return .legacyRoot
+           let location = parseLocationSelection(raw) {
+            return location
         }
-        return location
+        if let recent = registry.groups.max(by: { lhs, rhs in
+            if lhs.lastActiveAt != rhs.lastActiveAt {
+                return lhs.lastActiveAt < rhs.lastActiveAt
+            }
+            return lhs.location.storageIdentifier > rhs.location.storageIdentifier
+        }) {
+            return recent.location
+        }
+        return fallback ?? .workspace(UUID())
     }
 
     func selectedLocation() throws -> WorkspaceLocation {
@@ -284,7 +263,7 @@ final class WorkspacePool: ObservableObject {
             }
             return location
         } catch CocoaError.fileReadNoSuchFile {
-            return .legacyRoot
+            return lastActiveLocation
         }
     }
 
@@ -300,10 +279,6 @@ final class WorkspacePool: ObservableObject {
         case .localFolder(let shortID):
             let encoded = "\(Self.localSelectionPrefix)\(shortID)"
             try Data(encoded.utf8).write(to: selectionFile, options: [.atomic, .completeFileProtection])
-        case .legacyRoot:
-            if FileManager.default.fileExists(atPath: selectionFile.path) {
-                try FileManager.default.removeItem(at: selectionFile)
-            }
         }
         lastActiveLocation = location
     }
@@ -456,8 +431,6 @@ final class WorkspacePool: ObservableObject {
         #else
         let shouldBeActive = hasActiveWindow
         #endif
-        guard wasAnyWindowActive != shouldBeActive else { return }
-        wasAnyWindowActive = shouldBeActive
         for session in sessions.values {
             session.coordinator.setActive(shouldBeActive)
         }
@@ -1445,12 +1418,13 @@ final class WorkspacePool: ObservableObject {
         }
     }
 
+    #if targetEnvironment(macCatalyst)
     func changeFolderSync(_ url: URL?, for location: WorkspaceLocation) throws -> WorkspaceSession {
         if let existing = sessions[location], existing.store.hasUnsavedDrafts {
             throw NotesFolderError.unsavedDraft
         }
-        let folder = try url.map { try NotesFolder(url: $0) }
-        let bookmark = try folder?.bookmark()
+        let folder = url.map { NotesFolder(url: $0) }
+        try folder?.validateAccessible()
         if let old = sessions.removeValue(forKey: location) {
             teardownSession(old)
             Task { await old.coordinator.stopSharing() }
@@ -1463,38 +1437,26 @@ final class WorkspacePool: ObservableObject {
             cacheNamespace: namespace,
             profileStore: profileStore
         )
-        setBookmark(bookmark, for: location)
+        var nextRegistry = groupRegistry
+        if let folder {
+            nextRegistry.upsert(
+                location: location,
+                groupID: store.groupID,
+                name: store.groupName ?? nextRegistry.entry(forLocation: location)?.name ?? folder.url.lastPathComponent,
+                memberCount: store.roster?.choices.count ?? 0,
+                localFolderPath: folder.url.standardizedFileURL.path
+            )
+            try persistRegistry(nextRegistry)
+        } else if let idx = nextRegistry.groups.firstIndex(where: { $0.location == location }) {
+            nextRegistry.groups[idx].localFolderPath = nil
+            try persistRegistry(nextRegistry)
+        }
         WorkspaceMedia.clearAllCache()
         let session = makeSession(from: store, location: location)
         installSession(session)
         return session
     }
-
-    func changeFolder(_ url: URL?, for location: WorkspaceLocation) async throws -> WorkspaceSession {
-        if let existing = sessions[location], existing.store.hasUnsavedDrafts {
-            throw NotesFolderError.unsavedDraft
-        }
-        let folder = try url.map { try NotesFolder(url: $0) }
-        let bookmark = try folder?.bookmark()
-        if let old = sessions.removeValue(forKey: location) {
-            teardownSession(old)
-            await old.coordinator.stopSharing()
-        }
-        let directory = location.directory(in: storageDirectory)
-        let namespace = folder == nil ? location.storageIdentifier : nil
-        let store = try await WorkspaceStore.openAsync(
-            rootDirectory: directory,
-            folder: folder,
-            cacheNamespace: namespace,
-            profileStore: profileStore,
-            priority: .userInitiated
-        )
-        setBookmark(bookmark, for: location)
-        WorkspaceMedia.clearAllCache()
-        let session = makeSession(from: store, location: location)
-        installSession(session)
-        return session
-    }
+    #endif
 
     private func cleanupRemovedGroup(groupID: UUID?, location: WorkspaceLocation, store: WorkspaceStore) {
         if let groupID {
@@ -1579,7 +1541,6 @@ final class WorkspacePool: ObservableObject {
                 installSession(replacement)
             }
 
-            setBookmark(nil, for: entry.location)
             cleanupRemovedGroup(groupID: entry.groupID, location: entry.location, store: current.store)
             redirectedLocations[entry.location] = replacement.location
             sessionRevision += 1
@@ -1588,7 +1549,6 @@ final class WorkspacePool: ObservableObject {
             var nextRegistry = groupRegistry
             nextRegistry.remove(location: entry.location)
             try persistRegistry(nextRegistry)
-            setBookmark(nil, for: entry.location)
             cleanupRemovedGroup(groupID: entry.groupID, location: entry.location, store: current.store)
             if let fallback = nextRegistry.fallbackEntry(excluding: entry.location) {
                 redirectedLocations[entry.location] = fallback.location

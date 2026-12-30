@@ -948,10 +948,10 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     legacy_ceilings: dict[str, int] = {
         "apps/ios/Spiti/AppleCalendarMirror.swift": 0,
         "apps/ios/Spiti/DevicePairingCoordinator.swift": 3,
-        "apps/ios/Spiti/GroupRegistry.swift": 9,
-        "apps/ios/Spiti/SpitiApp.swift": 1,
+        "apps/ios/Spiti/GroupRegistry.swift": 0,
+        "apps/ios/Spiti/SpitiApp.swift": 0,
         "apps/ios/Spiti/UserProfile.swift": 3,
-        "apps/ios/Spiti/WorkspacePool.swift": 10,
+        "apps/ios/Spiti/WorkspacePool.swift": 0,
         "crates/notes-peer/src/history.rs": 4,
         "crates/notes-peer/src/pairing.rs": 3,
         "crates/notes-peer/tests/groups.rs": 7,

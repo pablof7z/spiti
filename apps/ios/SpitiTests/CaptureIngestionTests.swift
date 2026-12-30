@@ -26,11 +26,12 @@ final class CaptureIngestionTests: XCTestCase {
         }
 
         let pool = WorkspacePool(storageDirectory: storageDir, preferences: defaults, sharingEnabled: false)
-        let session = try await pool.openSession(for: .legacyRoot)
+        let rootLocation = WorkspaceLocation.workspace(UUID())
+        let session = try await pool.openSession(for: rootLocation)
         _ = session.store.createNote(inDirectory: "Inbox", title: "Seed", body: "# Seed\n")
 
         let preferences = QuickCapturePreferences(defaults: defaults)
-        let rootWorkspaceID = CaptureWorkspaceID(rawValue: WorkspaceLocation.legacyRoot.storageIdentifier)
+        let rootWorkspaceID = CaptureWorkspaceID(rawValue: rootLocation.storageIdentifier)
         preferences.defaultDestination = CaptureDestination(
             workspaceID: rootWorkspaceID,
             logicalFolderPath: "/inbox"

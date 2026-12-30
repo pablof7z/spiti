@@ -18,7 +18,6 @@ enum GroupSwitchError: LocalizedError, Equatable {
 }
 
 enum WorkspaceLocation: Codable, Equatable, Hashable {
-    case legacyRoot
     case workspace(UUID)
     case localFolder(String)
 
@@ -28,7 +27,6 @@ enum WorkspaceLocation: Codable, Equatable, Hashable {
     }
 
     private enum Kind: String, Codable {
-        case legacyRoot
         case workspace
         case localFolder
     }
@@ -37,8 +35,6 @@ enum WorkspaceLocation: Codable, Equatable, Hashable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decode(Kind.self, forKey: .kind)
         switch kind {
-        case .legacyRoot:
-            self = .legacyRoot
         case .workspace:
             let id = try container.decode(UUID.self, forKey: .id)
             self = .workspace(id)
@@ -51,8 +47,6 @@ enum WorkspaceLocation: Codable, Equatable, Hashable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .legacyRoot:
-            try container.encode(Kind.legacyRoot, forKey: .kind)
         case .workspace(let id):
             try container.encode(Kind.workspace, forKey: .kind)
             try container.encode(id, forKey: .id)
@@ -74,8 +68,6 @@ enum WorkspaceLocation: Codable, Equatable, Hashable {
 
     var storageIdentifier: String {
         switch self {
-        case .legacyRoot:
-            return "legacy-root"
         case .workspace(let id):
             return id.uuidString
         case .localFolder(let id):
@@ -89,8 +81,6 @@ enum WorkspaceLocation: Codable, Equatable, Hashable {
     /// inside `storageDirectory` during unit tests and benchmark runs.
     func directory(in storageDirectory: URL) -> URL {
         switch self {
-        case .legacyRoot:
-            return storageDirectory
         case .workspace(let id):
             return storageDirectory
                 .appendingPathComponent("workspaces", isDirectory: true)

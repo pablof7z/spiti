@@ -14,7 +14,7 @@ final class MultiHouseholdTests: XCTestCase {
         XCTAssertTrue(try store.load().groups.isEmpty)
 
         let alphaLoc = WorkspaceLocation.workspace(UUID())
-        let zuluLoc = WorkspaceLocation.legacyRoot
+        let zuluLoc = WorkspaceLocation.workspace(UUID())
         let cabinLoc = WorkspaceLocation.workspace(UUID())
         let now = Date(timeIntervalSince1970: 1_765_000_000)
 

@@ -15,24 +15,12 @@ enum NotesFolderError: LocalizedError {
     }
 }
 
-/// Keeps the system's security-scoped access grant for as long as a custom folder is open.
+/// Represents a plain Markdown workspace folder directory on disk.
 final class NotesFolder {
     let url: URL
-    private let hasSecurityAccess: Bool
 
-    init(url: URL, requiresSecurityAccess: Bool = true) throws {
+    init(url: URL) {
         self.url = url
-        let started = url.startAccessingSecurityScopedResource()
-        guard started || !requiresSecurityAccess else { throw NotesFolderError.unavailable }
-        hasSecurityAccess = started
-    }
-
-    deinit {
-        if hasSecurityAccess { url.stopAccessingSecurityScopedResource() }
-    }
-
-    func bookmark() throws -> Data {
-        try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
     func validateAccessible() throws {

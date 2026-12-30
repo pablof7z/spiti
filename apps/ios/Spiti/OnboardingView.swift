@@ -6,8 +6,7 @@ struct OnboardingView: View {
     let acceptInvite: (URL) -> Bool
     let onInvalidPaste: () -> Void
     let createGroup: (String, String) async throws -> Void
-    let openLocalFolder: ((Result<URL?, Error>) -> Void)?
-    @State private var folderError: String?
+    let openLocalFolder: (() -> Void)?
 
     var body: some View {
         NavigationStack {
@@ -84,21 +83,11 @@ struct OnboardingView: View {
                             .accessibilityIdentifier("onboarding-join-group")
 
                             if DevicePlatform.isMac, let openLocalFolder {
-                                ChooseNotesFolderButton(title: "Open Local Folder…") { result in
-                                    folderError = nil
-                                    openLocalFolder(result)
-                                }
-                                .buttonStyle(.borderless)
-                                .padding(.top, 4)
-                                .disabled(joining)
-                                .accessibilityIdentifier("onboarding-open-folder")
-                            }
-
-                            if let folderError {
-                                Text(folderError)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
+                                Button("Open Local Folder…", action: openLocalFolder)
+                                    .buttonStyle(.borderless)
+                                    .padding(.top, 4)
+                                    .disabled(joining)
+                                    .accessibilityIdentifier("onboarding-open-folder")
                             }
                         }
                         .frame(maxWidth: 360)

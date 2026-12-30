@@ -324,7 +324,7 @@ final class CommandPipelineTests: XCTestCase {
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
+            activeGroupLocation: .workspace(UUID()),
             switchGroup: { _ in },
             openSettings: {}
         )
@@ -579,7 +579,7 @@ final class CommandPipelineTests: XCTestCase {
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
+            activeGroupLocation: .workspace(UUID()),
             switchGroup: { _ in },
             openSettings: {}
         )
@@ -730,7 +730,7 @@ final class CommandPipelineTests: XCTestCase {
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
+            activeGroupLocation: .workspace(UUID()),
             switchGroup: { _ in },
             openSettings: {}
         )
@@ -816,7 +816,7 @@ final class CommandPipelineTests: XCTestCase {
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
+            activeGroupLocation: .workspace(UUID()),
             switchGroup: { _ in },
             openSettings: {},
             openLayoutInNewWindow: { switched.append($0) }
@@ -901,7 +901,7 @@ final class CommandPipelineTests: XCTestCase {
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
+            activeGroupLocation: .workspace(UUID()),
             switchGroup: { _ in },
             openSettings: {},
             openLayoutInNewWindow: { openedLayouts.append($0) }
@@ -1277,7 +1277,7 @@ final class CommandPipelineTests: XCTestCase {
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
+            activeGroupLocation: .workspace(UUID()),
             switchGroup: { _ in },
             openSettings: {}
         )
@@ -1330,7 +1330,7 @@ final class CommandPipelineTests: XCTestCase {
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
+            activeGroupLocation: .workspace(UUID()),
             switchGroup: { _ in },
             openSettings: {}
         )
@@ -1397,7 +1397,7 @@ final class CommandPipelineTests: XCTestCase {
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
+            activeGroupLocation: .workspace(UUID()),
             switchGroup: { _ in },
             openSettings: {}
         )
@@ -1496,7 +1496,7 @@ final class CommandPipelineTests: XCTestCase {
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
+            activeGroupLocation: .workspace(UUID()),
             switchGroup: { _ in },
             openSettings: {}
         )
@@ -1682,7 +1682,7 @@ final class CommandPipelineTests: XCTestCase {
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
             joinedGroups: [],
-            activeGroupLocation: .legacyRoot,
+            activeGroupLocation: .workspace(UUID()),
             switchGroup: { _ in },
             openSettings: {}
         )

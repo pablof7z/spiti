@@ -353,8 +353,9 @@ final class AppleCalendarMirrorTests: XCTestCase {
         pool.registerPoolAppCommands()
         let primaryID = UUID()
         let detachedID = UUID()
-        pool.registerWindow(primaryID, location: .legacyRoot, isActive: false, isDetached: false)
-        pool.registerWindow(detachedID, location: .legacyRoot, isActive: true, isDetached: true)
+        let testLocation = WorkspaceLocation.workspace(UUID())
+        pool.registerWindow(primaryID, location: testLocation, isActive: false, isDetached: false)
+        pool.registerWindow(detachedID, location: testLocation, isActive: true, isDetached: true)
 
         // Mistyped params are rejected at the IPC decode boundary.
         XCTAssertThrowsError(try JSONDecoder().decode(

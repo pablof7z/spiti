@@ -215,7 +215,7 @@ struct SettingsView: View {
     let sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
-    let changeFolder: (URL?) throws -> Void
+    var changeFolder: ((URL?) throws -> Void)? = nil
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     let createGroup: (String, String) async throws -> Void
     let joinGroup: (NotesInvite) async throws -> Void
@@ -524,7 +524,15 @@ struct SettingsView: View {
                 openLocalFolder: openLocalFolder
             )
         case .storage:
-            StorageSettingsView(store: store, changeFolder: changeFolder)
+            #if targetEnvironment(macCatalyst)
+            if let changeFolder {
+                StorageSettingsView(store: store, changeFolder: changeFolder)
+            } else {
+                EmptyView()
+            }
+            #else
+            EmptyView()
+            #endif
         case .hooks:
             #if targetEnvironment(macCatalyst)
             MacHooksSettingsView(

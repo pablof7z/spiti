@@ -109,7 +109,6 @@
 		407DB6C2CC2A175EA6455D79 /* LauncherCommandOptionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F94FB6CCA9E99B628184D0CC /* LauncherCommandOptionsView.swift */; };
 		40BBAD8DA75E91301047818D /* NoteIconEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9E7FD34EDB4C010F3DCE509 /* NoteIconEditor.swift */; };
 		4142FBE9D05D0E9122C69001 /* LauncherPipelineCompositionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 672D9341527D406A6CD2CC05 /* LauncherPipelineCompositionView.swift */; };
-		41B7FB2A2D11162E1FACE0F4 /* MacUnsandboxedMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 066C99BECACD9376B8D1888E /* MacUnsandboxedMigration.swift */; };
 		41D9F5CE6836F2D59860A05E /* CaptureWebPage.js in Resources */ = {isa = PBXBuildFile; fileRef = 26A955AC3A61F1ECC3EE0175 /* CaptureWebPage.js */; };
 		41DEE7E0C58D4C73E73A3271 /* QuickOpenTextField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23D32EFEE2638BA88EE2F397 /* QuickOpenTextField.swift */; };
 		4280F5FDCA5B261BA8D53282 /* SpitiTerminalPlugin in Frameworks */ = {isa = PBXBuildFile; platformFilter = maccatalyst; productRef = 1D3078840CAF021C2C62655C /* SpitiTerminalPlugin */; };
@@ -241,7 +240,6 @@
 		8FA085B53721102C29C36F84 /* CalendarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97AB9700AFAF7B557876DE84 /* CalendarTests.swift */; };
 		9030777E461626FED05F0C85 /* MarkdownProseParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9B2AB5B7DD9C32A5B4C6351 /* MarkdownProseParser.swift */; };
 		90F85A01E6800C2903F31426 /* TerminalPluginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 981629A03A4EBF1EB6774B62 /* TerminalPluginTests.swift */; };
-		9115C3DE2EBC23D1B3999131 /* MacUnsandboxedMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53351777B506FF5B268DC7E8 /* MacUnsandboxedMigrationTests.swift */; };
 		92712C5D2086785955A7DAC7 /* LivePropertySignalBus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C622AFED2A86BFEE0F8F74B7 /* LivePropertySignalBus.swift */; };
 		93F7E60E808865B06E235F29 /* QuickShareRequestHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 946C7805FCAF28F9FAF8EA7E /* QuickShareRequestHandler.swift */; };
 		980E83B1AC58072224FB58FD /* TableColumnLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37D5337D479E6F0EDCCF0FB5 /* TableColumnLayout.swift */; };
@@ -467,7 +465,6 @@
 		0306C6018E12BA4F3CDF98BE /* NoteChangesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteChangesView.swift; sourceTree = "<group>"; };
 		037EF904C27B38BB4416AC23 /* InlineViewBlockEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineViewBlockEditorSheet.swift; sourceTree = "<group>"; };
 		064977D6E16A29DA39D29107 /* SegmentedNoteEditor+PluginMount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SegmentedNoteEditor+PluginMount.swift"; sourceTree = "<group>"; };
-		066C99BECACD9376B8D1888E /* MacUnsandboxedMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacUnsandboxedMigration.swift; sourceTree = "<group>"; };
 		0716B201CBB0788904A1268C /* SegmentedLinkListSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedLinkListSection.swift; sourceTree = "<group>"; };
 		0728F5F579CBFDCD8B55F5D1 /* MarkdownBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlocks.swift; sourceTree = "<group>"; };
 		076B6B6EA6025F9C7B0E7054 /* SpitiPluginBridges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiPluginBridges.swift; sourceTree = "<group>"; };
@@ -594,7 +591,6 @@
 		51C618B9D440AE09E9FC789D /* DevicePairingCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicePairingCoordinator.swift; sourceTree = "<group>"; };
 		520C1C59FD29D9ACBCE6A977 /* OpenDisposition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenDisposition.swift; sourceTree = "<group>"; };
 		52CB99451CA6CDAE913EDC8A /* CommandOutputs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandOutputs.swift; sourceTree = "<group>"; };
-		53351777B506FF5B268DC7E8 /* MacUnsandboxedMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacUnsandboxedMigrationTests.swift; sourceTree = "<group>"; };
 		56CC53478F2F1496FC599709 /* NoteChangesWorkflowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteChangesWorkflowTests.swift; sourceTree = "<group>"; };
 		57727F61BC2E7A77A1F55CEA /* PluginBlockShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginBlockShell.swift; sourceTree = "<group>"; };
 		57FB9560DF8E63813C10B735 /* WorkspaceSidebarDrawerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSidebarDrawerView.swift; sourceTree = "<group>"; };
@@ -991,7 +987,6 @@
 				42AC9E08CD5EABF90CE83616 /* MacMenuBarBridge.swift */,
 				AE79A9892620C60768B8466A /* MacSplitDetailContainerView.swift */,
 				0FF92193875CF61CC539E812 /* MacTabMountingSupport.swift */,
-				066C99BECACD9376B8D1888E /* MacUnsandboxedMigration.swift */,
 				D8EE2BA8A74DFA46C03018E6 /* MainThreadHitchWatchdog.swift */,
 				1497F940777C672FA85A6D8E /* MarkdownBlockRenderer.swift */,
 				0728F5F579CBFDCD8B55F5D1 /* MarkdownBlocks.swift */,
@@ -1192,7 +1187,6 @@
 				9D4E9A6DC75877CD0DEBB18E /* LoroDraftsInterrogateTests.swift */,
 				4AF14DC41A9376A04C1D4CB1 /* MacHookFailureBannerTests.swift */,
 				75DB2626D56A5C27CE91E41C /* MacHooksSettingsTests.swift */,
-				53351777B506FF5B268DC7E8 /* MacUnsandboxedMigrationTests.swift */,
 				38EB7DDB932359FBEAEAE36A /* MainThreadHitchWatchdogTests.swift */,
 				FFF5FB2255F6F33CC20B7A23 /* MarkdownBlockRendererTests.swift */,
 				BCC0B3FF0FA7EE9F7871C0D1 /* MarkdownBlocksTests.swift */,
@@ -1703,7 +1697,6 @@
 				161D99136D7E13D2550BD14A /* MacHookFailureBannerTests.swift in Sources */,
 				0015CE4CA95942268F1AFB15 /* MacHooksSettingsTests.swift in Sources */,
 				B14BF86FA03AEFDCF89C8C6E /* MacRelauncherPluginTests.swift in Sources */,
-				9115C3DE2EBC23D1B3999131 /* MacUnsandboxedMigrationTests.swift in Sources */,
 				76E79900289EEC47BC6B40D6 /* MainThreadHitchWatchdogTests.swift in Sources */,
 				9F21B48EB89F2D4234E1117A /* MarkdownBlockRendererTests.swift in Sources */,
 				83966468500F1C59C17E7AEE /* MarkdownBlocksTests.swift in Sources */,
@@ -1884,7 +1877,6 @@
 				28EB1D2EBE1E521974806A8A /* MacMenuBarBridge.swift in Sources */,
 				C0C769F972A383EC2EE122CB /* MacSplitDetailContainerView.swift in Sources */,
 				F0FFFB599D3E52F8642D4E58 /* MacTabMountingSupport.swift in Sources */,
-				41B7FB2A2D11162E1FACE0F4 /* MacUnsandboxedMigration.swift in Sources */,
 				6D7C8EC2191DBFF8F2B2D8B5 /* MainThreadHitchWatchdog.swift in Sources */,
 				AEFACD6E7191A78C02C0DB23 /* MarkdownBlockRenderer.swift in Sources */,
 				68F43C70EF2E00D104431C4A /* MarkdownBlocks.swift in Sources */,

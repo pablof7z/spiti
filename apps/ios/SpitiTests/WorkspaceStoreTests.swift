@@ -34,7 +34,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let folderURL = root.appendingPathComponent("Notes")
         try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
+        let folder = NotesFolder(url: folderURL)
         let store = try WorkspaceStore(rootDirectory: root.appendingPathComponent("State"), folder: folder)
         store.edit("parent.md", text: "# Parent")
         store.edit("parent/child.md", text: "# Child")
@@ -170,7 +170,7 @@ final class WorkspaceStoreTests: XCTestCase {
         try privateStore.setDisplayName("Alex")
         privateStore.edit("private.md", text: "App storage note")
 
-        let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
+        let folder = NotesFolder(url: folderURL)
         let store = try WorkspaceStore(
             rootDirectory: customState,
             folder: folder,
@@ -219,7 +219,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let homeFile = folderURL.appendingPathComponent("home.md")
         try Data("# Initial\nLine 1\n".utf8).write(to: homeFile)
 
-        let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
+        let folder = NotesFolder(url: folderURL)
         let store = try WorkspaceStore(rootDirectory: root.appendingPathComponent("state"), folder: folder)
         XCTAssertEqual(store.text(for: "home.md"), "# Initial\nLine 1\n")
 
@@ -264,7 +264,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let link = folderURL.appendingPathComponent("outside")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
 
-        let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
+        let folder = NotesFolder(url: folderURL)
         let store = try WorkspaceStore(rootDirectory: root.appendingPathComponent("private"), folder: folder)
         XCTAssertEqual(store.paths, ["home.md"])
 
@@ -499,7 +499,7 @@ final class WorkspaceStoreTests: XCTestCase {
         try Data("# Initial A\n".utf8).write(to: folderURL.appendingPathComponent("a.md"))
         try Data("# Initial B\n".utf8).write(to: folderURL.appendingPathComponent("b.md"))
 
-        let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
+        let folder = NotesFolder(url: folderURL)
         let store = try WorkspaceStore(
             rootDirectory: stateDir,
             folder: folder,
@@ -537,7 +537,7 @@ final class WorkspaceStoreTests: XCTestCase {
 
         let assetBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0x03, 0x04])
         do {
-            let folderA = try NotesFolder(url: folderAURL, requiresSecurityAccess: false)
+            let folderA = NotesFolder(url: folderAURL)
             let storeA = try WorkspaceStore(rootDirectory: stateDir, folder: folderA)
             storeA.edit("home.md", text: "# Home\nPreserved across folder switch\n")
             storeA.edit("projects/kitchen.md", text: "# Kitchen\n- [ ] Tiles\n")
@@ -555,7 +555,7 @@ final class WorkspaceStoreTests: XCTestCase {
         }
 
         // Switch the same workspace state to a brand-new empty custom folder.
-        let folderB = try NotesFolder(url: folderBURL, requiresSecurityAccess: false)
+        let folderB = NotesFolder(url: folderBURL)
         let storeB = try WorkspaceStore(rootDirectory: stateDir, folder: folderB)
         XCTAssertEqual(storeB.text(for: "home.md"), "# Home\nPreserved across folder switch\n")
         XCTAssertEqual(storeB.text(for: "projects/kitchen.md"), "# Kitchen\n- [ ] Tiles\n")
@@ -1849,7 +1849,7 @@ final class ObservableReactivityRegressionTests: XCTestCase {
                 store: store,
                 sync: sync,
                 joinedGroups: [],
-                activeGroupLocation: .legacyRoot,
+                activeGroupLocation: .workspace(UUID()),
                 selection: Binding(
                     get: { driver.selection },
                     set: { driver.selection = $0 }

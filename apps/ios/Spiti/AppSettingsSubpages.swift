@@ -2,6 +2,7 @@ import SpitiPluginKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if targetEnvironment(macCatalyst)
 // MARK: - Storage (Mac Only, Single Tappable Location Row)
 
 struct StorageSettingsView: View {
@@ -62,6 +63,7 @@ struct StorageSettingsView: View {
         }
     }
 }
+#endif
 
 // MARK: - App Advanced Settings
 
@@ -302,20 +304,5 @@ struct NostrSettingsView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
-    }
-}
-
-// MARK: - Folder Picker
-
-struct ChooseNotesFolderButton: View {
-    var title: String = "Choose Folder…"
-    let action: (Result<URL?, Error>) -> Void
-    @State private var isChoosing = false
-
-    var body: some View {
-        Button(title) { isChoosing = true }
-            .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.folder]) {
-                action($0.map(Optional.some))
-            }
     }
 }
