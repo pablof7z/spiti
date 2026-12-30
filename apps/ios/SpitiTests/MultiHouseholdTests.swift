@@ -75,6 +75,44 @@ final class MultiHouseholdTests: XCTestCase {
         XCTAssertEqual(registry.entry(forGroupID: groupID)?.lastActiveAt, t0)
     }
 
+    func testWorkspacePoolSkipsLegacyRootEntryInGroupsJSON() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let healthyLocationID = UUID()
+        let healthyGroupID = UUID()
+        let json = """
+        {
+          "schemaVersion": 1,
+          "groups": [
+            {
+              "groupID": null,
+              "lastActiveAt": "2026-01-01T00:00:00Z",
+              "location": { "kind": "legacyRoot" },
+              "memberCount": 0,
+              "name": "Legacy Local"
+            },
+            {
+              "groupID": "\(healthyGroupID.uuidString)",
+              "lastActiveAt": "2026-01-02T00:00:00Z",
+              "location": { "kind": "workspace", "id": "\(healthyLocationID.uuidString)" },
+              "memberCount": 2,
+              "name": "Household"
+            }
+          ]
+        }
+        """
+        try Data(json.utf8).write(to: dir.appendingPathComponent("groups.json"))
+
+        let pool = WorkspacePool(storageDirectory: dir, sharingEnabled: false)
+        XCTAssertEqual(pool.groupRegistry.groups.count, 1)
+        let entry = try XCTUnwrap(pool.groupRegistry.entry(forLocation: .workspace(healthyLocationID)))
+        XCTAssertEqual(entry.groupID, healthyGroupID)
+        XCTAssertEqual(entry.name, "Household")
+        XCTAssertEqual(entry.memberCount, 2)
+    }
+
     func testWorkspaceMediaIsolatesIdenticalAssetPathsAcrossWorkspaces() throws {
         let dirA = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let dirB = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

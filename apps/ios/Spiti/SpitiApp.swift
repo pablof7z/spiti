@@ -567,6 +567,7 @@ struct SpitiApp: App {
         #endif
     }
 
+    #if targetEnvironment(macCatalyst)
     @ViewBuilder
     private var settingsWindowContent: some View {
         if let session = pool.focusedSession, !needsOnboarding(session.coordinator) {
@@ -628,17 +629,16 @@ struct SpitiApp: App {
                     )
                 },
                 openLocalFolder: {
-                    #if targetEnvironment(macCatalyst)
                     Task { @MainActor in
                         _ = await presentMacOpenFolderPicker()
                     }
-                    #endif
                 }
             )
         } else {
             ContentUnavailableView("No Active Workspace", systemImage: "house")
         }
     }
+    #endif
 }
 
 private struct WorkspaceWindowHost: View {

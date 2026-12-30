@@ -17,11 +17,11 @@ spiti read /notes/example -g "$group"
 spiti search --text "example" -g "$group"
 ```
 
-`read` returns Markdown by default. Use `read --json` to inspect the structured outline, including section and checklist item IDs. Properties are structured fields on a note. A View applies a query and layout to existing content.
+`read` returns Markdown by default. Use `read --json` to inspect properties, Markdown body, `sha256`, and timestamps. Properties are structured fields on a note. A View applies a query and layout to existing content.
 
 ## Make changes
 
-Use `edit` for a single note, property, or outline update, and `apply` for a batch. Read existing content before replacing it. Keep the read and edit in the same caller session when Spiti requires a prior read. Inspect the write receipt, then reread the target. If a write is blocked or its outcome is unclear, check the current state before retrying.
+Use `edit` for a single note or property update, and `apply` for an atomic batch. Pass `--if-match SHA256` from `read --json` (or `if_match` in `apply`) when you want to guard against concurrent edits. Inspect the write receipt, then reread the target if needed. If a write fails or its outcome is unclear, check the current state before retrying.
 
 See the [CLI reference](references/cli.md) for examples of editing, batch patches, properties, links, moves, archive, View queries, and opening or watching a note.
 

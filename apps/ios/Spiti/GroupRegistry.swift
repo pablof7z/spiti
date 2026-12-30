@@ -142,6 +142,18 @@ struct JoinedGroupEntry: Codable, Equatable, Identifiable, Hashable {
     }
 }
 
+private struct LossyJoinedGroupEntry: Decodable {
+    let value: JoinedGroupEntry?
+
+    init(from decoder: Decoder) throws {
+        do {
+            value = try JoinedGroupEntry(from: decoder)
+        } catch {
+            value = nil
+        }
+    }
+}
+
 struct GroupRegistry: Codable, Equatable {
     static let currentSchemaVersion = 1
 
@@ -156,9 +168,27 @@ struct GroupRegistry: Codable, Equatable {
     var schemaVersion: Int
     var groups: [JoinedGroupEntry]
 
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case groups
+    }
+
     init(schemaVersion: Int = Self.currentSchemaVersion, groups: [JoinedGroupEntry] = []) {
         self.schemaVersion = schemaVersion
         self.groups = groups
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        var groupsContainer = try container.nestedUnkeyedContainer(forKey: .groups)
+        var decodedGroups: [JoinedGroupEntry] = []
+        while !groupsContainer.isAtEnd {
+            if let entry = try groupsContainer.decode(LossyJoinedGroupEntry.self).value {
+                decodedGroups.append(entry)
+            }
+        }
+        self.groups = decodedGroups
     }
 
     var sortedGroups: [JoinedGroupEntry] {

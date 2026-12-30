@@ -23,7 +23,7 @@ Preconditions:
 - `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` exits `0`.
 
 - **Verify native UI hierarchy & companion-dir placement (Mac Catalyst):** Run `tools/xcode-verify -project apps/ios/Spiti.xcodeproj -scheme Spiti -destination 'platform=macOS,variant=Mac Catalyst' -only-testing:SpitiTests/AttachmentUIHierarchyTests test`. Expect all 6 tests to pass (`QLPreviewController`, `UISlider`, `UIButton`, `UIActivityIndicatorView`, `UINavigationController`/`UINavigationBar`, plus companion-dir dedup/collision/angle-bracket/`.md`-rejection).
-- **Verify streaming QUIC blob transfer (>10 MiB) & Rust workspace ops:** Run `tools/bazelw test //crates/notes-peer:folder_sync //crates/notes-peer:unit_test //apps/backend:tree_edit`. Expect all tests to pass.
+- **Verify streaming QUIC blob transfer (>10 MiB) & Rust workspace ops:** Run `tools/bazelw test //crates/notes-peer:folder_sync //crates/notes-peer:unit_test //apps/backend:note_edit`. Expect all tests to pass.
 - **Verify iOS & Android guardrails:** Run `python3 apps/ios/scripts/check-ios-guardrails.py && python3 apps/android/scripts/check-android-guardrails.py`. Expect both to exit `0`.
 
 ## Gotchas

@@ -333,9 +333,10 @@ fun WorkspaceShellScreen(
             onSaveShared = { pins ->
                 val current = store.uiState.value
                 if (groupId == current.activeGroupId && current.canMutateGroupSettings) {
-                    PathPinnedCommands.updatedShared(pins, target, current.sharedPathSettings).forEach { (path, node) ->
-                        store.updateSharedPathSettings(path, node, expectedGroupId = groupId)
-                    }
+                    store.updateSharedPathSettings(
+                        PathPinnedCommands.updatedShared(pins, target, current.sharedPathSettings),
+                        expectedGroupId = groupId,
+                    )
                 }
             },
             onDismiss = { configuredPinnedCommands = null },

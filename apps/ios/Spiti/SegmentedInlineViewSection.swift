@@ -106,11 +106,11 @@ struct SegmentedInlineViewSection: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     @Environment(\.pluginNavigation) private var pluginNavigation
+    @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
     @Environment(\.workspaceOpenWebLink) private var openWebLink
-    @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
     #endif
 
     @State private var sessionCompletedIDs: Set<String> = []

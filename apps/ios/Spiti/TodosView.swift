@@ -25,11 +25,11 @@ struct TodosView: View {
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @Environment(\.openURL) private var openURL
     @Environment(\.pluginNavigation) private var pluginNavigation
+    @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenWebLink) private var openWebLink
     @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
     @Environment(\.navigationHoverPreview) private var hoverPreview
-    @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
     #endif
 
     @State private var sortSpec: SortSpec
