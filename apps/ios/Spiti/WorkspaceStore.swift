@@ -421,10 +421,6 @@ final class WorkspaceStore {
 
     var failedDrafts: [String: FailedDraft] = [:]
     var failedLinkSaves: [String: (String) -> Void] = [:]
-    let noteWriteActor = NoteWriteActor()
-    var inFlightAsyncEdits: [String: InFlightAsyncEdit] = [:]
-    var inFlightAsyncWriteTasks: [String: Task<Void, Never>] = [:]
-    var asyncEditGeneration: UInt64 = 0
     /// Storage paths currently marked as unpublished Loro drafts (`PeerNote.isDraft == true`).
     var draftPaths: Set<String> {
         get { catalog.draftPaths }
@@ -2521,7 +2517,7 @@ final class WorkspaceStore {
     func text(for rawPath: String) -> String {
         _ = catalog.uiRevisionTick
         guard let path = notePath(rawPath) else { return "" }
-        return inFlightAsyncEdits[path]?.markdown ?? failedDrafts[path]?.markdown ?? markdown[path] ?? ""
+        return failedDrafts[path]?.markdown ?? markdown[path] ?? ""
     }
 
     func noteSummary(for rawPath: String) -> NoteSummary {
@@ -2698,10 +2694,6 @@ final class WorkspaceStore {
 
     func editorSnapshot(for rawPath: String, displaying body: String) -> PeerNoteEditSnapshot? {
         guard let path = notePath(rawPath), let expected = markdown[path] else { return nil }
-        if let inFlight = inFlightAsyncEdits[path],
-           NoteDocument(inFlight.markdown).body.utf16.elementsEqual(body.utf16) {
-            return inFlight.editorBase
-        }
         if let failed = failedDrafts[path],
            NoteDocument(failed.markdown).body.utf16.elementsEqual(body.utf16) {
             return failed.editorBase
@@ -2720,13 +2712,7 @@ final class WorkspaceStore {
         if NoteDocument(snapshot.markdown).body.utf16.elementsEqual(body.utf16) {
             return snapshot.markdown
         }
-        guard let path = notePath(rawPath) else { return nil }
-        if let inFlight = inFlightAsyncEdits[path],
-           inFlight.editorBase.base === snapshot.base,
-           NoteDocument(inFlight.markdown).body.utf16.elementsEqual(body.utf16) {
-            return inFlight.markdown
-        }
-        guard let failed = failedDrafts[path],
+        guard let path = notePath(rawPath), let failed = failedDrafts[path],
               failed.editorBase?.base === snapshot.base,
               NoteDocument(failed.markdown).body.utf16.elementsEqual(body.utf16) else { return nil }
         return failed.markdown
@@ -2746,7 +2732,6 @@ final class WorkspaceStore {
 
     func applyEditorEdit(_ rawPath: String, from snapshot: PeerNoteEditSnapshot, markdown newText: String) {
         guard let path = notePath(rawPath) else { return }
-        inFlightAsyncEdits.removeValue(forKey: path)
         do {
             try beforeSave?(newText)
             let result = try notes.applyNoteEdit(path: path, snapshot: snapshot, markdown: newText)
@@ -2782,7 +2767,6 @@ final class WorkspaceStore {
 
     func edit(_ rawPath: String, text newText: String) {
         guard let path = notePath(rawPath) else { return }
-        inFlightAsyncEdits.removeValue(forKey: path)
         guard markdown[path] != newText || failedDrafts[path] != nil else { return }
         if let retryLink = failedLinkSaves[path] {
             failedDrafts[path] = FailedDraft(markdown: newText, editorBase: nil)
@@ -3011,7 +2995,7 @@ final class WorkspaceStore {
         (previous.map { NoteDocument($0).isView } ?? false) || NoteDocument(next).isView
     }
 
-    func didFail(_ error: Error, path: String, draft: String, editorBase: PeerNoteEditSnapshot? = nil) {
+    private func didFail(_ error: Error, path: String, draft: String, editorBase: PeerNoteEditSnapshot? = nil) {
         let previousText = failedDrafts[path]?.markdown ?? markdown[path]
         let oldSig = previousText.map {
             sidebarSignatureByPath[path]
