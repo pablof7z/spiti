@@ -7,6 +7,12 @@ enum WorkspaceSelectionSurface: Equatable {
     case macSplitLeaf
 }
 
+enum WorkspaceEmptyDetailDisplay: Equatable {
+    case compactNoNotes
+    case noNotesYet
+    case blankCanvas
+}
+
 /// Unified single call-site wrapper around `WorkspaceDocumentScreen` shared by
 /// `WorkspaceSelectionContentView` and `WorkspaceDestinationRouter`.
 struct WorkspaceDocumentRoute: View {
@@ -118,19 +124,34 @@ struct WorkspaceSelectionContentView: View {
         }
     }
 
-    @ViewBuilder
-    private var emptyView: some View {
+    static func emptyDetailDisplay(
+        for surface: WorkspaceSelectionSurface,
+        hasActiveNotes: Bool
+    ) -> WorkspaceEmptyDetailDisplay {
         switch surface {
         case .compactRoot:
-            EmptyCompactWorkspaceView(openSidebar: { onOpenTreeSheet?() })
+            return .compactNoNotes
         case .singleDetailPane:
+            return hasActiveNotes ? .blankCanvas : .noNotesYet
+        case .macSplitLeaf:
+            return .blankCanvas
+        }
+    }
+
+    @ViewBuilder
+    private var emptyView: some View {
+        let _ = store.revisionTick
+        switch Self.emptyDetailDisplay(for: surface, hasActiveNotes: !store.activeFilePaths.isEmpty) {
+        case .compactNoNotes:
+            EmptyCompactWorkspaceView(openSidebar: { onOpenTreeSheet?() })
+        case .noNotesYet:
             ContentUnavailableView(
                 "No Notes Yet",
                 systemImage: "doc.text",
                 description: Text("Create a note to get started.")
             )
             .accessibilityIdentifier("empty-workspace-view")
-        case .macSplitLeaf:
+        case .blankCanvas:
             Color(.systemBackground)
                 .ignoresSafeArea()
                 .navigationTitle("")

@@ -459,4 +459,37 @@ final class CommandPipelineNativeUITests: XCTestCase {
         }
         XCTAssertEqual(store.explicitPinnedCommandIDs(for: target), [CommandID.openURI])
     }
+
+    func testSingleDetailPaneEmptySelectionShowsNoNotesYetOnlyWhenWorkspaceIsEmpty() throws {
+        let store = try makeCommandPipelineTestStore()
+
+        XCTAssertTrue(store.activeFilePaths.isEmpty)
+        XCTAssertEqual(
+            WorkspaceSelectionContentView.emptyDetailDisplay(
+                for: .singleDetailPane,
+                hasActiveNotes: !store.activeFilePaths.isEmpty
+            ),
+            .noNotesYet,
+            "An empty workspace with no notes should show the No Notes Yet empty state"
+        )
+
+        _ = try store.notes.saveNote(path: "existing.md", markdown: "# Existing Note\n")
+        try store.reload()
+        XCTAssertFalse(store.activeFilePaths.isEmpty)
+        XCTAssertEqual(
+            WorkspaceSelectionContentView.emptyDetailDisplay(
+                for: .singleDetailPane,
+                hasActiveNotes: !store.activeFilePaths.isEmpty
+            ),
+            .blankCanvas,
+            "Closing the last tab in a workspace that has notes must show a blank detail view, not No Notes Yet"
+        )
+        XCTAssertEqual(
+            WorkspaceSelectionContentView.emptyDetailDisplay(
+                for: .macSplitLeaf,
+                hasActiveNotes: false
+            ),
+            .blankCanvas
+        )
+    }
 }
