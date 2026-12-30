@@ -916,7 +916,23 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         activateElement(focusCommand)
         let pinActions = elements.matching(NSPredicate(format: "identifier BEGINSWITH 'path-pin-actions-/.commands/'")).firstMatch
         XCTAssertTrue(pinActions.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Focus Layout in Pinned Commands Settings", in: app, pinSettings: true)
+        activateElement(addPin)
+        let newView = app.buttons.matching(NSPredicate(format: "label == %@", "New View")).firstMatch
+        XCTAssertTrue(newView.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(newView)
+        let newViewPinActions = elements["path-pin-actions-workspace.new-view"].firstMatch
+        XCTAssertTrue(newViewPinActions.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertLessThan(pinActions.frame.midY, newViewPinActions.frame.midY, app.debugDescription)
+        capture("Pinned Commands Before Reorder", in: app, pinSettings: true)
+
+        activateElement(newViewPinActions)
+        let moveUp = elements["Move Up"].firstMatch
+        XCTAssertTrue(moveUp.waitForExistence(timeout: 5), app.debugDescription)
+        activateElement(moveUp)
+        waitUntil(message: "Expected New View above Focus Layout.\n\(app.debugDescription)") {
+            newViewPinActions.frame.midY < pinActions.frame.midY
+        }
+        capture("Pinned Commands After Reorder", in: app, pinSettings: true)
         let closeSettings = elements["path-settings-close"].firstMatch
         XCTAssertTrue(closeSettings.waitForExistence(timeout: 5), app.debugDescription)
         activateElement(closeSettings)
@@ -937,12 +953,16 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         XCTAssertTrue(descendant.waitForExistence(timeout: 5), app.debugDescription)
         pressKey(.rightArrow, in: app)
         XCTAssertTrue(elements["launcher-scope-breadcrumbs"].firstMatch.waitForExistence(timeout: 5))
-        app.typeText("Focus Layout")
         let inheritedPin = elements.matching(identifier: "launcher-row-cmd:action")
             .containing(NSPredicate(format: "label CONTAINS[c] 'Focus Layout'")).firstMatch
         XCTAssertTrue(inheritedPin.waitForExistence(timeout: 5), app.debugDescription)
+        let inheritedNewViewPin = elements.matching(identifier: "launcher-row-cmd:action")
+            .containing(NSPredicate(format: "label == 'New View' OR label BEGINSWITH 'New View,'")).firstMatch
+        XCTAssertTrue(inheritedNewViewPin.exists, app.debugDescription)
+        XCTAssertLessThan(inheritedNewViewPin.frame.midY, inheritedPin.frame.midY, app.debugDescription)
         capture("Saved Focus Layout Pin on Descendant", in: app)
 
+        app.typeText("Focus Layout")
         let windows = app.windows.matching(identifier: "SceneWindow")
         let windowCount = windows.count
         pressKey(.return, in: app)
