@@ -456,11 +456,7 @@ public final class MosaicoUIPlugin:
               !actionID.isEmpty else {
             return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
         }
-        let actions = MosaicoActionsStore.loadActions(context: context)
-        guard let action = actions.first(where: { $0.id.caseInsensitiveCompare(actionID) == .orderedSame }) else {
-            return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
-        }
-        guard let inspected = await MosaicoActionsStore.inspectAction(action, context: context) else {
+        guard let inspected = await MosaicoActionsStore.inspectInvokedAction(id: actionID, context: context) else {
             return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
         }
         let params = inspected.askPrompts.map { spec in

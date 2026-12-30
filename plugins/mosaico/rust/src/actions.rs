@@ -27,6 +27,19 @@ pub struct MosaicoGroupSettings {
     pub actions: Vec<MosaicoAction>,
 }
 
+impl MosaicoGroupSettings {
+    pub(crate) fn resolve_action(&self, selector: &str) -> Option<&MosaicoAction> {
+        self.actions
+            .iter()
+            .find(|action| action.id.eq_ignore_ascii_case(selector))
+            .or_else(|| {
+                self.actions
+                    .iter()
+                    .find(|action| action.title.eq_ignore_ascii_case(selector))
+            })
+    }
+}
+
 /// One `{ask:<question>}` interactive input slot extracted from an action's prompt template.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskPromptSpec {
@@ -101,23 +114,37 @@ pub fn extract_ask_prompts(template: &str) -> Vec<AskPromptSpec> {
 /// Inspects an action's template without rendering it.
 pub fn inspect_action(action: MosaicoAction) -> ActionInspection {
     let mut ask_prompts = extract_ask_prompts(&action.prompt);
-    if ask_prompts.is_empty()
-        && let Some(q) = action
-            .ask_question
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    {
-        ask_prompts.push(AskPromptSpec {
-            key: "ask_0".to_string(),
-            question: q.to_string(),
-        });
+    if ask_prompts.is_empty() {
+        ask_prompts.extend(standalone_ask(&action));
     }
     ActionInspection {
         action,
         ask_prompts,
         uses_selection: true,
     }
+}
+
+pub(crate) fn inspect_invoked_action(
+    action: MosaicoAction,
+    has_selection: bool,
+) -> Result<ActionInspection, PluginError> {
+    let mut template = eval_selection_sections(&action.prompt, has_selection)?;
+    if template.total_asks == 0 {
+        template.asks.extend(standalone_ask(&action));
+    }
+    Ok(ActionInspection {
+        action,
+        ask_prompts: template.asks,
+        uses_selection: true,
+    })
+}
+
+fn standalone_ask(action: &MosaicoAction) -> Option<AskPromptSpec> {
+    let question = action.ask_question.as_deref()?.trim();
+    (!question.is_empty()).then(|| AskPromptSpec {
+        key: "ask_0".to_owned(),
+        question: question.to_owned(),
+    })
 }
 
 fn push_multiline_context_field(lines: &mut Vec<String>, label: &str, value: &str) {
@@ -282,7 +309,7 @@ pub fn render_action_prompt(
 
     // 1. Evaluate Mustache logic-less conditional sections in a single pass while
     //    preserving stable template-wide `ask_N` indices across stripped sections.
-    let section_evaluated = eval_selection_sections(template, has_selection)?;
+    let section_evaluated = eval_selection_sections(template, has_selection)?.text;
 
     // 2. Single-pass placeholder substitution (no re-scanning of substituted values).
     let selection_display = selection.map(|s| s.replace('\r', "")).unwrap_or_default();
@@ -358,28 +385,39 @@ pub fn render_action_prompt(
     Ok(collapse_excess_blank_lines(&out).trim().to_string())
 }
 
+struct EvaluatedTemplate {
+    text: String,
+    asks: Vec<AskPromptSpec>,
+    total_asks: usize,
+}
+
 /// Evaluates `{{#selection}}...{{/selection}}` and `{{^selection}}...{{/selection}}` in a single
 /// left-to-right pass, rejecting unclosed, nested, or stray tags, while tagging each non-empty
 /// `{ask:...}` with its stable template-wide index so stripped sections never shift indices.
-fn eval_selection_sections(input: &str, has_selection: bool) -> Result<String, PluginError> {
+fn eval_selection_sections(
+    input: &str,
+    has_selection: bool,
+) -> Result<EvaluatedTemplate, PluginError> {
     const POS_OPEN: &str = "{{#selection}}";
     const NEG_OPEN: &str = "{{^selection}}";
     const CLOSE: &str = "{{/selection}}";
 
-    let mut out = String::with_capacity(input.len() + 32);
+    let mut evaluated = EvaluatedTemplate {
+        text: String::with_capacity(input.len() + 32),
+        asks: Vec::new(),
+        total_asks: 0,
+    };
     let mut rest = input;
-    let mut next_ask_index = 0usize;
 
     fn annotate_asks(
         segment: &str,
         keep: bool,
-        next_ask_index: &mut usize,
-        out: &mut String,
+        evaluated: &mut EvaluatedTemplate,
     ) -> Result<(), PluginError> {
         let mut cursor = segment;
         while let Some(start) = cursor.find("{ask:") {
             if keep {
-                out.push_str(&cursor[..start]);
+                evaluated.text.push_str(&cursor[..start]);
             }
             let after_prefix = &cursor[start + 5..];
             let Some(end) = after_prefix.find('}') else {
@@ -390,19 +428,25 @@ fn eval_selection_sections(input: &str, has_selection: bool) -> Result<String, P
             let question = after_prefix[..end].trim();
             if question.is_empty() {
                 if keep {
-                    out.push_str(&cursor[start..start + 5 + end + 1]);
+                    evaluated.text.push_str(&cursor[start..start + 5 + end + 1]);
                 }
             } else {
-                let idx = *next_ask_index;
-                *next_ask_index += 1;
+                let idx = evaluated.total_asks;
+                evaluated.total_asks += 1;
                 if keep {
-                    out.push_str(&format!("{{ask:{idx}\x1F{question}}}"));
+                    evaluated
+                        .text
+                        .push_str(&format!("{{ask:{idx}\x1F{question}}}"));
+                    evaluated.asks.push(AskPromptSpec {
+                        key: format!("ask_{idx}"),
+                        question: question.to_owned(),
+                    });
                 }
             }
             cursor = &after_prefix[end + 1..];
         }
         if keep {
-            out.push_str(cursor);
+            evaluated.text.push_str(cursor);
         }
         Ok(())
     }
@@ -422,11 +466,11 @@ fn eval_selection_sections(input: &str, has_selection: bool) -> Result<String, P
         .min_by_key(|(i, _)| *i);
 
         let Some((idx, kind)) = earliest else {
-            annotate_asks(rest, true, &mut next_ask_index, &mut out)?;
+            annotate_asks(rest, true, &mut evaluated)?;
             break;
         };
 
-        annotate_asks(&rest[..idx], true, &mut next_ask_index, &mut out)?;
+        annotate_asks(&rest[..idx], true, &mut evaluated)?;
 
         if kind == 2 {
             return Err(PluginError::InvalidAction(
@@ -454,7 +498,7 @@ fn eval_selection_sections(input: &str, has_selection: bool) -> Result<String, P
 
         let trimmed_start = inner.strip_prefix('\n').unwrap_or(inner);
         let trimmed_inner = trimmed_start.strip_suffix('\n').unwrap_or(trimmed_start);
-        annotate_asks(trimmed_inner, keep, &mut next_ask_index, &mut out)?;
+        annotate_asks(trimmed_inner, keep, &mut evaluated)?;
 
         let after_close = &after_open[close_idx + CLOSE.len()..];
         rest = if !keep {
@@ -464,7 +508,7 @@ fn eval_selection_sections(input: &str, has_selection: bool) -> Result<String, P
         };
     }
 
-    Ok(out)
+    Ok(evaluated)
 }
 
 fn collapse_excess_blank_lines(input: &str) -> String {
@@ -668,6 +712,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(res, "Keep {ask:} and ok");
+    }
+
+    #[test]
+    fn invoked_schema_and_renderer_keep_the_active_branchs_original_keys() {
+        let action = MosaicoAction {
+            id: "review".into(), title: "Review".into(), ask_question: Some("Fallback".into()),
+            prompt: "{{#selection}}Quote: {ask:Quote label}{{/selection}}{{^selection}}Summary: {ask:Summary}{{/selection}}".into(),
+        };
+        for (selection, key, question, rendered) in [
+            (None, "ask_1", "Summary", "Summary: answer"),
+            (
+                Some("quoted text".to_owned()),
+                "ask_0",
+                "Quote label",
+                "Quote: answer",
+            ),
+        ] {
+            let schema = inspect_invoked_action(action.clone(), selection.is_some()).unwrap();
+            assert_eq!(
+                schema.ask_prompts,
+                [AskPromptSpec {
+                    key: key.into(),
+                    question: question.into()
+                }]
+            );
+            let mut context = ActionRenderContext {
+                selection,
+                ..Default::default()
+            };
+            let error = render_action_prompt(&action.prompt, &context).unwrap_err();
+            assert!(error.to_string().contains(key));
+            context.inputs.insert(key.into(), "answer".into());
+            assert_eq!(
+                render_action_prompt(&action.prompt, &context).unwrap(),
+                rendered
+            );
+        }
     }
 
     #[test]
