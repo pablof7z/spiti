@@ -95,21 +95,12 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
             XCTFail("Synthetic app window did not produce \(name)")
             return
         }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SpitiUIReview", isDirectory: true)
-            .appendingPathComponent(reviewID, isDirectory: true)
-            .appendingPathComponent("review-window-\(nextCapture).png")
-        guard let data = try? Data(contentsOf: url) else {
-            XCTFail("Could not read the app-rendered image for \(name)")
-            return
-        }
-        let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+        let attachment = XCTAttachment(string: "\(reviewID)/review-window-\(nextCapture).png")
         nextCapture += 1
-        attachment.name = "App-rendered Omnibar - \(name)"
         #else
         let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
         #endif
+        attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
     }
