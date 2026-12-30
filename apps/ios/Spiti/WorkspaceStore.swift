@@ -677,11 +677,16 @@ final class WorkspaceStore {
         localSettings.app.appearanceFontSize ?? .default
     }
 
+    var appContentWidthSetting: ContentWidthSetting {
+        localSettings.app.appearanceContentWidth ?? .default
+    }
+
     var appAppearanceSettings: AppearanceSettings {
         AppearanceSettings(
             bodyFont: appFontSetting,
             headingFont: appHeadingFontSetting,
-            fontSize: appFontSizeSetting
+            fontSize: appFontSizeSetting,
+            contentWidth: appContentWidthSetting
         )
     }
 
@@ -784,6 +789,13 @@ final class WorkspaceStore {
         localSettings = next
     }
 
+    func setAppContentWidth(_ width: ContentWidthSetting) throws {
+        var next = localSettings
+        LayeredSettingsResolver.setAppContentWidth(width, in: &next)
+        try localSettingsStore.save(next)
+        localSettings = next
+    }
+
     func setPersonalPathFont(_ font: FontSetting, forScopePath scopePath: String) throws {
         var next = localSettings
         LayeredSettingsResolver.setPersonalPathFont(
@@ -814,6 +826,19 @@ final class WorkspaceStore {
         var next = localSettings
         LayeredSettingsResolver.setPersonalPathFontSize(
             size,
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: &next,
+            shared: sharedPathSettings
+        )
+        try localSettingsStore.save(next)
+        localSettings = next
+    }
+
+    func setPersonalPathContentWidth(_ width: ContentWidthSetting, forScopePath scopePath: String) throws {
+        var next = localSettings
+        LayeredSettingsResolver.setPersonalPathContentWidth(
+            width,
             groupKey: settingsGroupKey,
             path: scopePath,
             local: &next,

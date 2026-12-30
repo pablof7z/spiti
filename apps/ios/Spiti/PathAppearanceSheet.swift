@@ -485,11 +485,16 @@ struct PathAppearanceContentView: View {
         resolved.fontSize.explicitShared ?? resolved.fontSize.inheritedForShared
     }
 
+    private var selectedContentWidth: ContentWidthSetting {
+        resolved.contentWidth.explicitShared ?? resolved.contentWidth.inheritedForShared
+    }
+
     private var previewAppearance: AppearanceSettings {
         AppearanceSettings(
             bodyFont: selectedBodyFont,
             headingFont: selectedHeadingFont,
-            fontSize: selectedFontSize
+            fontSize: selectedFontSize,
+            contentWidth: selectedContentWidth
         )
     }
 
@@ -525,6 +530,12 @@ struct PathAppearanceContentView: View {
                 FontSizeMenuRow(selection: Binding(
                     get: { selectedFontSize },
                     set: { applyFontSize($0) }
+                ))
+                .disabled(!canEditShared)
+
+                ContentWidthMenuRow(selection: Binding(
+                    get: { selectedContentWidth },
+                    set: { applyContentWidth($0) }
                 ))
                 .disabled(!canEditShared)
             }
@@ -577,6 +588,18 @@ struct PathAppearanceContentView: View {
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             errorMessage = "Couldn’t save font size."
+        }
+    }
+
+    private func applyContentWidth(_ width: ContentWidthSetting) {
+        guard canEditShared else { return }
+        errorMessage = nil
+        do {
+            try sync.setSharedPathContentWidth(width, for: target)
+            UISelectionFeedbackGenerator().selectionChanged()
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            errorMessage = "Couldn’t save content width."
         }
     }
 }

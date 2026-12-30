@@ -168,12 +168,59 @@ enum FontSizeSetting: String, CaseIterable, Equatable, Hashable, Sendable, Ident
 extension FontSizeSetting: Codable {
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        let raw = try container.decode(String.self)
-        guard let parsed = FontSizeSetting(rawValue: raw) else {
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "Invalid FontSizeSetting value"
-            )
+        guard let parsed = FontSizeSetting(rawValue: try container.decode(String.self)) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid FontSizeSetting value")
+        }
+        self = parsed
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum ContentWidthSetting: String, CaseIterable, Equatable, Hashable, Sendable, Identifiable {
+    case narrow = "narrow", `default` = "default", wide = "wide", full = "full"
+
+    var id: String { rawValue }
+
+    init?(rawValue: String) {
+        switch rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "narrow": self = .narrow
+        case "default", "standard", "normal", "medium": self = .default
+        case "wide": self = .wide
+        case "full", "full_width", "full-width": self = .full
+        default: return nil
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .narrow: return "Narrow"
+        case .default: return "Standard"
+        case .wide: return "Wide"
+        case .full: return "Full Width"
+        }
+    }
+
+    var maxWidth: CGFloat? {
+        switch self {
+        case .narrow: return 620
+        case .default: return 760
+        case .wide: return 960
+        case .full: return nil
+        }
+    }
+
+    var frameMaxWidth: CGFloat { maxWidth ?? .infinity }
+}
+
+extension ContentWidthSetting: Codable {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        guard let parsed = ContentWidthSetting(rawValue: try container.decode(String.self)) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ContentWidthSetting value")
         }
         self = parsed
     }
@@ -188,6 +235,7 @@ struct AppearanceSettings: Equatable, Hashable, Sendable {
     var bodyFont: FontSetting = .default
     var headingFont: HeadingFontSetting = .sameAsBody
     var fontSize: FontSizeSetting = .default
+    var contentWidth: ContentWidthSetting = .default
 
     static let `default` = AppearanceSettings()
 
@@ -366,8 +414,13 @@ struct SettingsNode: Equatable, Sendable {
         set { setAppearanceString(newValue?.rawValue, forKey: "font_size") }
     }
 
+    var appearanceContentWidth: ContentWidthSetting? {
+        get { appearanceString(forKey: "content_width").flatMap(ContentWidthSetting.init(rawValue:)) }
+        set { setAppearanceString(newValue?.rawValue, forKey: "content_width") }
+    }
+
     var hasAppearanceOverrides: Bool {
-        appearanceFont != nil || appearanceHeadingFont != nil || appearanceFontSize != nil
+        appearanceFont != nil || appearanceHeadingFont != nil || appearanceFontSize != nil || appearanceContentWidth != nil
     }
 
     var isHidden: Bool? {
@@ -587,12 +640,14 @@ struct ResolvedAppearance: Equatable, Sendable {
     let bodyFont: ResolvedSetting<FontSetting>
     let headingFont: ResolvedSetting<HeadingFontSetting>
     let fontSize: ResolvedSetting<FontSizeSetting>
+    let contentWidth: ResolvedSetting<ContentWidthSetting>
 
     var effective: AppearanceSettings {
         AppearanceSettings(
             bodyFont: bodyFont.value,
             headingFont: headingFont.value,
-            fontSize: fontSize.value
+            fontSize: fontSize.value,
+            contentWidth: contentWidth.value
         )
     }
 }
@@ -780,35 +835,25 @@ enum LayeredSettingsResolver {
         ResolvedAppearance(
             bodyFont: resolveFont(groupKey: groupKey, path: path, local: local, shared: shared),
             headingFont: resolveHeadingFont(groupKey: groupKey, path: path, local: local, shared: shared),
-            fontSize: resolveFontSize(groupKey: groupKey, path: path, local: local, shared: shared)
+            fontSize: resolveFontSize(groupKey: groupKey, path: path, local: local, shared: shared),
+            contentWidth: resolveContentWidth(groupKey: groupKey, path: path, local: local, shared: shared)
         )
     }
 
-    static func resolveFont(
-        groupKey: String,
-        path: String,
-        local: LocalSettingsDocument,
-        shared: [String: SettingsNode]
-    ) -> ResolvedFont {
+    static func resolveFont(groupKey: String, path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedFont {
         resolve(keyPath: \.appearanceFont, defaultValue: .default, groupKey: groupKey, path: path, local: local, shared: shared)
     }
 
-    static func resolveHeadingFont(
-        groupKey: String,
-        path: String,
-        local: LocalSettingsDocument,
-        shared: [String: SettingsNode]
-    ) -> ResolvedSetting<HeadingFontSetting> {
+    static func resolveHeadingFont(groupKey: String, path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedSetting<HeadingFontSetting> {
         resolve(keyPath: \.appearanceHeadingFont, defaultValue: .sameAsBody, groupKey: groupKey, path: path, local: local, shared: shared)
     }
 
-    static func resolveFontSize(
-        groupKey: String,
-        path: String,
-        local: LocalSettingsDocument,
-        shared: [String: SettingsNode]
-    ) -> ResolvedSetting<FontSizeSetting> {
+    static func resolveFontSize(groupKey: String, path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedSetting<FontSizeSetting> {
         resolve(keyPath: \.appearanceFontSize, defaultValue: .default, groupKey: groupKey, path: path, local: local, shared: shared)
+    }
+
+    static func resolveContentWidth(groupKey: String, path: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) -> ResolvedSetting<ContentWidthSetting> {
+        resolve(keyPath: \.appearanceContentWidth, defaultValue: .default, groupKey: groupKey, path: path, local: local, shared: shared)
     }
 
     private static func resolveEffective<Value: Equatable>(
@@ -877,6 +922,10 @@ enum LayeredSettingsResolver {
 
     static func setAppFontSize(_ size: FontSizeSetting, in local: inout LocalSettingsDocument) {
         setAppValue(size, keyPath: \.appearanceFontSize, defaultValue: .default, in: &local)
+    }
+
+    static func setAppContentWidth(_ width: ContentWidthSetting, in local: inout LocalSettingsDocument) {
+        setAppValue(width, keyPath: \.appearanceContentWidth, defaultValue: .default, in: &local)
     }
 
     static func setPersonalPathValue<Value: Equatable & Sendable>(
@@ -961,21 +1010,15 @@ enum LayeredSettingsResolver {
     }
 
     static func setPersonalPathFontSize(
-        _ size: FontSizeSetting,
-        groupKey: String,
-        path: String,
-        local: inout LocalSettingsDocument,
-        shared: [String: SettingsNode]
+        _ size: FontSizeSetting, groupKey: String, path: String, local: inout LocalSettingsDocument, shared: [String: SettingsNode]
     ) {
-        setPersonalPathValue(
-            size,
-            keyPath: \.appearanceFontSize,
-            defaultValue: .default,
-            groupKey: groupKey,
-            path: path,
-            local: &local,
-            shared: shared
-        )
+        setPersonalPathValue(size, keyPath: \.appearanceFontSize, defaultValue: .default, groupKey: groupKey, path: path, local: &local, shared: shared)
+    }
+
+    static func setPersonalPathContentWidth(
+        _ width: ContentWidthSetting, groupKey: String, path: String, local: inout LocalSettingsDocument, shared: [String: SettingsNode]
+    ) {
+        setPersonalPathValue(width, keyPath: \.appearanceContentWidth, defaultValue: .default, groupKey: groupKey, path: path, local: &local, shared: shared)
     }
 
     /// Computes the directory path and next `SettingsNode?` to persist for a shared path appearance edit.
@@ -1048,6 +1091,14 @@ enum LayeredSettingsResolver {
         shared: [String: SettingsNode]
     ) -> (directoryPath: String, node: SettingsNode?) {
         updatedSharedDirectoryNode(size, keyPath: \.appearanceFontSize, defaultValue: .default, target: target, shared: shared)
+    }
+
+    static func updatedSharedDirectoryNodeForContentWidth(
+        _ width: ContentWidthSetting,
+        target: SettingsPathTarget,
+        shared: [String: SettingsNode]
+    ) -> (directoryPath: String, node: SettingsNode?) {
+        updatedSharedDirectoryNode(width, keyPath: \.appearanceContentWidth, defaultValue: .default, target: target, shared: shared)
     }
 
     /// Reads the root `.settings.json` node using `"/"` (or any normalized root key).

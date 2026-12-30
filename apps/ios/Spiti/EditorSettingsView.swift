@@ -36,6 +36,10 @@ struct EditorSettingsView: View {
         store.appFontSizeSetting
     }
 
+    private var currentAppContentWidth: ContentWidthSetting {
+        store.appContentWidthSetting
+    }
+
     private struct PathOverrideEntry: Identifiable {
         let scopePath: String
         let resolved: ResolvedAppearance
@@ -105,6 +109,19 @@ struct EditorSettingsView: View {
                             UISelectionFeedbackGenerator().selectionChanged()
                         } catch {
                             errorMessage = "Couldn’t save font size."
+                        }
+                    }
+                ))
+
+                ContentWidthMenuRow(selection: Binding(
+                    get: { currentAppContentWidth },
+                    set: { newWidth in
+                        errorMessage = nil
+                        do {
+                            try store.setAppContentWidth(newWidth)
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        } catch {
+                            errorMessage = "Couldn’t save content width."
                         }
                     }
                 ))
@@ -233,6 +250,9 @@ struct EditorSettingsView: View {
         if let size = resolved.fontSize.explicitShared {
             parts.append(size.displayName)
         }
+        if let width = resolved.contentWidth.explicitShared {
+            parts.append(width.displayName)
+        }
         return parts.joined(separator: " · ")
     }
 }
@@ -267,6 +287,39 @@ struct FontSizeMenuRow: View {
         .accessibilityLabel("Font Size")
         .accessibilityValue(selection.displayName)
         .accessibilityIdentifier("appearance-font-size-picker")
+    }
+}
+
+struct ContentWidthMenuRow: View {
+    @Binding var selection: ContentWidthSetting
+
+    var body: some View {
+        Menu {
+            Picker("Content Width", selection: $selection) {
+                ForEach(ContentWidthSetting.allCases) { width in
+                    Text(width.displayName).tag(width)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            LabeledContent {
+                HStack(spacing: 4) {
+                    Text(selection.displayName)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.footnote.weight(.semibold))
+                }
+                .foregroundStyle(HighContrastTint.secondaryText)
+            } label: {
+                Text("Content Width")
+                    .foregroundStyle(.primary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Content Width")
+        .accessibilityValue(selection.displayName)
+        .accessibilityIdentifier("appearance-content-width-picker")
     }
 }
 

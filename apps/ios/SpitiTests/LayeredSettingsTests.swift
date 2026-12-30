@@ -240,4 +240,78 @@ final class LayeredSettingsTests: XCTestCase {
         // Second prune for same group is a no-op
         XCTAssertFalse(doc.pruneGroup(groupA))
     }
+
+    func testContentWidthParsingCodableDefaultsAndLayeredResolution() throws {
+        // Parsing aliases and defaults
+        XCTAssertEqual(ContentWidthSetting(rawValue: "narrow"), .narrow)
+        XCTAssertEqual(ContentWidthSetting(rawValue: "default"), .default)
+        XCTAssertEqual(ContentWidthSetting(rawValue: "standard"), .default)
+        XCTAssertEqual(ContentWidthSetting(rawValue: "normal"), .default)
+        XCTAssertEqual(ContentWidthSetting(rawValue: "medium"), .default)
+        XCTAssertEqual(ContentWidthSetting(rawValue: "wide"), .wide)
+        XCTAssertEqual(ContentWidthSetting(rawValue: "full"), .full)
+        XCTAssertEqual(ContentWidthSetting(rawValue: "full_width"), .full)
+        XCTAssertEqual(ContentWidthSetting(rawValue: "full-width"), .full)
+        XCTAssertNil(ContentWidthSetting(rawValue: "huge"))
+
+        XCTAssertEqual(ContentWidthSetting.narrow.maxWidth, 620)
+        XCTAssertEqual(ContentWidthSetting.default.maxWidth, 760)
+        XCTAssertEqual(ContentWidthSetting.wide.maxWidth, 960)
+        XCTAssertNil(ContentWidthSetting.full.maxWidth)
+        XCTAssertEqual(ContentWidthSetting.full.frameMaxWidth, .infinity)
+        XCTAssertEqual(AppearanceSettings.default.contentWidth, .default)
+
+        // Codable round-trip including alias decoding
+        let encoded = try JSONEncoder().encode(ContentWidthSetting.wide)
+        XCTAssertEqual(String(data: encoded, encoding: .utf8), "\"wide\"")
+        let decoded = try JSONDecoder().decode(ContentWidthSetting.self, from: encoded)
+        XCTAssertEqual(decoded, .wide)
+        let decodedAlias = try JSONDecoder().decode(ContentWidthSetting.self, from: Data("\"full-width\"".utf8))
+        XCTAssertEqual(decodedAlias, .full)
+
+        // App-level setting, pruning on .default, and hasAppearanceOverrides
+        var local = LocalSettingsDocument()
+        XCTAssertFalse(local.app.hasAppearanceOverrides)
+        LayeredSettingsResolver.setAppContentWidth(.wide, in: &local)
+        XCTAssertEqual(local.app.appearanceContentWidth, .wide)
+        XCTAssertTrue(local.app.hasAppearanceOverrides)
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveAppearance(groupKey: groupKey, path: "/notes/a", local: local, shared: [:]).effective.contentWidth,
+            .wide
+        )
+
+        // Shared root overrides app-level default; deeper shared path overrides root
+        var rootNode = SettingsNode()
+        rootNode.appearanceContentWidth = .narrow
+        var shared: [String: SettingsNode] = ["/": rootNode]
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveContentWidth(groupKey: groupKey, path: "/notes/a", local: local, shared: shared).value,
+            .narrow
+        )
+
+        let docsTarget = SettingsPathTarget(scopePath: "/docs", isDirectory: true, displayTitle: "/docs")
+        let fullUpdate = LayeredSettingsResolver.updatedSharedDirectoryNodeForContentWidth(.full, target: docsTarget, shared: shared)
+        XCTAssertEqual(fullUpdate.node?.appearanceContentWidth, .full)
+        shared["/docs"] = fullUpdate.node
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveAppearance(groupKey: groupKey, path: "/docs/spec", local: local, shared: shared).effective.contentWidth,
+            .full
+        )
+
+        // Personal path override stores when differing from inherited, prunes when matching inherited
+        LayeredSettingsResolver.setPersonalPathContentWidth(.wide, groupKey: groupKey, path: "/docs", local: &local, shared: shared)
+        XCTAssertEqual(local.groupPaths[groupKey]?["/docs"]?.appearanceContentWidth, .wide)
+        LayeredSettingsResolver.setPersonalPathContentWidth(.full, groupKey: groupKey, path: "/docs", local: &local, shared: shared)
+        XCTAssertNil(local.groupPaths[groupKey])
+
+        // Setting shared /docs back to inherited (.narrow) prunes the node
+        let prunedShared = LayeredSettingsResolver.updatedSharedDirectoryNodeForContentWidth(.narrow, target: docsTarget, shared: shared)
+        XCTAssertNil(prunedShared.node)
+
+        // Resetting app-level content width to .default prunes local.app
+        LayeredSettingsResolver.setAppContentWidth(.default, in: &local)
+        XCTAssertNil(local.app.appearanceContentWidth)
+        XCTAssertFalse(local.app.hasAppearanceOverrides)
+        XCTAssertTrue(local.app.isEmpty)
+    }
 }

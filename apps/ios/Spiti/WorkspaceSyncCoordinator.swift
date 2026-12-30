@@ -267,6 +267,15 @@ final class WorkspaceSyncCoordinator {
         try commitSharedPathSettingsUpdate(update)
     }
 
+    func setSharedPathContentWidth(_ width: ContentWidthSetting, for target: SettingsPathTarget) throws {
+        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForContentWidth(
+            width,
+            target: target,
+            shared: store.sharedPathSettings
+        )
+        try commitSharedPathSettingsUpdate(update)
+    }
+
     func setSharedPathHidden(_ hidden: Bool, for target: SettingsPathTarget) throws {
         guard let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(
             hidden,
