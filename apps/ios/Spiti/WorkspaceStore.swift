@@ -1548,10 +1548,6 @@ final class WorkspaceStore {
         visibleNoteStack.removeAll { $0.token == token }
         visibleNoteStack.append((token: token, path: path))
         launcherHistory.recordUse(target: LauncherRanker.pathTarget(forStoragePath: path, pathCatalog: pathCatalog))
-        MainThreadHitchWatchdog.shared.recordBreadcrumb(
-            category: "navigation",
-            detail: "Opened \(URL(fileURLWithPath: path).lastPathComponent)"
-        )
         if isAppActive {
             markNoteSeen(path: path)
         }
@@ -1671,10 +1667,6 @@ final class WorkspaceStore {
                 guard !Task.isCancelled else { return }
                 folderUnavailable = false
                 if changed || forceReload {
-                    MainThreadHitchWatchdog.shared.recordBreadcrumb(
-                        category: "sync",
-                        detail: changed ? "Reconciled folder changes" : "Reloaded workspace"
-                    )
                     try await reloadAsync()
                 }
                 if changed && notifyExternalEdit {
@@ -2758,10 +2750,6 @@ final class WorkspaceStore {
     ) throws -> String {
         try beforeSave?(newText)
         let backlinks = try notes.saveNote(path: path, markdown: newText)
-        MainThreadHitchWatchdog.shared.recordBreadcrumb(
-            category: "save",
-            detail: "Saved \(URL(fileURLWithPath: path).lastPathComponent)"
-        )
         recordLocalFolderWrite(relativePath: path, expectedByteCount: newText.utf8.count)
         let savedText = resolvedSavedText(for: path, fallback: newText)
         didWrite(recordAndMergeBacklinks(primary: [path: savedText], backlinks: backlinks))

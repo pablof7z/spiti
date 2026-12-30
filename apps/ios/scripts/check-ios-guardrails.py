@@ -1636,12 +1636,10 @@ SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/Spiti/MermaidFlowchart.swift": 1434,
     "apps/ios/Spiti/LayeredSettings.swift": 1424,
     "apps/ios/Spiti/WorkspaceSidebarTree.swift": 1407,
-    "apps/ios/Spiti/PerformanceDiagnosticsView.swift": 1386,
     "apps/ios/Spiti/SegmentedDocumentCodec.swift": 1319,
     "apps/ios/Spiti/SegmentedChecklistSection.swift": 1287,
     "apps/ios/Spiti/SpitiReviewFixtures.swift": 1236,
     "apps/ios/SpitiPluginKit/Sources/SpitiPluginKit/SpitiPlugin.swift": 1234,
-    "apps/ios/Spiti/PerformanceDiagnostics.swift": 1106,
     "apps/ios/Spiti/KanbanBoardView.swift": 1078,
     "apps/ios/Spiti/WorkspaceNavigator.swift": 1066,
     "plugins/pad/SpitiPadPlugin/Sources/SpitiPadPlugin/PadUIPlugin.swift": 1063,
@@ -2034,7 +2032,6 @@ def print_diff_hazards(root: pathlib.Path, base_ref: str) -> int:
 
 BIG_O_HEAVY_ALLOC_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/AudioPlaybackCoordinator.swift": 1,
-    "apps/ios/Spiti/MainThreadHitchWatchdog.swift": 1,
     "plugins/terminal/SpitiTerminalPlugin/Sources/SpitiTerminalPlugin/TerminalCwdResolver.swift": 1,
 }
 
@@ -2054,7 +2051,6 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/ParameterizedCommandCatalog.swift": 1,
     "apps/ios/Spiti/PathAppearanceSheet.swift": 1,
     "apps/ios/Spiti/PathQuickActionsSettingsView.swift": 1,
-    "apps/ios/Spiti/PerformanceDiagnostics.swift": 2,
     "apps/ios/Spiti/Plugins/SpitiPluginHost.swift": 4,
     "apps/ios/Spiti/SegmentedDocumentCodec.swift": 9,
     "apps/ios/Spiti/SegmentedEditorNavigation.swift": 1,
@@ -2278,7 +2274,6 @@ TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/EditorAnnotationsOverlay.swift": 1,
     "apps/ios/Spiti/IdleRenderReview.swift": 1,
     "apps/ios/Spiti/LiveCollaboration.swift": 3,
-    "apps/ios/Spiti/MainThreadHitchWatchdog.swift": 1,
     "apps/ios/Spiti/MarkdownInlineTextView.swift": 1,
     "apps/ios/Spiti/NoteIconEditor.swift": 1,
     "apps/ios/Spiti/NotesFolder.swift": 1,

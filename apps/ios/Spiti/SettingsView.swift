@@ -18,7 +18,6 @@ enum SettingsDestination: Hashable {
     case browser // Mac Catalyst only
     case nostr
     case plugin(String)
-    case advanced
 
     var scope: SettingsDestinationScope {
         switch self {
@@ -26,7 +25,7 @@ enum SettingsDestination: Hashable {
             return .workspace
         case .plugin(let id):
             return .workspacePlugin(id)
-        case .profile, .editor, .quickCapture, .storage, .browser, .nostr, .advanced:
+        case .profile, .editor, .quickCapture, .storage, .browser, .nostr:
             return .app
         }
     }
@@ -179,18 +178,6 @@ enum SettingsCatalog {
             )
         }
 
-        generalRows.append(
-            SettingsRowDescriptor(
-                destination: .advanced,
-                accessibilityIdentifier: "settings-advanced-row",
-                presentation: .icon(
-                    systemImage: "gearshape.2.fill",
-                    color: Color(.secondaryLabel),
-                    title: "Advanced"
-                )
-            )
-        )
-
         return [
             profileSection,
             SettingsSectionDescriptor(id: "general", rows: generalRows),
@@ -262,12 +249,6 @@ struct SettingsView: View {
             } else {
                 compactBody(sections: sections, pluginEntriesByID: pluginEntriesByID)
             }
-        }
-        .onAppear {
-            MainThreadHitchWatchdog.shared.recordBreadcrumb(
-                category: "settings",
-                detail: "Opened Settings"
-            )
         }
     }
 
@@ -535,8 +516,6 @@ struct SettingsView: View {
             } else {
                 ContentUnavailableView("Unavailable", systemImage: "gearshape")
             }
-        case .advanced:
-            AdvancedSettingsView()
         }
     }
 }

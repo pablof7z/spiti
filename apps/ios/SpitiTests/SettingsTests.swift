@@ -333,7 +333,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(macShared[0].rows.map(\.accessibilityIdentifier), ["settings-profile-row"])
         XCTAssertEqual(
             macShared[1].rows.map(\.destination),
-            [.groups, .editor, .storage, .browser, .nostr, .plugin("mosaico"), .advanced]
+            [.groups, .editor, .storage, .browser, .nostr, .plugin("mosaico")]
         )
         XCTAssertEqual(
             macShared[1].rows.map(\.accessibilityIdentifier),
@@ -344,7 +344,6 @@ final class SettingsTests: XCTestCase {
                 "settings-browser-row",
                 "settings-nostr-row",
                 "settings-plugin-mosaico-row",
-                "settings-advanced-row",
             ]
         )
         if case .icon(_, _, let title, let detail, let stacks) = macShared[1].rows[0].presentation {
@@ -365,7 +364,7 @@ final class SettingsTests: XCTestCase {
         )
         XCTAssertEqual(
             iosLocal[1].rows.map(\.destination),
-            [.editor, .quickCapture, .nostr, .advanced]
+            [.editor, .quickCapture, .nostr]
         )
         if case .profile(_, let subtitle, _) = iosLocal[0].rows[0].presentation {
             XCTAssertEqual(subtitle, "Name & Avatar")

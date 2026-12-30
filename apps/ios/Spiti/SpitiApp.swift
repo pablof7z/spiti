@@ -421,12 +421,11 @@ struct SpitiApp: App {
         pool.registerPoolAppCommands()
         SpitiMacAppDelegate.bindPool(pool)
         #endif
+        #if !targetEnvironment(macCatalyst)
         if !SpitiAppPreferences.isRunningUnitTestHost && !ProcessInfo.isBenchmarkIsolated {
-            MainThreadHitchWatchdog.shared.configure(preferences: prefs)
-            #if !targetEnvironment(macCatalyst)
             CaptureBackgroundDrain.register(pool: pool, drainer: captureDrainer)
-            #endif
         }
+        #endif
         _pool = StateObject(wrappedValue: pool)
     }
 
@@ -540,14 +539,6 @@ struct SpitiApp: App {
                 .frame(minWidth: 660, minHeight: 460)
         }
         .defaultSize(width: 720, height: 520)
-
-        WindowGroup("Performance Dashboard", id: "performance-dashboard") {
-            NavigationStack {
-                PerformanceDiagnosticsView()
-            }
-            .frame(minWidth: 720, minHeight: 540)
-        }
-        .defaultSize(width: 980, height: 700)
 
         WindowGroup("Lightbox", id: "lightbox") {
             MacLightboxWindowHost()

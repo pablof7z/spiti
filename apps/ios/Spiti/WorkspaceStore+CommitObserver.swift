@@ -14,12 +14,8 @@ extension WorkspaceStore {
                 await localNotes.subscribeCommitRevisions(observer: observer)
             }
             do {
-                for try await rev in stream {
+                for try await _ in stream {
                     guard !Task.isCancelled, let self else { break }
-                    MainThreadHitchWatchdog.shared.recordBreadcrumb(
-                        category: "sync",
-                        detail: "Applied commit rev \(rev)"
-                    )
                     await self.reconcileFolderAsync(forceReload: true, notifyExternalEdit: false)
                 }
             } catch {}
