@@ -1,3 +1,4 @@
+import NotesPeer
 import SpitiPluginKit
 import SwiftUI
 import UIKit
@@ -1819,24 +1820,12 @@ final class LauncherDrillDownTests: XCTestCase {
             steps: [CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .literal(.string("https://keep.example.com"))])]
         )
 
-        for pipeline in [cmd1, cmd2, cmd3] {
-            let schemas = await store.commandCatalog.resolveStepSchemas([pipeline.steps[0].schemaInput(for: openDesc.parameters)])
-            XCTAssertTrue(CompositeCommandRegistry.shared.save(pipeline, descriptor: { _ in openDesc }, schemas: schemas))
+        let paths = try [cmd1, cmd2, cmd3].map { pipeline in
+            try WorkspaceCommandFileBridge.create(pipeline, descriptor: { _ in openDesc }, in: store.notes)
         }
-        defer {
-            for pipeline in [cmd1, cmd2, cmd3] {
-                CompositeCommandRegistry.shared.delete(id: pipeline.id)
-            }
-        }
-
-        // Pin cmd1 and assign a custom hotkey to cmd2 so we verify cleanup on deletion.
-        let target1 = CommandTarget.pipeline(id: cmd1.id)
-        let target2 = CommandTarget.pipeline(id: cmd2.id)
-        store.launcherPins.togglePin(target1)
-        XCTAssertTrue(store.launcherPins.isPinned(target1))
-        let testBinding = HotkeyBinding(key: .character("9"), modifiers: [.command, .option, .shift])
-        KeymapStore.shared.setBinding(testBinding, for: target2, title: cmd2.title)
-        XCTAssertEqual(KeymapStore.shared.binding(for: target2), testBinding)
+        let cell = CommandPinCell.directory(at: "/projects")
+        let empty = try store.notes.readCommandPinCell(cell: cell)
+        _ = try store.writeCommandPins([paths[0]], against: CommandPinSnapshot(source: cell, value: empty))
 
         // 1. Prompting commands.delete opens straight into multi-select command picker.
         let deleteDesc = BuiltInExecutableCommands.deleteCommand
@@ -1868,7 +1857,7 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertEqual(singleReturnSession.activate(row: row1, via: .select), .execute(refreshSelectorID: nil))
         XCTAssertEqual(
             singleReturnSession.boundArguments[DeleteCommandArgs.command],
-            .array([.string(cmd1.id.uuidString.lowercased())])
+            .array([.string(paths[0])])
         )
 
         // 3. Toggling row1 and row2 with Space/tap (.toggle) checks both, then Return commits both!
@@ -1883,7 +1872,7 @@ final class LauncherDrillDownTests: XCTestCase {
         let committedValue = try XCTUnwrap(session.boundArguments[DeleteCommandArgs.command])
         XCTAssertEqual(
             committedValue,
-            .array([.string(cmd1.id.uuidString.lowercased()), .string(cmd2.id.uuidString.lowercased())])
+            .array([.string(paths[0]), .string(paths[1])])
         )
         XCTAssertEqual(
             store.commandCatalog.formattedTitle(
@@ -1893,7 +1882,7 @@ final class LauncherDrillDownTests: XCTestCase {
             "Delete Open Docs, Open Blog"
         )
 
-        // 4. Executing commands.delete removes both selected saved commands, their pins, and their hotkeys, while keeping cmd3.
+        // 4. Delete the two selected files and retain the path pin for repair.
         let workspace = WorkspaceRootView(
             store: store,
             sync: WorkspaceSyncCoordinator(store: store, sharingEnabled: false),
@@ -1907,11 +1896,12 @@ final class LauncherDrillDownTests: XCTestCase {
             canPrompt: false
         )
         XCTAssertTrue(dispatchResult.isExecuted, "commands.delete must execute cleanly: \(dispatchResult)")
-        XCTAssertNil(CompositeCommandRegistry.shared.pipeline(id: cmd1.id))
-        XCTAssertNil(CompositeCommandRegistry.shared.pipeline(id: cmd2.id))
-        XCTAssertNotNil(CompositeCommandRegistry.shared.pipeline(id: cmd3.id), "Unselected saved command must remain")
-        XCTAssertFalse(store.launcherPins.isPinned(target1), "Pin for deleted saved command must be removed")
-        XCTAssertNil(KeymapStore.shared.binding(for: target2), "Hotkey for deleted saved command must be removed")
+        XCTAssertNil(store.commandCatalog.savedCommand(id: paths[0]))
+        XCTAssertNil(store.commandCatalog.savedCommand(id: paths[1]))
+        XCTAssertNotNil(store.commandCatalog.savedCommand(id: paths[2]), "Unselected saved command must remain")
+        let pins = store.resolvedPinnedCommands(in: CanonicalLogicalPath("/projects/trip"))
+        XCTAssertEqual(pins.map(\.commandID), [paths[0]])
+        XCTAssertEqual(pins.map { store.commandCatalog.displayTitle(for: $0) }, ["Unavailable Saved Command"])
     }
 
     func testEditUserCommandRenamesAndUpdatesIconsAndSurfacesInCatalog() async throws {
@@ -1927,14 +1917,9 @@ final class LauncherDrillDownTests: XCTestCase {
             title: "Open Docs",
             steps: [CommandPipelineStep(commandID: CommandID.openURI, arguments: ["uri": .literal(.string("https://docs.example.com"))])]
         )
-        let schemas = await store.commandCatalog.resolveStepSchemas([saved.steps[0].schemaInput(for: openDesc.parameters)])
-        XCTAssertTrue(CompositeCommandRegistry.shared.save(saved, descriptor: { _ in openDesc }, schemas: schemas))
-        defer { CompositeCommandRegistry.shared.delete(id: saved.id) }
-
-        let target = CommandTarget.pipeline(id: saved.id)
-        let testBinding = HotkeyBinding(key: .character("8"), modifiers: [.command, .option, .shift])
-        KeymapStore.shared.setBinding(testBinding, for: target, title: saved.title)
-        defer { KeymapStore.shared.reset(target) }
+        let path = try WorkspaceCommandFileBridge.create(saved, descriptor: { _ in openDesc }, in: store.notes)
+        let beforeEdit = try WorkspaceCommandFileBridge.read(path, from: store.notes)
+        let target = CommandTarget.command(id: path)
 
         // 1. Prompting commands.edit opens straight into single-select command picker.
         let editDesc = BuiltInExecutableCommands.editCommand
@@ -1968,7 +1953,7 @@ final class LauncherDrillDownTests: XCTestCase {
         XCTAssertNil(row.isMultiSelectChecked)
         XCTAssertEqual(session.activate(row: row, via: .select), .execute(refreshSelectorID: nil))
         let boundCommandValue = try XCTUnwrap(session.boundArguments[EditCommandArgs.command])
-        XCTAssertEqual(boundCommandValue, .string(saved.id.uuidString.lowercased()))
+        XCTAssertEqual(boundCommandValue, .string(path))
         XCTAssertEqual(
             store.commandCatalog.formattedTitle(
                 canonicalCommandID: CommandID.editCommand,
@@ -1999,15 +1984,16 @@ final class LauncherDrillDownTests: XCTestCase {
             canPrompt: false
         )
         XCTAssertTrue(emojiResult.isExecuted, "commands.edit must execute cleanly: \(emojiResult)")
-        let afterEmoji = try XCTUnwrap(CompositeCommandRegistry.shared.pipeline(id: saved.id))
+        let afterEmoji = try WorkspaceCommandFileBridge.read(path, from: store.notes)
         XCTAssertEqual(afterEmoji.title, "API Reference")
         XCTAssertEqual(afterEmoji.icon, "🚀")
-        XCTAssertEqual(KeymapStore.shared.title(for: target), "API Reference")
+        XCTAssertEqual(afterEmoji.id, beforeEdit.id)
+        XCTAssertNotEqual(afterEmoji.revision, beforeEdit.revision)
+        XCTAssertEqual(afterEmoji.steps.map(\.arguments), beforeEdit.steps.map(\.arguments))
 
-        let emojiLauncherCmd = catalog.makePipelineCommand(afterEmoji)
+        let emojiLauncherCmd = try XCTUnwrap(catalog.globalCommand(for: target))
         XCTAssertEqual(emojiLauncherCmd.descriptor.title, "API Reference")
         XCTAssertEqual(emojiLauncherCmd.descriptor.emojiIcon, "🚀")
-        XCTAssertEqual(emojiLauncherCmd.descriptor.systemImage, openDesc.systemImage)
         XCTAssertEqual(
             displayCache.resolvedIcon(for: LauncherItem(kind: .command(descriptor: emojiLauncherCmd.descriptor)), in: store),
             .emoji("🚀")
@@ -2022,11 +2008,11 @@ final class LauncherDrillDownTests: XCTestCase {
             canPrompt: false
         )
         XCTAssertTrue(symbolResult.isExecuted, "commands.edit must update SF Symbol icon cleanly: \(symbolResult)")
-        let afterSymbol = try XCTUnwrap(CompositeCommandRegistry.shared.pipeline(id: saved.id))
+        let afterSymbol = try WorkspaceCommandFileBridge.read(path, from: store.notes)
         XCTAssertEqual(afterSymbol.title, "API Reference")
         XCTAssertEqual(afterSymbol.icon, "bolt.fill")
 
-        let symbolLauncherCmd = catalog.makePipelineCommand(afterSymbol)
+        let symbolLauncherCmd = try XCTUnwrap(catalog.globalCommand(for: target))
         XCTAssertNil(symbolLauncherCmd.descriptor.emojiIcon)
         XCTAssertEqual(symbolLauncherCmd.descriptor.systemImage, "bolt.fill")
         XCTAssertEqual(
@@ -2034,7 +2020,7 @@ final class LauncherDrillDownTests: XCTestCase {
             .system("bolt.fill")
         )
 
-        // 4. Clearing icon falls back to the step's default SF Symbol.
+        // 4. Clearing icon restores the saved-command default.
         let clearResult = await dispatcher.dispatchEditCommand(
             .interactive(arguments: [
                 EditCommandArgs.command: boundCommandValue,
@@ -2043,14 +2029,14 @@ final class LauncherDrillDownTests: XCTestCase {
             canPrompt: false
         )
         XCTAssertTrue(clearResult.isExecuted)
-        let afterClear = try XCTUnwrap(CompositeCommandRegistry.shared.pipeline(id: saved.id))
+        let afterClear = try WorkspaceCommandFileBridge.read(path, from: store.notes)
         XCTAssertNil(afterClear.icon)
-        let clearedLauncherCmd = catalog.makePipelineCommand(afterClear)
+        let clearedLauncherCmd = try XCTUnwrap(catalog.globalCommand(for: target))
         XCTAssertNil(clearedLauncherCmd.descriptor.emojiIcon)
-        XCTAssertEqual(clearedLauncherCmd.descriptor.systemImage, openDesc.systemImage)
+        XCTAssertEqual(clearedLauncherCmd.descriptor.systemImage, "pin.fill")
         XCTAssertEqual(
             displayCache.resolvedIcon(for: LauncherItem(kind: .command(descriptor: clearedLauncherCmd.descriptor)), in: store),
-            .system(openDesc.systemImage)
+            .system("pin.fill")
         )
 
         // 5. Non-interactive call with neither name nor icon fails explicitly.
