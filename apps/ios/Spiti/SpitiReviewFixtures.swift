@@ -80,6 +80,11 @@ enum SpitiReviewFixtures {
     }
     #endif
 
+    private static var isUnlinkedCommandReview: Bool {
+        UIReviewScenario.current == .sidebarShowcase
+            && ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_UNLINKED_COMMANDS"] == "1"
+    }
+
     static var downloadStatus: WorkspaceDownload.Status? {
         guard reviewStorageDirectory() != nil,
               UIReviewScenario.current == .sampleWorkspace,
@@ -263,7 +268,7 @@ enum SpitiReviewFixtures {
             || scenario == .typingPerfLarge
             || scenario == .typingPerfLinklist
             || scenario == .padShowcase,
-           store.groupName == nil {
+           store.groupName == nil, !isUnlinkedCommandReview {
             let notes = store.notes
             try? store.setDisplayName("Alex")
             try? notes.createGroup(name: "Household", displayName: "Alex", localFixture: true)

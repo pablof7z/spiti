@@ -34,12 +34,15 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func launchSidebarShowcase() -> XCUIApplication {
+    private func launchSidebarShowcase(unlinkedCommands: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = makeApplication()
         let reviewID = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = reviewID
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        if unlinkedCommands {
+            app.launchEnvironment["SPITI_UI_REVIEW_UNLINKED_COMMANDS"] = "1"
+        }
         app.launchArguments = ["--ui-review-id", reviewID, "--ui-review-scenario", "sidebar-showcase"]
         app.launch()
         #if os(macOS)
@@ -634,7 +637,7 @@ final class OmnibarBDDWorkflowTests: XCTestCase {
         throw XCTSkip("Exercises Mac Catalyst commands.edit and commands.delete flows.")
         #else
         // Given a clean workspace
-        let app = launchSidebarShowcase()
+        let app = launchSidebarShowcase(unlinkedCommands: true)
 
         func saveQuickCommand(baseQuery: String, savedName: String) {
             _ = openOmnibar(in: app)

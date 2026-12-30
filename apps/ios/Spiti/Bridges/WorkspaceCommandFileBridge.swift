@@ -108,13 +108,20 @@ enum WorkspaceCommandFileBridge {
     }
 
     static func rename(_ command: SavedCommand, to title: String, in notes: LocalNotes) throws {
+        try updateMetadata(command, title: title, icon: nil, replaceIcon: false, in: notes)
+    }
+
+    static func updateMetadata(
+        _ command: SavedCommand, title: String?, icon: String?, replaceIcon: Bool, in notes: LocalNotes
+    ) throws {
         let file = try notes.readCommandFile(path: command.id)
         guard file.revision == command.revision.revision else { throw FileError.changed }
         let value = try JSONDecoder().decode(CommandValue.self, from: Data(file.document.utf8))
         guard case .object(var document) = value, case .object(var body) = document["body"] else {
             throw FileError.needsRepair
         }
-        body["title"] = .string(title)
+        if let title { body["title"] = .string(title) }
+        if replaceIcon { body["icon"] = CommandPipeline.normalizedIcon(icon).map(CommandValue.string) }
         document["body"] = .object(body)
         let data = try JSONEncoder().encode(CommandValue.object(document))
         _ = try notes.replaceCommandFile(
