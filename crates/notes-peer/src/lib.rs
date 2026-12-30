@@ -7,7 +7,6 @@ pub mod frontmatter;
 pub mod group;
 mod group_mobile;
 pub mod history;
-pub mod ignore_rules;
 pub mod layouts;
 pub use history::{
     NoteMetadata, USER_SAVE_COMMIT_MESSAGE, extract_note_metadata, note_created_at_ms,

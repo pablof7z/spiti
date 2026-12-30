@@ -1615,6 +1615,9 @@ mod tests {
             &pre,
             &post,
         );
-        assert_eq!(rewritten, "Before ![[photo.png]] and [[../archive/b]] after");
+        assert_eq!(
+            rewritten,
+            "Before ![[photo.png]] and [[../archive/b]] after"
+        );
     }
 }

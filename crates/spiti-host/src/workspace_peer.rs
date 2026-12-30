@@ -55,7 +55,7 @@ impl FolderWorkspace {
     pub fn open(state: &Path, notes: &Path) -> Result<Self> {
         let mut store = CheckpointStore::open(state)?;
         store.ensure_search_index_populated()?;
-        let files = MarkdownRoot::open_for_store(notes, &store)?;
+        let files = MarkdownRoot::open(notes)?;
         let reader = CheckpointReader::open(state)?;
         Ok(Self {
             store: Arc::new(Mutex::new(store)),
@@ -77,7 +77,7 @@ impl FolderWorkspace {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("shared CheckpointStore mutex poisoned"))?;
             guard.ensure_search_index_populated()?;
-            MarkdownRoot::open_for_store(notes, &guard)?
+            MarkdownRoot::open(notes)?
         };
         let reader = CheckpointReader::open(state)?;
         Ok(Self {

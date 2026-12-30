@@ -828,7 +828,6 @@ final class WorkspacePool: ObservableObject {
 
         let directory = location.directory(in: storageDirectory)
         let folder = try resolveFolder(for: location)
-        let isLocalDir = location.isLocalFolder
         let namespace = folder == nil ? location.storageIdentifier : nil
         let profile = profileStore
 
@@ -840,7 +839,6 @@ final class WorkspacePool: ObservableObject {
                 store = try await WorkspaceStore.openAsync(
                     rootDirectory: directory,
                     folder: folder,
-                    localDirectoryMode: isLocalDir,
                     cacheNamespace: namespace,
                     profileStore: profile,
                     priority: priority
@@ -1018,8 +1016,8 @@ final class WorkspacePool: ObservableObject {
     }
 
     /// Opens an arbitrary local directory as a local-only Spiti+ workspace (no sync endpoint,
-    /// no `.household.json`, no blob copying). Reuses an existing registered workspace when
-    /// `folderURL` matches or falls inside a known workspace root (via canonical component matching).
+    /// no `.household.json`). Reuses an existing registered workspace when `folderURL` matches
+    /// or falls inside a known workspace root (via canonical component matching).
     func openLocalFolder(
         at folderURL: URL,
         relativePath: String? = nil
@@ -1136,8 +1134,6 @@ final class WorkspacePool: ObservableObject {
         if session.store.groupID == nil {
             try session.coordinator.createGroup(name: resolvedName, displayName: resolvedDisplayName)
         }
-        // Reconcile now that PEOPLE_ROOM exists so non-ignored local assets are ingested while
-        // ~/.spiti/ignore, .gitignore, and out-of-root symlinks remain excluded.
         await session.store.reconcileFolderAsync(forceReload: true, notifyExternalEdit: false)
 
         guard let groupID = session.store.groupID else {

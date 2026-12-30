@@ -1,10 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
 use notes_peer::LocalNotes;
-use notes_peer::blobs::hash_file_blake3;
 use notes_peer::checkpoint::CheckpointStore;
 use notes_peer::link_rewrite::{ReferencedAsset, referenced_assets_in_body, relative_posix_path};
 use notes_peer::logical_path::format_markdown_destination;
@@ -450,13 +448,16 @@ fn apply_missing_blob_fixes(
         if store.blob_store().has_blob(&entry.blake3_hash) {
             continue;
         }
-        let Some((disk_path, _)) = files.resolve_direct_asset_path(&entry.path)? else {
+        let Some((hash, _)) = files.fingerprint_asset(&entry.path)? else {
             continue;
         };
-        if !disk_path_matches_hash(&disk_path, &entry.blake3_hash) {
+        if *hash.as_bytes() != entry.blake3_hash {
             continue;
         }
-        let _ = store.blob_store().ingest_file(&disk_path)?;
+        let Some(mut file) = files.open_asset(&entry.path)? else {
+            continue;
+        };
+        let _ = store.blob_store().ingest_reader(&mut file)?;
         changed = true;
         fixed.push(DoctorFix {
             kind: DoctorIssueKind::MissingBlob,
@@ -571,8 +572,8 @@ fn inspect_workspace(
     for entry in assets_by_key.values() {
         if !store.blob_store().has_blob(&entry.blake3_hash) {
             let disk_recoverable = files
-                .resolve_direct_asset_path(&entry.path)?
-                .is_some_and(|(p, _)| disk_path_matches_hash(&p, &entry.blake3_hash));
+                .fingerprint_asset(&entry.path)?
+                .is_some_and(|(hash, _)| *hash.as_bytes() == entry.blake3_hash);
             let message = if disk_recoverable {
                 format!(
                     "Missing local blob for {} (recoverable from matching disk file)",
@@ -618,10 +619,6 @@ fn inspect_workspace(
     }
 
     Ok((notes.len(), assets_by_key.len(), issues))
-}
-
-fn disk_path_matches_hash(path: &Path, expected: &[u8; 32]) -> bool {
-    hash_file_blake3(path).is_ok_and(|(hash, _)| hash == *expected)
 }
 
 #[cfg(test)]

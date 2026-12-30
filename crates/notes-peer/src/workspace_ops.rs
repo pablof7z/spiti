@@ -1135,11 +1135,10 @@ pub(crate) fn read_settings_claims(
 }
 
 /// Shared boundary for persisting (or tombstoning) a settings map for `requested_path`,
-/// deduplicating concurrent claims and honoring the folder's `uses_ignore_rules()` projection guard.
+/// deduplicating concurrent claims and projecting the updated `.settings.json` to disk.
 pub(crate) fn write_settings_for_path(
     store: &mut CheckpointStore,
     folder: Option<&MarkdownRoot>,
-    has_group_people: bool,
     requested_path: SettingsPath,
     map: Option<serde_json::Map<String, serde_json::Value>>,
 ) -> Result<()> {
@@ -1193,14 +1192,9 @@ pub(crate) fn write_settings_for_path(
         store.save(room.as_str(), &checkpoint)?;
     }
     if let Some(files) = folder {
-        let skip_disk_projection = files.uses_ignore_rules()
-            && !has_group_people
-            && !files.settings_file_exists(&effective_path);
-        if !skip_disk_projection {
-            let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))?;
-            let mut projection = FolderProjection::new(store, files);
-            let _ = projection.project_settings_room(&room, &effective_path, &formatted);
-        }
+        let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))?;
+        let mut projection = FolderProjection::new(store, files);
+        let _ = projection.project_settings_room(&room, &effective_path, &formatted);
     }
     Ok(())
 }
@@ -1269,8 +1263,7 @@ pub(crate) fn update_root_settings(
     if !mutate(&mut root_map) {
         return Ok(());
     }
-    let has_group_people = crate::group_mobile::GroupMobile::people(store)?.is_some();
-    write_settings_for_path(store, folder, has_group_people, root_path, Some(root_map))
+    write_settings_for_path(store, folder, root_path, Some(root_map))
 }
 
 /// Resolves automatic folder icons (`<dir>/icon.<image-ext>`) across the workspace.

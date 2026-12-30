@@ -84,7 +84,6 @@ rust_test(
         "groups",
         "history",
         "linked_checklist_sync",
-        "local_directory",
         "logical_path",
         "multi_device",
         "nostr_identity_e2e",

@@ -57,7 +57,7 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         XCTAssertNil(loaded.matchEnclosingLocalFolder(for: "/Users/example/src-extra.md"))
     }
 
-    func testOpenLocalFolderReusesSymlinkIdentitySkipsBlobsAndPromotesIdempotently() async throws {
+    func testOpenLocalFolderReusesSymlinkIdentityAndPromotesIdempotently() async throws {
         let tempRoot = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
@@ -65,24 +65,16 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         let repoDir = tempRoot.appendingPathComponent("my-repo", isDirectory: true)
         let siblingDir = tempRoot.appendingPathComponent("my-repo-sibling", isDirectory: true)
         let docsDir = repoDir.appendingPathComponent("docs", isDirectory: true)
-        let nodeModules = repoDir.appendingPathComponent("node_modules/pkg", isDirectory: true)
         try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: nodeModules, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: siblingDir, withIntermediateDirectories: true)
 
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         try "# Repo\n![Hero](docs/hero.png)\n".write(
             to: repoDir.appendingPathComponent("home.md"),
             atomically: true,
             encoding: .utf8
         )
-        try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).write(
-            to: docsDir.appendingPathComponent("hero.png")
-        )
-        try "# Dep\n".write(
-            to: nodeModules.appendingPathComponent("home.md"),
-            atomically: true,
-            encoding: .utf8
-        )
+        try pngBytes.write(to: docsDir.appendingPathComponent("hero.png"))
         try "# Sibling\n".write(
             to: siblingDir.appendingPathComponent("home.md"),
             atomically: true,
@@ -102,22 +94,11 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
         XCTAssertNil(opened1.session.store.groupID)
         XCTAssertFalse(opened1.session.isLinked)
 
-        // Ignored node_modules excluded, README indexed
         let notePaths = try opened1.session.store.notes.notes().map(\.path)
         XCTAssertEqual(notePaths, ["home.md"])
 
-        // Direct on-disk asset resolution works with ZERO blob copies in metadata state dir
-        let stateDir = opened1.location.directory(in: storageDir)
-        let blobsDir = stateDir.appendingPathComponent("blobs", isDirectory: true)
-        let blobEntries = (try? FileManager.default.contentsOfDirectory(atPath: blobsDir.path)) ?? []
-        XCTAssertTrue(blobEntries.isEmpty)
-
-        let resolvedHero = opened1.session.store.localAssetURL(for: "docs/hero.png")
-        XCTAssertNotNil(resolvedHero)
-        XCTAssertEqual(
-            resolvedHero?.resolvingSymlinksInPath().path,
-            docsDir.appendingPathComponent("hero.png").resolvingSymlinksInPath().path
-        )
+        let resolvedHero = try XCTUnwrap(opened1.session.store.localAssetURL(for: "docs/hero.png"))
+        XCTAssertEqual(try Data(contentsOf: resolvedHero), pngBytes)
 
         // Opening via symlink reuses the EXACT same workspace identity
         let openedViaLink = try await pool.openLocalFolder(at: symlinkURL)

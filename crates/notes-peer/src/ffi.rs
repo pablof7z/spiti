@@ -945,8 +945,6 @@ fn convert_resolved_link(target: WorkspaceLinkTarget) -> ResolvedWorkspaceLink {
     }
 }
 
-use crate::markdown::SETTING_APPLY_IGNORE_RULES;
-
 #[uniffi::export(async_runtime = "tokio")]
 impl LocalNotes {
     #[uniffi::constructor]
@@ -974,44 +972,7 @@ impl LocalNotes {
         let mut store = CheckpointStore::open(state_ref).map_err(|_| WorkspaceError::Open)?;
         std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
         let folder = Arc::new(
-            MarkdownRoot::open_for_store(Path::new(&folder_path), &store)
-                .map_err(|_| WorkspaceError::Open)?,
-        );
-        FolderProjection::new(&mut store, &folder)
-            .ensure_folder_identity()
-            .map_err(|_| WorkspaceError::Open)?;
-        let local = Self::from_store_with_folder(Arc::new(Mutex::new(store)), Some(folder))
-            .map_err(|_| WorkspaceError::Open)?;
-        local.reconcile_folder().map_err(|_| WorkspaceError::Open)?;
-        register_live_peer(
-            state_ref,
-            &local.store,
-            &local.peer,
-            &local.plugins,
-            &local.local_settings,
-        );
-        Ok(local)
-    }
-
-    /// Opens an arbitrary existing local directory as a workspace with layered
-    /// `~/.spiti/ignore` and `.gitignore` filtering, direct on-disk asset reads,
-    /// and zero unsolicited dotfiles or blob copies until promoted to sync.
-    #[uniffi::constructor]
-    pub fn open_with_local_directory(
-        state_path: String,
-        folder_path: String,
-    ) -> Result<Self, WorkspaceError> {
-        let folder_dir = Path::new(&folder_path);
-        if !folder_dir.is_dir() {
-            return Err(WorkspaceError::Open);
-        }
-        let state_ref = Path::new(&state_path);
-        let mut store = CheckpointStore::open(state_ref).map_err(|_| WorkspaceError::Open)?;
-        store
-            .set_setting(SETTING_APPLY_IGNORE_RULES, b"1")
-            .map_err(|_| WorkspaceError::Open)?;
-        let folder = Arc::new(
-            MarkdownRoot::open_local_directory(folder_dir).map_err(|_| WorkspaceError::Open)?,
+            MarkdownRoot::open(Path::new(&folder_path)).map_err(|_| WorkspaceError::Open)?,
         );
         FolderProjection::new(&mut store, &folder)
             .ensure_folder_identity()
@@ -2386,7 +2347,6 @@ impl LocalNotes {
         crate::workspace_ops::write_settings_for_path(
             store,
             self.folder.as_deref(),
-            people.is_some(),
             requested_path,
             map,
         )
@@ -3004,96 +2964,55 @@ impl LocalNotes {
     }
 
     fn read_asset_metas(&self) -> Result<Vec<PeerAssetMeta>> {
-        let (is_unlinked_local, metas) = {
-            let store = self
-                .store
-                .lock()
-                .map_err(|_| anyhow::anyhow!("could not read assets"))?;
-            let is_unlinked_local = self
-                .folder
-                .as_ref()
-                .is_some_and(|folder| folder.uses_ignore_rules())
-                && !store.contains(PEOPLE_ROOM)?;
-            if is_unlinked_local {
-                (true, Vec::new())
-            } else if !store.contains(ASSETS_ROOM)? {
-                (false, Vec::new())
-            } else {
-                let blobs = store.blob_store().clone();
-                let checkpoint = store.load(ASSETS_ROOM)?;
-                let catalog = AssetsCatalog::load(&checkpoint.document)?;
-                let mut metas = Vec::new();
-                for entry in catalog.entries() {
-                    // O(1) hardlink/inode check under `<state_dir>/.views/<hex>/<file_name>` so
-                    // OS viewers preserve filename and extension (for MIME resolution) without
-                    // hashing during workspace reload.
-                    let local_path = blobs
-                        .materialize_for_asset(&entry.path, &entry.blake3_hash)?
-                        .map(|p| p.to_string_lossy().into_owned());
-                    metas.push(PeerAssetMeta {
-                        path: entry.path.as_str().to_owned(),
-                        blake3_hash: entry.blake3_hex(),
-                        byte_len: entry.byte_len,
-                        kind: entry.path.kind().into(),
-                        local_path,
-                    });
-                }
-                (false, metas)
-            }
-        };
-        if is_unlinked_local && let Some(folder) = &self.folder {
-            let direct = folder.list_direct_attachment_assets()?;
-            return Ok(direct
-                .into_iter()
-                .map(|(asset, full_path, byte_len)| PeerAssetMeta {
-                    path: asset.as_str().to_owned(),
-                    blake3_hash: String::new(),
-                    byte_len,
-                    kind: asset.kind().into(),
-                    local_path: Some(full_path.to_string_lossy().into_owned()),
-                })
-                .collect());
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not read assets"))?;
+        if !store.contains(ASSETS_ROOM)? {
+            return Ok(Vec::new());
+        }
+        let blobs = store.blob_store().clone();
+        let checkpoint = store.load(ASSETS_ROOM)?;
+        let catalog = AssetsCatalog::load(&checkpoint.document)?;
+        let mut metas = Vec::new();
+        for entry in catalog.entries() {
+            // O(1) hardlink/inode check under `<state_dir>/.views/<hex>/<file_name>` so
+            // OS viewers preserve filename and extension (for MIME resolution) without
+            // hashing during workspace reload.
+            let local_path = blobs
+                .materialize_for_asset(&entry.path, &entry.blake3_hash)?
+                .map(|p| p.to_string_lossy().into_owned());
+            metas.push(PeerAssetMeta {
+                path: entry.path.as_str().to_owned(),
+                blake3_hash: entry.blake3_hex(),
+                byte_len: entry.byte_len,
+                kind: entry.path.kind().into(),
+                local_path,
+            });
         }
         Ok(metas)
     }
 
     fn resolve_local_asset_path(&self, raw_path: &str) -> Result<Option<String>> {
         let path = AssetPath::parse(raw_path)?;
-        let (resolved, allow_direct_disk) = {
-            let store = self
-                .store
-                .lock()
-                .map_err(|_| anyhow::anyhow!("could not read asset"))?;
-            let allow_direct_disk = self
-                .folder
-                .as_ref()
-                .is_some_and(|folder| folder.uses_ignore_rules());
-            if !store.contains(ASSETS_ROOM)? {
-                (None, allow_direct_disk)
-            } else {
-                let blobs = store.blob_store().clone();
-                let catalog = AssetsCatalog::load(&store.load(ASSETS_ROOM)?.document)?;
-                let resolved = match catalog
-                    .entries()
-                    .find(|entry| entry.path.comparison_key() == path.comparison_key())
-                {
-                    Some(entry) => blobs
-                        .materialize_for_asset(&entry.path, &entry.blake3_hash)?
-                        .map(|p| p.to_string_lossy().into_owned()),
-                    None => None,
-                };
-                (resolved, allow_direct_disk)
-            }
-        };
-        if resolved.is_some() {
-            return Ok(resolved);
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not read asset"))?;
+        if !store.contains(ASSETS_ROOM)? {
+            return Ok(None);
         }
-        if allow_direct_disk && let Some(folder) = &self.folder {
-            return Ok(folder
-                .resolve_direct_asset_path(&path)?
-                .map(|(p, _)| p.to_string_lossy().into_owned()));
+        let blobs = store.blob_store().clone();
+        let catalog = AssetsCatalog::load(&store.load(ASSETS_ROOM)?.document)?;
+        match catalog
+            .entries()
+            .find(|entry| entry.path.comparison_key() == path.comparison_key())
+        {
+            Some(entry) => Ok(blobs
+                .materialize_for_asset(&entry.path, &entry.blake3_hash)?
+                .map(|p| p.to_string_lossy().into_owned())),
+            None => Ok(None),
         }
-        Ok(None)
     }
 
     fn import_asset_file(
@@ -3106,33 +3025,6 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not save asset"))?;
-        if let Some(folder) = &self.folder
-            && folder.uses_ignore_rules()
-            && !store.contains(PEOPLE_ROOM)?
-        {
-            let mut hasher = blake3::Hasher::new();
-            let mut src_file = std::fs::File::open(src_file_path)?;
-            std::io::copy(&mut src_file, &mut hasher)?;
-            let desired_hash = hasher.finalize();
-            folder.project_asset_from_file(
-                Uuid::new_v4(),
-                &target,
-                None,
-                Path::new(src_file_path),
-                desired_hash,
-            )?;
-            let full_path = folder.root_path().join(target.as_str());
-            let byte_len = std::fs::metadata(&full_path)
-                .map(|meta| meta.len())
-                .unwrap_or(0);
-            return Ok(PeerAssetMeta {
-                path: target.as_str().to_owned(),
-                blake3_hash: String::new(),
-                byte_len,
-                kind: target.kind().into(),
-                local_path: Some(full_path.to_string_lossy().into_owned()),
-            });
-        }
         let (_, hash, byte_len) = workspace_ops::import_asset_from_file(
             &mut store,
             self.folder.as_deref(),
