@@ -3100,11 +3100,12 @@ class WorkspaceStore(
             groupPresenceByPath = state.groupPresenceByPath,
         )
         val saved = state.viewDefinitionForStorage(view.id)
+        val extendsTarget = view.extendsPath?.trim()?.takeIf(String::isNotEmpty)
         return if (saved != null && saved == view) {
             ViewEngineBridge.resolveViewAtPath(notes, view.id, options)
-        } else if (!view.extendsPath.isNullOrBlank()) {
+        } else if (extendsTarget != null) {
             val baseLimit = state.index.notePaths
-                .existingDocumentReference(view.extendsPath.trim(), view.id)
+                .existingDocumentReference(extendsTarget, view.id)
                 ?.let(state::viewDefinitionForStorage)
                 ?.sort?.limit
             ViewEngineBridge.resolveDraftView(notes, view, options, baseViewLimit = baseLimit)
