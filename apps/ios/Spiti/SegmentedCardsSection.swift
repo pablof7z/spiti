@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Native editable ` ```cards ` widget that always renders `MarkdownCardsGridView`
 /// and provides a structured sheet editor.

@@ -9,7 +9,7 @@ Emits:
   - apps/ios/SpitiExtensionPoints/Sources/SpitiExtensionPoints/PlacementVocabulary.generated.swift
   - crates/notes-peer/src/placement_vocabulary.generated.rs
   - apps/android/core-domain/src/main/kotlin/io/f7z/spiti/domain/views/PlacementVocabulary.generated.kt
-  - apps/ios/Spiti/KanbanOpenTargets.generated.swift
+  - apps/ios/SpitiKit/Sources/SpitiCore/Models/KanbanOpenTargets.generated.swift
   - apps/android/core-domain/src/main/kotlin/io/f7z/spiti/domain/views/KanbanOpenTargets.generated.kt
 
 Use --check in CI/guardrails to fail if any generated file is missing or out of sync.
@@ -708,10 +708,10 @@ def render_swift_kanban(placement: dict, kanban: dict) -> str:
 import SpitiExtensionPoints
 
 /// Kanban-owned allowed open targets (subset of generic `DispositionKind`).
-enum KanbanOpenTargets {{
-    static let defaultDisposition: DispositionKind = .{default_case}
-    static let allowed: [DispositionKind] = [{allowed_cases}]
-    static let capabilities = OpenTargetCapabilities(
+public enum KanbanOpenTargets {{
+    public static let defaultDisposition: DispositionKind = .{default_case}
+    public static let allowed: [DispositionKind] = [{allowed_cases}]
+    public static let capabilities = OpenTargetCapabilities(
         defaultDisposition: defaultDisposition,
         supported: Set(allowed)
     )
@@ -748,7 +748,7 @@ def expected_outputs(root: pathlib.Path) -> dict[pathlib.Path, str]:
         root / "apps/ios/SpitiExtensionPoints/Sources/SpitiExtensionPoints/PlacementVocabulary.generated.swift": render_swift_placement(placement),
         root / "crates/notes-peer/src/placement_vocabulary.generated.rs": render_rust_placement(placement),
         root / "apps/android/core-domain/src/main/kotlin/io/f7z/spiti/domain/views/PlacementVocabulary.generated.kt": render_kotlin_placement(placement),
-        root / "apps/ios/Spiti/KanbanOpenTargets.generated.swift": render_swift_kanban(placement, kanban),
+        root / "apps/ios/SpitiKit/Sources/SpitiCore/Models/KanbanOpenTargets.generated.swift": render_swift_kanban(placement, kanban),
         root / "apps/android/core-domain/src/main/kotlin/io/f7z/spiti/domain/views/KanbanOpenTargets.generated.kt": render_kotlin_kanban(placement, kanban),
     }
 

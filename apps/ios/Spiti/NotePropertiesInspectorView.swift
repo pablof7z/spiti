@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 struct NotePropertiesInspectorView: View {
     let source: String

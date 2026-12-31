@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 extension SpitiExtensionHost {
     var currentEditorSelection: SpitiExtensionPoints.EditorSelection? {

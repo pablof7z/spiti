@@ -1,6 +1,7 @@
 import Foundation
 import NotesPeer
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Off-`@MainActor` snapshot of host-level plugin metadata fetched alongside `ReloadSnapshot`.
 struct PluginHostSnapshot: Sendable {

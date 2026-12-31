@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Shared display cache for resolving note, folder, breadcrumb, and bound-target icons
 /// across both root Omnibar rows and `.path` / `.uri` parameter pickers.

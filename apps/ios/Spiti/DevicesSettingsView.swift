@@ -1,6 +1,7 @@
 import CoreImage.CIFilterBuiltins
 import NotesPeer
 import SwiftUI
+import SpitiCore
 
 struct ProfileDevicesSection: View {
     let store: WorkspaceStore

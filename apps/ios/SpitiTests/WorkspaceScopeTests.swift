@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class WorkspaceScopeTests: XCTestCase {
     private let calendar: Calendar = {

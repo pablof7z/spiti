@@ -3,6 +3,7 @@ import SpitiExtensionPoints
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
+import SpitiCore
 
 final class EditorFlushHandle {
     var flush: (() -> Void)?

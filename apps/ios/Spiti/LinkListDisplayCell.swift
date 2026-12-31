@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Shared pure-UIKit self-sizing collection view for link lists (both read-only and editable).
 final class SelfSizingLinkListCollectionView: UICollectionView {

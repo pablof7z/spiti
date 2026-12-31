@@ -2,6 +2,7 @@ import Foundation
 import NotesPeer
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Pure result of executing a parameterized plugin command without touching `launcherSession`.
 enum PluginCommandExecutionOutcome {

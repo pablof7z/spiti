@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 /// How one parameter slot of a step inside a `CommandPipeline` receives its value.
 /// An unbound parameter is simply omitted (`nil`) from `CommandPipelineStep.arguments`.

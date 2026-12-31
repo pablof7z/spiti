@@ -2,6 +2,7 @@ import Contacts
 import Foundation
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class ContactImportTests: XCTestCase {
     func testFullContactMappingExtractsPrimaryFieldsAndOverflowNotes() {

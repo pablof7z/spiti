@@ -1,6 +1,7 @@
 import cmark_gfm
 import Foundation
 import Markdown
+import SpitiCore
 
 enum SegmentedHeadingLevel: Equatable {
     case body

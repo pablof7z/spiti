@@ -2,6 +2,7 @@ import Combine
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 final class MarkdownInputTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?

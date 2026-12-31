@@ -2,6 +2,7 @@ import Observation
 import PhotosUI
 import SwiftUI
 import UIKit
+import SpitiCore
 
 #if !targetEnvironment(macCatalyst)
 struct CameraPhotoPicker: UIViewControllerRepresentable {

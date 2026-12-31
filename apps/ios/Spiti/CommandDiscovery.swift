@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Projects the registered commands for composition and Mac command discovery.
 @MainActor

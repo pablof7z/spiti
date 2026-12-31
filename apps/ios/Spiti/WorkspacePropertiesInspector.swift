@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 struct WorkspacePropertiesInspectorSyncKey: Equatable {
     let isActivePane: Bool

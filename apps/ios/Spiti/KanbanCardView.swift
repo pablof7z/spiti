@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 extension KanbanColumnColor {
     var swiftUIColor: Color {

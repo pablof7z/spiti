@@ -4,6 +4,7 @@ import UIKit
 import XCTest
 import NotesPeer
 @testable import Spiti
+@testable import SpitiCore
 
 @MainActor
 final class SettingsTests: XCTestCase {

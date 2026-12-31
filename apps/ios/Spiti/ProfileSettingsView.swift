@@ -2,6 +2,7 @@ import AVFoundation
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
+import SpitiCore
 
 // MARK: - Profile Settings
 

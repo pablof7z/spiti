@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 // MARK: - Pane Frame Reporting for Spatial Focus Navigation
 

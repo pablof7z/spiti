@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Step 1 of the Properties filter flow: lets the user search existing frontmatter property keys
 /// used in this group or enter any new key, then drills into `FilterCriterionEditorView` for that key.

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 private struct WorkspaceOpenCompactSidebarKey: EnvironmentKey {
     static let defaultValue: ((String?) -> Void)? = nil

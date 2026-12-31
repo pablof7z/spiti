@@ -1,6 +1,7 @@
 import NotesPeer
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class SearchIndexTests: XCTestCase {
     func testNormalizedFrontmatterPropertiesCreatedByAssignedToAndTypedValues() throws {

@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class MermaidFlowchartTests: XCTestCase {
     func testParsesAndLaysOutMosaicoNorthStarFlowchart() throws {

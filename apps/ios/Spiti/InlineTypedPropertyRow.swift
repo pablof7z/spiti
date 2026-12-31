@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Single typed editing value for both draft ("Add property") and existing property rows.
 enum EditablePropertyValue: Equatable {

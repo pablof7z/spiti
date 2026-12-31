@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 enum WorkspaceSidebarSelection: Hashable {
     case empty

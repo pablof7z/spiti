@@ -3,6 +3,7 @@ import Foundation
 import SpitiCaptureKit
 import UniformTypeIdentifiers
 import UIKit
+import SpitiCore
 
 enum WorkspaceMedia {
     static let maxDimension: CGFloat = 1600

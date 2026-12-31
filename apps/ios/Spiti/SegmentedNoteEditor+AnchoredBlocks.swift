@@ -1,6 +1,7 @@
 import Combine
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Leaf view for a single anchored virtual plugin block.
 /// Subscribes to `session.projectionController.virtualBlockContentDidChange` filtered to its

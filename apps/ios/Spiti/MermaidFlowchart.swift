@@ -1,4 +1,5 @@
 import CoreGraphics
+import SpitiCore
 import Foundation
 #if canImport(UIKit)
 import UIKit

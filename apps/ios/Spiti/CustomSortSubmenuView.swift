@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiCore
 
 /// Option shown in a Custom Sort submenu or secondary tie-breaker picker.
 struct CustomSortKeyOption: Identifiable, Hashable {

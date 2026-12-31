@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Native editable GFM table widget rendered in-place with borderless inline cell editing.
 struct SegmentedTableSection: View {

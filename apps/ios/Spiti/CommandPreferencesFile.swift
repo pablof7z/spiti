@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import SpitiCore
 
 /// Stores personal shortcut overrides and navigation modifiers in UserDefaults.
 @MainActor

@@ -1,4 +1,5 @@
 import UIKit
+import SpitiCore
 
 /// Fast O(1)-per-code-unit UTF-16 tokenizer for Mac Catalyst `UITextView`.
 ///

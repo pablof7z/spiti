@@ -3,6 +3,7 @@ import NotesPeer
 import Observation
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 @MainActor
 final class ObservedQueryTests: XCTestCase {

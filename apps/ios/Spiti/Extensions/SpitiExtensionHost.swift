@@ -4,6 +4,7 @@ import NotesPeer
 import Observation
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Identifiable sheet wrapper for module-presented native SwiftUI views.
 struct IdentifiedPluginSheet: Identifiable {

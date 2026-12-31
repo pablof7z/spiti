@@ -1,6 +1,7 @@
 import UIKit
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class MarkdownEditingProjectionTests: XCTestCase {
     func testTypingAfterLinkPreservesDestinationAndHeading() {

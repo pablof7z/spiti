@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 struct ContactsTabView: View {
     let store: WorkspaceStore
@@ -258,7 +259,7 @@ struct ContactDetailView: View {
     }
 
     private var displayName: String {
-        let summary = NoteSummary(text: document.body)
+        let summary = SpitiCore.NoteSummary(text: document.body)
         let title = summary.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !title.isEmpty { return title }
         return WorkspacePath.displayName(for: path)
@@ -305,7 +306,7 @@ struct ContactDetailView: View {
 
     private var notesMarkdown: String {
         let body = document.body
-        let notes = NoteSummary.leadingTitle(in: body)?.rest ?? body[...]
+        let notes = SpitiCore.NoteSummary.leadingTitle(in: body)?.rest ?? body[...]
         return notes.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

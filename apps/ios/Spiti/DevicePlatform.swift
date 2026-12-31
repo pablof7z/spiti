@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import SpitiCore
 
 enum DevicePlatform {
     static var isMac: Bool {

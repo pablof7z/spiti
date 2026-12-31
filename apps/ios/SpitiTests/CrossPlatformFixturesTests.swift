@@ -2,6 +2,7 @@ import Foundation
 import SpitiExtensionPoints
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 /// Layer 1 Cross-Platform Golden Corpus Verification (Swift side).
 /// Loads the exact same JSON fixtures under `tests/fixtures/` executed by

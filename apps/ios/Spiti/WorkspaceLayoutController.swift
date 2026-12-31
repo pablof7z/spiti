@@ -2,6 +2,7 @@ import Combine
 import CoreGraphics
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 @MainActor
 final class WorkspaceLayoutController: ObservableObject {

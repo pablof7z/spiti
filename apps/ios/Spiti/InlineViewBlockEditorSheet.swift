@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 struct InlineViewBlockEditorSheet: View {
     enum Mode {

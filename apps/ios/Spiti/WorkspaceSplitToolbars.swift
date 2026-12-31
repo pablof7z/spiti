@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 #if targetEnvironment(macCatalyst)
 struct MacWorkspaceDetailObserver<Content: View>: View {

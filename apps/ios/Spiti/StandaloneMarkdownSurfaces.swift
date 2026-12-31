@@ -2,6 +2,7 @@ import NotesPeer
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 struct PluginMarkdownComposerView: View {
     let store: WorkspaceStore

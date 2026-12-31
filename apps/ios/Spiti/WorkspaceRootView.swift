@@ -1,6 +1,7 @@
 import Combine
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 struct WorkspaceRootView: View {
     @Environment(\.openURL) var openURL
@@ -768,7 +769,7 @@ struct WorkspaceRootView: View {
                 }
             )
         case .note, .draft:
-            let title = NoteSummary.explicitTitle(from: store.text(for: path))
+            let title = SpitiCore.NoteSummary.explicitTitle(from: store.text(for: path))
                 ?? WorkspacePath.displayName(for: path)
             let target = LayeredSettingsResolver.target(forNotePath: path, title: title, in: store.pathCatalog)
             return PathSettingsSheet(

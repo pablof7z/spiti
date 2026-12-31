@@ -3,6 +3,7 @@ import SpitiCaptureKit
 import UniformTypeIdentifiers
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 @MainActor
 final class CaptureIngestionTests: XCTestCase {

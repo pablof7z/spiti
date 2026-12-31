@@ -1,4 +1,5 @@
 import Foundation
+import SpitiCore
 
 extension WorkspaceLayoutController {
     func openPaneIDs() -> Set<UUID> {

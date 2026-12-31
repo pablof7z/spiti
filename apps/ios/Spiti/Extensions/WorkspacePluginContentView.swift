@@ -1,6 +1,7 @@
 import NotesPeer
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Immutable snapshot captured when opening Path Settings on a virtual plugin path
 /// so pane switches can never redirect an open Settings sheet to a different path.

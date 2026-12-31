@@ -1,4 +1,5 @@
 import Foundation
+import SpitiCore
 import SpitiExtensionPoints
 import SwiftUI
 #if canImport(UIKit)

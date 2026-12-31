@@ -4,6 +4,7 @@ import NotesPeer
 import os
 import SpitiExtensionPoints
 import UIKit
+import SpitiCore
 
 enum WorkspaceWriteError: LocalizedError, Equatable {
     case noteNotFound(String)
@@ -485,7 +486,7 @@ final class WorkspaceStore {
         let revisionTick: Int
     }
     private var noteSummaryCacheRevisionTick = -1
-    private var noteSummaryCache: [NoteSummaryCacheKey: NoteSummary] = [:]
+    private var noteSummaryCache: [NoteSummaryCacheKey: SpitiCore.NoteSummary] = [:]
     private var parsedViewCacheRevisionTick = -1
     private var parsedViewCache: [String: WorkspaceView?] = [:]
     private var resolvedViewCache: [String: ViewResolution] = [:]
@@ -1989,7 +1990,7 @@ final class WorkspaceStore {
         let explicitTitle: String?
         if let first = blocks.first(where: { !$0.rawText.trimmingCharacters(in: .whitespaces).isEmpty }),
            case .heading(_, let isImplicit) = first.kind, !isImplicit {
-            explicitTitle = NoteSummary.explicitTitle(from: document.body)
+            explicitTitle = SpitiCore.NoteSummary.explicitTitle(from: document.body)
         } else {
             explicitTitle = nil
         }
@@ -2512,9 +2513,9 @@ final class WorkspaceStore {
         return failedDrafts[path]?.markdown ?? markdown[path] ?? ""
     }
 
-    func noteSummary(for rawPath: String) -> NoteSummary {
+    func noteSummary(for rawPath: String) -> SpitiCore.NoteSummary {
         guard let path = notePath(rawPath) else {
-            return NoteSummary(text: "")
+            return SpitiCore.NoteSummary(text: "")
         }
         if noteSummaryCacheRevisionTick != revisionTick {
             noteSummaryCache.removeAll(keepingCapacity: true)
@@ -2528,7 +2529,7 @@ final class WorkspaceStore {
             return cached
         }
         let body = NoteDocument(text(for: path)).body
-        let summary = NoteSummary(text: body)
+        let summary = SpitiCore.NoteSummary(text: body)
         noteSummaryCache[key] = summary
         return summary
     }

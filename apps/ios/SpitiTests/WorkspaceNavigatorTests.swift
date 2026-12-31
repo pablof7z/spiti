@@ -4,6 +4,7 @@ import SpitiExtensionPoints
 import SwiftUI
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 @MainActor
 final class WorkspaceNavigatorTests: XCTestCase {

@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiCore
 
 struct FilterInlineSearchBar: View {
     let prompt: String

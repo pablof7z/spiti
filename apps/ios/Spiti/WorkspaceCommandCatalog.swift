@@ -1,6 +1,7 @@
 import Foundation
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 @MainActor
 struct WorkspaceCommandCatalog {

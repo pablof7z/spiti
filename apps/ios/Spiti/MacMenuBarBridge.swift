@@ -2,6 +2,8 @@
 import Foundation
 import OSLog
 import UIKit
+import SpitiCore
+import SpitiMacHost
 
 /// Loads the embedded native AppKit `SpitiMacBridge.bundle` once per process and exposes
 /// shared access for both the menu-bar status item and the live modifier monitor.

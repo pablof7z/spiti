@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import Observation
+import SpitiCore
 
 /// Deep `@Observable` domain module owning workspace-scoped settings, layouts,
 /// hidden-path visibility, start-page resolution, and their coupled resolver caches.

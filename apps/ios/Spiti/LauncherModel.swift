@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import Foundation
+import SpitiCore
 
 // MARK: - Launcher Tabs & Persistent Keys
 

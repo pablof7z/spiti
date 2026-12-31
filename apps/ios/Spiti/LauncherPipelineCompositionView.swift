@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Ranked downstream command picker shown after pressing `|` in Omnibar composition.
 struct LauncherPipePickerListView: View {

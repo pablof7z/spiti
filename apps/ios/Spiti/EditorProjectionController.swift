@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Non-`@Observable` controller held via `@ObservationIgnored` on `SegmentedEditorSession`.
 /// Owns anchored-block sync, frontmatter offset translation, live in-place prose slice ranges,

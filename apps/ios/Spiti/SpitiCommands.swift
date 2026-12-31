@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 #if targetEnvironment(macCatalyst)
 @MainActor

@@ -1,6 +1,7 @@
 import NotesPeer
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 struct PathPinnedCommandsSettingsView: View {
     let store: WorkspaceStore

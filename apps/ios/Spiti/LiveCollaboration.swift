@@ -1,6 +1,7 @@
 import Foundation
 import NotesPeer
 import UIKit
+import SpitiCore
 
 extension PeerPresence {
     var externalActorID: String? {

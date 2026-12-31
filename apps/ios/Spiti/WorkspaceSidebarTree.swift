@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 enum WorkspaceHierarchyTarget: Hashable {
     case note(path: String)
@@ -278,7 +279,7 @@ enum WorkspaceSidebarTree {
             )
         }
         let doc = NoteDocument(markdown)
-        let title = NoteSummary.explicitTitle(from: doc.body) ?? WorkspacePath.displayName(for: path)
+        let title = SpitiCore.NoteSummary.explicitTitle(from: doc.body) ?? WorkspacePath.displayName(for: path)
         let companionDir = pathCatalog.companionDirectory(forStorage: path)
         let blocks = MarkdownBlocks.parse(doc.body)
         let links = checklistLinkedTargetPaths(

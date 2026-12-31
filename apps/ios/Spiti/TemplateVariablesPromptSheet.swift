@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiCore
 
 struct TemplateChoice: Identifiable {
     let logicalPath: CanonicalLogicalPath

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 enum NotePropertiesView {
     enum ChangeReceipt {

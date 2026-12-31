@@ -2,6 +2,7 @@ import Foundation
 import Markdown
 import SpitiExtensionPoints
 import UIKit
+import SpitiCore
 
 // MARK: - Inline Traits
 

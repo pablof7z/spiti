@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Native ` ```mermaid ` flowchart widget that renders flowcharts via SwiftUI `Canvas`
 /// with a full-window interactive lightbox and a live-preview source editor sheet.

@@ -2,6 +2,7 @@ import Foundation
 import NotesPeer
 import SpitiExtensionPoints
 import SpitiPadPlugin
+import SpitiCore
 
 /// Thin bridge adapting UniFFI `NotesPeer.PadStore` to `SpitiPadPlugin.PadStoreClient`.
 final class PadStoreBridge: PadStoreClient, @unchecked Sendable {

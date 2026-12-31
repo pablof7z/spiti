@@ -2,6 +2,7 @@ import Observation
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Window-scoped hover preview controller for Mac Catalyst.
 /// Held as `@State` on `WorkspaceSplitView` and injected via `@Environment(\.navigationHoverPreview)`.

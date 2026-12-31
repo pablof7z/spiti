@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UniformTypeIdentifiers
+import SpitiCore
 
 #if targetEnvironment(macCatalyst)
 // MARK: - Storage (Mac Only, Single Tappable Location Row)

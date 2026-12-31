@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 enum KanbanEditorSelection: Hashable {
     case filters

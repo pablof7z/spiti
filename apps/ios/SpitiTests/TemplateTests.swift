@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class TemplateTests: XCTestCase {
     // MARK: - NoteDocument & Structural YAML `vars:` Parsing

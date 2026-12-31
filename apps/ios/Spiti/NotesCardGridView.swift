@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiCore
 
 /// Responsive card-grid layout for Notes views showing tiles with title, preview, due badge, and colored tags.
 struct NotesCardGridView: View {

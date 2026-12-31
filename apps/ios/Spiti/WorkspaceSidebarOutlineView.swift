@@ -2,6 +2,7 @@ import Combine
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var mode: WorkspaceSidebarMode = .fullSidebar

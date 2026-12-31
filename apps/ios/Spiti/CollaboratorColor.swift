@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiCore
 
 enum CollaboratorColor {
     private static let hues = [6, 20, 34, 48, 62, 100, 130, 172, 196, 214, 232, 250, 268, 286, 304, 322, 340, 354]

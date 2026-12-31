@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Native `UITextField` wrapper for the Omnibar search bar with keyboard navigation,
 /// caret-boundary-gated `→`/`←` spatial drill-down, `Tab` completion, and launcher-scoped hotkeys.

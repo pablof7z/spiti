@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 enum DiffPalette {
     static let addedText = Color(uiColor: UIColor { traits in

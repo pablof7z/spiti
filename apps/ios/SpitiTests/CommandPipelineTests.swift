@@ -5,6 +5,10 @@ import SwiftUI
 import UIKit
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
+#if targetEnvironment(macCatalyst)
+@testable import SpitiMacHost
+#endif
 
 @MainActor
 final class CommandPipelineTests: XCTestCase {

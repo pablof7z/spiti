@@ -2,6 +2,7 @@ import Combine
 import NotesPeer
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 struct NewNoteDraft: Codable, Hashable, Sendable {
     let id: UUID
@@ -37,7 +38,7 @@ struct NewNoteDraft: Codable, Hashable, Sendable {
     }
 
     static func normalizedComparableBody(_ body: String) -> String {
-        if let heading = NoteSummary.leadingTitle(in: body), heading.source.isEmpty {
+        if let heading = SpitiCore.NoteSummary.leadingTitle(in: body), heading.source.isEmpty {
             return heading.rest.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -476,7 +477,7 @@ struct WorkspaceDocumentScreen: View {
         )
     }
 
-    private func documentScopeHeader(for summary: NoteSummary) -> (title: String, isFilenameFallback: Bool) {
+    private func documentScopeHeader(for summary: SpitiCore.NoteSummary) -> (title: String, isFilenameFallback: Bool) {
         if let activePath {
             let scope = WorkspaceScope(rootPath: activePath)
             if scope.isHome {
@@ -497,7 +498,7 @@ struct WorkspaceDocumentScreen: View {
         return (summary.isUntitled ? fallback : summary.title, false)
     }
 
-    private func navTitle(for summary: NoteSummary, isContact: Bool) -> String {
+    private func navTitle(for summary: SpitiCore.NoteSummary, isContact: Bool) -> String {
         guard let path = activePath ?? initialPath else { return draft?.displayTitle ?? "New Note" }
         if isContact {
             if !summary.isUntitled {
@@ -869,7 +870,7 @@ struct WorkspaceDocumentScreen: View {
             return store.resolvedPinnedCommands(forNotePath: activePath)
         }()
         let documentIsContact = activePath != nil && document.isContact
-        let summary = NoteSummary(text: document.body)
+        let summary = SpitiCore.NoteSummary(text: document.body)
         let titleText = navTitle(for: summary, isContact: documentIsContact)
         let saveFailed = activePath.map { store.didFailSave($0) } ?? false
         let hasSavedDocument = activePath.map { store.exists($0) } ?? false

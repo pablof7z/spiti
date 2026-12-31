@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiCore
 
 /// Native View screen: clean edge-to-edge content with native inline-editable navigation title,
 /// single toolbar options menu (filters hidden by default until opened), and one-tap Save when dirty.

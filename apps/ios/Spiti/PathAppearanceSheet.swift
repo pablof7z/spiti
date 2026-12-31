@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Unified Path Property Sheet (Settings modal) shared across all path types:
 /// notes, views (Kanban, Calendar, Todos, Notes), folders, and plugin mounts.

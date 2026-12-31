@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 struct BuiltInCommandAvailability: Equatable, Sendable {
     var capability: (KeyPath<CommandMenuCapabilities, Bool> & Sendable)? = nil

@@ -1,5 +1,6 @@
 import Foundation
 import NotesPeer
+import SpitiCore
 
 extension WorkspaceStore {
     static var defaultSidebarAccessoriesEnabled: Bool {

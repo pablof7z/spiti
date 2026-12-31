@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 struct PipelineSchemaSnapshot {
     enum Schema {

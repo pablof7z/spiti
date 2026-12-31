@@ -1,6 +1,7 @@
 #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
 import NotesPeer
 import SwiftUI
+import SpitiCore
 
 enum UIReviewScenario: String {
     case inviteWelcome = "invite-welcome"

@@ -4,6 +4,7 @@ import SwiftUI
 import UIKit
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class LauncherTests: XCTestCase {
     private func makeEntry(

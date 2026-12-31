@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Owns computed-property module lifecycles, incremental binding diffs, and `MetadataSink` routing.
 @MainActor

@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiCore
 
 /// Helper extensions for editing top-level rules and nested groups in `FilterBuilderPopover`
 /// and `ActiveFilterPillsBar`.

@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 struct EditorSettingsView: View {
     let store: WorkspaceStore

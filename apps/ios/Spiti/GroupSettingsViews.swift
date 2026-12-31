@@ -1,5 +1,6 @@
 import NotesPeer
 import SwiftUI
+import SpitiCore
 
 // MARK: - Groups List
 

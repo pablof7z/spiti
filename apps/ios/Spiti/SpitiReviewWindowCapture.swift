@@ -2,6 +2,7 @@
 import CoreFoundation
 import SwiftUI
 import UIKit
+import SpitiCore
 
 enum SpitiReviewWindowCapture {
     @MainActor private static var nextCapture = 1

@@ -3,6 +3,10 @@ import Foundation
 import NotesPeer
 import SpitiExtensionPoints
 import UIKit
+import SpitiCore
+#if targetEnvironment(macCatalyst)
+import SpitiMacHost
+#endif
 
 @MainActor
 final class WorkspaceSession: Identifiable {

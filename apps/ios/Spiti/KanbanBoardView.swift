@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UniformTypeIdentifiers
+import SpitiCore
 
 struct KanbanColumnIssueAlert: Equatable { let title: String; let message: String }
 

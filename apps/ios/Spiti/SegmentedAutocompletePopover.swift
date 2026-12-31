@@ -1,4 +1,5 @@
 import UIKit
+import SpitiCore
 
 enum SegmentedAutocompleteTrigger: Equatable {
     case mention(query: String, range: NSRange)

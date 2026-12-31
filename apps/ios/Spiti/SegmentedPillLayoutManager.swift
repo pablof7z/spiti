@@ -1,4 +1,5 @@
 import UIKit
+import SpitiCore
 
 extension NSAttributedString.Key {
     static let segmentedPillColor = NSAttributedString.Key("SpitiSegmentedPillColor")

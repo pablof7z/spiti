@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Stable UUID-anchored boundary position for an ephemeral `GapCursor`.
 /// Anchoring to the following block's UUID (or `.trailing` for EOF) prevents

@@ -1,5 +1,6 @@
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class LayeredSettingsTests: XCTestCase {
     private func node(font: FontSetting?, extra: [String: SettingsJSONValue] = [:]) -> SettingsNode {

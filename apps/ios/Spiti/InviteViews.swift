@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage.CIFilterBuiltins
 import CoreTransferable
+import SpitiCore
 import SwiftUI
 #if !targetEnvironment(macCatalyst)
 import VisionKit

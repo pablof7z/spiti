@@ -1,4 +1,5 @@
 import Foundation
+import SpitiCore
 
 /// Strictly local, per-device, per-group persistence for workspace tabs, split-pane trees,
 /// sidebar expansion state, and last-active layout selection.

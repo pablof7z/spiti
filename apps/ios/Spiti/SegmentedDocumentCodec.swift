@@ -1,5 +1,6 @@
 import Foundation
 import NotesPeer
+import SpitiCore
 
 struct SegmentedChecklistItem: Identifiable, Equatable, Hashable {
     var id: UUID = UUID()

@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Context passed to registered fenced-code-block renderers (e.g. `MarkdownCardsGridView`).
 struct MarkdownBlockRenderContext {

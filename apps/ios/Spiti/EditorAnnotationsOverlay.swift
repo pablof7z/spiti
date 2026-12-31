@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Pane-local focus state for document-anchored plugin annotations and ephemeral overlays.
 enum EditorAnnotationFocus: Equatable {

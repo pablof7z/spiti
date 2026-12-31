@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 enum LauncherDrillMode: Equatable, Sendable {
     case tab

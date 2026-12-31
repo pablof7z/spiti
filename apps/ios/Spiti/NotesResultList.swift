@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Projects evaluated entries into shared native link-list display rows.
 struct NotesResultList: View {

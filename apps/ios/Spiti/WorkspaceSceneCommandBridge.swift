@@ -1,6 +1,7 @@
 import Foundation
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Stable reference bridge registered on `WorkspaceCommandRouter.shared` and `SpitiExtensionHost` per scene.
 @MainActor

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 enum AppearanceTypography {
     static func installedFontFamilies() -> [String] {

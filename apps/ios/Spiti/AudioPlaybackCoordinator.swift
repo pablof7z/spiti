@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Observation
 import SwiftUI
+import SpitiCore
 
 /// Single-instance inline audio player for note audio attachments.
 /// Pauses automatically on note switch or app backgrounding.

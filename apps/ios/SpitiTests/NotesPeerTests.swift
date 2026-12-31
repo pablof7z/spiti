@@ -4,6 +4,7 @@ import NotesPeer
 import Observation
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 @MainActor
 private func waitForObserved<T>(

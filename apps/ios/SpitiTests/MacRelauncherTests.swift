@@ -3,6 +3,7 @@ import Foundation
 import SpitiExtensionPoints
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 @MainActor
 private final class MockLifecycleHost: MacAppLifecycleControlling {

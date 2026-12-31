@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiCore
 
 extension WorkspaceStore {
     func isScopePathDirectory(_ scopePath: String) -> Bool {

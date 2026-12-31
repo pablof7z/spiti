@@ -3,6 +3,7 @@ import Foundation
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Canonical key representation for configurable Spiti+ keyboard shortcuts.
 enum HotkeyKey: Equatable, Hashable, Sendable {

@@ -4,6 +4,7 @@ import UIKit
 import XCTest
 import NotesPeer
 @testable import Spiti
+@testable import SpitiCore
 
 final class TodosTests: XCTestCase {
     private let calendar: Calendar = {

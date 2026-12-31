@@ -3,6 +3,7 @@ import Foundation
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 enum SplitPlacement: String, Codable, Equatable, Hashable, Sendable {
     case before

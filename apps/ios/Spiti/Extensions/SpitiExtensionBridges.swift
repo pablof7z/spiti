@@ -3,6 +3,7 @@ import Foundation
 import NotesPeer
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Task-local command disposition propagated transparently into module navigation calls
 /// when a module passes `disposition: nil` (e.g. `TerminalModule`).

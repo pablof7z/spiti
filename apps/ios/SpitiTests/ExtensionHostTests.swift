@@ -8,6 +8,7 @@ import SwiftUI
 import UIKit
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 extension SpitiExtensionHost {
     func seedMountForTests(

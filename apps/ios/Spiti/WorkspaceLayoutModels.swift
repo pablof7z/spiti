@@ -22,6 +22,7 @@ extension EnvironmentValues {
     }
 }
 import SpitiExtensionPoints
+import SpitiCore
 
 extension WorkspaceSidebarSelection: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {

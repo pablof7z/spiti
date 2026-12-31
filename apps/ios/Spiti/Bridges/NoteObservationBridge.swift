@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import NotesPeer
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Bridge for atomic 3-clock (`text`, `access`, `sidecar`) note observation backed by
 /// `notes-peer::note_observation` off `@MainActor`.

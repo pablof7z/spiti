@@ -1,4 +1,5 @@
 import Foundation
+import SpitiCore
 
 /// Shared keyed, value-carrying, cancellation-aware readiness waiter used by both
 /// `WorkspaceCommandRouter` (scene/dispatcher readiness) and `WorkspaceWindowRegistry`

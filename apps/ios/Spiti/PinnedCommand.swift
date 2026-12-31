@@ -1,6 +1,7 @@
 import Foundation
 import NotesPeer
 import SpitiExtensionPoints
+import SpitiCore
 
 struct ResolvedPinnedCommand: Equatable, Hashable, Identifiable, Sendable {
     let pinID: String

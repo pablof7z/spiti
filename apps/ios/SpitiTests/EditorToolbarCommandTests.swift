@@ -3,6 +3,7 @@ import SwiftUI
 import Testing
 import UIKit
 @testable import Spiti
+@testable import SpitiCore
 
 @Suite("Editor Toolbar & Unified Editor Commands")
 @MainActor

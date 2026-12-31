@@ -1,6 +1,7 @@
 import Foundation
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Device-local Mac Catalyst toolbar layout preference.
 /// Never synced through Loro CRDT settings; iPhone and iPad always keep the keyboard accessory bar.

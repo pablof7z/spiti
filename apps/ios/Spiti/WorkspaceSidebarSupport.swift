@@ -1,4 +1,5 @@
 import UIKit
+import SpitiCore
 
 enum WorkspaceSidebarMode: Equatable {
     case fullSidebar

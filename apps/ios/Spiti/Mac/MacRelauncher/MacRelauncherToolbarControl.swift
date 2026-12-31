@@ -1,5 +1,6 @@
 #if targetEnvironment(macCatalyst)
 import SwiftUI
+import SpitiCore
 
 /// Isolated leaf modifier observing `MacRelauncherCoordinator.shared` so staged-update
 /// restart controls render in the Mac window top-right toolbar without re-rendering

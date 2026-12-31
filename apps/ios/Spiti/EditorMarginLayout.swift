@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Unified key identifying either a persisted inline decoration or an ephemeral anchored overlay.
 enum EditorAnchorKey: Hashable, Sendable {

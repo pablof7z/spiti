@@ -1,6 +1,7 @@
 import Foundation
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Validates the wire values for `workspace.open-uri` once at ingress.
 struct OpenURIArguments {

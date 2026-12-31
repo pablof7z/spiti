@@ -1,6 +1,7 @@
 import Foundation
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Unified identity for interactive plugin blocks (Markdown-backed fenced blocks and
 /// non-destructive UTF-16 anchored virtual blocks).

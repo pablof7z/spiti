@@ -10,6 +10,8 @@ packages:
     path: ../../build/notes-peer/NotesPeer
   SpitiExtensionPoints:
     path: SpitiExtensionPoints
+  SpitiKit:
+    path: SpitiKit
   SpitiCaptureKit:
     path: SpitiCaptureKit
   SpitiBrowserPlugin:
@@ -53,8 +55,11 @@ targets:
         product: Markdown
       - package: NotesPeer
         product: NotesPeer
-      - package: NotesPeer
-        product: SpitiHost
+      - package: SpitiKit
+        product: SpitiCore
+      - package: SpitiKit
+        product: SpitiMacHost
+        platformFilter: macOS
       - package: SpitiCaptureKit
         product: SpitiCaptureKit
       - package: SpitiExtensionPoints
@@ -194,6 +199,11 @@ targets:
         product: NotesPeer
       - package: NotesPeer
         product: SpitiHost
+      - package: SpitiKit
+        product: SpitiCore
+      - package: SpitiKit
+        product: SpitiMacHost
+        platformFilter: macOS
       - package: SpitiCaptureKit
         product: SpitiCaptureKit
       - package: SpitiExtensionPoints

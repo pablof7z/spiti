@@ -2,6 +2,7 @@ import Contacts
 import ContactsUI
 import SwiftUI
 import UIKit
+import SpitiCore
 
 struct ImportedContact: Equatable {
     let name: String

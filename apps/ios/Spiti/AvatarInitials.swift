@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import SpitiCore
 
 enum AvatarInitials {
     static func from(_ name: String) -> String {

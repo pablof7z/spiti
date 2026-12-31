@@ -2,6 +2,7 @@ import NotesPeer
 import SpitiCaptureKit
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 enum SettingsDestinationScope: Equatable {
     case app

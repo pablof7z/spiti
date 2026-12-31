@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class PinnedCommandsTests: XCTestCase {
     func testPinnedCommandsResolveOrderedIDsAcrossAncestors() throws {

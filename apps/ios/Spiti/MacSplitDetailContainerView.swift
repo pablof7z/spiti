@@ -1,6 +1,7 @@
 #if targetEnvironment(macCatalyst)
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 @MainActor
 enum MacSplitPaneNavigation {

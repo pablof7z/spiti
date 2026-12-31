@@ -1,6 +1,7 @@
 import Foundation
 import NotesPeer
 @testable import Spiti
+@testable import SpitiCore
 
 enum ViewEngineTestHelper {
     /// Creates a temporary `LocalNotes` populated with `files` (and optional `propertyTypes`),

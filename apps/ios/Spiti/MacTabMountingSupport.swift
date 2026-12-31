@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 // MARK: - Mounted Tab Lifecycle on WorkspaceLayoutController
 

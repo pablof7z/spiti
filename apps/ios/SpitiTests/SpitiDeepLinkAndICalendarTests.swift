@@ -2,6 +2,10 @@ import Foundation
 import SpitiExtensionPoints
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
+#if targetEnvironment(macCatalyst)
+@testable import SpitiMacHost
+#endif
 
 final class SpitiDeepLinkAndICalendarTests: XCTestCase {
     private func makeTempDir() throws -> URL {

@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Live-updating single-criterion editor used both inside `FilterBuilderPopover` drill-down
 /// and directly inside a per-pill `.popover`. Uses a native `Exclude` switch across all filters

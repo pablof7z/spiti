@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 extension SegmentedEditorSession {
     // MARK: - Anchored Virtual Block Synchronization & Live Prose Slicing

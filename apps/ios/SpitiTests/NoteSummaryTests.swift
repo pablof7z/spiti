@@ -1,5 +1,6 @@
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class NoteSummaryTests: XCTestCase {
     func testDerivesTrimmedTitleAndPreviewFromExplicitH1() {

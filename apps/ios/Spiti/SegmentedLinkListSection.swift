@@ -2,6 +2,7 @@ import Observation
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Native WYSIWYG editable link-list widget rendered in place of link-only bullet lists.
 /// Backed by `SelfSizingLinkListCollectionView` (`UICollectionView` + compositional list layout)

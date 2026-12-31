@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 // MARK: - Kanban Column Block Spec, Parser & Resolution
 

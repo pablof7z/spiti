@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 /// Deterministic 18-slot hashtag palette matching Opensidian's `colored-hashtags` plugin
 /// so identical hashtags share the same WCAG AA (>= 4.5:1) color across both apps.

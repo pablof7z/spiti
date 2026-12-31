@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiCore
 
 /// Native `ContentUnavailableView` shown when a synced virtual path belongs to a plugin
 /// that is not compiled into this device's build.

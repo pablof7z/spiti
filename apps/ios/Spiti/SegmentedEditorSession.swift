@@ -4,6 +4,7 @@ import Observation
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 struct SegmentedToolbarState: Equatable {
     var allowsDocumentEditing: Bool = true

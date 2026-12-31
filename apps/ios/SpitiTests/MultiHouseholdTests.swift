@@ -2,6 +2,7 @@ import NotesPeer
 import UIKit
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 @MainActor
 final class MultiHouseholdTests: XCTestCase {

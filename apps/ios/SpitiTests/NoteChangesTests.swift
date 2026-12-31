@@ -1,6 +1,7 @@
 import XCTest
 import NotesPeer
 @testable import Spiti
+@testable import SpitiCore
 
 final class NoteChangesTests: XCTestCase {
     func testLineDiffProducesContextHunksAndSkippedLineCounts() {

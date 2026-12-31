@@ -3,6 +3,10 @@ import NotesPeer
 import SpitiExtensionPoints
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
+#if targetEnvironment(macCatalyst)
+@testable import SpitiMacHost
+#endif
 
 @MainActor
 final class LocalDirectoryWorkspaceTests: XCTestCase {

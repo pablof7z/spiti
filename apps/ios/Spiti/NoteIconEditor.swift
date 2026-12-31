@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 private final class EmojiPreferredTextField: UITextField {
     override var textInputContextIdentifier: String? { "" }

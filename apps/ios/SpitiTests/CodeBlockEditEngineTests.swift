@@ -1,5 +1,6 @@
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class CodeBlockEditEngineTests: XCTestCase {
     private func apply(_ edit: MarkdownEdit, to source: String) -> String {

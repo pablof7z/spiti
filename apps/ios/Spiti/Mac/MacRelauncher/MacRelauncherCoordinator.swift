@@ -2,6 +2,7 @@
 import Combine
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 enum MacRelauncherBannerState: Equatable, Sendable {
     case idle

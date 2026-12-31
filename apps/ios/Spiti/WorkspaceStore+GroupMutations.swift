@@ -1,5 +1,6 @@
 import Foundation
 import NotesPeer
+import SpitiCore
 
 extension WorkspaceStore {
     func createGroup(name: String, displayName: String, localFixture: Bool) throws {

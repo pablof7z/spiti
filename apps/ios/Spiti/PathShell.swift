@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Capability flags for universal path-level actions owned by the host Path Shell.
 /// All path chrome (overflow menu, Path Settings modal, destructive confirmations) gates

@@ -3,6 +3,8 @@ import Foundation
 import NotesPeer
 import SpitiExtensionPoints
 import UIKit
+import SpitiCore
+import SpitiMacHost
 
 extension WorkspacePool {
     struct OpenedFolderWindow: Sendable {

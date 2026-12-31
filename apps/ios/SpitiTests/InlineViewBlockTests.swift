@@ -4,6 +4,7 @@ import XCTest
 import SwiftUI
 import UIKit
 @testable import Spiti
+@testable import SpitiCore
 
 @MainActor
 final class InlineViewBlockTests: XCTestCase {

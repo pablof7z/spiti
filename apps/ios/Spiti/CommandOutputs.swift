@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Non-`@Published` bidirectional opaque handle table keyed by stable domain identifiers.
 /// Keeps transient command handles out of SwiftUI view state while ensuring handles are

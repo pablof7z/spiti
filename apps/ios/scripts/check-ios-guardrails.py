@@ -98,6 +98,7 @@ def iter_ios_swift_files(root: pathlib.Path) -> list[pathlib.Path]:
     skip_dirs = {"build", ".build", ".swiftpm", "target", "DerivedData"}
     roots: list[pathlib.Path] = [
         root / "apps" / "ios" / "Spiti",
+        root / "apps" / "ios" / "SpitiKit" / "Sources",
         root / "apps" / "ios" / "SpitiExtensionPoints",
     ]
     plugins_dir = root / "plugins"
@@ -947,9 +948,9 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     legacy_re = re.compile(r"\blegacy[a-z0-9_]*|backward[s]?[-_ ]?compat|compat[-_ ]?shim", re.IGNORECASE)
     legacy_ceilings: dict[str, int] = {
         "apps/ios/Spiti/DevicePairingCoordinator.swift": 3,
-        "apps/ios/Spiti/GroupRegistry.swift": 0,
+        "apps/ios/SpitiKit/Sources/SpitiCore/Models/GroupRegistry.swift": 0,
         "apps/ios/Spiti/SpitiApp.swift": 0,
-        "apps/ios/Spiti/UserProfile.swift": 3,
+        "apps/ios/SpitiKit/Sources/SpitiCore/Models/UserProfile.swift": 3,
         "apps/ios/Spiti/WorkspacePool.swift": 0,
         "crates/notes-peer/src/history.rs": 4,
         "crates/notes-peer/src/pairing.rs": 3,
@@ -960,7 +961,7 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     skip_dirs = {"build", ".build", "target", ".gradle", ".swiftpm", "node_modules", ".git"}
     source_exts = {".swift", ".rs", ".c", ".h", ".m", ".mm"}
     seen_files: set[str] = set()
-    for rel_root in ("apps/ios/Spiti", "apps/ios/SpitiExtensionPoints", "crates", "apps/backend", "plugins"):
+    for rel_root in ("apps/ios/Spiti", "apps/ios/SpitiKit/Sources", "apps/ios/SpitiExtensionPoints", "crates", "apps/backend", "plugins"):
         scan_root = root / rel_root
         if not scan_root.is_dir():
             continue
@@ -1631,17 +1632,17 @@ SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/Spiti/ViewDetailView.swift": 1643,
     "apps/ios/Spiti/WorkspacePool.swift": 1620,
     "apps/ios/Spiti/TodosView.swift": 1485,
-    "apps/ios/Spiti/MermaidFlowchart.swift": 1434,
-    "apps/ios/Spiti/LayeredSettings.swift": 1424,
-    "apps/ios/Spiti/WorkspaceSidebarTree.swift": 1407,
+    "apps/ios/Spiti/MermaidFlowchart.swift": 1435,
+    "apps/ios/SpitiKit/Sources/SpitiCore/Settings/LayeredSettings.swift": 1424,
+    "apps/ios/Spiti/WorkspaceSidebarTree.swift": 1408,
     "apps/ios/Spiti/SegmentedDocumentCodec.swift": 1319,
-    "apps/ios/Spiti/SegmentedChecklistSection.swift": 1287,
+    "apps/ios/Spiti/SegmentedChecklistSection.swift": 1288,
     "apps/ios/Spiti/SpitiReviewFixtures.swift": 1236,
     "apps/ios/Spiti/KanbanBoardView.swift": 1078,
     "apps/ios/Spiti/WorkspaceNavigator.swift": 1066,
     "plugins/pad/SpitiPadPlugin/Sources/SpitiPadPlugin/PadUIPlugin.swift": 1063,
     "apps/ios/Spiti/SegmentedInlineViewSection.swift": 1051,
-    "apps/ios/Spiti/WorkspaceIndex.swift": 1041,
+    "apps/ios/SpitiKit/Sources/SpitiCore/Models/WorkspaceIndex.swift": 1041,
     "apps/ios/Spiti/WorkspaceLayoutController.swift": 1004,
 }
 
@@ -2043,8 +2044,8 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/MacTabMountingSupport.swift": 1,
     "apps/ios/Spiti/MarkdownProseParser.swift": 1,
     "apps/ios/Spiti/NoteChangesView.swift": 1,
-    "apps/ios/Spiti/NoteDocument.swift": 1,
-    "apps/ios/Spiti/NoteSummary.swift": 1,
+    "apps/ios/SpitiKit/Sources/SpitiCore/Models/NoteDocument.swift": 1,
+    "apps/ios/SpitiKit/Sources/SpitiCore/Models/NoteSummary.swift": 1,
     "apps/ios/Spiti/ParameterizedCommandCatalog.swift": 1,
     "apps/ios/Spiti/PathAppearanceSheet.swift": 1,
     "apps/ios/Spiti/PathQuickActionsSettingsView.swift": 1,
@@ -2058,7 +2059,7 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/SegmentedProseTextView.swift": 2,
     "apps/ios/Spiti/SpitiApp.swift": 1,
     "apps/ios/Spiti/TodosView.swift": 1,
-    "apps/ios/Spiti/WorkspaceIndex.swift": 4,
+    "apps/ios/SpitiKit/Sources/SpitiCore/Models/WorkspaceIndex.swift": 4,
     "apps/ios/Spiti/WorkspaceLayoutController.swift": 2,
     "apps/ios/Spiti/WorkspacePool.swift": 2,
     "apps/ios/Spiti/WorkspaceSidebarOutlineView.swift": 1,
@@ -2070,7 +2071,7 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
 BIG_O_LOOP_SHIFT_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/LauncherModel.swift": 2,
     "apps/ios/Spiti/LauncherView.swift": 1,
-    "apps/ios/Spiti/NoteChangesModel.swift": 1,
+    "apps/ios/SpitiKit/Sources/SpitiCore/Models/NoteChangesModel.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoMarkdownView.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoUIPlugin.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoURLRouting.swift": 1,
@@ -2934,7 +2935,14 @@ def check_json_decoding_boundaries(root: pathlib.Path) -> list[str]:
     )
 
     def _is_in_bridges(rel: str) -> bool:
-        return rel.startswith("apps/ios/Spiti/Bridges/")
+        return (
+            rel.startswith("apps/ios/Spiti/Bridges/")
+            or rel.startswith("apps/ios/SpitiKit/Sources/SpitiCore/Bridges/")
+            or rel.startswith("apps/ios/SpitiKit/Sources/SpitiMacHost/")
+        )
+
+    def _is_in_mac_host(rel: str) -> bool:
+        return rel.startswith("apps/ios/SpitiKit/Sources/SpitiMacHost/")
 
     def _is_plugin_transport(rel_parts: tuple[str, ...]) -> bool:
         # plugins/**/Sources/<Module>/Transports/...

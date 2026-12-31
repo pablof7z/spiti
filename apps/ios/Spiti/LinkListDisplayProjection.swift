@@ -1,6 +1,7 @@
 import Foundation
 import NotesPeer
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Note-level link-list display options shared by `SegmentedEditorSession` and `SegmentedLinkListSection`.
 struct LinkListDisplayOptions: Equatable {

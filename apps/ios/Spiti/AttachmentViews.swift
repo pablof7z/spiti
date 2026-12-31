@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
+import SpitiCore
 
 /// Native downloading placeholder shown while a peer-synced attachment blob is still streaming.
 struct AttachmentDownloadingView: View {

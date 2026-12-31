@@ -1,5 +1,6 @@
 import SpitiCaptureKit
 import SwiftUI
+import SpitiCore
 
 /// Bridges host-level workspace tree loading and App Group snapshot publishing into `QuickCaptureSettingsView`.
 struct QuickCaptureSettingsHost {

@@ -1,4 +1,5 @@
 import Foundation
+import SpitiCore
 
 /// Registers app-owned commands when SpitiApp configures its window actions.
 @MainActor

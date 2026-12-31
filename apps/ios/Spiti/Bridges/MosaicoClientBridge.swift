@@ -3,6 +3,7 @@ import Foundation
 import NotesPeer
 import SpitiExtensionPoints
 import SpitiMosaicoPlugin
+import SpitiCore
 
 /// Thin bridge adapting UniFFI `NotesPeer.MosaicoClient` to `SpitiMosaicoPlugin.MosaicoBackendClient`.
 final class MosaicoClientBridge: MosaicoBackendClient, @unchecked Sendable {

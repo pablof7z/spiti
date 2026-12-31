@@ -3,6 +3,7 @@ import UIKit
 import XCTest
 import NotesPeer
 @testable import Spiti
+@testable import SpitiCore
 
 final class ArchiveItemsTests: XCTestCase {
 

@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import NotesPeer
 import Observation
+import SpitiCore
 
 @MainActor
 final class WorkspaceDownload: ObservableObject {

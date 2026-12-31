@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 @testable import Spiti
+@testable import SpitiCore
 
 final class CodeSyntaxHighlighterTests: XCTestCase {
     func testJSONKeysStringsNumbersConstantsAndPunctuation() {

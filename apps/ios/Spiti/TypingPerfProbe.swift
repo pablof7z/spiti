@@ -212,6 +212,7 @@ import Foundation
 import OSLog
 import QuartzCore
 import UIKit
+import SpitiCore
 
 /// Lightweight, env-gated probe for end-to-end omnibar (`LauncherView`) macrobenchmarks.
 /// Available in both Release and Debug builds; completely inert unless

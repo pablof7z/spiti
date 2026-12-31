@@ -4,6 +4,7 @@ import SwiftUI
 import UIKit
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class WorkspaceSidebarTreeTests: XCTestCase {
     func testPinsAndIconsIncludeDirectoryNotesAndContacts() throws {

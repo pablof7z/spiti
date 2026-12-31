@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SpitiCore
 
 struct InspectorTabHostView: View {
     let store: WorkspaceStore

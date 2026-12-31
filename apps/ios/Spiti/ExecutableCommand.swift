@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Parameter IDs for `workspace.switch-group`.
 enum SwitchGroupCommandArgs {

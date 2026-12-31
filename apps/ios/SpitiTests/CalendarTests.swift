@@ -1,5 +1,6 @@
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class CalendarTests: XCTestCase {
     private var calendar: Calendar {

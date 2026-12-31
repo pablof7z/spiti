@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class InviteTests: XCTestCase {
     private let token = "synthetic-peer-invite"

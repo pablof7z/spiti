@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 @MainActor
 final class AccentColorTests: XCTestCase {

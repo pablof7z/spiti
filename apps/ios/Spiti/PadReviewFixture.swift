@@ -4,6 +4,7 @@ import NotesPeer
 import SpitiExtensionPoints
 import SpitiPadPlugin
 import UIKit
+import SpitiCore
 
 @MainActor
 enum PadReviewFixture {

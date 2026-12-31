@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Unified live spec-driven command preview bar with clickable primary Run/Open affordance.
 /// Replaces the folder breadcrumb bar for both single-step options and multi-step `|` pipelines.

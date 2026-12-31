@@ -4,6 +4,7 @@ import BackgroundTasks
 import Foundation
 import OSLog
 import SpitiCaptureKit
+import SpitiCore
 
 private let captureLogger = Logger(subsystem: "app.pfer.spiti", category: "capture")
 

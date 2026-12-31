@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Lightweight value-type snapshot of the active scene's open panes and tabs,
 /// passed from `WorkspaceRootView` into `LauncherView` so `workspace.open-uri`'s `Target` picker

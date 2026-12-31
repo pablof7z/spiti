@@ -1,5 +1,9 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
+#if targetEnvironment(macCatalyst)
+import SpitiMacHost
+#endif
 
 extension Notification.Name {
     static let spitiFlushBeforeRestart = Notification.Name("app.pfer.spiti.flushBeforeRestart")

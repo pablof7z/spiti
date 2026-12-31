@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 struct WorkspaceSplitView: View {
     let store: WorkspaceStore

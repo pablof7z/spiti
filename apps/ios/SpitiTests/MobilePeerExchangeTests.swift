@@ -2,6 +2,7 @@ import Foundation
 import NotesPeer
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class MobilePeerExchangeTests: XCTestCase {
     private let androidCompanion = "Android companion"

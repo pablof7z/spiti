@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import UIKit
+import SpitiCore
 
 struct DeviceIdentity: Codable, Equatable {
     static let currentSchemaVersion = 1

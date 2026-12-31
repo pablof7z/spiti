@@ -2,6 +2,7 @@ import XCTest
 import UIKit
 import NotesPeer
 @testable import Spiti
+@testable import SpitiCore
 
 @MainActor
 final class UnseenIndicatorsIntegrationTests: XCTestCase {

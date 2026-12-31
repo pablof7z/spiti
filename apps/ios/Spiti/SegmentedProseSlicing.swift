@@ -1,5 +1,6 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Stable identity for one displayed slice of a `.prose` `SegmentedBlock`.
 /// Unsplit prose always uses `sliceIndex == 0` so SwiftUI identity stays stable

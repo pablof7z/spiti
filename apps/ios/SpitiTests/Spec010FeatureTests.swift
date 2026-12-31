@@ -3,6 +3,7 @@ import Foundation
 import UIKit
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class Spec010FeatureTests: XCTestCase {
     func testNoteDocumentDueDateParsingAndEditing() throws {

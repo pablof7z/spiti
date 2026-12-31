@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SpitiExtensionPoints
+import SpitiCore
 
 /// Thread-safe cooperative cancellation flag shared between `ParameterRefreshCoalescer`
 /// and long-running provider work so timed-out or retired tasks release pool permits immediately.

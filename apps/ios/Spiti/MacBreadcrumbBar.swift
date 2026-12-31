@@ -2,6 +2,7 @@
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
+import SpitiCore
 
 struct MacBreadcrumb {
     let title: String

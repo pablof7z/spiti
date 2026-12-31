@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiCore
 
 struct CalendarAgendaView<StatusView: View>: View {
     let items: [WorkspaceCalendarItem]

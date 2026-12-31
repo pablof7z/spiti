@@ -1,6 +1,7 @@
 import SpitiExtensionPoints
 import Foundation
 import Observation
+import SpitiCore
 
 /// Canonical parameter IDs for the built-in `workspace.new-note` parameterized command.
 enum NewNoteCommandArgs {

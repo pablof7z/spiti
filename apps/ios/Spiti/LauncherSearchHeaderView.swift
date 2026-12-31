@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiCore
 
 /// Renders the active `defaultTarget` pill in Row 1 (e.g. `⌘T` -> New Tab).
 struct LauncherDefaultTargetPill: View {

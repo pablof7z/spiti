@@ -1,4 +1,5 @@
 import UIKit
+import SpitiCore
 
 enum CodeTokenKind: Equatable, Hashable {
     case keyword

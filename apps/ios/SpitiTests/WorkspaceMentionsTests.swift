@@ -1,5 +1,6 @@
 import XCTest
 @testable import Spiti
+@testable import SpitiCore
 
 final class WorkspaceMentionsTests: XCTestCase {
     private let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
