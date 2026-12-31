@@ -1,0 +1,53 @@
+{
+  "name": "spiti-editor-typing",
+  "app": {
+    "bundle_path": "/Users/pablofernandez/Work/household/build/dist/Spiti-mac.app",
+    "bundle_id": "app.pfer.spiti",
+    "env": {
+      "SPITI_BENCHMARK_STORAGE_DIR": "/tmp/spiti-tzami-live-proof",
+      "SPITI_UI_REVIEW_SCENARIO": "typing-perf-linklist"
+    },
+    "launch": true,
+    "new_instance": true,
+    "terminate_on_exit": true,
+    "allow_bundle_ids": ["app.pfer.spiti"]
+  },
+  "window": {
+    "min_width": 600,
+    "min_height": 400,
+    "allowed_layers": [0],
+    "enforce_frontmost": true,
+    "wait_timeout_ms": 12000
+  },
+  "safety": {
+    "abort_on_human_input": true,
+    "countdown_s": 3,
+    "min_idle_s": 0,
+    "allow_snooze": true
+  },
+  "capture": {
+    "record_video": false,
+    "contact_sheet": false
+  },
+  "probe": {
+    "enabled": true,
+    "warmup_count": 5,
+    "budgets": {
+      "editor.type": {
+        "inp_p95_ms": 120.0
+      }
+    }
+  },
+  "steps": [
+    { "label": "wait-editor", "action": "wait_ax", "locator": { "role": "AXTextArea", "index": 0 }, "timeout_ms": 10000 },
+    { "label": "focus-editor", "action": "click", "locator": { "role": "AXTextArea", "index": 0 } },
+    { "label": "settle-focus", "action": "sleep", "ms": 300 },
+    {
+      "label": "open-loop-typing",
+      "action": "open_loop_type",
+      "text": "testing live tzami probe typing responsiveness in spiti",
+      "cadence_ms": 65.0,
+      "post_mode": "pid"
+    }
+  ]
+}

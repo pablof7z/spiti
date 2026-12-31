@@ -188,6 +188,7 @@ final class MarkdownInputTextView: UITextView {
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        TzamiProbe.shared.noteEventTimestamp("editor.type", event?.timestamp ?? presses.first?.timestamp)
         if isEditable,
            presses.count == 1,
            !isComposing,
@@ -2240,6 +2241,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             guard self.textView?.isComposing != true else { return true }
             if (text == "\n" || text == "\t"), isAutocompleteVisible,
                autocompletePopover.acceptCurrentSelection() { return false }
+            if !text.isEmpty { TzamiProbe.shared.beginActive("editor.type") }
 
             #if DEBUG || SPITI_EDITOR_PERF
             if !text.isEmpty {
@@ -2290,6 +2292,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 preEditSelectedRange: textView.selectedRange,
                 preEditSourceSelection: sourceSelection
             )
+            TzamiProbe.shared.endActive("editor.type")
             #if DEBUG || SPITI_EDITOR_PERF
             if !text.isEmpty {
                 TypingPerfProbe.shared.keystrokeDidProcess()
@@ -3320,6 +3323,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if !parent.anchorMeasurementRanges.isEmpty {
                 reportAnchorRectsIfNeeded(force: true)
             }
+            TzamiProbe.shared.endActive("editor.type")
             #if DEBUG || SPITI_EDITOR_PERF
             TypingPerfProbe.shared.keystrokeDidProcess()
             #endif

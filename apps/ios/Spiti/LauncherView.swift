@@ -395,6 +395,7 @@ struct LauncherView: View {
     // MARK: - Ranking Refresh
 
     private func refreshTabs(resetSelection: Bool, recordPerf: Bool = false) {
+        let tzamiSpan = recordPerf ? TzamiProbe.shared.beginInteraction("omnibar.query") : nil
         let probe = LauncherPerfProbe.shared
         let trackPerf = recordPerf && probe.isEnabled
         let handlerStartT = trackPerf ? CACurrentMediaTime() : 0
@@ -528,6 +529,8 @@ struct LauncherView: View {
         } else {
             selectedItemID = LauncherSelection.resolve(currentID: selectedItemID, in: currentItems)
         }
+
+        tzamiSpan?.endProcessing()
 
         if trackPerf {
             let handlerEndT = CACurrentMediaTime()

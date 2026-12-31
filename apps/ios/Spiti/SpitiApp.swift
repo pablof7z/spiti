@@ -404,6 +404,7 @@ struct SpitiApp: App {
     private let captureDrainer = CaptureSpoolDrainer()
 
     init() {
+        TzamiProbe.shared.installIfEnabled()
         let dir = Self.resolvedStorageDirectory()
         let prefs = SpitiAppPreferences.resolve()
         var sharingEnabled = !SpitiAppPreferences.isRunningUnitTestHost
