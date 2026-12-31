@@ -258,8 +258,14 @@ fun WorkspaceIndex.todoOutlineFromGroups(
             if (a.item.pagePath != b.item.pagePath) a.item.pagePath.compareTo(b.item.pagePath)
             else a.item.lineLocation.compareTo(b.item.lineLocation)
         }
+        val hydratedPage = if (page.dueDate == null) {
+            val due = entry(path)?.dueDate
+            if (due != null) page.copy(dueDate = due) else page
+        } else {
+            page
+        }
         WorkspaceTodoOutline.Section(
-            page = page,
+            page = hydratedPage,
             rows = rows,
             recentlyCompletedRows = recentRows,
             openCount = openByFile[path] ?: 0,

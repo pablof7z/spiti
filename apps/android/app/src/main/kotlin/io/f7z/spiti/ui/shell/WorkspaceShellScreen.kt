@@ -912,6 +912,7 @@ private fun ShellMainContent(
                                     evaluateInlineView = { hostPath, blockJson ->
                                         store.evaluateInlineView(hostPath, blockJson)
                                     },
+                                    resolveView = store::resolveViewForExecution,
                                 ),
                                 directorySort = LayeredSettingsResolver.resolveFolderSort(
                                     LayeredSettingsResolver.scopePath(currentPath),

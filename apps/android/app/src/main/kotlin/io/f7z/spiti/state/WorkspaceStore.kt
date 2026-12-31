@@ -575,7 +575,7 @@ class WorkspaceStore(
                                 fields.mapNotNull { field ->
                                     val key = PropertySchema.canonicalPropertyKey(field.key)
                                     val type = descriptors[key] ?: return@mapNotNull null
-                                    key to ObservedProperty(field.value.displayText(), type)
+                                    key to ObservedProperty(field.value.displayText(), type, isPlugin = true)
                                 }.toMap()
                             }
                             current.livePluginProperties + (pluginId to LivePluginProperties(descriptors.keys, rows))
@@ -3102,17 +3102,13 @@ class WorkspaceStore(
         val saved = state.viewDefinitionForStorage(view.id)
         return if (saved != null && saved == view) {
             ViewEngineBridge.resolveViewAtPath(notes, view.id, options)
+        } else if (!view.extendsPath.isNullOrBlank()) {
+            val baseLimit = state.index.notePaths
+                .existingDocumentReference(view.extendsPath.trim(), view.id)
+                ?.let(state::viewDefinitionForStorage)
+                ?.sort?.limit
+            ViewEngineBridge.resolveDraftView(notes, view, options, baseViewLimit = baseLimit)
         } else {
-            val baseTarget = view.extendsPath?.trim()?.takeIf(String::isNotEmpty)
-            if (baseTarget != null) {
-                val basePath = state.index.notePaths.existingDocumentReference(baseTarget, view.id)
-                    ?: return ViewResolution.UnresolvedBase(baseTarget)
-                val baseView = state.viewDefinitionForStorage(basePath)
-                    ?: return ViewResolution.UnresolvedBase(baseTarget)
-                if (!baseView.extendsPath.isNullOrBlank()) {
-                    return ViewResolution.ChainedExtensionNotAllowed(baseView.id)
-                }
-            }
             val result = ViewEngineBridge.evaluateView(notes, view, options)
             val err = result.executionError
             if (err != null) ViewResolution.InvalidDefinition(err)

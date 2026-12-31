@@ -41,6 +41,7 @@ import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewEvaluationResult
 import io.f7z.spiti.domain.views.ViewPresentation
+import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.todoOutlineFromGroups
@@ -61,6 +62,7 @@ data class InlineNoteActions(
     val evaluateView: (WorkspaceView, String, ViewStickyRetention.Input?) -> ViewEvaluationResult = { _, _, _ -> ViewEvaluationResult.EMPTY },
     val evaluateViewAtPath: (viewPath: String) -> Result<ResolvedViewEvaluation> = { Result.failure(IllegalStateException("Unavailable")) },
     val evaluateInlineView: (hostPath: String, blockJson: String) -> Result<ResolvedViewEvaluation> = { _, _ -> Result.failure(IllegalStateException("Unavailable")) },
+    val resolveView: (WorkspaceView) -> ViewResolution = { ViewResolution.Resolved(it) },
 )
 
 @Composable
@@ -333,6 +335,7 @@ private fun InlineViewDialog(
 @Composable
 internal fun InsertInlineWorkspaceBlockDialog(
     state: WorkspaceUiState,
+    resolveView: (WorkspaceView) -> ViewResolution = { ViewResolution.Resolved(it) },
     onInsert: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -345,7 +348,8 @@ internal fun InsertInlineWorkspaceBlockDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (chooseBoard != null) {
-                    chooseBoard.effectiveKanbanConfig.columns.forEach { column ->
+                    val resolved = resolveView(chooseBoard).resolvedView
+                    resolved?.effectiveKanbanConfig?.columns.orEmpty().forEach { column ->
                         TextButton(onClick = {
                             val path = state.index.notePaths.logicalPath(chooseBoard.id)
                             onInsert(InlineKanbanColumn(path, column.id).format())

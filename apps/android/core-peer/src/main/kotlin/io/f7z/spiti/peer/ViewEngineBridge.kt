@@ -232,6 +232,47 @@ object ViewEngineBridge : ViewEngineCodec {
         )
     }
 
+    fun resolveDraftView(
+        notes: LocalNotes,
+        draft: WorkspaceView,
+        options: ViewEvalOptions = ViewEvalOptions(),
+        baseViewLimit: Long? = null,
+    ): ViewResolution = try {
+        val blockJson = serializeInlineViewBlock(draft)
+        val resolved = notes.evaluateInlineView(draft.id, blockJson, options.toFfi())
+        val execErr = resolved.result.executionError
+        if (execErr != null) {
+            ViewResolution.InvalidDefinition(execErr)
+        } else {
+            val merged = resolved.resolvedView.toDomain()
+            // `evaluateInlineView` applies an inline-card default limit of 10 when neither draft
+            // nor base specifies one; restore unbounded sort for full-page Views.
+            val restoredSort = if (draft.sort.limit == null && baseViewLimit == null && merged.sort.limit == 10L) {
+                merged.sort.copy(limit = null)
+            } else {
+                merged.sort
+            }
+            ViewResolution.Resolved(
+                view = merged.copy(
+                    id = draft.id,
+                    title = draft.title,
+                    icon = draft.icon,
+                    isPinned = draft.isPinned,
+                    order = draft.order,
+                    sort = restoredSort,
+                    authoredOptions = draft.authoredOptions,
+                ),
+                basePath = resolved.baseViewPath,
+            )
+        }
+    } catch (err: ViewEngineException.MissingBase) {
+        ViewResolution.UnresolvedBase(err.missingPath)
+    } catch (err: ViewEngineException.ChainedBase) {
+        ViewResolution.ChainedExtensionNotAllowed(err.basePath)
+    } catch (err: ViewEngineException) {
+        ViewResolution.InvalidDefinition(err.message ?: err.toString())
+    }
+
     fun evaluateSidebarSummaries(
         notes: LocalNotes,
         views: List<WorkspaceView>,

@@ -264,12 +264,12 @@ def check_no_legacy_view_debt(errors: list[str]) -> None:
         (
             "no-legacy-shims",
             re.compile(r"\b(?:FilterDateValueSerializer|FilterValueSerializer|FilterNodeSerializer|FilterFieldSerializer|LegacyKeys|LegacyNode)\b"),
-            "do not add or keep legacy _0 or Legacy* decode shims; use canonical ViewQueryWire instead",
+            "do not add or keep legacy _0 or Legacy* decode shims; delegate View wire codecs to canonical Rust ViewEngine (ViewEngineBridge)",
         ),
         (
             "no-legacy-view-concepts",
             re.compile(r"(?i)\bsaved[-_ ]?views?\b|\b(?:SavedView\w*|AttachedViewSpec|SavedViewOverlay|attachedViewId|PersonalViewsStore|SavedViewDest|SavedViewScope|DEFAULT_TODOS_PATH|DEFAULT_CALENDAR_PATH|DEFAULT_CONTACTS_PATH)\b"),
-            "views are ordinary notes at paths (type: view), never 'Saved Views' or attached overlays; use 'View' / 'Views', WorkspaceView, ViewDocument, ViewEvaluator, and WorkspaceDestination.Note(path)",
+            "views are ordinary notes at paths (type: view), never 'Saved Views' or attached overlays; use 'View' / 'Views', WorkspaceView, ViewDocument, ViewEngineBridge, and WorkspaceDestination.Note(path)",
         ),
         (
             "no-adhoc-view-path-normalization",

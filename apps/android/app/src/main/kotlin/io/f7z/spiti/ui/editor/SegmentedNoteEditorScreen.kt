@@ -1186,6 +1186,7 @@ private fun LiveDocumentContent(
     if (insertion != null && inlineWorkspace != null && !isReadOnly) {
         InsertInlineWorkspaceBlockDialog(
             state = inlineWorkspace,
+            resolveView = inlineActions?.resolveView ?: { io.f7z.spiti.domain.views.ViewResolution.Resolved(it) },
             onInsert = insert@{ block ->
                 pendingViewInsertion = null
                 val current = latestDocumentReader()
