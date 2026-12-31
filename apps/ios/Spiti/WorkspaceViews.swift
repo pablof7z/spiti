@@ -275,8 +275,8 @@ struct WorkspaceDocumentScreen: View {
         self.initialPath = path
         self.draft = draft
         self.pendingSubNote = pendingSubNote
-        #if DEBUG
-        let effectiveAutoFocus = autoFocus || (ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"] == "typing-perf-large" && path == store.resolvedStartPageStoragePath)
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+        let effectiveAutoFocus = autoFocus || (UIReviewScenario.current?.autoFocusStartPage == true && path == store.resolvedStartPageStoragePath)
         #else
         let effectiveAutoFocus = autoFocus
         #endif

@@ -36,7 +36,7 @@ Preconditions: `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` exit
 - **Layer 2 — Real-app Mac Catalyst omnibar macrobenchmark (open-loop `CGEvent` + `OSSignposter` + `CADisplayLink`):**
   - Synthetic corpus (`Debug-O`, auto-routes to M1 when available or runs locally with HUD):
     ```sh
-    tools/verify-harness/spiti-mac-harness omnibar --notes 1000 --host auto --label omnibar-synthetic
+    tools/verify-harness/spiti-mac-harness omnibar --scenario typing-perf-large --notes 1000 --host auto --label omnibar-synthetic
     ```
   - Real workspace snapshot (**true `Release`**, local host only, read-only SQLite `.backup` into `/tmp`, verified source-unchanged):
     ```sh

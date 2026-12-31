@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Tracked entrypoint for running Spiti+ Mac macrobenchmarks (including remote Sira runs on M1).
+
+Usage:
+    tools/bench-mac <typing|omnibar> <scenario> [label]
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+EVIDENCE_ROOT = Path("/tmp/spiti-mac-evidence")
+VALID_MODES = ("typing", "omnibar")
+
+
+def _ensure_tool_path() -> None:
+    current = os.environ.get("PATH", "").split(os.pathsep)
+    extras = [
+        str(Path.home() / ".cargo" / "bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ]
+    prefix = [p for p in extras if Path(p).is_dir() and p not in current]
+    if prefix:
+        os.environ["PATH"] = os.pathsep.join(prefix + current)
+
+
+def _clean_symbol(text: str) -> str:
+    text = re.sub(r"\s+\[0x[0-9a-fA-F]+\]$", "", text)
+    text = re.sub(r"\s+\+\s+\d+$", "", text)
+    return text.strip()
+
+
+def print_sample_hotspots(evidence_dir: Path) -> None:
+    summary_path = evidence_dir / "sample-summary.json"
+    sample_path = evidence_dir / "sample.txt"
+
+    if summary_path.is_file():
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8", errors="replace"))
+            print("\n=== Main-Thread Sample Summary ===", flush=True)
+            print(json.dumps(summary, indent=2), flush=True)
+        except Exception as err:
+            print(f"[bench-mac] WARNING: could not read {summary_path}: {err}", file=sys.stderr)
+
+    if not sample_path.is_file():
+        return
+
+    lines = sample_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    mstart = next((i for i, line in enumerate(lines) if "Main Thread" in line), None)
+    if mstart is None:
+        return
+    mend = next(
+        (i for i in range(mstart + 1, len(lines)) if re.match(r"^\s+\d+\s+Thread_", lines[i])),
+        len(lines),
+    )
+
+    nodes: list[dict] = []
+    stack: list[dict] = []
+    idle_skip_indent: int | None = None
+
+    for line in lines[mstart + 1 : mend]:
+        m = re.match(r"^([ +!:|]*)(\d+)\s+(.*)$", line)
+        if not m:
+            continue
+        indent = len(m.group(1))
+        count = int(m.group(2))
+        text = m.group(3)
+
+        if idle_skip_indent is not None:
+            if indent > idle_skip_indent:
+                continue
+            idle_skip_indent = None
+
+        if "__CFRunLoopServiceMachPort" in text:
+            idle_skip_indent = indent
+            continue
+
+        node = {"indent": indent, "count": count, "text": text, "child_sum": 0}
+        while stack and stack[-1]["indent"] >= indent:
+            stack.pop()
+        if stack:
+            stack[-1]["child_sum"] += count
+        stack.append(node)
+        nodes.append(node)
+
+    if not nodes:
+        return
+
+    self_buckets: dict[str, int] = defaultdict(int)
+    spiti_inclusive: dict[str, int] = defaultdict(int)
+    active_total = 0
+
+    for node in nodes:
+        self_count = max(0, node["count"] - node["child_sum"])
+        if self_count > 0:
+            active_total += self_count
+            self_buckets[_clean_symbol(node["text"])] += self_count
+
+    # Count non-nested inclusive samples per Spiti symbol so recursive frames aren't double-counted.
+    seen_symbol_indents: dict[str, int] = {}
+    for node in nodes:
+        indent = node["indent"]
+        for sym in list(seen_symbol_indents):
+            if indent <= seen_symbol_indents[sym]:
+                del seen_symbol_indents[sym]
+        text = node["text"]
+        if "(in Spiti)" in text:
+            sym = _clean_symbol(text)
+            if sym not in seen_symbol_indents:
+                spiti_inclusive[sym] += node["count"]
+                seen_symbol_indents[sym] = indent
+
+    denom = max(1, active_total)
+    print(f"\n=== Top Main-Thread Active Self-Time Symbols (active={active_total} samples) ===", flush=True)
+    for sym, cnt in sorted(self_buckets.items(), key=lambda kv: (-kv[1], kv[0]))[:15]:
+        pct = cnt * 100.0 / denom
+        print(f"  {cnt:5d} ({pct:5.1f}%)  {sym}", flush=True)
+
+    if spiti_inclusive:
+        print("\n=== Top Main-Thread Active Spiti Inclusive Frames ===", flush=True)
+        for sym, cnt in sorted(spiti_inclusive.items(), key=lambda kv: (-kv[1], kv[0]))[:20]:
+            pct = cnt * 100.0 / denom
+            print(f"  {cnt:5d} ({pct:5.1f}%)  {sym}", flush=True)
+
+
+def main() -> int:
+    _ensure_tool_path()
+    if len(sys.argv) < 3 or len(sys.argv) > 4 or sys.argv[1] not in VALID_MODES:
+        print("Usage: tools/bench-mac <typing|omnibar> <scenario> [label]", file=sys.stderr)
+        return 2
+
+    mode = sys.argv[1]
+    scenario = sys.argv[2]
+    label = sys.argv[3] if len(sys.argv) == 4 else "run"
+
+    notes_peer_pkg = REPO_ROOT / "build/notes-peer/NotesPeer/Package.swift"
+    if not notes_peer_pkg.is_file():
+        print("[bench-mac] Missing NotesPeer XCFramework; running apps/ios/scripts/build-notes-peer.sh...", flush=True)
+        build_res = subprocess.run(
+            [str(REPO_ROOT / "apps/ios/scripts/build-notes-peer.sh")],
+            cwd=REPO_ROOT,
+        )
+        if build_res.returncode != 0:
+            return build_res.returncode
+
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    bench_mode = "omnibar" if mode == "omnibar" else "editor"
+    evidence_dir = EVIDENCE_ROOT / f"{ts}-{bench_mode}-{label}"
+
+    cmd = [
+        str(REPO_ROOT / "tools/verify-harness/spiti-mac-harness"),
+        mode,
+        "--scenario", scenario,
+        "--config", "Debug-O",
+        "--host", "local",
+        "--no-hud",
+        "--countdown", "0",
+        "--label", label,
+        "--out", str(evidence_dir),
+    ]
+    res = subprocess.run(cmd, cwd=REPO_ROOT)
+    print_sample_hotspots(evidence_dir)
+    return res.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

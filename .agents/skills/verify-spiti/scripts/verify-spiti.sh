@@ -620,7 +620,7 @@ cmd_drive() {
         evidence_dir="$EVIDENCE_ROOT/$(date -u +%Y%m%dT%H%M%SZ)-$feature"
       fi
       if [[ "$feature" == "prose-typing" ]]; then
-        "$REPO_ROOT/tools/verify-harness/spiti-mac-harness" typing --host local --config Debug-O --out "$evidence_dir"
+        "$REPO_ROOT/tools/verify-harness/spiti-mac-harness" typing --scenario typing-perf-large --host local --config Debug-O --out "$evidence_dir"
       else
         "$REPO_ROOT/tools/verify-harness/spiti-mac-harness" pinned-sidebar --out "$evidence_dir"
       fi

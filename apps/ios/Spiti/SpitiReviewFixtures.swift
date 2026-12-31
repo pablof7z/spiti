@@ -38,6 +38,15 @@ enum UIReviewScenario: String {
         ProcessInfo.uiReviewScenario
             .flatMap(UIReviewScenario.init(rawValue:))
     }
+
+    var autoFocusStartPage: Bool {
+        switch self {
+        case .typingPerfLarge, .typingPerfLinklist:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 enum SpitiReviewFixtures {

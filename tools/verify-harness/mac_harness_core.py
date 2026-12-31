@@ -178,21 +178,38 @@ def verify_mac_ready(driver_bin: Path, min_idle_s: float = 120.0, enforce_idle: 
 
 
 def probe_m1() -> tuple[bool, str]:
-    """Check if M1-laptop.local is reachable, unlocked, awake, and AX-trusted."""
-    remote_check = "cd ~/Work/household && tools/verify-harness/spiti-mac-harness --preflight"
+    """Check if M1-laptop.local is reachable, unlocked, awake, and AX-trusted via Sira."""
+    cmd = [
+        "sira", "run", "--host", "m1",
+        "--task", "Spiti Mac Harness",
+        "--action", "Probe M1 preflight",
+        "--",
+        "tools/verify-harness/spiti-mac-harness", "--preflight",
+    ]
     try:
         res = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "m1", remote_check],
+            cmd,
+            cwd=REPO_ROOT,
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=60,
         )
     except Exception as e:
-        return False, f"ssh probe failed: {e}"
+        return False, f"sira probe failed: {e}"
+    for raw_line in reversed(res.stdout.splitlines()):
+        line = raw_line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            parsed = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(parsed, dict) and "ready" in parsed:
+            if res.returncode == 0 and parsed.get("ready") is True:
+                return True, line
+            return False, line
     out = res.stdout.strip()
-    if res.returncode == 0:
-        return True, out
-    return False, out or res.stderr.strip() or f"ssh exit {res.returncode}"
+    return False, out or res.stderr.strip() or f"sira exit {res.returncode}"
 
 
 class FloatingHUD:

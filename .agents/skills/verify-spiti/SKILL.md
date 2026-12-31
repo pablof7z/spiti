@@ -90,7 +90,7 @@ The synthetic workspace runs in an optimized Debug build. Read `report.json` in 
 
 For **end-to-end Mac Catalyst typing macrobenchmarks** (real `Spiti+.app` shell, 200+ seeded notes, open-loop `CGEvent` keystrokes, keystroke-to-presented-frame **INP**, `CADisplayLink` **Hitch Time Ratio**, and concurrent `sample` stack attribution):
 ```sh
-tools/verify-harness/spiti-mac-harness typing --host auto --label <run-label>
+tools/verify-harness/spiti-mac-harness typing --scenario typing-perf-large --host auto --label <run-label>
 ```
 - **Host selection:** Use the unified harness with `--host auto` when the M1 checkout is already on the revision to measure. It prefers a ready M1 and can fall back to the local Mac. For a specific checkout, run `drive prose-typing` on the intended Mac. Local runs show a floating countdown HUD with **Snooze 5m** and **Cancel**.
 - **One-time setup per Mac.** Install with `tools/verify-harness/spiti-mac-harness --install-driver "<Apple Development identity>"` in the desktop user's account. On hosts that manage Swift builds, run the install command through `sira`. In System Settings → Privacy & Security, enable `~/Applications/Spiti UI Driver.app` in Accessibility and Input Monitoring. Run `tools/verify-harness/spiti-mac-harness --preflight` from the agent session. It checks the signed app's permissions and desktop state without sending input. Use the same signing identity when reinstalling the driver after a source change.

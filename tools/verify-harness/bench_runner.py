@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import signal
 import statistics
@@ -24,6 +23,7 @@ from mac_harness_core import (
     EVIDENCE_ROOT,
     FloatingHUD,
     HUDDismissed,
+    REPO_ROOT,
     build_mac_catalyst_app,
     compile_driver,
     compile_hud,
@@ -348,6 +348,14 @@ def compare_reports(before_path: Path, after_path: Path) -> None:
 
 
 def run_benchmark(args: argparse.Namespace, mode: str) -> int:
+    if args.snapshot_dir is None and args.scenario is None:
+        print(
+            "[bench] ERROR: --scenario is required unless --snapshot-dir is provided "
+            "(choices: typing-perf-linklist, typing-perf-large).",
+            file=sys.stderr,
+        )
+        return 2
+
     if args.snapshot_dir is not None:
         if args.host == "m1":
             print("[bench] ERROR: --snapshot-dir cannot be dispatched to M1; real workspace data must stay local.", file=sys.stderr)
@@ -365,18 +373,16 @@ def run_benchmark(args: argparse.Namespace, mode: str) -> int:
     if args.host in ("auto", "m1"):
         m1_ok, m1_reason = probe_m1()
         if m1_ok:
-            print(f"[bench] M1-laptop.local is ready ({m1_reason}); dispatching to M1...", flush=True)
+            print(f"[bench] M1-laptop.local is ready ({m1_reason}); dispatching to M1 via sira...", flush=True)
             subcmd = "omnibar" if mode == "omnibar" else "typing"
-            remote_cmd = (
-                f"cd ~/Work/household && tools/verify-harness/spiti-mac-harness {subcmd} "
-                f"--config {build_config} --host local --no-hud --countdown 0 "
-                f"--chars {args.chars} --warmup {args.warmup} --cadence-ms {args.cadence_ms} "
-                f"--hover-stride {args.hover_stride} --notes {args.notes} "
-                f"--scenario {args.scenario} "
-                f"{'--no-live-presence ' if args.no_live_presence else ''}"
-                f"--label {shlex.quote(args.label)}"
-            )
-            res = subprocess.run(["ssh", "-o", "BatchMode=yes", "m1", remote_cmd])
+            cmd = [
+                "sira", "run", "--host", "m1",
+                "--task", "Spiti Mac Benchmark",
+                "--action", f"Run {subcmd} {args.scenario} on M1",
+                "--",
+                "tools/bench-mac", subcmd, args.scenario, args.label,
+            ]
+            res = subprocess.run(cmd, cwd=REPO_ROOT)
             return res.returncode
         m1_note = m1_reason
         if args.host == "m1":

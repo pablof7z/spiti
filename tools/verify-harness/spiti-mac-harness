@@ -37,7 +37,7 @@ def _add_common_bench_args(sub: argparse.ArgumentParser) -> None:
     sub.add_argument("--cadence-ms", type=float, default=65.0)
     sub.add_argument("--hover-stride", type=int, default=5)
     sub.add_argument("--notes", type=int, default=200)
-    sub.add_argument("--scenario", choices=["typing-perf-linklist", "typing-perf-large"], default="typing-perf-linklist")
+    sub.add_argument("--scenario", choices=["typing-perf-linklist", "typing-perf-large"], default=None)
     sub.add_argument("--no-live-presence", action="store_true")
     sub.add_argument("--app", type=Path, default=None)
     sub.add_argument("--derived-data", type=Path, default=None)
