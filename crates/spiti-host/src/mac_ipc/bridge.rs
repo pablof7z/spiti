@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::Result;
-use notes_peer::spiti_plugin_api::{CommandDescriptor, CommandInvocationContext};
+use notes_peer::spiti_extension_core::{CommandDescriptor, CommandInvocationContext};
 use serde::{Deserialize, Serialize};
 
 use super::control_host::MacHooksError;

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use spiti_plugin_api::JsonObject;
+use spiti_extension_core::JsonObject;
 use tokio::sync::watch;
 
 #[derive(Default)]

@@ -16,13 +16,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
-use serde::{Deserialize, Serialize};
-use spiti_plugin_api::{
-    CommandExecutionMode, CommandOutputField, CommandScope, JsonObject, PathProvider,
-    PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
-    PluginNoteActionContext, PluginNoteEntry, PluginNoteStore, PluginPropertyDescriptor,
-    PluginPropertyKind, PluginRevisionStream, SpitiRustPlugin,
+use spiti_extension_core::{
+    ActionDescriptor, CommandExecutionMode, CommandOutputField, CommandScope,
+    ExtensionCapabilities, ExtensionDescriptor, ExtensionError, JsonObject, NoteActionContext,
+    NoteSidecarStore, PropertyType, RevisionStream, SidecarEntry, SidecarPropertyDescriptor,
+    SpitiExtension, VirtualMountProvider,
 };
 use tokio::sync::watch;
 
@@ -53,7 +53,7 @@ fn send_action_output_fields() -> Vec<CommandOutputField> {
     .into()
 }
 
-fn normalize_agent_handle(raw: &str) -> Result<Option<String>, PluginError> {
+fn normalize_agent_handle(raw: &str) -> Result<Option<String>, ExtensionError> {
     let mut trimmed = raw.trim();
     while let Some(rest) = trimmed.strip_prefix('@') {
         trimmed = rest;
@@ -69,7 +69,7 @@ fn normalize_agent_handle(raw: &str) -> Result<Option<String>, PluginError> {
         .iter()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-');
     if !(valid_len && valid_start && valid_rest) {
-        return Err(PluginError::InvalidAction(format!(
+        return Err(ExtensionError::InvalidAction(format!(
             "invalid Mosaico agent handle `{raw}` (expected [a-z0-9][a-z0-9_-]{{1,63}})"
         )));
     }
@@ -115,12 +115,6 @@ impl<'de> Deserialize<'de> for FlexibleBool {
 
         deserializer.deserialize_any(FlexibleBoolVisitor)
     }
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct CatalogQueryParams {
-    #[serde(default)]
-    relay: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -248,28 +242,28 @@ enum MosaicoNoteAction {
 }
 
 impl MosaicoNoteAction {
-    fn decode(action_id: &str, payload: &serde_json::Value) -> Result<Self, PluginError> {
+    fn decode(action_id: &str, payload: &serde_json::Value) -> Result<Self, ExtensionError> {
         match action_id {
             "set_enabled" => SetEnabledPayload::deserialize(payload)
                 .map(Self::SetEnabled)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
             "set_agent" => SetAgentPayload::deserialize(payload)
                 .map(Self::SetAgent)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
             "set_property" => SetPropertyPayload::deserialize(payload)
                 .map(Self::SetProperty)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
             "send-action" => SendActionPayload::deserialize(payload)
                 .map(Self::SendAction)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
-            other => Err(PluginError::NotFound(format!(
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
+            other => Err(ExtensionError::NotFound(format!(
                 "unsupported Mosaico note action: {other}"
             ))),
         }
     }
 }
 
-fn apply_enabled(store: &dyn PluginNoteStore, enabled: bool) -> Result<(), PluginError> {
+fn apply_enabled(store: &dyn NoteSidecarStore, enabled: bool) -> Result<(), ExtensionError> {
     if enabled {
         store.upsert_entry("mosaico", MOSAICO_ENABLED_ENTRY_KEY, "true")?;
     } else {
@@ -279,27 +273,21 @@ fn apply_enabled(store: &dyn PluginNoteStore, enabled: bool) -> Result<(), Plugi
 }
 
 fn apply_agent(
-    store: &dyn PluginNoteStore,
+    store: &dyn NoteSidecarStore,
     raw_agent: Option<&str>,
-) -> Result<Option<String>, PluginError> {
+) -> Result<Option<String>, ExtensionError> {
     let normalized = match raw_agent {
         None => None,
         Some(s) => normalize_agent_handle(s)?,
     };
     if let Some(ref handle) = normalized {
         let encoded = serde_json::to_string(handle)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
         store.upsert_entry("mosaico", MOSAICO_AGENT_ENTRY_KEY, &encoded)?;
     } else {
         store.delete_entry("mosaico", MOSAICO_AGENT_ENTRY_KEY)?;
     }
     Ok(normalized)
-}
-
-#[derive(Serialize)]
-struct DirectReadChannelResponse {
-    cursor: String,
-    payload: crate::provider::MosaicoChannelPayloadDto,
 }
 
 use crate::client::MosaicoNip29Client;
@@ -310,14 +298,14 @@ struct SessionRosterStream {
     rx: watch::Receiver<u64>,
 }
 
-impl PluginRevisionStream for SessionRosterStream {
-    fn initial_revision(&mut self) -> Result<Option<u64>, PluginError> {
+impl RevisionStream for SessionRosterStream {
+    fn initial_revision(&mut self) -> Result<Option<u64>, ExtensionError> {
         Ok(Some(*self.rx.borrow_and_update()))
     }
 
     fn next_revision<'a>(
         &'a mut self,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u64>, PluginError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u64>, ExtensionError>> + Send + 'a>> {
         Box::pin(async move {
             match self.rx.changed().await {
                 Ok(()) => Ok(Some(*self.rx.borrow_and_update())),
@@ -361,12 +349,12 @@ impl MosaicoPlugin {
     }
 }
 
-impl SpitiRustPlugin for MosaicoPlugin {
-    fn descriptor(&self) -> PluginDescriptor {
-        PluginDescriptor {
+impl SpitiExtension for MosaicoPlugin {
+    fn descriptor(&self) -> ExtensionDescriptor {
+        ExtensionDescriptor {
             id: "mosaico",
             display_name: "Mosaico",
-            capabilities: PluginCapabilities {
+            capabilities: ExtensionCapabilities {
                 provides_paths: true,
                 supports_write_back: true,
                 provides_hooks: false,
@@ -375,286 +363,40 @@ impl SpitiRustPlugin for MosaicoPlugin {
         }
     }
 
-    fn path_provider(&self) -> Option<Arc<dyn PathProvider>> {
-        Some(Arc::clone(&self.provider) as Arc<dyn PathProvider>)
+    fn virtual_mount_provider(&self) -> Option<Arc<dyn VirtualMountProvider>> {
+        Some(Arc::clone(&self.provider) as Arc<dyn VirtualMountProvider>)
     }
 
-    fn update_local_config(&self, config_json: &str) -> Result<(), PluginError> {
-        let parsed: MosaicoLocalConfig = if config_json.trim().is_empty() {
-            MosaicoLocalConfig::default()
-        } else {
-            serde_json::from_str(config_json).map_err(|e| {
-                PluginError::InvalidConfig(format!("invalid Mosaico local config JSON: {e}"))
-            })?
-        };
-        let normalized = parsed.normalized();
-        if let Some(relay) = normalized.relay.as_deref() {
-            fava_primitives::RelayUrl::parse(relay).map_err(|e| {
-                PluginError::InvalidConfig(format!("Invalid Mosaico relay URL `{relay}`: {e}"))
-            })?;
-        }
-        if let Some(nsec) = normalized.nsec.as_deref() {
-            crate::signer::parse_local_signer(nsec)?;
-        }
-        self.provider.update_local_config(normalized);
-        Ok(())
-    }
-
-    fn on_plugin_settings_changed(&self, revision: u64, settings: Option<&JsonObject>) {
+    fn on_settings_changed(&self, revision: u64, settings: Option<&JsonObject>) {
         if let Ok(mut proj) = self.action_projection.lock() {
             proj.apply_settings(revision, settings);
         }
     }
 
-    fn mutate_plugin_settings(
-        &self,
-        mutation_id: &str,
-        params_json: &str,
-        current: Option<&JsonObject>,
-    ) -> Result<Option<JsonObject>, PluginError> {
-        crate::actions::mutate_actions_settings(mutation_id, params_json, current)
-    }
-
-    fn patch_mount_options(
-        &self,
-        original: &JsonObject,
-        current: &JsonObject,
-        edits_json: &str,
-    ) -> Result<JsonObject, PluginError> {
-        crate::mount_filters::patch_mount_options(original, current, edits_json)
-    }
-
-    fn query_plugin(&self, query_id: &str, params_json: &str) -> Result<Vec<u8>, PluginError> {
-        match query_id {
-            "mount_filters" => crate::mount_filters::edit_mount_filters(params_json),
-            "catalog" => {
-                let params: CatalogQueryParams = if params_json.trim().is_empty() {
-                    CatalogQueryParams::default()
-                } else {
-                    serde_json::from_str(params_json).map_err(|e| {
-                        PluginError::InvalidAction(format!("invalid catalog params JSON: {e}"))
-                    })?
-                };
-                let relay_override = params
-                    .relay
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let catalog = self.provider.load_catalog(relay_override)?;
-                serde_json::to_vec(&catalog)
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
-            }
-            "session_properties_delta" => {
-                #[derive(serde::Deserialize, Default)]
-                struct SessionPropertiesDeltaParams {
-                    #[serde(default)]
-                    handles: Vec<String>,
-                    #[serde(default)]
-                    since_revision: u64,
-                    #[serde(default)]
-                    relay: Option<String>,
-                }
-                let params: SessionPropertiesDeltaParams = if params_json.trim().is_empty() {
-                    SessionPropertiesDeltaParams::default()
-                } else {
-                    serde_json::from_str(params_json).map_err(|e| {
-                        PluginError::InvalidAction(format!(
-                            "invalid session_properties_delta params JSON: {e}"
-                        ))
-                    })?
-                };
-                let relay = params
-                    .relay
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let delta = self.provider.session_properties_delta(
-                    &params.handles,
-                    params.since_revision,
-                    relay,
-                );
-                serde_json::to_vec(&delta).map_err(|e| PluginError::ProviderFailure(e.to_string()))
-            }
-            "actions_projection_delta" => {
-                #[derive(serde::Deserialize, Default)]
-                struct DeltaParams {
-                    #[serde(default)]
-                    since_revision: u64,
-                }
-                let params: DeltaParams = if params_json.trim().is_empty() {
-                    DeltaParams::default()
-                } else {
-                    serde_json::from_str(params_json).map_err(|e| {
-                        PluginError::InvalidAction(format!(
-                            "invalid actions_projection_delta params: {e}"
-                        ))
-                    })?
-                };
-                let delta = self
-                    .action_projection
-                    .lock()
-                    .map_err(|_| {
-                        PluginError::ProviderFailure("action projection lock poisoned".into())
-                    })?
-                    .delta(params.since_revision);
-                serde_json::to_vec(&delta).map_err(|e| PluginError::ProviderFailure(e.to_string()))
-            }
-            "inspect_invoked_action" => {
-                #[derive(serde::Deserialize)]
-                struct InspectionRequest {
-                    action_id: String,
-                    has_selection: bool,
-                }
-                let request: InspectionRequest = serde_json::from_str(params_json)
-                    .map_err(|error| PluginError::InvalidAction(error.to_string()))?;
-                let action = self
-                    .action_projection
-                    .lock()
-                    .map_err(|_| {
-                        PluginError::ProviderFailure("action projection lock poisoned".into())
-                    })?
-                    .resolve_action(&request.action_id)
-                    .ok_or_else(|| PluginError::NotFound(request.action_id.clone()))?;
-                let inspection =
-                    crate::actions::inspect_invoked_action(action, request.has_selection)?;
-                serde_json::to_vec(&inspection)
-                    .map_err(|error| PluginError::ProviderFailure(error.to_string()))
-            }
-            "preview_action" => {
-                #[derive(serde::Deserialize)]
-                struct PreviewParams {
-                    prompt: String,
-                    #[serde(default)]
-                    context: crate::actions::ActionRenderContext,
-                }
-                let mut params: PreviewParams = serde_json::from_str(params_json).map_err(|e| {
-                    PluginError::InvalidAction(format!("invalid preview_action params: {e}"))
-                })?;
-                if params.context.invocation_context.is_none() {
-                    params.context.invocation_context =
-                        Some(spiti_plugin_api::CommandInvocationContext::Editor {
-                            selection: params.context.selection.clone(),
-                            cursor_offset: params.context.selection_offset,
-                        });
-                }
-                let rendered =
-                    crate::actions::render_action_prompt(&params.prompt, &params.context)?;
-                serde_json::to_vec(&serde_json::json!({ "rendered": rendered }))
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
-            }
-            "read_channel" => {
-                #[derive(serde::Deserialize)]
-                struct ReadChannelParams {
-                    channel: String,
-                    #[serde(default)]
-                    relay: Option<String>,
-                }
-                let params: ReadChannelParams = serde_json::from_str(params_json).map_err(|e| {
-                    PluginError::InvalidAction(format!("invalid read_channel params JSON: {e}"))
-                })?;
-                let (payload, cursor) = self
-                    .provider
-                    .read_direct_channel(&params.channel, params.relay.as_deref())?;
-                serde_json::to_vec(&DirectReadChannelResponse { cursor, payload })
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
-            }
-            "read_channel_delta" => {
-                #[derive(serde::Deserialize)]
-                struct ReadChannelDeltaParams {
-                    channel: String,
-                    #[serde(default)]
-                    relay: Option<String>,
-                    #[serde(default)]
-                    since_created_at: u64,
-                }
-                let params: ReadChannelDeltaParams =
-                    serde_json::from_str(params_json).map_err(|e| {
-                        PluginError::InvalidAction(format!(
-                            "invalid read_channel_delta params JSON: {e}"
-                        ))
-                    })?;
-                let (payload, cursor) = self.provider.read_direct_channel_delta(
-                    &params.channel,
-                    params.relay.as_deref(),
-                    params.since_created_at,
-                )?;
-                serde_json::to_vec(&DirectReadChannelResponse { cursor, payload })
-                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
-            }
-            other => Err(PluginError::NotFound(format!(
-                "unsupported Mosaico query: {other}"
-            ))),
-        }
-    }
-
-    fn open_stream(
-        &self,
-        stream_id: &str,
-        params_json: &str,
-    ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
-        match stream_id {
-            "session_roster" => Ok(Box::new(SessionRosterStream {
-                rx: self.provider.subscribe_roster(),
-            })),
-            "conversation" => {
-                #[derive(serde::Deserialize)]
-                struct ConversationStreamParams {
-                    channel: String,
-                    #[serde(default)]
-                    relay: Option<String>,
-                }
-                let params: ConversationStreamParams =
-                    serde_json::from_str(params_json).map_err(|e| {
-                        PluginError::InvalidAction(format!(
-                            "invalid conversation stream params JSON: {e}"
-                        ))
-                    })?;
-                let relay = params
-                    .relay
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                self.provider
-                    .open_direct_channel_stream(&params.channel, relay)
-            }
-            other => Err(PluginError::NotFound(format!(
-                "unsupported Mosaico stream: {other}"
-            ))),
-        }
-    }
-
-    fn invoke_plugin_action(
-        &self,
-        action_id: &str,
-        params_json: &str,
-    ) -> Result<spiti_plugin_api::ProviderActionResult, PluginError> {
-        self.provider.invoke_direct_channel(action_id, params_json)
-    }
-
-    fn owned_property_descriptors(&self) -> Vec<PluginPropertyDescriptor> {
+    fn owned_property_descriptors(&self) -> Vec<SidecarPropertyDescriptor> {
         vec![
-            PluginPropertyDescriptor {
+            SidecarPropertyDescriptor {
                 key: MOSAICO_ENABLED_PROP,
                 label: "Mosaico",
-                kind: PluginPropertyKind::Boolean,
+                property_type: PropertyType::Boolean,
                 live_only: false,
             },
-            PluginPropertyDescriptor {
+            SidecarPropertyDescriptor {
                 key: MOSAICO_AGENT_PROP,
                 label: "Mosaico Agent",
-                kind: PluginPropertyKind::Text,
+                property_type: PropertyType::Text,
                 live_only: false,
             },
-            PluginPropertyDescriptor {
+            SidecarPropertyDescriptor {
                 key: "mosaico:unanswered-questions",
                 label: "Unanswered Questions",
-                kind: PluginPropertyKind::Boolean,
+                property_type: PropertyType::Boolean,
                 live_only: true,
             },
         ]
     }
 
-    fn extract_note_properties(&self, entries: &[PluginNoteEntry]) -> Vec<(String, String)> {
+    fn extract_note_properties(&self, entries: &[SidecarEntry]) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for entry in entries {
             match entry.key.as_str() {
@@ -679,9 +421,9 @@ impl SpitiRustPlugin for MosaicoPlugin {
         out
     }
 
-    fn note_action_descriptors(&self) -> Vec<PluginActionDescriptor> {
+    fn note_action_descriptors(&self) -> Vec<ActionDescriptor> {
         vec![
-            PluginActionDescriptor {
+            ActionDescriptor {
                 action_id: "set_enabled".into(),
                 title: "Set Mosaico Opt-In".into(),
                 description: "Enable or disable Mosaico routing for a note.".into(),
@@ -695,7 +437,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 produces_output: true,
                 output_fields: Vec::new(),
             },
-            PluginActionDescriptor {
+            ActionDescriptor {
                 action_id: "set_agent".into(),
                 title: "Set Mosaico Agent".into(),
                 description: "Bind or clear the Mosaico agent handle for a note.".into(),
@@ -708,7 +450,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 produces_output: true,
                 output_fields: Vec::new(),
             },
-            PluginActionDescriptor {
+            ActionDescriptor {
                 action_id: "set_property".into(),
                 title: "Set Mosaico Property".into(),
                 description:
@@ -727,7 +469,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 produces_output: true,
                 output_fields: Vec::new(),
             },
-            PluginActionDescriptor {
+            ActionDescriptor {
                 action_id: "send-action".into(),
                 title: "Send Mosaico Action".into(),
                 description: "Render a configured Mosaico Action prompt for a note and dispatch it to an agent over NIP-29.".into(),
@@ -754,11 +496,11 @@ impl SpitiRustPlugin for MosaicoPlugin {
 
     fn invoke_note_action(
         &self,
-        ctx: &PluginNoteActionContext,
-        store: &dyn PluginNoteStore,
+        ctx: &NoteActionContext,
+        store: &dyn NoteSidecarStore,
         action_id: &str,
         payload: &serde_json::Value,
-    ) -> Result<serde_json::Value, PluginError> {
+    ) -> Result<serde_json::Value, ExtensionError> {
         match MosaicoNoteAction::decode(action_id, payload)? {
             MosaicoNoteAction::SetEnabled(SetEnabledPayload { enabled }) => {
                 apply_enabled(store, enabled.0)?;
@@ -773,7 +515,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 match key.as_str() {
                     MOSAICO_ENABLED_PROP => {
                         let enabled = FlexibleBool::deserialize(&value)
-                            .map_err(|e| PluginError::InvalidAction(e.to_string()))?
+                            .map_err(|e| ExtensionError::InvalidAction(e.to_string()))?
                             .0;
                         apply_enabled(store, enabled)?;
                         Ok(serde_json::json!({
@@ -783,7 +525,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     }
                     MOSAICO_AGENT_PROP => {
                         let raw_agent = Option::<String>::deserialize(&value).map_err(|_| {
-                            PluginError::InvalidAction(format!(
+                            ExtensionError::InvalidAction(format!(
                                 "invalid value `{value}` for `{MOSAICO_AGENT_PROP}` (expected string or null)"
                             ))
                         })?;
@@ -793,14 +535,14 @@ impl SpitiRustPlugin for MosaicoPlugin {
                             "value": normalized,
                         }))
                     }
-                    other => Err(PluginError::InvalidAction(format!(
+                    other => Err(ExtensionError::InvalidAction(format!(
                         "Mosaico plugin does not own property `{other}`"
                     ))),
                 }
             }
             MosaicoNoteAction::SendAction(send) => {
                 let agent = normalize_agent_handle(&send.agent)?.ok_or_else(|| {
-                    PluginError::InvalidAction("missing required `agent` parameter".into())
+                    ExtensionError::InvalidAction("missing required `agent` parameter".into())
                 })?;
 
                 let projected_action = self
@@ -814,7 +556,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                         let group_settings: crate::actions::MosaicoGroupSettings =
                             match &ctx.group_settings {
                                 Some(obj) => obj.deserialize().map_err(|e| {
-                                    PluginError::InvalidConfig(format!(
+                                    ExtensionError::InvalidConfig(format!(
                                         "invalid Mosaico group settings JSON: {e}"
                                     ))
                                 })?,
@@ -824,7 +566,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                             .resolve_action(&send.action)
                             .cloned()
                             .ok_or_else(|| {
-                                PluginError::NotFound(format!(
+                                ExtensionError::NotFound(format!(
                                     "Mosaico action `{}` not configured in group settings",
                                     send.action
                                 ))
@@ -833,7 +575,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 };
 
                 let invocation_context = ctx.invocation_context.clone().or_else(|| {
-                    Some(spiti_plugin_api::CommandInvocationContext::Editor {
+                    Some(spiti_extension_core::CommandInvocationContext::Editor {
                         selection: send.selection.clone(),
                         cursor_offset: send.selection_offset,
                     })
@@ -875,40 +617,24 @@ impl SpitiRustPlugin for MosaicoPlugin {
     }
 }
 
-fn map_plugin_error(error: PluginError) -> spiti_extension_core::ExtensionError {
-    match error {
-        PluginError::NotFound(detail) => spiti_extension_core::ExtensionError::NotFound(detail),
-        PluginError::CapabilityDenied(detail) => {
-            spiti_extension_core::ExtensionError::CapabilityDenied(detail)
-        }
-        PluginError::InvalidConfig(detail) => {
-            spiti_extension_core::ExtensionError::InvalidConfig(detail)
-        }
-        PluginError::InvalidAction(detail) => {
-            spiti_extension_core::ExtensionError::InvalidInput(detail)
-        }
-        PluginError::ProviderFailure(detail) => {
-            spiti_extension_core::ExtensionError::ProviderFailure(detail)
-        }
-    }
-}
-
 impl MosaicoPlugin {
+    pub fn provider(&self) -> &Arc<provider::MosaicoPathProvider> {
+        &self.provider
+    }
+
     pub fn update_local_config_typed(
         &self,
         relay: Option<String>,
         nsec: Option<String>,
-    ) -> Result<(), spiti_extension_core::ExtensionError> {
+    ) -> Result<(), ExtensionError> {
         let normalized = MosaicoLocalConfig { relay, nsec }.normalized();
         if let Some(relay) = normalized.relay.as_deref() {
             fava_primitives::RelayUrl::parse(relay).map_err(|e| {
-                spiti_extension_core::ExtensionError::InvalidConfig(format!(
-                    "Invalid Mosaico relay URL `{relay}`: {e}"
-                ))
+                ExtensionError::InvalidConfig(format!("Invalid Mosaico relay URL `{relay}`: {e}"))
             })?;
         }
         if let Some(nsec) = normalized.nsec.as_deref() {
-            crate::signer::parse_local_signer(nsec).map_err(map_plugin_error)?;
+            crate::signer::parse_local_signer(nsec)?;
         }
         self.provider.update_local_config(normalized);
         Ok(())
@@ -917,24 +643,17 @@ impl MosaicoPlugin {
     pub fn load_catalog_typed(
         &self,
         relay: Option<&str>,
-    ) -> Result<crate::provider::MosaicoCatalogDto, spiti_extension_core::ExtensionError> {
+    ) -> Result<crate::provider::MosaicoCatalogDto, ExtensionError> {
         let relay_override = relay.map(str::trim).filter(|s| !s.is_empty());
-        self.provider
-            .load_catalog(relay_override)
-            .map_err(map_plugin_error)
+        self.provider.load_catalog(relay_override)
     }
 
     pub fn read_direct_channel_typed(
         &self,
         channel: &str,
         relay: Option<&str>,
-    ) -> Result<
-        (crate::provider::MosaicoChannelPayloadDto, String),
-        spiti_extension_core::ExtensionError,
-    > {
-        self.provider
-            .read_direct_channel(channel, relay)
-            .map_err(map_plugin_error)
+    ) -> Result<(crate::provider::MosaicoChannelPayloadDto, String), ExtensionError> {
+        self.provider.read_direct_channel(channel, relay)
     }
 
     pub fn read_direct_channel_delta_typed(
@@ -942,13 +661,9 @@ impl MosaicoPlugin {
         channel: &str,
         relay: Option<&str>,
         since_created_at: u64,
-    ) -> Result<
-        (crate::provider::MosaicoChannelPayloadDto, String),
-        spiti_extension_core::ExtensionError,
-    > {
+    ) -> Result<(crate::provider::MosaicoChannelPayloadDto, String), ExtensionError> {
         self.provider
             .read_direct_channel_delta(channel, relay, since_created_at)
-            .map_err(map_plugin_error)
     }
 
     pub fn session_properties_delta_typed(
@@ -965,16 +680,11 @@ impl MosaicoPlugin {
     pub fn actions_projection_delta_typed(
         &self,
         since_revision: u64,
-    ) -> Result<crate::actions::MosaicoActionProjectionDeltaDto, spiti_extension_core::ExtensionError>
-    {
+    ) -> Result<crate::actions::MosaicoActionProjectionDeltaDto, ExtensionError> {
         Ok(self
             .action_projection
             .lock()
-            .map_err(|_| {
-                spiti_extension_core::ExtensionError::ProviderFailure(
-                    "action projection lock poisoned".into(),
-                )
-            })?
+            .map_err(|_| ExtensionError::ProviderFailure("action projection lock poisoned".into()))?
             .delta(since_revision))
     }
 
@@ -982,18 +692,14 @@ impl MosaicoPlugin {
         &self,
         action_id: &str,
         has_selection: bool,
-    ) -> Result<crate::actions::ActionInspection, spiti_extension_core::ExtensionError> {
+    ) -> Result<crate::actions::ActionInspection, ExtensionError> {
         let action = self
             .action_projection
             .lock()
-            .map_err(|_| {
-                spiti_extension_core::ExtensionError::ProviderFailure(
-                    "action projection lock poisoned".into(),
-                )
-            })?
+            .map_err(|_| ExtensionError::ProviderFailure("action projection lock poisoned".into()))?
             .resolve_action(action_id)
-            .ok_or_else(|| spiti_extension_core::ExtensionError::NotFound(action_id.to_string()))?;
-        crate::actions::inspect_invoked_action(action, has_selection).map_err(map_plugin_error)
+            .ok_or_else(|| ExtensionError::NotFound(action_id.to_string()))?;
+        crate::actions::inspect_invoked_action(action, has_selection)
     }
 
     pub fn preview_action_typed(
@@ -1004,22 +710,22 @@ impl MosaicoPlugin {
         selection: Option<String>,
         selection_offset: Option<usize>,
         inputs: BTreeMap<String, String>,
-    ) -> Result<String, spiti_extension_core::ExtensionError> {
+    ) -> Result<String, ExtensionError> {
         let ctx = crate::actions::ActionRenderContext {
             path: path.to_string(),
             group: group.to_string(),
             selection: selection.clone(),
             selection_offset,
-            invocation_context: Some(spiti_plugin_api::CommandInvocationContext::Editor {
+            invocation_context: Some(spiti_extension_core::CommandInvocationContext::Editor {
                 selection,
                 cursor_offset: selection_offset,
             }),
             inputs,
         };
-        crate::actions::render_action_prompt(prompt, &ctx).map_err(map_plugin_error)
+        crate::actions::render_action_prompt(prompt, &ctx)
     }
 
-    pub fn open_session_roster_stream(&self) -> Box<dyn PluginRevisionStream> {
+    pub fn open_session_roster_stream(&self) -> Box<dyn RevisionStream> {
         Box::new(SessionRosterStream {
             rx: self.provider.subscribe_roster(),
         })
@@ -1029,347 +735,30 @@ impl MosaicoPlugin {
         &self,
         channel: &str,
         relay: Option<&str>,
-    ) -> Result<Box<dyn PluginRevisionStream>, spiti_extension_core::ExtensionError> {
+    ) -> Result<Box<dyn RevisionStream>, ExtensionError> {
         let relay = relay.map(str::trim).filter(|s| !s.is_empty());
-        self.provider
-            .open_direct_channel_stream(channel, relay)
-            .map_err(map_plugin_error)
+        self.provider.open_direct_channel_stream(channel, relay)
     }
 
     pub fn invoke_direct_channel_typed(
         &self,
         action_id: &str,
         params_json: &str,
-    ) -> Result<spiti_plugin_api::ProviderActionResult, spiti_extension_core::ExtensionError> {
-        self.provider
-            .invoke_direct_channel(action_id, params_json)
-            .map_err(map_plugin_error)
+    ) -> Result<crate::provider::MosaicoActionResult, ExtensionError> {
+        self.provider.invoke_direct_channel(action_id, params_json)
     }
 
-    pub fn edit_mount_filters_json(
+    pub fn mutate_actions_settings(
         &self,
+        mutation_id: &str,
         params_json: &str,
-    ) -> Result<Vec<u8>, spiti_extension_core::ExtensionError> {
-        crate::mount_filters::edit_mount_filters(params_json).map_err(map_plugin_error)
-    }
-}
-
-static MOSAICO_PROPERTY_DESCRIPTORS: &[spiti_extension_core::SidecarPropertyDescriptor] = &[
-    spiti_extension_core::SidecarPropertyDescriptor {
-        key: MOSAICO_ENABLED_PROP,
-        label: "Mosaico",
-        property_type: spiti_extension_core::PropertyType::Boolean,
-        live_only: false,
-    },
-    spiti_extension_core::SidecarPropertyDescriptor {
-        key: MOSAICO_AGENT_PROP,
-        label: "Mosaico Agent",
-        property_type: spiti_extension_core::PropertyType::Text,
-        live_only: false,
-    },
-    spiti_extension_core::SidecarPropertyDescriptor {
-        key: "mosaico:unanswered-questions",
-        label: "Unanswered Questions",
-        property_type: spiti_extension_core::PropertyType::Boolean,
-        live_only: true,
-    },
-];
-
-impl spiti_extension_core::SidecarPropertyExtractor for MosaicoPlugin {
-    fn module_id(&self) -> &'static str {
-        "mosaico"
+        current: Option<&JsonObject>,
+    ) -> Result<Option<JsonObject>, ExtensionError> {
+        crate::actions::mutate_actions_settings(mutation_id, params_json, current)
     }
 
-    fn property_descriptors(&self) -> &'static [spiti_extension_core::SidecarPropertyDescriptor] {
-        MOSAICO_PROPERTY_DESCRIPTORS
-    }
-
-    fn extract_properties(
-        &self,
-        sidecar: &spiti_extension_core::SidecarSnapshot,
-    ) -> Vec<(String, String)> {
-        let entries: Vec<PluginNoteEntry> = sidecar
-            .entries
-            .iter()
-            .map(|e| PluginNoteEntry {
-                key: e.key.clone(),
-                value_json: e.value_json.clone(),
-            })
-            .collect();
-        self.extract_note_properties(&entries)
-    }
-
-    fn set_property(
-        &self,
-        store: &mut dyn spiti_extension_core::NoteSidecarStore,
-        key: &str,
-        value: Option<&str>,
-    ) -> Result<(), spiti_extension_core::ExtensionError> {
-        let normalized = key.trim().to_ascii_lowercase();
-        match normalized.as_str() {
-            MOSAICO_ENABLED_PROP => {
-                let enabled = match value {
-                    None => false,
-                    Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
-                        "" | "false" | "0" | "no" => false,
-                        "true" | "1" | "yes" => true,
-                        other => {
-                            return Err(spiti_extension_core::ExtensionError::InvalidInput(
-                                format!(
-                                    "invalid boolean value `{other}` for `{MOSAICO_ENABLED_PROP}`"
-                                ),
-                            ));
-                        }
-                    },
-                };
-                if enabled {
-                    store.upsert("mosaico", MOSAICO_ENABLED_ENTRY_KEY, "true")?;
-                } else {
-                    store.delete("mosaico", MOSAICO_ENABLED_ENTRY_KEY)?;
-                }
-                Ok(())
-            }
-            MOSAICO_AGENT_PROP => {
-                let handle = match value {
-                    None => None,
-                    Some(raw) => normalize_agent_handle(raw).map_err(map_plugin_error)?,
-                };
-                if let Some(handle) = handle {
-                    let encoded = serde_json::to_string(&handle).map_err(|e| {
-                        spiti_extension_core::ExtensionError::ProviderFailure(e.to_string())
-                    })?;
-                    store.upsert("mosaico", MOSAICO_AGENT_ENTRY_KEY, &encoded)?;
-                } else {
-                    store.delete("mosaico", MOSAICO_AGENT_ENTRY_KEY)?;
-                }
-                Ok(())
-            }
-            other => Err(spiti_extension_core::ExtensionError::NotFound(format!(
-                "unsupported Mosaico property: {other}"
-            ))),
-        }
-    }
-}
-
-impl spiti_extension_core::VirtualMountProvider for MosaicoPlugin {
-    fn module_id(&self) -> &'static str {
-        "mosaico"
-    }
-
-    fn list_children(
-        &self,
-        ctx: &spiti_extension_core::MountContext,
-        rel_path: &str,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<spiti_extension_core::VirtualPage, spiti_extension_core::ExtensionError> {
-        let options = JsonObject::from_json_str(&ctx.options_json).map_err(map_plugin_error)?;
-        let provider_ctx = spiti_plugin_api::ProviderContext {
-            group_id: ctx.group_id.clone(),
-            mount_id: ctx.mount_id.clone(),
-            options,
-        };
-        let page = self
-            .provider
-            .list_children(&provider_ctx, rel_path, cursor, limit)
-            .map_err(map_plugin_error)?;
-        Ok(spiti_extension_core::VirtualPage {
-            nodes: page
-                .nodes
-                .into_iter()
-                .map(|node| spiti_extension_core::VirtualNode {
-                    rel_path: node.rel_path,
-                    title: node.title,
-                    resource_kind: node.resource_kind,
-                    is_container: node.is_container,
-                    icon: node.icon,
-                    badge_text: node.badge_text,
-                    status_tone: node.status_tone.map(|t| match t {
-                        spiti_plugin_api::StatusTone::Neutral => {
-                            spiti_extension_core::StatusTone::Neutral
-                        }
-                        spiti_plugin_api::StatusTone::Active => {
-                            spiti_extension_core::StatusTone::Active
-                        }
-                        spiti_plugin_api::StatusTone::Warning => {
-                            spiti_extension_core::StatusTone::Warning
-                        }
-                        spiti_plugin_api::StatusTone::Error => {
-                            spiti_extension_core::StatusTone::Error
-                        }
-                    }),
-                })
-                .collect(),
-            next_cursor: page.next_cursor,
-            stale: false,
-        })
-    }
-
-    fn stat(
-        &self,
-        ctx: &spiti_extension_core::MountContext,
-        rel_path: &str,
-    ) -> Result<spiti_extension_core::VirtualNode, spiti_extension_core::ExtensionError> {
-        let options = JsonObject::from_json_str(&ctx.options_json).map_err(map_plugin_error)?;
-        let provider_ctx = spiti_plugin_api::ProviderContext {
-            group_id: ctx.group_id.clone(),
-            mount_id: ctx.mount_id.clone(),
-            options,
-        };
-        let node = self
-            .provider
-            .stat(&provider_ctx, rel_path)
-            .map_err(map_plugin_error)?;
-        Ok(spiti_extension_core::VirtualNode {
-            rel_path: node.rel_path,
-            title: node.title,
-            resource_kind: node.resource_kind,
-            is_container: node.is_container,
-            icon: node.icon,
-            badge_text: node.badge_text,
-            status_tone: node.status_tone.map(|t| match t {
-                spiti_plugin_api::StatusTone::Neutral => spiti_extension_core::StatusTone::Neutral,
-                spiti_plugin_api::StatusTone::Active => spiti_extension_core::StatusTone::Active,
-                spiti_plugin_api::StatusTone::Warning => spiti_extension_core::StatusTone::Warning,
-                spiti_plugin_api::StatusTone::Error => spiti_extension_core::StatusTone::Error,
-            }),
-        })
-    }
-}
-
-impl spiti_extension_core::HeadlessCommandHandler for MosaicoPlugin {
-    fn descriptors(&self) -> Vec<spiti_extension_core::CommandDescriptor> {
-        self.note_action_descriptors()
-            .into_iter()
-            .map(|desc| spiti_extension_core::CommandDescriptor {
-                id: format!("plugin.mosaico.{}", desc.action_id),
-                title: desc.title,
-                description: desc.description,
-                scope: match desc.scope {
-                    CommandScope::App => spiti_extension_core::CommandScope::App,
-                    CommandScope::Window => spiti_extension_core::CommandScope::Window,
-                    CommandScope::Path => spiti_extension_core::CommandScope::Path,
-                },
-                execution_mode: match desc.execution_mode {
-                    CommandExecutionMode::Headless => {
-                        spiti_extension_core::CommandExecutionMode::Headless
-                    }
-                    CommandExecutionMode::Ui => spiti_extension_core::CommandExecutionMode::Ui,
-                },
-                input_schema: desc.input_schema,
-                produces_output: desc.produces_output,
-                output_fields: desc
-                    .output_fields
-                    .into_iter()
-                    .map(|field| spiti_extension_core::CommandOutputField {
-                        id: field.id,
-                        label: field.label,
-                        semantic_type: field.semantic_type,
-                        may_be_missing: field.may_be_missing,
-                    })
-                    .collect(),
-            })
-            .collect()
-    }
-
-    fn execute(
-        &self,
-        command_id: &str,
-        ctx: &spiti_extension_core::HeadlessCommandContext,
-        store: Option<&mut dyn spiti_extension_core::NoteSidecarStore>,
-        args: &BTreeMap<String, spiti_extension_core::CommandValue>,
-    ) -> Result<spiti_extension_core::CommandValue, spiti_extension_core::ExtensionError> {
-        let action_id = command_id
-            .strip_prefix("plugin.mosaico.")
-            .or_else(|| command_id.strip_prefix("mosaico."))
-            .unwrap_or(command_id);
-        if action_id == "set_property" {
-            let store = store.ok_or_else(|| {
-                spiti_extension_core::ExtensionError::InvalidInput(
-                    "set_property requires a note sidecar store".into(),
-                )
-            })?;
-            let key = args
-                .get("key")
-                .and_then(spiti_extension_core::CommandValue::as_str)
-                .ok_or_else(|| {
-                    spiti_extension_core::ExtensionError::InvalidInput(
-                        "missing required `key` argument".into(),
-                    )
-                })?;
-            let val = args
-                .get("value")
-                .and_then(spiti_extension_core::CommandValue::as_str);
-            <Self as spiti_extension_core::SidecarPropertyExtractor>::set_property(
-                self, store, key, val,
-            )?;
-            return Ok(spiti_extension_core::CommandValue::Object(BTreeMap::new()));
-        }
-        let group_settings = ctx
-            .group_settings
-            .get("mosaico")
-            .and_then(|raw| JsonObject::from_json_str(raw).ok());
-        let note_ctx = PluginNoteActionContext {
-            group_id: ctx.group_id.clone(),
-            logical_path: ctx.logical_path.clone().unwrap_or_default(),
-            author: ctx.author.clone(),
-            role: ctx.role.clone(),
-            group_settings,
-            invocation_context: None,
-        };
-        let payload = serde_json::to_value(args)
-            .map_err(|e| spiti_extension_core::ExtensionError::InvalidInput(e.to_string()))?;
-        let noop_store = NoopNoteStore;
-        let result = self
-            .invoke_note_action(&note_ctx, &noop_store, action_id, &payload)
-            .map_err(map_plugin_error)?;
-        serde_json::from_value(result)
-            .map_err(|e| spiti_extension_core::ExtensionError::ProviderFailure(e.to_string()))
-    }
-}
-
-struct NoopNoteStore;
-
-impl PluginNoteStore for NoopNoteStore {
-    fn note_logical_path(&self) -> &str {
-        ""
-    }
-    fn read_entries(&self, _plugin_id: &str) -> Result<Vec<PluginNoteEntry>, PluginError> {
-        Ok(Vec::new())
-    }
-    fn read_entry(&self, _plugin_id: &str, _key: &str) -> Result<Option<String>, PluginError> {
-        Ok(None)
-    }
-    fn upsert_entries(
-        &self,
-        _plugin_id: &str,
-        _entries: &[PluginNoteEntry],
-    ) -> Result<(), PluginError> {
-        Err(PluginError::InvalidAction(
-            "sidecar store unavailable".into(),
-        ))
-    }
-    fn delete_entry(&self, _plugin_id: &str, _key: &str) -> Result<bool, PluginError> {
-        Err(PluginError::InvalidAction(
-            "sidecar store unavailable".into(),
-        ))
-    }
-    fn create_text_anchor(
-        &self,
-        _utf16_start: u32,
-        _utf16_end: u32,
-    ) -> Result<spiti_plugin_api::TextAnchor, PluginError> {
-        Err(PluginError::InvalidAction(
-            "sidecar store unavailable".into(),
-        ))
-    }
-    fn resolve_text_anchors(
-        &self,
-        _anchors: &[spiti_plugin_api::TextAnchor],
-    ) -> Result<Vec<spiti_plugin_api::ResolvedTextAnchor>, PluginError> {
-        Err(PluginError::InvalidAction(
-            "sidecar store unavailable".into(),
-        ))
+    pub fn edit_mount_filters_json(&self, params_json: &str) -> Result<Vec<u8>, ExtensionError> {
+        crate::mount_filters::edit_mount_filters(params_json)
     }
 }
 
@@ -1391,22 +780,22 @@ mod tests {
         }
     }
 
-    impl PluginNoteStore for MemNoteStore {
+    impl NoteSidecarStore for MemNoteStore {
         fn note_logical_path(&self) -> &str {
             "/projects/spiti/work/test"
         }
-        fn read_entries(&self, plugin_id: &str) -> Result<Vec<PluginNoteEntry>, PluginError> {
+        fn read_entries(&self, plugin_id: &str) -> Result<Vec<SidecarEntry>, ExtensionError> {
             let guard = self.entries.lock().unwrap();
             Ok(guard
                 .iter()
                 .filter(|((pid, _), _)| pid == plugin_id)
-                .map(|((_, k), v)| PluginNoteEntry {
+                .map(|((_, k), v)| SidecarEntry {
                     key: k.clone(),
                     value_json: v.clone(),
                 })
                 .collect())
         }
-        fn read_entry(&self, plugin_id: &str, key: &str) -> Result<Option<String>, PluginError> {
+        fn read_entry(&self, plugin_id: &str, key: &str) -> Result<Option<String>, ExtensionError> {
             Ok(self
                 .entries
                 .lock()
@@ -1417,8 +806,8 @@ mod tests {
         fn upsert_entries(
             &self,
             plugin_id: &str,
-            entries: &[PluginNoteEntry],
-        ) -> Result<(), PluginError> {
+            entries: &[SidecarEntry],
+        ) -> Result<(), ExtensionError> {
             self.entries.lock().unwrap().extend(
                 entries
                     .iter()
@@ -1427,7 +816,7 @@ mod tests {
             );
             Ok(())
         }
-        fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, PluginError> {
+        fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, ExtensionError> {
             Ok(self
                 .entries
                 .lock()
@@ -1439,19 +828,19 @@ mod tests {
             &self,
             _utf16_start: u32,
             _utf16_end: u32,
-        ) -> Result<spiti_plugin_api::TextAnchor, PluginError> {
-            Err(PluginError::InvalidAction("unused".into()))
+        ) -> Result<spiti_extension_core::TextAnchor, ExtensionError> {
+            Err(ExtensionError::InvalidAction("unused".into()))
         }
         fn resolve_text_anchors(
             &self,
-            _anchors: &[spiti_plugin_api::TextAnchor],
-        ) -> Result<Vec<spiti_plugin_api::ResolvedTextAnchor>, PluginError> {
-            Err(PluginError::InvalidAction("unused".into()))
+            _anchors: &[spiti_extension_core::TextAnchor],
+        ) -> Result<Vec<spiti_extension_core::ResolvedTextAnchor>, ExtensionError> {
+            Err(ExtensionError::InvalidAction("unused".into()))
         }
     }
 
-    fn test_ctx() -> PluginNoteActionContext {
-        PluginNoteActionContext {
+    fn test_ctx() -> NoteActionContext {
+        NoteActionContext {
             group_id: "personal".into(),
             logical_path: "/projects/spiti/work/test".into(),
             author: "pablo".into(),
@@ -1523,6 +912,6 @@ mod tests {
                 &serde_json::json!({"agent": "bad handle!"}),
             )
             .unwrap_err();
-        assert!(matches!(err, PluginError::InvalidAction(_)));
+        assert!(matches!(err, ExtensionError::InvalidAction(_)));
     }
 }

@@ -4020,11 +4020,11 @@ mod tests {
         let founder_before = founder.sync_snapshot();
 
         // 1. Live 2-peer remote wave sync for a plugin/<uuid> write (guest -> founder).
-        let action = guest.invoke_plugin_note_action(
-            "/Notes/Alpha".into(),
-            "mosaico".into(),
-            "set_property".into(),
-            r#"{"key":"mosaico","value":true}"#.into(),
+        let action = guest.invoke_plugin_note_action_internal(
+            "/Notes/Alpha",
+            "mosaico",
+            "set_property",
+            serde_json::from_str(r#"{"key":"mosaico","value":true}"#).unwrap(),
             "Casey".into(),
             "human".into(),
             None,

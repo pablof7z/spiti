@@ -18,31 +18,16 @@ final class PadStoreBridge: PadStoreClient, @unchecked Sendable {
         author: String,
         role: String
     ) async {
-        struct OptionPayload: Encodable { let wording: String }
-        struct QuestionPayload: Encodable { let options: [OptionPayload] }
-        struct CreatePayload: Encodable {
-            let body: String
-            let question: QuestionPayload
-            let utf16_start: Int
-            let utf16_end: Int
-        }
-        let payload = CreatePayload(
-            body: prompt,
-            question: QuestionPayload(options: options.map { OptionPayload(wording: $0) }),
-            utf16_start: utf16Start,
-            utf16_end: utf16End
-        )
-        guard let data = try? JSONEncoder().encode(payload),
-              let json = String(data: data, encoding: .utf8) else { return }
+        let store = peer.padStore()
         _ = try? await BlockingFFIRunner.call {
-            try peer.invokePluginNoteAction(
+            try store.createQuestion(
                 logicalPath: logicalPath,
-                pluginId: PadModule.moduleID,
-                actionId: "create",
-                payloadJson: json,
+                utf16Start: UInt32(max(0, utf16Start)),
+                utf16End: UInt32(max(0, utf16End)),
+                prompt: prompt,
+                options: options,
                 author: author,
-                role: role,
-                invocationContextJson: nil
+                role: role
             )
         }
     }

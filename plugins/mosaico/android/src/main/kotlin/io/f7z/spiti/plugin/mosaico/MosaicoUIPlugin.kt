@@ -31,7 +31,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,28 +44,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.f7z.spiti.pluginkit.CommandRegistry
+import io.f7z.spiti.pluginkit.ExtensionHost
 import io.f7z.spiti.pluginkit.MentionEntity
 import io.f7z.spiti.pluginkit.MentionSection
 import io.f7z.spiti.pluginkit.PluginAppSettingsEntry
 import io.f7z.spiti.pluginkit.PluginCommandOutcome
 import io.f7z.spiti.pluginkit.PluginComputedPropertyDescriptor
 import io.f7z.spiti.pluginkit.PluginComputedPropertyKind
-import io.f7z.spiti.pluginkit.PluginComputedPropertyProviding
-import io.f7z.spiti.pluginkit.PluginFencedBlockProviding
-import io.f7z.spiti.pluginkit.PluginHostContext
 import io.f7z.spiti.pluginkit.PluginLauncherCommand
-import io.f7z.spiti.pluginkit.PluginLauncherCommandProviding
 import io.f7z.spiti.pluginkit.PluginLauncherPrompt
-import io.f7z.spiti.pluginkit.PluginMentionProviding
 import io.f7z.spiti.pluginkit.PluginMetadataSink
 import io.f7z.spiti.pluginkit.PluginMountBinding
-import io.f7z.spiti.pluginkit.PluginMountEditorProviding
 import io.f7z.spiti.pluginkit.PluginNoteMetadataField
-import io.f7z.spiti.pluginkit.PluginResourceProviding
 import io.f7z.spiti.pluginkit.PluginStatusTone
 import io.f7z.spiti.pluginkit.PluginVirtualNode
 import io.f7z.spiti.pluginkit.SpitiLocalStore
-import io.f7z.spiti.pluginkit.SpitiUIPlugin
+import io.f7z.spiti.pluginkit.SpitiModule
+import io.f7z.spiti.pluginkit.SpitiServices
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,31 +74,89 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Compiled Android UI plugin for Mosaico (`plugins/mosaico/android`).
- * Implements 6 opt-in capabilities: Resource views (channels, sessions, roster, indexes),
- * Mount editor, Fenced `mosaico` block, `@`-mentions, Launcher commands, and
- * `mosaico:unanswered-questions` computed metadata.
+ * Compiled Android feature module for Mosaico (`plugins/mosaico/android`).
+ * Registers virtual mount views, mount editor, fenced `mosaico` block, `@`-mentions,
+ * launcher commands, Settings entry, and `mosaico:unanswered-questions` computed metadata
+ * directly into `ExtensionHost` backed by typed `MosaicoBackendClient`.
  */
-class MosaicoUIPlugin(
+class MosaicoModule(
+    private val makeClient: () -> MosaicoBackendClient? = { null },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-) : SpitiUIPlugin,
-    PluginResourceProviding,
-    PluginMountEditorProviding,
-    PluginFencedBlockProviding,
-    PluginMentionProviding,
-    PluginLauncherCommandProviding,
-    PluginComputedPropertyProviding {
-
-    override val pluginId: String = MOSAICO_PLUGIN_ID
+) : SpitiModule {
+    override val id: String = MOSAICO_PLUGIN_ID
     override val displayName: String = "Mosaico"
-    override val registeredFenceLanguages: Set<String> = setOf("mosaico")
 
-    override val computedPropertyDescriptors: List<PluginComputedPropertyDescriptor> = listOf(
+    override fun register(host: ExtensionHost) {
+        val controller = MosaicoUIPlugin(services = host.services, makeClient = makeClient, scope = scope)
+        host.onWorkspaceAttached { controller.syncLocalConfig() }
+        host.onShutdown { controller.shutdown() }
+
+        host.virtualMounts.register(
+            moduleId = id,
+            resourceKinds = mapOf(
+                "mosaico.channel" to { logicalPath ->
+                    { MosaicoChannelView(logicalPath = logicalPath, client = controller.activeClient(), localConfigRevision = controller.localConfigRevision) }
+                },
+                "mosaico.session" to { logicalPath ->
+                    { MosaicoSessionView(logicalPath = logicalPath, client = controller.activeClient(), localConfigRevision = controller.localConfigRevision) }
+                },
+                "mosaico.roster" to { logicalPath ->
+                    { MosaicoRosterView(logicalPath = logicalPath, client = controller.activeClient()) }
+                },
+                "mosaico.channels_index" to { logicalPath ->
+                    { MosaicoIndexListView(logicalPath = logicalPath, resourceKind = "mosaico.channels_index", context = host.services) }
+                },
+                "mosaico.sessions_index" to { logicalPath ->
+                    { MosaicoIndexListView(logicalPath = logicalPath, resourceKind = "mosaico.sessions_index", context = host.services) }
+                },
+            ),
+            makeMountEditor = { binding, suggestedMountPath, onSaved, onCancel ->
+                {
+                    MosaicoMountEditorView(
+                        binding = binding,
+                        suggestedMountPath = suggestedMountPath,
+                        context = host.services,
+                        client = controller.activeClient(),
+                        onSaved = onSaved,
+                        onCancel = onCancel,
+                    )
+                }
+            },
+        )
+
+        host.editor.registerFencedBlock(languages = setOf("mosaico")) { _, source, _ ->
+            { MosaicoRosterBlockView(source = source) }
+        }
+        host.editor.registerMentions { query -> controller.mentionEntities(query) }
+
+        host.chrome.registerComputedProperties(
+            moduleId = id,
+            descriptors = controller.computedPropertyDescriptors,
+            onLifecycleChanged = { enabled, sink -> controller.onComputedMetadataLifecycleChanged(enabled, sink) },
+        )
+        host.chrome.registerAppSettings { controller.appSettingsEntry() }
+
+        host.commands.register(
+            CommandRegistry.Provider(
+                moduleId = id,
+                displayName = displayName,
+                commands = { controller.launcherCommands() },
+            ),
+        )
+    }
+}
+
+class MosaicoUIPlugin(
+    private val services: SpitiServices,
+    private val makeClient: () -> MosaicoBackendClient? = { null },
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+) {
+    val pluginId: String = MOSAICO_PLUGIN_ID
+    val displayName: String = "Mosaico"
+
+    val computedPropertyDescriptors: List<PluginComputedPropertyDescriptor> = listOf(
         PluginComputedPropertyDescriptor(
             key = UNANSWERED_QUESTIONS_PROPERTY_KEY,
             label = "Unanswered Questions",
@@ -119,67 +172,32 @@ class MosaicoUIPlugin(
     private var rosterJob: Job? = null
     private var metadataJob: Job? = null
 
-    override fun onHostAttached(context: PluginHostContext) {
-        val configJson = buildLocalConfigJson(context.localStore)
-        runCatching { context.setPluginLocalConfig(pluginId, configJson) }
+    fun activeClient(): MosaicoBackendClient? = makeClient()
+
+    fun syncLocalConfig() {
+        val relay = services.localStore.string(SpitiLocalStore.Keys.NOSTR_RELAY)
+        val nsec = services.localStore.secret(SpitiLocalStore.Keys.NOSTR_NSEC)
+        runCatching { activeClient()?.updateLocalConfig(relay = relay, nsec = nsec) }
         _localConfigRevision.update { it + 1 }
     }
 
-    override fun appSettingsEntry(context: PluginHostContext): PluginAppSettingsEntry =
+    fun shutdown() {
+        rosterJob?.cancel()
+        rosterJob = null
+        metadataJob?.cancel()
+        metadataJob = null
+    }
+
+    fun appSettingsEntry(): PluginAppSettingsEntry =
         PluginAppSettingsEntry(
             id = pluginId,
             title = displayName,
             icon = Icons.Default.Hub,
-            content = { MosaicoSettingsView(plugin = this, context = context) },
+            content = { MosaicoSettingsView(plugin = this, context = services) },
         )
 
-    override fun makeResourceView(
-        resourceKind: String,
-        logicalPath: String,
-        context: PluginHostContext,
-    ): (@Composable () -> Unit)? = when (resourceKind) {
-        "mosaico.channel" -> {
-            { MosaicoChannelView(logicalPath = logicalPath, context = context, localConfigRevision = localConfigRevision) }
-        }
-        "mosaico.session" -> {
-            { MosaicoSessionView(logicalPath = logicalPath, context = context, localConfigRevision = localConfigRevision) }
-        }
-        "mosaico.roster" -> {
-            { MosaicoRosterView(logicalPath = logicalPath, context = context) }
-        }
-        "mosaico.channels_index", "mosaico.sessions_index" -> {
-            { MosaicoIndexListView(logicalPath = logicalPath, resourceKind = resourceKind, context = context) }
-        }
-        else -> null
-    }
-
-    override fun makeMountEditorView(
-        binding: PluginMountBinding?,
-        suggestedMountPath: String?,
-        context: PluginHostContext,
-        onSaved: (PluginMountBinding) -> Unit,
-        onCancel: () -> Unit,
-    ): (@Composable () -> Unit) = {
-        MosaicoMountEditorView(
-            binding = binding,
-            suggestedMountPath = suggestedMountPath,
-            context = context,
-            onSaved = onSaved,
-            onCancel = onCancel,
-        )
-    }
-
-    override fun makeFencedBlockView(
-        language: String,
-        source: String,
-        noteLogicalPath: String,
-        context: PluginHostContext,
-    ): (@Composable () -> Unit) = {
-        MosaicoRosterBlockView(source = source, context = context)
-    }
-
-    override fun mentionEntities(query: String, context: PluginHostContext): List<MentionEntity> {
-        refreshMentionsInBackground(context)
+    fun mentionEntities(query: String): List<MentionEntity> {
+        refreshMentionsInBackground()
         val q = query.trim().lowercase()
         val entities = cachedMentions
         if (q.isEmpty()) return entities
@@ -188,8 +206,8 @@ class MosaicoUIPlugin(
         }
     }
 
-    override fun launcherCommands(context: PluginHostContext): List<PluginLauncherCommand> {
-        val mounts = context.mountPoints(pluginId).filter { it.available }
+    fun launcherCommands(): List<PluginLauncherCommand> {
+        val mounts = services.mountPoints(pluginId).filter { it.available }
         return buildList {
             mounts.firstOrNull()?.let { mount ->
                 add(
@@ -199,7 +217,7 @@ class MosaicoUIPlugin(
                         subtitle = mount.logicalPath,
                         icon = Icons.Default.Group,
                         perform = {
-                            context.openPath("${mount.logicalPath.trimEnd('/')}/roster")
+                            services.openPath("${mount.logicalPath.trimEnd('/')}/roster")
                             PluginCommandOutcome.Handled
                         },
                     ),
@@ -213,29 +231,33 @@ class MosaicoUIPlugin(
                     icon = Icons.Default.Hub,
                     acceptsPathInput = true,
                     perform = { input ->
-                        val scopePath = context.selectedLogicalPath
+                        val scopePath = services.selectedLogicalPath
                         val raw = input?.trim().orEmpty()
                         val target = raw.takeIf { it.isNotEmpty() }?.let {
-                            runCatching { context.canonicalMountPath(it, relativeTo = scopePath) }
-                                .getOrNull()?.takeUnless(context::pathExists)
+                            runCatching { services.canonicalMountPath(it, relativeTo = scopePath) }
+                                .getOrNull()?.takeUnless(services::pathExists)
                         }
                         if (target == null) {
-                            PluginCommandOutcome.PromptLauncher(PluginLauncherPrompt(
-                                scopePath = scopePath,
-                                query = raw.ifEmpty { "mosaico" },
-                                verb = "Mount Mosaico View",
-                            ))
+                            PluginCommandOutcome.PromptLauncher(
+                                PluginLauncherPrompt(
+                                    scopePath = scopePath,
+                                    query = raw.ifEmpty { "mosaico" },
+                                    verb = "Mount Mosaico View",
+                                ),
+                            )
                         } else {
-                            context.presentSheet {
+                            services.presentSheet {
                                 MosaicoMountEditorView(
                                     binding = null,
                                     suggestedMountPath = target,
-                                    context = context,
+                                    context = services,
+                                    client = activeClient(),
                                     onSaved = {
-                                        context.dismissSheet()
-                                        it.mountPath?.let(context::openPath)
+                                        services.refreshMounts()
+                                        services.dismissSheet()
+                                        it.mountPath?.let(services::openPath)
                                     },
-                                    onCancel = context::dismissSheet,
+                                    onCancel = services::dismissSheet,
                                 )
                             }
                             PluginCommandOutcome.Handled
@@ -246,9 +268,8 @@ class MosaicoUIPlugin(
         }
     }
 
-    override fun onComputedMetadataLifecycleChanged(
+    fun onComputedMetadataLifecycleChanged(
         enabled: Boolean,
-        context: PluginHostContext,
         sink: PluginMetadataSink,
     ) {
         metadataJob?.cancel()
@@ -257,7 +278,7 @@ class MosaicoUIPlugin(
             sink.replaceMetadata(emptyMap())
             return
         }
-        val bindings = context.noteBindings("mosaico-agent")
+        val bindings = services.noteBindings("mosaico-agent")
             .mapNotNull { (path, raw) ->
                 val handle = normalizeAgentHandle(raw)
                 if (handle.isEmpty()) null else path to handle
@@ -271,20 +292,14 @@ class MosaicoUIPlugin(
             var appliedRevision = 0L
             val sessions = LinkedHashMap<String, MosaicoSessionPropertyState>()
             suspend fun fetchAndApply(): Boolean {
-                val params = JsonObject(
-                    mapOf(
-                        "handles" to JsonArray(handles.map { JsonPrimitive(it) }),
-                        "since_revision" to JsonPrimitive(appliedRevision),
-                    ),
-                ).toString()
+                val client = activeClient() ?: return false
                 val delta = try {
-                    val data = context.queryPlugin(pluginId, "session_properties_delta", params)
-                    MosaicoWireJson.decodeSessionPropertiesDelta(data)
+                    client.sessionPropertiesDelta(handles = handles, sinceRevision = appliedRevision)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
                     return false
-                } ?: return false
+                }
                 if (delta.fullSnapshot) {
                     sessions.clear()
                 }
@@ -301,7 +316,8 @@ class MosaicoUIPlugin(
                     continue
                 }
                 try {
-                    context.subscribePluginStream(pluginId, "session_roster").collect { nextRev ->
+                    val client = activeClient() ?: throw IllegalStateException("Mosaico client unavailable")
+                    client.subscribeRoster().collect { nextRev ->
                         if (appliedRevision >= 0L && nextRev == appliedRevision.toULong()) {
                             return@collect
                         }
@@ -321,13 +337,13 @@ class MosaicoUIPlugin(
         }
     }
 
-    private fun refreshMentionsInBackground(context: PluginHostContext) {
+    private fun refreshMentionsInBackground() {
         if (rosterJob?.isActive == true) return
-        val mount = context.mountPoints(pluginId).firstOrNull { it.available } ?: return
+        val mount = services.mountPoints(pluginId).firstOrNull { it.available } ?: return
+        val client = activeClient() ?: return
         rosterJob = scope.launch {
             val rosterPath = "${mount.logicalPath.trimEnd('/')}/roster"
-            val payload = runCatching { context.readVirtualResource(rosterPath) }.getOrNull() ?: return@launch
-            val roster = MosaicoWireJson.decodeRoster(payload.bytes) ?: return@launch
+            val roster = runCatching { client.readRoster(rosterPath) }.getOrNull() ?: return@launch
             cachedMentions = roster.allEntries().mapNotNull { entry ->
                 val handle = normalizeAgentHandle(entry.handle.ifBlank { entry.displayName })
                 if (handle.isEmpty()) return@mapNotNull null
@@ -355,17 +371,6 @@ class MosaicoUIPlugin(
 
         fun normalizeAgentHandle(raw: String): String =
             raw.trim().trimStart('@').trim().lowercase()
-
-        fun buildLocalConfigJson(localStore: SpitiLocalStore): String {
-            val map = linkedMapOf<String, JsonPrimitive>()
-            localStore.string(SpitiLocalStore.Keys.NOSTR_RELAY)?.let {
-                map["relay"] = JsonPrimitive(it)
-            }
-            localStore.secret(SpitiLocalStore.Keys.NOSTR_NSEC)?.let {
-                map["nsec"] = JsonPrimitive(it)
-            }
-            return JsonObject(map).toString()
-        }
 
         fun metadataFieldsByLogicalPath(
             bindings: List<Pair<String, String>>,
@@ -395,7 +400,7 @@ private data class MosaicoMountEdit(val original: PluginMountBinding?)
 @Composable
 private fun MosaicoSettingsView(
     plugin: MosaicoUIPlugin,
-    context: PluginHostContext,
+    context: SpitiServices,
 ) {
     var mounts by remember { mutableStateOf(context.mountBindings(plugin.pluginId)) }
     var mountEdit by remember { mutableStateOf<MosaicoMountEdit?>(null) }
@@ -474,7 +479,9 @@ private fun MosaicoSettingsView(
                 binding = editing.original,
                 suggestedMountPath = null,
                 context = context,
+                client = plugin.activeClient(),
                 onSaved = {
+                    context.refreshMounts()
                     mounts = context.mountBindings(plugin.pluginId)
                     mountEdit = null
                 },
@@ -487,15 +494,19 @@ private fun MosaicoSettingsView(
 @Composable
 private fun MosaicoRosterView(
     logicalPath: String,
-    context: PluginHostContext,
+    client: MosaicoBackendClient?,
 ) {
     var roster by remember(logicalPath) { mutableStateOf<MosaicoRosterPayload?>(null) }
     var errorMessage by remember(logicalPath) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(logicalPath) {
+    LaunchedEffect(logicalPath, client) {
+        val activeClient = client
+        if (activeClient == null) {
+            errorMessage = "Mosaico backend is unavailable."
+            return@LaunchedEffect
+        }
         try {
-            val raw = context.readVirtualResource(logicalPath)
-            roster = MosaicoWireJson.decodeRoster(raw.bytes)
+            roster = activeClient.readRoster(logicalPath)
         } catch (e: Throwable) {
             errorMessage = e.message ?: "Failed to load roster"
         }
@@ -526,7 +537,7 @@ private fun MosaicoRosterView(
 private fun MosaicoIndexListView(
     logicalPath: String,
     resourceKind: String,
-    context: PluginHostContext,
+    context: SpitiServices,
 ) {
     var nodes by remember(logicalPath) { mutableStateOf<List<PluginVirtualNode>?>(null) }
     var reloadNonce by remember(logicalPath) { mutableStateOf(0) }
@@ -576,10 +587,7 @@ private fun MosaicoIndexListView(
 }
 
 @Composable
-private fun MosaicoRosterBlockView(
-    source: String,
-    context: PluginHostContext,
-) {
+private fun MosaicoRosterBlockView(source: String) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

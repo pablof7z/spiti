@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
+use super::MosaicoArtifact;
 use fava_primitives::PublicKey;
-use spiti_plugin_api::{ArtifactPayload, NodeCapabilities, PluginError, PluginRevisionStream};
+use spiti_extension_core::{ExtensionError, RevisionStream};
 use tokio::sync::watch;
 
 use super::{
@@ -27,14 +28,14 @@ struct RosterVirtualStream {
     rx: watch::Receiver<u64>,
 }
 
-impl PluginRevisionStream for RosterVirtualStream {
-    fn initial_revision(&mut self) -> Result<Option<u64>, PluginError> {
+impl RevisionStream for RosterVirtualStream {
+    fn initial_revision(&mut self) -> Result<Option<u64>, ExtensionError> {
         Ok(Some(*self.rx.borrow_and_update()))
     }
 
     fn next_revision<'a>(
         &'a mut self,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u64>, PluginError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u64>, ExtensionError>> + Send + 'a>> {
         Box::pin(async move {
             match self.rx.changed().await {
                 Ok(()) => Ok(Some(*self.rx.borrow_and_update())),
@@ -80,10 +81,10 @@ impl<'a> MosaicoResourcePath<'a> {
         }
     }
 
-    pub(super) fn direct_channel(channel: &'a str) -> Result<Self, PluginError> {
+    pub(super) fn direct_channel(channel: &'a str) -> Result<Self, ExtensionError> {
         let name = channel.trim().trim_start_matches('#').trim_matches('/');
         if name.is_empty() {
-            return Err(PluginError::InvalidAction(
+            return Err(ExtensionError::InvalidAction(
                 "A channel name is required.".into(),
             ));
         }
@@ -181,7 +182,7 @@ async fn ensure_base_with_config(
     session: &Arc<RelaySession>,
     kind: BaseSubKind,
     config_gen_rx: &mut watch::Receiver<u64>,
-) -> Result<EnsureOutcome, PluginError> {
+) -> Result<EnsureOutcome, ExtensionError> {
     tokio::select! {
         res = client.ensure_base_sub_async(session, kind) => res.map(EnsureOutcome::Sub),
         changed = config_gen_rx.changed() => {
@@ -199,7 +200,7 @@ async fn ensure_channel_with_config(
     session: &Arc<RelaySession>,
     group_id: &str,
     config_gen_rx: &mut watch::Receiver<u64>,
-) -> Result<EnsureOutcome, PluginError> {
+) -> Result<EnsureOutcome, ExtensionError> {
     tokio::select! {
         res = client.ensure_channel_sub_async(session, group_id) => res.map(EnsureOutcome::Sub),
         changed = config_gen_rx.changed() => {
@@ -216,7 +217,7 @@ async fn wait_subs_with_config(
     subs: &[Arc<SyncedSubscription>],
     timeout: Duration,
     config_gen_rx: &mut watch::Receiver<u64>,
-) -> Result<WaitSyncOutcome, PluginError> {
+) -> Result<WaitSyncOutcome, ExtensionError> {
     if subs.is_empty() {
         return Ok(WaitSyncOutcome::Synced);
     }
@@ -367,7 +368,7 @@ impl TargetConversationStream {
     async fn run_initial_sync(
         &mut self,
         initial_clear_backoff: bool,
-    ) -> Result<StepOutcome, PluginError> {
+    ) -> Result<StepOutcome, ExtensionError> {
         let mut clear_backoff = initial_clear_backoff;
         let timeout = self.client.initial_sync_timeout();
 
@@ -417,7 +418,7 @@ impl TargetConversationStream {
                     if session.is_shutdown() || self.restart_on_config_change() {
                         continue 'sync;
                     }
-                    return Err(PluginError::ProviderFailure(
+                    return Err(ExtensionError::ProviderFailure(
                         "Mosaico groups subscription unavailable".to_string(),
                     ));
                 }
@@ -444,7 +445,7 @@ impl TargetConversationStream {
                     if session.is_shutdown() || self.restart_on_config_change() {
                         continue 'sync;
                     }
-                    return Err(PluginError::ProviderFailure(
+                    return Err(ExtensionError::ProviderFailure(
                         "Mosaico profiles subscription unavailable".to_string(),
                     ));
                 }
@@ -484,7 +485,7 @@ impl TargetConversationStream {
                     if session.is_shutdown() || self.restart_on_config_change() {
                         continue 'sync;
                     }
-                    return Err(PluginError::ProviderFailure(
+                    return Err(ExtensionError::ProviderFailure(
                         "Mosaico statuses subscription unavailable".to_string(),
                     ));
                 };
@@ -522,7 +523,7 @@ impl TargetConversationStream {
                         if session.is_shutdown() || self.restart_on_config_change() {
                             continue 'sync;
                         }
-                        return Err(PluginError::NotFound(format!(
+                        return Err(ExtensionError::NotFound(format!(
                             "channel {}",
                             ensure_hash_prefix(target)
                         )));
@@ -571,7 +572,7 @@ impl TargetConversationStream {
                         if session.is_shutdown() || self.restart_on_config_change() {
                             continue 'sync;
                         }
-                        return Err(PluginError::NotFound(format!("session @{handle}")));
+                        return Err(ExtensionError::NotFound(format!("session @{handle}")));
                     };
                     found.group_ids.into_iter().collect()
                 }
@@ -599,7 +600,7 @@ impl TargetConversationStream {
                         if session.is_shutdown() || self.restart_on_config_change() {
                             continue 'sync;
                         }
-                        return Err(PluginError::ProviderFailure(format!(
+                        return Err(ExtensionError::ProviderFailure(format!(
                             "Mosaico channel subscription `{gid}` unavailable"
                         )));
                     }
@@ -652,7 +653,7 @@ impl TargetConversationStream {
         }
     }
 
-    async fn reconcile_session_channels(&mut self) -> Result<Option<StepOutcome>, PluginError> {
+    async fn reconcile_session_channels(&mut self) -> Result<Option<StepOutcome>, ExtensionError> {
         let TargetKind::Session(ref handle) = self.target else {
             return Ok(None);
         };
@@ -726,7 +727,7 @@ impl TargetConversationStream {
         Ok(None)
     }
 
-    async fn wait_next_change(&mut self) -> Result<StepOutcome, PluginError> {
+    async fn wait_next_change(&mut self) -> Result<StepOutcome, ExtensionError> {
         let wake = {
             let StreamPhase::Watching(ref mut watch) = self.phase else {
                 return Ok(StepOutcome::Restart);
@@ -811,7 +812,7 @@ impl TargetConversationStream {
         }
     }
 
-    async fn poll_next(&mut self) -> Result<Option<u64>, PluginError> {
+    async fn poll_next(&mut self) -> Result<Option<u64>, ExtensionError> {
         loop {
             let outcome = match &mut self.phase {
                 StreamPhase::NeedsInitialSync { clear_backoff } => {
@@ -829,14 +830,14 @@ impl TargetConversationStream {
     }
 }
 
-impl PluginRevisionStream for TargetConversationStream {
-    fn initial_revision(&mut self) -> Result<Option<u64>, PluginError> {
+impl RevisionStream for TargetConversationStream {
+    fn initial_revision(&mut self) -> Result<Option<u64>, ExtensionError> {
         Ok(None)
     }
 
     fn next_revision<'a>(
         &'a mut self,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u64>, PluginError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u64>, ExtensionError>> + Send + 'a>> {
         Box::pin(async move { self.poll_next().await })
     }
 }
@@ -853,11 +854,11 @@ impl MosaicoPathProvider {
         &self,
         channel: &str,
         relay: Option<&str>,
-    ) -> Result<(MosaicoChannelPayloadDto, String), PluginError> {
+    ) -> Result<(MosaicoChannelPayloadDto, String), ExtensionError> {
         let target = MosaicoResourcePath::direct_channel(channel)?;
         let ch = target
             .channel()
-            .ok_or_else(|| PluginError::InvalidAction("A channel name is required.".into()))?;
+            .ok_or_else(|| ExtensionError::InvalidAction("A channel name is required.".into()))?;
         self.read_channel_dto(&Self::direct_channel_options(relay), ch)
     }
 
@@ -868,7 +869,7 @@ impl MosaicoPathProvider {
         channel: &str,
         relay: Option<&str>,
         since_created_at: u64,
-    ) -> Result<(MosaicoChannelPayloadDto, String), PluginError> {
+    ) -> Result<(MosaicoChannelPayloadDto, String), ExtensionError> {
         let (mut dto, cursor) = self.read_direct_channel(channel, relay)?;
         if since_created_at > 0 {
             dto.messages
@@ -881,7 +882,7 @@ impl MosaicoPathProvider {
         &self,
         channel: &str,
         relay: Option<&str>,
-    ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
+    ) -> Result<Box<dyn RevisionStream>, ExtensionError> {
         let target = MosaicoResourcePath::direct_channel(channel)?;
         self.open_target_stream(&Self::direct_channel_options(relay), target)
     }
@@ -890,7 +891,7 @@ impl MosaicoPathProvider {
         &self,
         opts: &MosaicoMountOptions,
         destination: MosaicoResourcePath<'_>,
-    ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
+    ) -> Result<Box<dyn RevisionStream>, ExtensionError> {
         if matches!(destination, MosaicoResourcePath::Root) {
             let rx = self.client.subscribe_roster();
             return Ok(Box::new(RosterVirtualStream { rx }));
@@ -907,7 +908,7 @@ impl MosaicoPathProvider {
             | MosaicoResourcePath::ChannelIndex
             | MosaicoResourcePath::SessionIndex
             | MosaicoResourcePath::Unknown(_) => {
-                return Err(PluginError::NotFound(format!(
+                return Err(ExtensionError::NotFound(format!(
                     "unsupported virtual stream: {}",
                     destination.rel_path()
                 )));
@@ -932,27 +933,28 @@ impl MosaicoPathProvider {
         opts: &MosaicoMountOptions,
         profiles: &HashMap<PublicKey, DecodedProfile>,
         channels: &[ResolvedChannel],
-    ) -> Result<LiveSessionRecord, PluginError> {
+    ) -> Result<LiveSessionRecord, ExtensionError> {
         self.load_sessions(opts, profiles, channels)?
             .into_iter()
             .find(|session| session.dto.handle.eq_ignore_ascii_case(handle))
-            .ok_or_else(|| PluginError::NotFound(format!("session @{handle}")))
+            .ok_or_else(|| ExtensionError::NotFound(format!("session @{handle}")))
     }
 
     pub(super) fn channel_group_id(
         &self,
         target: &str,
         channels: &[ResolvedChannel],
-    ) -> Result<String, PluginError> {
-        self.resolve_group_id(target, channels)
-            .ok_or_else(|| PluginError::NotFound(format!("channel {}", ensure_hash_prefix(target))))
+    ) -> Result<String, ExtensionError> {
+        self.resolve_group_id(target, channels).ok_or_else(|| {
+            ExtensionError::NotFound(format!("channel {}", ensure_hash_prefix(target)))
+        })
     }
 
     pub(super) fn read_channel_dto(
         &self,
         opts: &MosaicoMountOptions,
         target: &str,
-    ) -> Result<(MosaicoChannelPayloadDto, String), PluginError> {
+    ) -> Result<(MosaicoChannelPayloadDto, String), ExtensionError> {
         let channels = self.load_channels(opts)?;
         let profiles = self.load_profiles(opts)?;
         let group_id = self.channel_group_id(target, &channels)?;
@@ -980,20 +982,15 @@ impl MosaicoPathProvider {
         &self,
         opts: &MosaicoMountOptions,
         target: &str,
-    ) -> Result<ArtifactPayload, PluginError> {
+    ) -> Result<MosaicoArtifact, ExtensionError> {
         let (dto, cursor_token) = self.read_channel_dto(opts, target)?;
         let bytes =
-            serde_json::to_vec(&dto).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-        Ok(ArtifactPayload {
+            serde_json::to_vec(&dto).map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
+        Ok(MosaicoArtifact {
             resource_kind: "mosaico.channel".to_string(),
             content_type: "application/json".to_string(),
             bytes,
             cursor: Some(cursor_token),
-            capabilities: NodeCapabilities {
-                readable: true,
-                streamable: true,
-                writable: true,
-            },
         })
     }
 }

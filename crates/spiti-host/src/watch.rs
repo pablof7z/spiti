@@ -1005,8 +1005,8 @@ mod tests {
 
     #[test]
     fn plugin_property_change_emits_updated_noop_ignored_and_burst_detects_clear() {
-        use notes_peer::plugins::note_data::LoroPluginNoteStore;
-        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        use notes_peer::plugins::note_data::LoroNoteSidecarStore;
+        use notes_peer::spiti_extension_core::NoteSidecarStore;
         use std::sync::Mutex;
 
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1035,7 +1035,7 @@ mod tests {
         };
 
         // 1. Human sets plugin-owned property (`mosaico = true`) with body unchanged.
-        let plugin_store = LoroPluginNoteStore::new(&store, id, "/projects/plan/trigger".into());
+        let plugin_store = LoroNoteSidecarStore::new(&store, id, "/projects/plan/trigger".into());
         plugin_store
             .upsert_entry("mosaico", "enabled", "true")
             .unwrap();
@@ -1073,7 +1073,7 @@ mod tests {
 
         // 3. Agent sets `mosaico-agent` with agent attribution; ignore_agent_edits suppresses it.
         let agent_plugin_store =
-            LoroPluginNoteStore::new(&store, id, "/projects/plan/trigger".into())
+            LoroNoteSidecarStore::new(&store, id, "/projects/plan/trigger".into())
                 .with_commit_message(Some(notes_peer::history::format_agent_session_message(
                     "mosaico-hook",
                     None,
@@ -1124,8 +1124,8 @@ mod tests {
 
     #[test]
     fn mixed_room_human_property_and_trailing_agent_body_edit_not_suppressed() {
-        use notes_peer::plugins::note_data::LoroPluginNoteStore;
-        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        use notes_peer::plugins::note_data::LoroNoteSidecarStore;
+        use notes_peer::spiti_extension_core::NoteSidecarStore;
         use std::sync::Mutex;
 
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1151,7 +1151,7 @@ mod tests {
         };
 
         // Human changes a plugin-owned property, then an agent edits the body in the same batch.
-        let plugin_store = LoroPluginNoteStore::new(&store, id, "/projects/plan/mixed".into());
+        let plugin_store = LoroNoteSidecarStore::new(&store, id, "/projects/plan/mixed".into());
         plugin_store
             .upsert_entry("mosaico", "enabled", "true")
             .unwrap();
@@ -1273,8 +1273,8 @@ mod tests {
     #[test]
     fn out_of_subtree_and_non_property_plugin_writes_skip_catalog_and_preserve_ignore_agent_edits()
     {
-        use notes_peer::plugins::note_data::LoroPluginNoteStore;
-        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        use notes_peer::plugins::note_data::LoroNoteSidecarStore;
+        use notes_peer::spiti_extension_core::NoteSidecarStore;
         use std::sync::Mutex;
 
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1308,7 +1308,7 @@ mod tests {
         let saved_visible = std::mem::take(&mut state.known_visible);
 
         // 1. Out-of-subtree plugin property write is skipped without calling file_catalog().
-        let outside_plugin = LoroPluginNoteStore::new(&store, outside_id, "/other/outside".into());
+        let outside_plugin = LoroNoteSidecarStore::new(&store, outside_id, "/other/outside".into());
         outside_plugin
             .upsert_entry("mosaico", "enabled", "true")
             .unwrap();
@@ -1343,7 +1343,7 @@ mod tests {
             .last_plugin_version
             .clone();
         let watched_plugin =
-            LoroPluginNoteStore::new(&store, watched_id, "/projects/plan/note".into());
+            LoroNoteSidecarStore::new(&store, watched_id, "/projects/plan/note".into());
         watched_plugin
             .upsert_entry("pad", "thread-1", r#"{"status":"open"}"#)
             .unwrap();
@@ -1382,7 +1382,7 @@ mod tests {
 
         // 3. Agent-attributed plugin property write after human pad write is still ignored.
         let agent_plugin =
-            LoroPluginNoteStore::new(&store, watched_id, "/projects/plan/note".into())
+            LoroNoteSidecarStore::new(&store, watched_id, "/projects/plan/note".into())
                 .with_commit_message(Some(notes_peer::history::format_agent_session_message(
                     "mosaico-hook",
                     None,
@@ -1436,8 +1436,8 @@ mod tests {
 
     #[test]
     fn plugin_property_update_wakes_watch_after_ancestor_folder_unarchive() {
-        use notes_peer::plugins::note_data::LoroPluginNoteStore;
-        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        use notes_peer::plugins::note_data::LoroNoteSidecarStore;
+        use notes_peer::spiti_extension_core::NoteSidecarStore;
         use std::sync::Mutex;
 
         // Case A: ancestor unarchived in batch 1, plugin property written in batch 2.
@@ -1506,7 +1506,7 @@ mod tests {
 
             // Now write a plugin property on the newly unarchived descendant.
             let plugin_store =
-                LoroPluginNoteStore::new(&store, task_id, "/projects/plan/sub/task".into());
+                LoroNoteSidecarStore::new(&store, task_id, "/projects/plan/sub/task".into());
             plugin_store
                 .upsert_entry("mosaico", "enabled", "true")
                 .unwrap();
@@ -1566,7 +1566,7 @@ mod tests {
                 guard.save(&room, &cp).unwrap();
             }
             let plugin_store =
-                LoroPluginNoteStore::new(&store, task_id, "/projects/plan/sub/task".into());
+                LoroNoteSidecarStore::new(&store, task_id, "/projects/plan/sub/task".into());
             plugin_store
                 .upsert_entry("mosaico", "enabled", "true")
                 .unwrap();

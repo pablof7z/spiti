@@ -204,11 +204,12 @@ async fn shared_local_notes_advances_commit_seq_and_plugin_data_revision() {
 
     // 2. Local plugin write (pad create) bumps SyncHub.plugin_data_revision.
     let pad_res = peer
-        .invoke_plugin_note_action(
-            "/inbox/wakeup".to_owned(),
-            "pad".to_owned(),
-            "create".to_owned(),
-            r#"{"body":"Local plugin wakeup","utf16_start":0,"utf16_end":6}"#.to_owned(),
+        .invoke_plugin_note_action_internal(
+            "/inbox/wakeup",
+            "pad",
+            "create",
+            serde_json::from_str(r#"{"body":"Local plugin wakeup","utf16_start":0,"utf16_end":6}"#)
+                .unwrap(),
             "agent".to_owned(),
             "agent".to_owned(),
             None,

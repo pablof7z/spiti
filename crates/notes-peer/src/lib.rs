@@ -45,7 +45,7 @@ pub use property_schema::{
     infer_property_type, is_plugin_computed_property_key, is_system_property_key,
     normalize_property_key, parse_property_value, property_type_from_wire, property_type_to_wire,
 };
-pub use spiti_plugin_api;
+pub use spiti_extension_core;
 pub mod search_index;
 mod search_types;
 pub mod session;

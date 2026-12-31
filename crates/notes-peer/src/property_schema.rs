@@ -35,11 +35,11 @@ pub enum FfiPropertyType {
     EntityMember,
 }
 
-impl From<spiti_plugin_api::PluginPropertyKind> for FfiPropertyType {
-    fn from(kind: spiti_plugin_api::PluginPropertyKind) -> Self {
+impl From<spiti_extension_core::PropertyType> for FfiPropertyType {
+    fn from(kind: spiti_extension_core::PropertyType) -> Self {
         match kind {
-            spiti_plugin_api::PluginPropertyKind::Boolean => Self::Boolean,
-            spiti_plugin_api::PluginPropertyKind::Text => Self::String,
+            spiti_extension_core::PropertyType::Boolean => Self::Boolean,
+            spiti_extension_core::PropertyType::Text => Self::String,
         }
     }
 }

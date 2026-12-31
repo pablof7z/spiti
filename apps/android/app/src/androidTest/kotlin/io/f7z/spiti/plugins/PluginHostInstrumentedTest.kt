@@ -30,9 +30,9 @@ class PluginHostInstrumentedTest {
         val (dir, _, peer) = openTempPeer("Registry Check")
         try {
             val rustIds = peer.compiledPlugins().map { it.id }.toSet()
-            val kotlinIds = GeneratedPluginRegistry.compiledUIPlugins().map { it.pluginId }.toSet()
+            val kotlinIds = SpitiPluginHost().extensionHost.registeredModules.map { it.id }.toSet()
             val report = PluginRegistrationAudit.verify(
-                expectedProductionIds = GeneratedPluginRegistry.expectedProductionPluginIds,
+                expectedProductionIds = SpitiModules.expectedProductionModuleIds,
                 compiledKotlinIds = kotlinIds,
                 compiledRustIds = rustIds,
             )

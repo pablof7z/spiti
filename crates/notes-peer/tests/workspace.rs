@@ -641,11 +641,11 @@ fn plugin_sidecar_preserved_across_apply_workspace_changes_and_case_only_renames
                         key: &str,
                         value_json: &str|
      -> Result<()> {
-        use notes_peer::plugins::note_data::LoroPluginNoteStore;
-        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        use notes_peer::plugins::note_data::LoroNoteSidecarStore;
+        use notes_peer::spiti_extension_core::NoteSidecarStore;
         let id = note_id(db_path, storage_path)?;
         let store = std::sync::Mutex::new(CheckpointStore::open(db_path)?);
-        LoroPluginNoteStore::new(&store, id, logical_path.to_owned())
+        LoroNoteSidecarStore::new(&store, id, logical_path.to_owned())
             .upsert_entry(plugin_id, key, value_json)?;
         Ok(())
     };
@@ -653,13 +653,13 @@ fn plugin_sidecar_preserved_across_apply_workspace_changes_and_case_only_renames
                         storage_path: &str,
                         logical_path: &str,
                         plugin_id: &str|
-     -> Result<Vec<notes_peer::spiti_plugin_api::PluginNoteEntry>> {
-        use notes_peer::plugins::note_data::LoroPluginNoteStore;
-        use notes_peer::spiti_plugin_api::PluginNoteStore;
+     -> Result<Vec<notes_peer::spiti_extension_core::SidecarEntry>> {
+        use notes_peer::plugins::note_data::LoroNoteSidecarStore;
+        use notes_peer::spiti_extension_core::NoteSidecarStore;
         let id = note_id(db_path, storage_path)?;
         let store = std::sync::Mutex::new(CheckpointStore::open(db_path)?);
         Ok(
-            LoroPluginNoteStore::new(&store, id, logical_path.to_owned())
+            LoroNoteSidecarStore::new(&store, id, logical_path.to_owned())
                 .read_entries(plugin_id)?,
         )
     };
@@ -795,10 +795,10 @@ fn plugin_sidecar_orphans_cleaned_on_delete_copy_and_search_rebuild() -> Result<
     use notes_peer::{
         checkpoint::CheckpointStore,
         plugins::note_data::{
-            LoroPluginNoteStore, PLUGIN_DATA_ROOM, PluginDataCatalog, copy_plugin_data_on_move,
+            LoroNoteSidecarStore, PLUGIN_DATA_ROOM, PluginDataCatalog, copy_plugin_data_on_move,
             plugin_data_room,
         },
-        spiti_plugin_api::PluginNoteStore,
+        spiti_extension_core::NoteSidecarStore,
         workspace::{CATALOG_ROOM, Catalog},
     };
     use rusqlite::Connection;
@@ -823,17 +823,17 @@ fn plugin_sidecar_orphans_cleaned_on_delete_copy_and_search_rebuild() -> Result<
             .unwrap();
         created_ids.push(id);
         let store_mutex = Mutex::new(store);
-        let note_store = LoroPluginNoteStore::new(&store_mutex, id, lp.clone());
+        let note_store = LoroNoteSidecarStore::new(&store_mutex, id, lp.clone());
         note_store.upsert_entry(
             "browser",
             &format!("visit:{i}"),
             &format!(r#"{{"url":"https://site-{i}.example.com"}}"#),
         )?;
-        local.invoke_plugin_note_action(
-            lp,
-            "mosaico".into(),
-            "set_enabled".into(),
-            r#"{"enabled":true}"#.into(),
+        local.invoke_plugin_note_action_internal(
+            &(lp),
+            "mosaico",
+            "set_enabled",
+            serde_json::from_str(r#"{"enabled":true}"#).unwrap(),
             "tester".into(),
             "human".into(),
             None,
@@ -900,7 +900,7 @@ fn plugin_sidecar_orphans_cleaned_on_delete_copy_and_search_rebuild() -> Result<
         .unwrap();
     {
         let store_mutex = Mutex::new(CheckpointStore::open(&db)?);
-        LoroPluginNoteStore::new(&store_mutex, old_id, "/projects/spiti/live".to_owned())
+        LoroNoteSidecarStore::new(&store_mutex, old_id, "/projects/spiti/live".to_owned())
             .upsert_entry("browser", "tab:1", r#"{"url":"https://docs.rs"}"#)?;
     }
     let new_id = Uuid::new_v4();

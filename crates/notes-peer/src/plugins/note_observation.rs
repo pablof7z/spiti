@@ -12,11 +12,11 @@ use crate::logical_path::{LogicalPath, PathResolver};
 use crate::subscription::{RevisionObserver, StreamCloseReason, StreamSubscription};
 use crate::workspace::note_room;
 
-use super::ffi::{
+use super::note_data::plugin_data_room;
+use super::typed_ffi::{
     FfiPluginError, FfiPluginNoteProperty, FfiPluginSyncDelta, FfiPluginSyncNote,
     NoteActionPrincipal, document_at_path,
 };
-use super::note_data::plugin_data_room;
 
 pub(crate) struct NoteObservation {
     commits: watch::Receiver<crate::checkpoint::StoreMeta>,
@@ -260,7 +260,7 @@ impl LocalNotes {
                     key: property.key,
                     label: desc.label.to_owned(),
                     value: property.value,
-                    property_type: desc.kind.into(),
+                    property_type: desc.property_type.into(),
                 })
             })
             .collect();

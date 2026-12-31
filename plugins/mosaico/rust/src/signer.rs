@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use fava_signer_local::LocalSigner;
 use serde::{Deserialize, Serialize};
-use spiti_plugin_api::PluginError;
+use spiti_extension_core::ExtensionError;
 
 /// Device-local runtime configuration pushed from Settings > Mosaico (or tests).
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +88,7 @@ pub fn resolve_mosaico_home() -> Option<PathBuf> {
 pub fn resolve_relay_url(
     mount_relay: Option<&str>,
     local_cfg: &MosaicoLocalConfig,
-) -> Result<String, PluginError> {
+) -> Result<String, ExtensionError> {
     if let Some(url) = mount_relay.map(str::trim).filter(|s| !s.is_empty()) {
         return Ok(url.to_string());
     }
@@ -114,14 +114,14 @@ pub fn resolve_relay_url(
             return Ok(url);
         }
     }
-    Err(PluginError::InvalidConfig(
+    Err(ExtensionError::InvalidConfig(
         "Mosaico relay URL not configured. Set it in Settings → Mosaico.".to_string(),
     ))
 }
 
 /// Resolves an operator signing key (`nsec` or 64-char hex secret) without ever
 /// touching `mosaicoPrivateKey`.
-pub fn resolve_operator_nsec(local_cfg: &MosaicoLocalConfig) -> Result<String, PluginError> {
+pub fn resolve_operator_nsec(local_cfg: &MosaicoLocalConfig) -> Result<String, ExtensionError> {
     if let Some(key) = local_cfg
         .nsec
         .as_deref()
@@ -153,33 +153,33 @@ pub fn resolve_operator_nsec(local_cfg: &MosaicoLocalConfig) -> Result<String, P
         }
     }
 
-    Err(PluginError::CapabilityDenied(
+    Err(ExtensionError::CapabilityDenied(
         "No operator Mosaico signing key configured. Add your nsec in Settings → Mosaico."
             .to_string(),
     ))
 }
 
 /// Parses either a Bech32 `nsec1...` or 64-char hex secret key into a Fava2 `LocalSigner`.
-pub fn parse_local_signer(raw: &str) -> Result<LocalSigner, PluginError> {
+pub fn parse_local_signer(raw: &str) -> Result<LocalSigner, ExtensionError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(PluginError::InvalidConfig(
+        return Err(ExtensionError::InvalidConfig(
             "Mosaico signing key is empty".to_string(),
         ));
     }
     if trimmed.starts_with("nsec1") || trimmed.starts_with("NSEC1") {
         let entity = fava_nip19::decode(trimmed)
-            .map_err(|e| PluginError::InvalidConfig(format!("Invalid nsec: {e}")))?;
+            .map_err(|e| ExtensionError::InvalidConfig(format!("Invalid nsec: {e}")))?;
         return LocalSigner::try_from(entity)
-            .map_err(|e| PluginError::InvalidConfig(format!("Invalid nsec key: {e}")));
+            .map_err(|e| ExtensionError::InvalidConfig(format!("Invalid nsec key: {e}")));
     }
     let bytes = decode_hex_32(trimmed).ok_or_else(|| {
-        PluginError::InvalidConfig(
+        ExtensionError::InvalidConfig(
             "Invalid Mosaico signing key (expected nsec1... or 64-char hex)".to_string(),
         )
     })?;
     LocalSigner::try_from(bytes)
-        .map_err(|e| PluginError::InvalidConfig(format!("Invalid secret key: {e}")))
+        .map_err(|e| ExtensionError::InvalidConfig(format!("Invalid secret key: {e}")))
 }
 
 fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {

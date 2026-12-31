@@ -1,16 +1,15 @@
-//! Host plugin subsystem inside `crates/notes-peer`.
+//! Compiled extension host subsystem inside `crates/notes-peer`.
 //!
 //! Owns:
-//! - `config.rs`: sole parser/writer/validator of `plugins.enabled` & `plugins.mounts`
+//! - `config.rs`: sole parser/writer/validator of `plugins.mounts` and `plugins.settings`
 //!   inside synced `.settings.json` (`SettingsCatalog`).
 //! - `router.rs`: `NamespaceRouter` resolving `LogicalPath` across Loro (`PathResolver`)
-//!   and compiled `PathProvider`s with mount-containment enforcement.
-//! - `generated_registry.rs`: compile-time list of compiled `SpitiRustPlugin`s from `plugins.yaml`.
+//!   and compiled `VirtualMountProvider`s with mount-containment enforcement.
+//! - `note_data.rs`: sibling `plugin/<note_uuid>` Loro sidecar room and CRDT text anchors.
+//! - `note_observation.rs`: atomic 3-clock (`text`, `access`, `sidecar`) note observation.
+//! - `typed_ffi.rs`: typed UniFFI surface (`PadStore`, `MosaicoClient`, mount/snapshot FFI).
 
 pub mod config;
-pub mod ffi;
-#[allow(dead_code)]
-pub mod generated_registry;
 pub mod note_data;
 pub(crate) mod note_observation;
 pub mod router;
@@ -20,23 +19,24 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use loro::{LoroDoc, LoroValue, ValueOrContainer};
-pub use spiti_plugin_api;
-use spiti_plugin_api::{
-    CommandDescriptor, JsonObject, PathProvider, PluginDescriptor, PluginError,
-    PluginNoteActionContext, PluginNoteEntry, PluginNoteStore, PluginPropertyDescriptor,
-    SpitiRustPlugin, canonical_plugin_command_id,
+pub use spiti_extension_core;
+use spiti_extension_core::{
+    CommandDescriptor, CommandExecutionMode, ExtensionDescriptor, ExtensionError, JsonObject,
+    NoteActionContext, NoteSidecarStore, PropertyType, SidecarEntry, SidecarPropertyDescriptor,
+    SpitiExtension, VirtualMountProvider, canonical_plugin_command_id,
+    parse_canonical_plugin_command_id,
 };
 
 use crate::property_schema::normalize_property_key_str;
 
-/// Registry of all compiled-in Rust plugins for the current target.
+/// Registry of all compiled-in Rust extensions for the current target.
 #[derive(Clone, Default)]
 pub struct PluginRegistry {
-    plugins: Vec<Arc<dyn SpitiRustPlugin>>,
-    descriptors: Vec<PluginDescriptor>,
-    by_id: HashMap<&'static str, Arc<dyn SpitiRustPlugin>>,
-    descriptors_by_id: HashMap<&'static str, PluginDescriptor>,
-    owned_properties: Vec<(String, PluginPropertyDescriptor)>,
+    plugins: Vec<Arc<dyn SpitiExtension>>,
+    descriptors: Vec<ExtensionDescriptor>,
+    by_id: HashMap<&'static str, Arc<dyn SpitiExtension>>,
+    descriptors_by_id: HashMap<&'static str, ExtensionDescriptor>,
+    owned_properties: Vec<(String, SidecarPropertyDescriptor)>,
     property_owner_by_key: HashMap<String, &'static str>,
     #[cfg(feature = "bundled-plugins")]
     mosaico_plugin: Option<Arc<spiti_plugin_mosaico::MosaicoPlugin>>,
@@ -44,7 +44,7 @@ pub struct PluginRegistry {
 
 static COMPILED_REGISTRY: OnceLock<PluginRegistry> = OnceLock::new();
 
-/// Single extracted plugin-owned property value for a note.
+/// Single extracted module-owned property value for a note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedPluginProperty {
     pub plugin_id: String,
@@ -59,9 +59,9 @@ impl PluginRegistry {
         {
             let mosaico = Arc::new(spiti_plugin_mosaico::MosaicoPlugin::new());
             let pad = Arc::new(spiti_plugin_pad::PadPlugin::new());
-            let plugins: Vec<Arc<dyn SpitiRustPlugin>> = vec![
-                Arc::clone(&mosaico) as Arc<dyn SpitiRustPlugin>,
-                pad as Arc<dyn SpitiRustPlugin>,
+            let plugins: Vec<Arc<dyn SpitiExtension>> = vec![
+                Arc::clone(&mosaico) as Arc<dyn SpitiExtension>,
+                pad as Arc<dyn SpitiExtension>,
             ];
             let mut registry = Self::new(plugins);
             registry.mosaico_plugin = Some(mosaico);
@@ -69,7 +69,7 @@ impl PluginRegistry {
         }
         #[cfg(not(feature = "bundled-plugins"))]
         {
-            Self::new(generated_registry::compiled_rust_plugins())
+            Self::new(Vec::new())
         }
     }
 
@@ -82,7 +82,7 @@ impl PluginRegistry {
         COMPILED_REGISTRY.get_or_init(Self::from_compiled)
     }
 
-    pub fn new(plugins: Vec<Arc<dyn SpitiRustPlugin>>) -> Self {
+    pub fn new(plugins: Vec<Arc<dyn SpitiExtension>>) -> Self {
         let mut live_plugins = Vec::with_capacity(plugins.len());
         let mut descriptors = Vec::with_capacity(plugins.len());
         let mut by_id = HashMap::new();
@@ -122,8 +122,8 @@ impl PluginRegistry {
             .is_some_and(|plugin| plugin.uses_note_action_journal())
     }
 
-    /// Returns all `(plugin_id, descriptor)` pairs for properties owned by compiled plugins.
-    pub fn owned_property_descriptors(&self) -> &[(String, PluginPropertyDescriptor)] {
+    /// Returns all `(module_id, descriptor)` pairs for properties owned by compiled extensions.
+    pub fn owned_property_descriptors(&self) -> &[(String, SidecarPropertyDescriptor)] {
         &self.owned_properties
     }
 
@@ -131,7 +131,7 @@ impl PluginRegistry {
         &self,
         plugin_id: &str,
         key: &str,
-    ) -> Option<&PluginPropertyDescriptor> {
+    ) -> Option<&SidecarPropertyDescriptor> {
         let canonical = normalize_property_key_str(key);
         self.owned_properties.iter().find_map(|(pid, descriptor)| {
             (pid == plugin_id && normalize_property_key_str(descriptor.key) == canonical)
@@ -150,20 +150,20 @@ impl PluginRegistry {
         keys
     }
 
-    /// Returns the owning `plugin_id` if `raw_key` (after lowercase normalization) is owned by a plugin.
+    /// Returns the owning `module_id` if `raw_key` (after lowercase normalization) is owned by a module.
     pub fn property_owner(&self, raw_key: &str) -> Option<&'static str> {
         let canonical = normalize_property_key_str(raw_key);
         self.property_owner_by_key.get(&canonical).copied()
     }
 
-    pub fn property_kind(&self, key: &str) -> Option<spiti_plugin_api::PluginPropertyKind> {
+    pub fn property_kind(&self, key: &str) -> Option<PropertyType> {
         self.owned_properties.iter().find_map(|(_, descriptor)| {
-            (normalize_property_key_str(descriptor.key) == key).then_some(descriptor.kind)
+            (normalize_property_key_str(descriptor.key) == key).then_some(descriptor.property_type)
         })
     }
 
-    /// Extracts all declared plugin-owned properties from a note's `plugin/<note_uuid>` LoroDoc
-    /// across all compiled plugins.
+    /// Extracts all declared module-owned properties from a note's `plugin/<note_uuid>` LoroDoc
+    /// across all compiled extensions.
     pub fn extract_note_properties_from_doc(
         &self,
         plugin_doc: &LoroDoc,
@@ -183,7 +183,7 @@ impl PluginRegistry {
             let mut entries = Vec::new();
             map.for_each(|key, val| {
                 if let ValueOrContainer::Value(LoroValue::String(s)) = val {
-                    entries.push(PluginNoteEntry {
+                    entries.push(SidecarEntry {
                         key: key.to_string(),
                         value_json: s.to_string(),
                     });
@@ -213,35 +213,23 @@ impl PluginRegistry {
         out
     }
 
-    pub fn descriptors(&self) -> Vec<PluginDescriptor> {
+    pub fn descriptors(&self) -> Vec<ExtensionDescriptor> {
         self.descriptors.clone()
     }
 
-    pub fn descriptor(&self, plugin_id: &str) -> Option<&PluginDescriptor> {
+    pub fn descriptor(&self, plugin_id: &str) -> Option<&ExtensionDescriptor> {
         self.descriptors_by_id.get(plugin_id)
     }
 
-    pub fn get(&self, plugin_id: &str) -> Option<Arc<dyn SpitiRustPlugin>> {
+    pub fn get(&self, plugin_id: &str) -> Option<Arc<dyn SpitiExtension>> {
         self.by_id.get(plugin_id).cloned()
     }
 
-    pub fn path_provider(&self, plugin_id: &str) -> Option<Arc<dyn PathProvider>> {
-        self.by_id.get(plugin_id)?.path_provider()
+    pub fn virtual_mount_provider(&self, plugin_id: &str) -> Option<Arc<dyn VirtualMountProvider>> {
+        self.by_id.get(plugin_id)?.virtual_mount_provider()
     }
 
-    /// Applies device-local configuration to a compiled plugin.
-    pub fn update_local_config(
-        &self,
-        plugin_id: &str,
-        config_json: &str,
-    ) -> Result<(), PluginError> {
-        let plugin = self
-            .get(plugin_id)
-            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        plugin.update_local_config(config_json)
-    }
-
-    /// Notifies a compiled plugin of updated root plugin settings.
+    /// Notifies a compiled extension of updated root settings.
     pub fn notify_plugin_settings_changed(
         &self,
         plugin_id: &str,
@@ -251,115 +239,61 @@ impl PluginRegistry {
         let Some(plugin) = self.get(plugin_id) else {
             return;
         };
-        plugin.on_plugin_settings_changed(revision, settings);
+        plugin.on_settings_changed(revision, settings);
     }
 
-    /// Applies a semantic settings mutation on a compiled plugin.
-    pub fn mutate_plugin_settings(
-        &self,
-        plugin_id: &str,
-        mutation_id: &str,
-        params_json: &str,
-        current: Option<&JsonObject>,
-    ) -> Result<Option<JsonObject>, PluginError> {
-        let plugin = self
-            .get(plugin_id)
-            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        plugin.mutate_plugin_settings(mutation_id, params_json, current)
-    }
-
-    /// Runs a mount-independent read-only query against a compiled plugin.
-    pub fn query_plugin(
-        &self,
-        plugin_id: &str,
-        query_id: &str,
-        params_json: &str,
-    ) -> Result<Vec<u8>, PluginError> {
-        let plugin = self
-            .get(plugin_id)
-            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        plugin.query_plugin(query_id, params_json)
-    }
-
-    /// Opens a compiled plugin's live revision stream.
-    pub fn open_stream(
-        &self,
-        plugin_id: &str,
-        stream_id: &str,
-        params_json: &str,
-    ) -> Result<Box<dyn spiti_plugin_api::PluginRevisionStream>, PluginError> {
-        let plugin = self
-            .get(plugin_id)
-            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        plugin.open_stream(stream_id, params_json)
-    }
-
-    /// Executes a mount-independent write action against a compiled plugin.
-    pub fn invoke_plugin_action(
-        &self,
-        plugin_id: &str,
-        action_id: &str,
-        params_json: &str,
-    ) -> Result<spiti_plugin_api::ProviderActionResult, PluginError> {
-        let plugin = self
-            .get(plugin_id)
-            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        plugin.invoke_plugin_action(action_id, params_json)
-    }
-
-    /// Applies a mount editor draft to current mount options.
+    /// Applies a mount editor draft to current mount options via the module's `VirtualMountProvider`.
     pub fn patch_mount_options(
         &self,
         plugin_id: &str,
         original: &JsonObject,
         current: &JsonObject,
         edits_json: &str,
-    ) -> Result<JsonObject, PluginError> {
-        let plugin = self
-            .get(plugin_id)
-            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        plugin.patch_mount_options(original, current, edits_json)
+    ) -> Result<JsonObject, ExtensionError> {
+        let provider = self
+            .virtual_mount_provider(plugin_id)
+            .ok_or_else(|| ExtensionError::NotFound(plugin_id.to_string()))?;
+        provider.patch_mount_options(original, current, edits_json)
     }
 
-    /// Runs a note-scoped plugin action with capability check.
+    /// Runs a note-scoped action with capability check.
     pub fn invoke_note_action(
         &self,
         plugin_id: &str,
-        ctx: &PluginNoteActionContext,
-        store: &dyn PluginNoteStore,
+        ctx: &NoteActionContext,
+        store: &dyn NoteSidecarStore,
         action_id: &str,
         payload: &serde_json::Value,
-    ) -> Result<serde_json::Value, PluginError> {
+    ) -> Result<serde_json::Value, ExtensionError> {
         let plugin = self
             .get(plugin_id)
-            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+            .ok_or_else(|| ExtensionError::NotFound(plugin_id.to_string()))?;
         let desc = self
             .descriptor(plugin_id)
-            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+            .ok_or_else(|| ExtensionError::NotFound(plugin_id.to_string()))?;
         if !desc.capabilities.provides_note_actions {
-            return Err(PluginError::CapabilityDenied(format!(
+            return Err(ExtensionError::CapabilityDenied(format!(
                 "Plugin `{plugin_id}` does not support note actions"
             )));
         }
         plugin.invoke_note_action(ctx, store, action_id, payload)
     }
 
-    /// Returns validated canonical command descriptors for all compiled Rust plugins.
+    /// Returns validated canonical command descriptors for all compiled Rust extensions.
     pub fn owns_headless_command(&self, command_id: &str) -> bool {
         self.command_descriptors().ok().is_some_and(|commands| {
             commands.into_iter().any(|command| {
-                command.id == command_id
-                    && command.execution_mode == spiti_plugin_api::CommandExecutionMode::Headless
+                command.id == command_id && command.execution_mode == CommandExecutionMode::Headless
             })
         })
     }
 
     pub fn headless_command<'a>(&self, id: &'a str) -> Option<(&'a str, &'a str)> {
-        let parts = spiti_plugin_api::parse_canonical_plugin_command_id(id)?;
+        let parts = parse_canonical_plugin_command_id(id)?;
         self.owns_headless_command(id).then_some(parts)
     }
 
-    pub fn command_descriptors(&self) -> Result<Vec<CommandDescriptor>, PluginError> {
+    pub fn command_descriptors(&self) -> Result<Vec<CommandDescriptor>, ExtensionError> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for (plugin, desc) in self.plugins.iter().zip(self.descriptors.iter()) {
@@ -367,7 +301,7 @@ impl PluginRegistry {
             for action in actions {
                 let canonical = canonical_plugin_command_id(desc.id, &action.action_id)?;
                 if !seen.insert(canonical.clone()) {
-                    return Err(PluginError::InvalidAction(format!(
+                    return Err(ExtensionError::InvalidAction(format!(
                         "duplicate canonical plugin command ID '{canonical}'"
                     )));
                 }
@@ -394,23 +328,21 @@ impl PluginRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spiti_plugin_api::{
-        CommandExecutionMode, CommandScope, PluginActionDescriptor, PluginCapabilities,
-    };
+    use spiti_extension_core::{ActionDescriptor, CommandScope, ExtensionCapabilities};
 
     struct BadActionPlugin;
 
-    impl SpitiRustPlugin for BadActionPlugin {
-        fn descriptor(&self) -> PluginDescriptor {
-            PluginDescriptor {
+    impl SpitiExtension for BadActionPlugin {
+        fn descriptor(&self) -> ExtensionDescriptor {
+            ExtensionDescriptor {
                 id: "fixture",
                 display_name: "Fixture",
-                capabilities: PluginCapabilities::default(),
+                capabilities: ExtensionCapabilities::default(),
             }
         }
 
-        fn note_action_descriptors(&self) -> Vec<PluginActionDescriptor> {
-            vec![PluginActionDescriptor {
+        fn note_action_descriptors(&self) -> Vec<ActionDescriptor> {
+            vec![ActionDescriptor {
                 action_id: "fixture.already-qualified".to_string(),
                 title: "Bad".to_string(),
                 description: "Should be rejected".to_string(),

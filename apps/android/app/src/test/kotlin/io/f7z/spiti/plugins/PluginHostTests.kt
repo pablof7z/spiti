@@ -1,40 +1,37 @@
 package io.f7z.spiti.plugins
 
-import io.f7z.spiti.pluginkit.MentionEntity
+import io.f7z.spiti.pluginkit.CommandRegistry
+import io.f7z.spiti.pluginkit.EditorExtension
+import io.f7z.spiti.pluginkit.ExtensionHost
 import io.f7z.spiti.pluginkit.PluginCommandOutcome
 import io.f7z.spiti.pluginkit.PluginEditorDecoration
-import io.f7z.spiti.pluginkit.PluginEditorDecorationProviding
-import io.f7z.spiti.pluginkit.PluginHostContext
 import io.f7z.spiti.pluginkit.PluginLauncherCommand
-import io.f7z.spiti.pluginkit.PluginLauncherCommandProviding
-import io.f7z.spiti.pluginkit.PluginMentionProviding
-import io.f7z.spiti.pluginkit.SpitiUIPlugin
+import io.f7z.spiti.pluginkit.SpitiModule
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PluginHostTests {
     @Test
-    fun compiledPluginsExposeSettingsOnlyWhenConfigurable() {
+    fun compiledModulesExposeSettingsOnlyWhenConfigurable() {
         val host = SpitiPluginHost(scope = TestScope(StandardTestDispatcher()))
-        val plugins = GeneratedPluginRegistry.compiledUIPlugins()
-        assertEquals(GeneratedPluginRegistry.expectedProductionPluginIds, plugins.map { it.pluginId }.toSet())
-        val mosaico = plugins.first { it.pluginId == "mosaico" }
-        assertNotNull("Mosaico must expose a Settings entry", mosaico.appSettingsEntry(host))
-        val pad = plugins.first { it.pluginId == "pad" }
-        assertNull("Zero-config Pad plugin must not clutter Settings", pad.appSettingsEntry(host))
+        assertEquals(
+            SpitiModules.expectedProductionModuleIds,
+            host.extensionHost.registeredModules.map { it.id }.toSet(),
+        )
+        val settingsIds = host.appSettingsEntries().map { it.id }
+        assertEquals(listOf("mosaico"), settingsIds)
     }
 
     @Test
     fun registrationAuditDetectsBothRustAndKotlinDrift() {
-        val expected = GeneratedPluginRegistry.expectedProductionPluginIds
-        assertTrue("Expected mosaico in production plugins", "mosaico" in expected)
-        assertTrue("Expected pad in production plugins", "pad" in expected)
+        val expected = SpitiModules.expectedProductionModuleIds
+        assertTrue("Expected mosaico in production modules", "mosaico" in expected)
+        assertTrue("Expected pad in production modules", "pad" in expected)
 
         val healthy = PluginRegistrationAudit.verify(
             expectedProductionIds = expected,
@@ -43,7 +40,6 @@ class PluginHostTests {
         )
         assertTrue(healthy.isHealthy)
 
-        // Drift case 1: omit a declared plugin from Rust while Kotlin still registers it.
         val missingRust = PluginRegistrationAudit.verify(
             expectedProductionIds = expected,
             compiledKotlinIds = setOf("mosaico", "pad"),
@@ -53,7 +49,6 @@ class PluginHostTests {
         assertEquals(setOf("mosaico"), missingRust.missingInRust)
         assertTrue(missingRust.missingInKotlin.isEmpty())
 
-        // Drift case 2: omit a different plugin from Kotlin while Rust still loads it.
         val missingKotlin = PluginRegistrationAudit.verify(
             expectedProductionIds = expected,
             compiledKotlinIds = setOf("mosaico"),
@@ -74,32 +69,47 @@ class PluginHostTests {
     }
 
     @Test
-    fun crashingPluginHookIsIsolatedFromHost() {
-        val crashingPlugin = object :
-            SpitiUIPlugin,
-            PluginEditorDecorationProviding,
-            PluginMentionProviding,
-            PluginLauncherCommandProviding {
-            override val pluginId: String = "crashy"
-            override fun editorDecorations(logicalPath: String, context: PluginHostContext): List<PluginEditorDecoration> {
-                error("boom in decorations")
-            }
-            override fun mentionEntities(query: String, context: PluginHostContext): List<MentionEntity> {
-                error("boom in mentions")
-            }
-            override fun launcherCommands(context: PluginHostContext): List<PluginLauncherCommand> {
-                error("boom in commands")
+    fun crashingModuleHookIsIsolatedFromHost() {
+        val crashingModule = object : SpitiModule {
+            override val id: String = "crashy"
+            override fun register(host: ExtensionHost) {
+                host.editor.registerExtension(
+                    object : EditorExtension {
+                        override val moduleId: String = "crashy"
+                        override fun decorations(logicalPath: String): List<PluginEditorDecoration> {
+                            error("boom in decorations")
+                        }
+                    },
+                )
+                host.editor.registerMentions { error("boom in mentions") }
+                host.commands.register(
+                    CommandRegistry.Provider(
+                        moduleId = "crashy",
+                        displayName = "Crashy",
+                        commands = { error("boom in commands") },
+                    ),
+                )
             }
         }
-        val healthyPlugin = object : SpitiUIPlugin, PluginLauncherCommandProviding {
-            override val pluginId: String = "healthy"
+        val healthyModule = object : SpitiModule {
+            override val id: String = "healthy"
             override val displayName: String = "Healthy"
-            override fun launcherCommands(context: PluginHostContext): List<PluginLauncherCommand> = listOf(
-                PluginLauncherCommand(id = "ping", title = "Ping", perform = { PluginCommandOutcome.Handled }),
-            )
+            override fun register(host: ExtensionHost) {
+                host.commands.register(
+                    CommandRegistry.Provider(
+                        moduleId = "healthy",
+                        displayName = "Healthy",
+                        commands = {
+                            listOf(
+                                PluginLauncherCommand(id = "ping", title = "Ping", perform = { PluginCommandOutcome.Handled }),
+                            )
+                        },
+                    ),
+                )
+            }
         }
         val host = SpitiPluginHost(
-            uiPlugins = listOf(crashingPlugin, healthyPlugin),
+            modules = listOf(crashingModule, healthyModule),
             scope = TestScope(StandardTestDispatcher()),
         )
         assertTrue(host.editorDecorations("/home").isEmpty())

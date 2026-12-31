@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use notes_peer::plugins::spiti_plugin_api::{
+use notes_peer::plugins::spiti_extension_core::{
     CommandDescriptor, CommandExecutionMode, CommandScope,
 };
 use serde::{Deserialize, Serialize};
@@ -111,7 +111,7 @@ pub(crate) async fn run_app_command(
     // without launching the Mac app.
     let discovery = discover_commands(daemon_socket, &app_socket, DISCOVERY_TIMEOUT).await;
     let plugin_command =
-        notes_peer::spiti_plugin_api::parse_canonical_plugin_command_id(&command_id).is_some();
+        notes_peer::spiti_extension_core::parse_canonical_plugin_command_id(&command_id).is_some();
     if plugin_command
         && !daemon_catalog_available(&discovery)
         && !discovery.commands.iter().any(|cmd| cmd.id == command_id)

@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use notes_peer::{frontmatter::normalized_key, spiti_plugin_api::CommandInvocationContext};
+use notes_peer::{frontmatter::normalized_key, spiti_extension_core::CommandInvocationContext};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;

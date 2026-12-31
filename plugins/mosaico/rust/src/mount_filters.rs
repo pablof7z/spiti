@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use spiti_plugin_api::{JsonObject, PluginError};
+use spiti_extension_core::{ExtensionError, JsonObject};
 
 use crate::client::strip_hash_prefix;
 use crate::provider::{MosaicoCatalogDto, MosaicoViewMode};
@@ -242,13 +242,15 @@ impl MosaicoMountFilters {
         &mut self,
         edit: FilterEdit,
         catalog: &MosaicoCatalogDto,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), ExtensionError> {
         let Some(value) = edit.value else {
             self.replace(edit.filter, Vec::new());
             return Ok(());
         };
         let Some(id) = Self::normalize_token(&value) else {
-            return Err(PluginError::InvalidAction("Invalid mount filter.".into()));
+            return Err(ExtensionError::InvalidAction(
+                "Invalid mount filter.".into(),
+            ));
         };
         let mut chosen = self.selections(edit.filter);
         if chosen
@@ -262,7 +264,7 @@ impl MosaicoMountFilters {
                 .into_iter()
                 .find(|row| row.available && row.id == id)
             else {
-                return Err(PluginError::InvalidAction(
+                return Err(ExtensionError::InvalidAction(
                     "This filter is no longer available from the relay.".into(),
                 ));
             };
@@ -323,9 +325,9 @@ impl MosaicoMountFilters {
     }
 }
 
-pub(crate) fn edit_mount_filters(params_json: &str) -> Result<Vec<u8>, PluginError> {
+pub(crate) fn edit_mount_filters(params_json: &str) -> Result<Vec<u8>, ExtensionError> {
     let mut request: FilterRequest = serde_json::from_str(params_json).map_err(|error| {
-        PluginError::InvalidAction(format!("invalid mount_filters params: {error}"))
+        ExtensionError::InvalidAction(format!("invalid mount_filters params: {error}"))
     })?;
     if let Some(edit) = request.edit {
         request.filters.apply_edit(edit, &request.catalog)?;
@@ -345,7 +347,8 @@ pub(crate) fn edit_mount_filters(params_json: &str) -> Result<Vec<u8>, PluginErr
             })
             .collect(),
     };
-    serde_json::to_vec(&response).map_err(|error| PluginError::ProviderFailure(error.to_string()))
+    serde_json::to_vec(&response)
+        .map_err(|error| ExtensionError::ProviderFailure(error.to_string()))
 }
 
 #[derive(Deserialize)]
@@ -356,7 +359,11 @@ struct MountOptionDraft {
 }
 
 impl MountOptionDraft {
-    fn apply(self, original: &JsonObject, current: &JsonObject) -> Result<JsonObject, PluginError> {
+    fn apply(
+        self,
+        original: &JsonObject,
+        current: &JsonObject,
+    ) -> Result<JsonObject, ExtensionError> {
         let original_map = original.as_map();
         let current_map = current.as_map();
         let mut patched: Map<String, Value> = current_map.clone();
@@ -369,13 +376,13 @@ impl MountOptionDraft {
             .and_then(Value::as_bool)
             .unwrap_or_default();
         let original_filters: MosaicoMountFilters = original.deserialize().map_err(|error| {
-            PluginError::InvalidConfig(format!("invalid original mount filters: {error}"))
+            ExtensionError::InvalidConfig(format!("invalid original mount filters: {error}"))
         })?;
         let ensure_unchanged = |key| {
             if current_map.get(key) == original_map.get(key) {
                 Ok(())
             } else {
-                Err(PluginError::InvalidAction(
+                Err(ExtensionError::InvalidAction(
                     "This mount changed. Reopen it before saving.".into(),
                 ))
             }
@@ -386,7 +393,7 @@ impl MountOptionDraft {
             patched.insert(
                 "view".into(),
                 serde_json::to_value(self.view)
-                    .map_err(|error| PluginError::ProviderFailure(error.to_string()))?,
+                    .map_err(|error| ExtensionError::ProviderFailure(error.to_string()))?,
             );
         }
         if self.include_stopped_sessions != base_include_stopped {
@@ -428,9 +435,9 @@ pub(crate) fn patch_mount_options(
     original: &JsonObject,
     current: &JsonObject,
     edits_json: &str,
-) -> Result<JsonObject, PluginError> {
+) -> Result<JsonObject, ExtensionError> {
     let draft: MountOptionDraft = serde_json::from_str(edits_json).map_err(|error| {
-        PluginError::InvalidAction(format!("invalid mount options patch: {error}"))
+        ExtensionError::InvalidAction(format!("invalid mount options patch: {error}"))
     })?;
     draft.apply(original, current)
 }
@@ -438,7 +445,6 @@ pub(crate) fn patch_mount_options(
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use spiti_plugin_api::SpitiRustPlugin;
 
     use super::*;
     use crate::MosaicoPlugin;
@@ -495,7 +501,7 @@ mod tests {
             let current = JsonObject::from_value(current).unwrap();
             assert!(matches!(
                 patch_mount_options(&original, &current, &draft),
-                Err(PluginError::InvalidAction(detail)) if detail.contains("mount changed")
+                Err(ExtensionError::InvalidAction(detail)) if detail.contains("mount changed")
             ));
         }
     }
@@ -520,7 +526,7 @@ mod tests {
         let plugin = MosaicoPlugin::new();
         // No mount, group enablement, configured identity, or relay is required.
         let bytes = plugin
-            .query_plugin("mount_filters", &request.to_string())
+            .edit_mount_filters_json(&request.to_string())
             .unwrap();
         let response: FilterResponse = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(response.selections[&Filter::IncludeWorkspaces], ["#Alpha"]);

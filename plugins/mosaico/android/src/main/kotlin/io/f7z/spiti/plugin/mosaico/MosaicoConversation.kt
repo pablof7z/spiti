@@ -46,8 +46,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.f7z.spiti.pluginkit.PluginActionResult
-import io.f7z.spiti.pluginkit.PluginHostContext
 import io.f7z.spiti.pluginkit.PluginTransportException
 import io.f7z.spiti.pluginkit.SpitiPluginTheme
 import kotlinx.coroutines.CancellationException
@@ -64,61 +62,75 @@ private data class MosaicoConversation(
     val targets: List<MosaicoReplyTarget>,
 )
 
+private fun MosaicoChannelPayload.toConversation(logicalPath: String): MosaicoConversation =
+    MosaicoConversation(
+        title = channel.ifBlank { logicalPath },
+        subtitle = about,
+        messages = messages,
+        targets = onlineAgents.map { MosaicoReplyTarget(it.handle, "@${it.handle.trimStart('@')}") },
+    )
+
+private fun MosaicoSessionPayload.toConversation(logicalPath: String): MosaicoConversation {
+    val cleanHandle = handle.trimStart('@')
+    return MosaicoConversation(
+        title = title.ifBlank { if (cleanHandle.isEmpty()) logicalPath else "@$cleanHandle" },
+        subtitle = listOf(state, host, activity).filter(String::isNotBlank).joinToString(" · "),
+        messages = messages,
+        targets = if (cleanHandle.isEmpty()) emptyList() else listOf(MosaicoReplyTarget(handle, "@$cleanHandle")),
+    )
+}
+
 @Composable
 internal fun MosaicoChannelView(
     logicalPath: String,
-    context: PluginHostContext,
+    client: MosaicoBackendClient?,
     localConfigRevision: StateFlow<Int>,
 ) {
     MosaicoConversationView(
         logicalPath = logicalPath,
-        context = context,
+        client = client,
         localConfigRevision = localConfigRevision,
         modifier = Modifier.testTag("mosaico-channel-view"),
-    ) { bytes ->
-        MosaicoWireJson.decodeChannel(bytes)?.let { channel ->
-            MosaicoConversation(
-                title = channel.channel.ifBlank { logicalPath },
-                subtitle = channel.about,
-                messages = channel.messages,
-                targets = channel.onlineAgents.map { MosaicoReplyTarget(it.handle, "@${it.handle.trimStart('@')}") },
-            )
-        }
-    }
+        load = { it.readChannelMounted(logicalPath).toConversation(logicalPath) },
+        sendReply = { activeClient, target, message ->
+            activeClient.sendChannelReplyMounted(logicalPath, target, message)?.toConversation(logicalPath)
+        },
+        answerQuestion = { activeClient, eventId, answers ->
+            activeClient.answerChannelQuestionMounted(logicalPath, eventId, answers)?.toConversation(logicalPath)
+        },
+    )
 }
 
 @Composable
 internal fun MosaicoSessionView(
     logicalPath: String,
-    context: PluginHostContext,
+    client: MosaicoBackendClient?,
     localConfigRevision: StateFlow<Int>,
 ) {
     MosaicoConversationView(
         logicalPath = logicalPath,
-        context = context,
+        client = client,
         localConfigRevision = localConfigRevision,
         modifier = Modifier.testTag("mosaico-session-view"),
-    ) { bytes ->
-        MosaicoWireJson.decodeSession(bytes)?.let { session ->
-            val handle = session.handle.trimStart('@')
-            MosaicoConversation(
-                title = session.title.ifBlank { if (handle.isEmpty()) logicalPath else "@$handle" },
-                subtitle = listOf(session.state, session.host, session.activity)
-                    .filter(String::isNotBlank).joinToString(" · "),
-                messages = session.messages,
-                targets = if (handle.isEmpty()) emptyList() else listOf(MosaicoReplyTarget(session.handle, "@$handle")),
-            )
-        }
-    }
+        load = { it.readSession(logicalPath).toConversation(logicalPath) },
+        sendReply = { activeClient, target, message ->
+            activeClient.sendSessionReply(logicalPath, target, message)?.toConversation(logicalPath)
+        },
+        answerQuestion = { activeClient, eventId, answers ->
+            activeClient.answerSessionQuestion(logicalPath, eventId, answers)?.toConversation(logicalPath)
+        },
+    )
 }
 
 @Composable
 private fun MosaicoConversationView(
     logicalPath: String,
-    context: PluginHostContext,
+    client: MosaicoBackendClient?,
     localConfigRevision: StateFlow<Int>,
     modifier: Modifier,
-    decode: (ByteArray) -> MosaicoConversation?,
+    load: suspend (MosaicoBackendClient) -> MosaicoConversation,
+    sendReply: suspend (MosaicoBackendClient, String, String) -> MosaicoConversation?,
+    answerQuestion: suspend (MosaicoBackendClient, String, List<MosaicoQuestionAnswer>) -> MosaicoConversation?,
 ) {
     val scope = rememberCoroutineScope()
     val configRevision by localConfigRevision.collectAsState()
@@ -126,31 +138,30 @@ private fun MosaicoConversationView(
     var loadError by remember(logicalPath) { mutableStateOf<String?>(null) }
     var reload by remember(logicalPath) { mutableStateOf(0) }
 
-    suspend fun performAction(action: suspend () -> PluginActionResult): String? =
-        try {
-            val result = action()
-            if (result.ok) {
-                result.updatedPayload?.let { artifact ->
-                    decode(artifact.bytes)?.let { conversation = it }
-                }
-                null
-            } else {
-                result.message ?: "Mosaico couldn't complete the action."
-            }
+    suspend fun performAction(action: suspend (MosaicoBackendClient) -> MosaicoConversation?): String? {
+        val activeClient = client ?: return "Mosaico backend is unavailable."
+        return try {
+            action(activeClient)?.let { conversation = it }
+            null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             error.message ?: "Couldn't connect to Mosaico."
         }
+    }
 
-    LaunchedEffect(logicalPath, context, configRevision, reload) {
+    LaunchedEffect(logicalPath, client, configRevision, reload) {
+        val activeClient = client
+        if (activeClient == null) {
+            loadError = "Mosaico backend is unavailable."
+            return@LaunchedEffect
+        }
         loadError = null
         var receivedRevision = false
         try {
-            context.subscribeVirtualStream(logicalPath).collect {
+            activeClient.subscribeVirtualPath(logicalPath).collect {
                 receivedRevision = true
-                val artifact = context.readVirtualResource(logicalPath)
-                conversation = checkNotNull(decode(artifact.bytes)) { "Could not read the Mosaico conversation." }
+                conversation = load(activeClient)
                 loadError = null
             }
             if (!receivedRevision && conversation == null && loadError == null) {
@@ -201,13 +212,13 @@ private fun MosaicoConversationView(
                     }
                     items(loaded.messages, key = { it.id }) { message ->
                         MosaicoMessageCard(message) { eventId, answers ->
-                            performAction { context.answerMosaicoQuestion(logicalPath, eventId, answers) }
+                            performAction { answerQuestion(it, eventId, answers) }
                         }
                     }
                 }
                 HorizontalDivider()
                 MosaicoReplyComposer(logicalPath, loaded.targets, scope) { target, message ->
-                    performAction { context.sendMosaicoMessage(logicalPath, target, message) }
+                    performAction { sendReply(it, target, message) }
                 }
             }
         }

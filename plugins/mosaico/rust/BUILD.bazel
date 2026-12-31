@@ -10,7 +10,6 @@ rust_library(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = [
         "//crates/spiti-extension-core:lib",
-        "//crates/spiti-plugin-api:lib",
     ] + all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
 )
@@ -23,6 +22,5 @@ rust_test(
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
     deps = [
         "//crates/spiti-extension-core:lib",
-        "//crates/spiti-plugin-api:lib",
     ] + all_crate_deps(normal_dev = True),
 )

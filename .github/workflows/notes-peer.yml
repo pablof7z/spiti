@@ -28,8 +28,7 @@ on:
       - tools/xcode-verify
       - tools/xcode_test_results.py
       - tools/test_xcode_verify.py
-      - tools/plugin_manifest.py
-      - tools/sync-plugins.py
+      - crates/spiti-extension-core/**
       - crates/notes-peer/BUILD.bazel
       - crates/notes-peer/**
       - crates/spiti-host/BUILD.bazel
@@ -54,7 +53,6 @@ on:
       - apps/android/**
       - .agents/skills/**
       - plugins/**
-      - plugins.yaml
       - tests/fixtures/**
       - .github/workflows/notes-peer.yml
   workflow_dispatch:

@@ -532,17 +532,17 @@ fn plugin_resolution_and_actions_avoid_catalog_room_loro_decodes() -> Result<()>
     let resolved = local.resolve_path("/projects/alpha".into())?;
     assert!(matches!(
         resolved,
-        notes_peer::plugins::ffi::FfiResolvedPath::Loro {
+        notes_peer::plugins::typed_ffi::FfiResolvedPath::Loro {
             ref storage_path,
             ..
         } if storage_path == "Projects/Alpha.md"
     ));
 
-    let first = local.invoke_plugin_note_action(
-        "/projects/alpha".into(),
-        "mosaico".into(),
-        "set_enabled".into(),
-        r#"{"enabled":true}"#.into(),
+    let first = local.invoke_plugin_note_action_internal(
+        "/projects/alpha",
+        "mosaico",
+        "set_enabled",
+        serde_json::from_str(r#"{"enabled":true}"#).unwrap(),
         "pablo".into(),
         "human".into(),
         None,
@@ -561,11 +561,11 @@ fn plugin_resolution_and_actions_avoid_catalog_room_loro_decodes() -> Result<()>
     );
 
     // Repeating identical write suppresses mutation and leaves updated_properties empty.
-    let second = local.invoke_plugin_note_action(
-        "/projects/alpha".into(),
-        "mosaico".into(),
-        "set_enabled".into(),
-        r#"{"enabled":true}"#.into(),
+    let second = local.invoke_plugin_note_action_internal(
+        "/projects/alpha",
+        "mosaico",
+        "set_enabled",
+        serde_json::from_str(r#"{"enabled":true}"#).unwrap(),
         "pablo".into(),
         "human".into(),
         None,

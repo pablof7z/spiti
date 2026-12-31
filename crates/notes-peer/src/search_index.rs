@@ -1058,22 +1058,22 @@ status: in-progress
 
         // Sidecar-only addition: opt in + bind agent without modifying Markdown bytes.
         notes
-            .invoke_plugin_note_action(
-                "/projects/spiti/work/alpha".into(),
-                "mosaico".into(),
-                "set_enabled".into(),
-                r#"{"enabled":true}"#.into(),
+            .invoke_plugin_note_action_internal(
+                "/projects/spiti/work/alpha",
+                "mosaico",
+                "set_enabled",
+                serde_json::from_str(r#"{"enabled":true}"#).unwrap(),
                 "pablo".into(),
                 "human".into(),
                 None,
             )
             .unwrap();
         notes
-            .invoke_plugin_note_action(
-                "/projects/spiti/work/alpha".into(),
-                "mosaico".into(),
-                "set_agent".into(),
-                r#"{"agent":"@Vale-700-Agy"}"#.into(),
+            .invoke_plugin_note_action_internal(
+                "/projects/spiti/work/alpha",
+                "mosaico",
+                "set_agent",
+                serde_json::from_str(r#"{"agent":"@Vale-700-Agy"}"#).unwrap(),
                 "pablo".into(),
                 "human".into(),
                 None,
@@ -1088,22 +1088,22 @@ status: in-progress
 
         // Clear on warmed index: alpha must re-enter `empty` query and leave `mosaico = true`.
         notes
-            .invoke_plugin_note_action(
-                "/projects/spiti/work/alpha".into(),
-                "mosaico".into(),
-                "set_agent".into(),
-                r#"{"agent":null}"#.into(),
+            .invoke_plugin_note_action_internal(
+                "/projects/spiti/work/alpha",
+                "mosaico",
+                "set_agent",
+                serde_json::from_str(r#"{"agent":null}"#).unwrap(),
                 "pablo".into(),
                 "human".into(),
                 None,
             )
             .unwrap();
         notes
-            .invoke_plugin_note_action(
-                "/projects/spiti/work/alpha".into(),
-                "mosaico".into(),
-                "set_enabled".into(),
-                r#"{"enabled":false}"#.into(),
+            .invoke_plugin_note_action_internal(
+                "/projects/spiti/work/alpha",
+                "mosaico",
+                "set_enabled",
+                serde_json::from_str(r#"{"enabled":false}"#).unwrap(),
                 "pablo".into(),
                 "human".into(),
                 None,
@@ -1274,9 +1274,9 @@ type: template
         use std::sync::{Arc, Mutex};
 
         use loro::LoroDoc;
-        use spiti_plugin_api::{
-            PluginCapabilities, PluginDescriptor, PluginNoteEntry, PluginNoteStore,
-            PluginPropertyDescriptor, PluginPropertyKind, SpitiRustPlugin,
+        use spiti_extension_core::{
+            ExtensionCapabilities, ExtensionDescriptor, NoteSidecarStore, PropertyType,
+            SidecarEntry, SidecarPropertyDescriptor, SpitiExtension,
         };
         use uuid::Uuid;
 
@@ -1284,33 +1284,30 @@ type: template
             checkpoint::{CheckpointStore, RoomCheckpoint},
             plugins::{
                 PluginRegistry,
-                note_data::{LoroPluginNoteStore, plugin_data_room},
+                note_data::{LoroNoteSidecarStore, plugin_data_room},
             },
             workspace::{CATALOG_ROOM, Catalog, note_room},
             workspace_path::WorkspacePath,
         };
 
         struct CaseOrderPlugin;
-        impl SpitiRustPlugin for CaseOrderPlugin {
-            fn descriptor(&self) -> PluginDescriptor {
-                PluginDescriptor {
+        impl SpitiExtension for CaseOrderPlugin {
+            fn descriptor(&self) -> ExtensionDescriptor {
+                ExtensionDescriptor {
                     id: "order-test",
                     display_name: "Order Test",
-                    capabilities: PluginCapabilities::default(),
+                    capabilities: ExtensionCapabilities::default(),
                 }
             }
-            fn owned_property_descriptors(&self) -> Vec<PluginPropertyDescriptor> {
-                vec![PluginPropertyDescriptor {
+            fn owned_property_descriptors(&self) -> Vec<SidecarPropertyDescriptor> {
+                vec![SidecarPropertyDescriptor {
                     key: "owner",
                     label: "Owner",
-                    kind: PluginPropertyKind::Text,
+                    property_type: PropertyType::Text,
                     live_only: false,
                 }]
             }
-            fn extract_note_properties(
-                &self,
-                entries: &[PluginNoteEntry],
-            ) -> Vec<(String, String)> {
+            fn extract_note_properties(&self, entries: &[SidecarEntry]) -> Vec<(String, String)> {
                 entries
                     .iter()
                     .map(|e| ("owner".to_string(), e.value_json.clone()))
@@ -1319,12 +1316,12 @@ type: template
         }
 
         struct PadOnlyPlugin;
-        impl SpitiRustPlugin for PadOnlyPlugin {
-            fn descriptor(&self) -> PluginDescriptor {
-                PluginDescriptor {
+        impl SpitiExtension for PadOnlyPlugin {
+            fn descriptor(&self) -> ExtensionDescriptor {
+                ExtensionDescriptor {
                     id: "pad-only",
                     display_name: "Pad Only",
-                    capabilities: PluginCapabilities::default(),
+                    capabilities: ExtensionCapabilities::default(),
                 }
             }
         }
@@ -1352,7 +1349,7 @@ type: template
         // disagrees with ordinal order, proving ordinal ASC tie-breaking is honored.
         {
             let note_store =
-                LoroPluginNoteStore::new(&store, alpha_id, "/projects/Alpha".to_owned());
+                LoroNoteSidecarStore::new(&store, alpha_id, "/projects/Alpha".to_owned());
             note_store.upsert_entry("order-test", "a_first", "Zebra-First")?;
             note_store.upsert_entry("order-test", "b_second", "Alpha-Second")?;
         }
@@ -1595,11 +1592,11 @@ type: template
         let alpha_room = {
             let notes = LocalNotes::open(db.to_string_lossy().into_owned())?;
             notes.save_note("Projects/Alpha.md".into(), "# Alpha\n".into())?;
-            notes.invoke_plugin_note_action(
-                "/Projects/Alpha".into(),
-                "mosaico".into(),
-                "set_enabled".into(),
-                r#"{"enabled":true}"#.into(),
+            notes.invoke_plugin_note_action_internal(
+                "/Projects/Alpha",
+                "mosaico",
+                "set_enabled",
+                serde_json::from_str(r#"{"enabled":true}"#).unwrap(),
                 "pablo".into(),
                 "human".into(),
                 None,

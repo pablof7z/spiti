@@ -19,9 +19,9 @@ import androidx.compose.ui.unit.dp
 import uniffi.notes_peer.FfiResolvedPath
 
 /**
- * Resolves a mounted plugin path via `LocalNotes.resolvePath` and renders the appropriate
- * plugin UI, plain-text fallback, or `UnavailablePluginView`. Enforces real-note precedence
- * by redirecting immediately if a real Loro note exists at `logicalPath`.
+ * Resolves a mounted virtual path via `LocalNotes.resolvePath` and renders the registered
+ * module view or `UnavailablePluginView`. Enforces real-note precedence by redirecting
+ * immediately if a real Loro note exists at `logicalPath`.
  */
 @Composable
 fun WorkspacePluginContentView(
@@ -56,10 +56,11 @@ fun WorkspacePluginContentView(
                 if (customView != null) {
                     customView()
                 } else {
-                    PluginPlainTextFallbackView(
-                        logicalPath = p.logicalPath,
-                        resourceKind = p.resourceKind,
-                        host = host,
+                    Text(
+                        text = "No renderer registered for ${p.resourceKind} ($logicalPath)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
                     )
                 }
             }

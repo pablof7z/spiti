@@ -47,31 +47,26 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.f7z.spiti.pluginkit.CommandRegistry
+import io.f7z.spiti.pluginkit.EditorExtension
+import io.f7z.spiti.pluginkit.ExtensionHost
 import io.f7z.spiti.pluginkit.PluginCommandOutcome
 import io.f7z.spiti.pluginkit.PluginEditorDecoration
-import io.f7z.spiti.pluginkit.PluginEditorDecorationProviding
 import io.f7z.spiti.pluginkit.PluginEditorDecorationStyle
 import io.f7z.spiti.pluginkit.PluginEditorOverlay
-import io.f7z.spiti.pluginkit.PluginEditorOverlayProviding
 import io.f7z.spiti.pluginkit.PluginEditorSelection
 import io.f7z.spiti.pluginkit.PluginEditorSelectionAction
-import io.f7z.spiti.pluginkit.PluginEditorSelectionActionProviding
-import io.f7z.spiti.pluginkit.PluginHostContext
 import io.f7z.spiti.pluginkit.PluginLauncherCommand
-import io.f7z.spiti.pluginkit.PluginLauncherCommandProviding
 import io.f7z.spiti.pluginkit.PluginPathOverflowAction
-import io.f7z.spiti.pluginkit.PluginPathOverflowActionProviding
 import io.f7z.spiti.pluginkit.PluginScopedId
+import io.f7z.spiti.pluginkit.SpitiModule
 import io.f7z.spiti.pluginkit.SpitiPluginTheme
-import io.f7z.spiti.pluginkit.SpitiUIPlugin
+import io.f7z.spiti.pluginkit.SpitiServices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -79,17 +74,40 @@ import java.util.concurrent.ConcurrentHashMap
  * Targets the landed anchored-comments model (`0a70e793`): no Inspector tab, no hardcoded
  * Resolve/Reopen/Needs Reply workflow chrome, and async revision-guarded thread caching.
  */
-class PadUIPlugin(
+class PadModule(
+    private val makeStore: () -> PadStoreClient? = { null },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-) : SpitiUIPlugin,
-    PluginEditorDecorationProviding,
-    PluginEditorOverlayProviding,
-    PluginEditorSelectionActionProviding,
-    PluginPathOverflowActionProviding,
-    PluginLauncherCommandProviding {
-
-    override val pluginId: String = "pad"
+) : SpitiModule {
+    override val id: String = "pad"
     override val displayName: String = "Pad"
+
+    override fun register(host: ExtensionHost) {
+        val controller = PadUIPlugin(services = host.services, makeStore = makeStore, scope = scope)
+        host.onWorkspaceAttached { controller.resetCache() }
+        host.onShutdown { controller.resetCache() }
+        host.editor.registerExtension(controller)
+        host.chrome.registerPathOverflow { resourceKind, logicalPath ->
+            controller.pathOverflowActions(resourceKind, logicalPath)
+        }
+        host.commands.register(
+            CommandRegistry.Provider(
+                moduleId = id,
+                displayName = displayName,
+                commands = { controller.launcherCommands() },
+            ),
+        )
+    }
+}
+
+class PadUIPlugin(
+    private val services: SpitiServices,
+    private val makeStore: () -> PadStoreClient? = { null },
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+) : EditorExtension {
+
+    override val moduleId: String = "pad"
+    val pluginId: String = "pad"
+    val displayName: String = "Pad"
 
     private data class CacheKey(val contextId: Int, val logicalPath: String)
     private data class CacheEntry(val threads: List<PadThreadDto>, val loadedDocumentRevision: Int)
@@ -97,22 +115,44 @@ class PadUIPlugin(
     private val threadCache = ConcurrentHashMap<CacheKey, CacheEntry>()
     private val inFlightLoads = ConcurrentHashMap<CacheKey, Job>()
 
-    override fun onHostAttached(context: PluginHostContext) {
-        val cid = System.identityHashCode(context)
-        inFlightLoads.entries.removeIf { (k, job) ->
-            if (k.contextId == cid) {
-                job.cancel()
-                true
-            } else {
-                false
-            }
-        }
-        threadCache.keys.removeIf { it.contextId == cid }
+    fun resetCache() {
+        inFlightLoads.values.forEach { it.cancel() }
+        inFlightLoads.clear()
+        threadCache.clear()
     }
 
-    override fun editorDecorations(
+    override fun decorations(logicalPath: String): List<PluginEditorDecoration> =
+        editorDecorations(logicalPath, services)
+
+    override fun onDecorationTapped(decorationId: String, logicalPath: String) =
+        onEditorDecorationTapped(decorationId, logicalPath, services)
+
+    override fun annotationCard(
+        decorationId: String,
         logicalPath: String,
-        context: PluginHostContext,
+        isFocused: Boolean,
+        onDismiss: () -> Unit,
+    ): (@Composable () -> Unit)? =
+        editorAnnotationCard(decorationId, logicalPath, isFocused, services, onDismiss)
+
+    override fun overlayView(
+        overlay: PluginEditorOverlay,
+        onDismiss: () -> Unit,
+    ): (@Composable () -> Unit)? =
+        editorOverlayView(overlay, services, onDismiss)
+
+    override fun selectionActions(selection: PluginEditorSelection): List<PluginEditorSelectionAction> =
+        editorSelectionActions(selection, services)
+
+    fun pathOverflowActions(resourceKind: String, logicalPath: String): List<PluginPathOverflowAction> =
+        pathOverflowActions(resourceKind, logicalPath, services)
+
+    fun launcherCommands(): List<PluginLauncherCommand> =
+        launcherCommands(services)
+
+    fun editorDecorations(
+        logicalPath: String,
+        context: SpitiServices,
     ): List<PluginEditorDecoration> {
         val threads = cachedThreadsAndScheduleRefresh(logicalPath, context)
         return threads.mapNotNull { thread ->
@@ -138,10 +178,10 @@ class PadUIPlugin(
         }
     }
 
-    override fun onEditorDecorationTapped(
+    fun onEditorDecorationTapped(
         decorationId: String,
         logicalPath: String,
-        context: PluginHostContext,
+        context: SpitiServices,
     ) {
         context.editor.focusEditorDecoration(
             PluginScopedId(pluginId = pluginId, itemId = decorationId),
@@ -149,9 +189,9 @@ class PadUIPlugin(
         )
     }
 
-    override fun editorSelectionActions(
+    fun editorSelectionActions(
         selection: PluginEditorSelection,
-        context: PluginHostContext,
+        context: SpitiServices,
     ): List<PluginEditorSelectionAction> {
         val commentTitle = if (selection.isCollapsed) "Comment Here" else "Comment on Selection"
         val commentAction = PluginEditorSelectionAction(
@@ -177,15 +217,11 @@ class PadUIPlugin(
             icon = Icons.Default.BorderColor,
             perform = {
                 scope.launch {
-                    invokeAction(
-                        action = "create",
-                        payload = JsonObject(
-                            mapOf(
-                                "utf16_start" to JsonPrimitive(selection.utf16Start),
-                                "utf16_end" to JsonPrimitive(selection.utf16EndExclusive),
-                            ),
-                        ),
+                    createThread(
                         logicalPath = selection.logicalPath,
+                        utf16Start = selection.utf16Start,
+                        utf16End = selection.utf16EndExclusive,
+                        body = null,
                         context = context,
                     )
                 }
@@ -194,10 +230,10 @@ class PadUIPlugin(
         return listOf(highlightAction, commentAction)
     }
 
-    override fun pathOverflowActions(
+    fun pathOverflowActions(
         resourceKind: String,
         logicalPath: String,
-        context: PluginHostContext,
+        context: SpitiServices,
     ): List<PluginPathOverflowAction> {
         if (resourceKind != "spiti.note") return emptyList()
         return listOf(
@@ -210,7 +246,7 @@ class PadUIPlugin(
         )
     }
 
-    override fun launcherCommands(context: PluginHostContext): List<PluginLauncherCommand> {
+    fun launcherCommands(context: SpitiServices): List<PluginLauncherCommand> {
         val activePath = context.selectedLogicalPath ?: return emptyList()
         return listOf(
             PluginLauncherCommand(
@@ -245,11 +281,11 @@ class PadUIPlugin(
         )
     }
 
-    override fun editorAnnotationCard(
+    fun editorAnnotationCard(
         decorationId: String,
         logicalPath: String,
         isFocused: Boolean,
-        context: PluginHostContext,
+        context: SpitiServices,
         onDismiss: () -> Unit,
     ): (@Composable () -> Unit) {
         val threads = cachedThreadsAndScheduleRefresh(logicalPath, context)
@@ -267,9 +303,9 @@ class PadUIPlugin(
         }
     }
 
-    override fun editorOverlayView(
+    fun editorOverlayView(
         overlay: PluginEditorOverlay,
-        context: PluginHostContext,
+        context: SpitiServices,
         onDismiss: () -> Unit,
     ): (@Composable () -> Unit)? {
         if (overlay.overlayId != "pad.new") return null
@@ -283,7 +319,7 @@ class PadUIPlugin(
         }
     }
 
-    private fun presentThreadsSheet(logicalPath: String, context: PluginHostContext) {
+    private fun presentThreadsSheet(logicalPath: String, context: SpitiServices) {
         context.presentSheet {
             PadThreadsSheetView(
                 plugin = this,
@@ -295,7 +331,7 @@ class PadUIPlugin(
 
     private fun cachedThreadsAndScheduleRefresh(
         logicalPath: String,
-        context: PluginHostContext,
+        context: SpitiServices,
     ): List<PadThreadDto> {
         val key = CacheKey(System.identityHashCode(context), logicalPath)
         val currentRev = context.noteData.documentRevision(logicalPath)
@@ -310,7 +346,7 @@ class PadUIPlugin(
     private fun scheduleRefresh(
         key: CacheKey,
         logicalPath: String,
-        context: PluginHostContext,
+        context: SpitiServices,
     ) {
         if (inFlightLoads.containsKey(key)) return
         val job = scope.launch {
@@ -337,7 +373,7 @@ class PadUIPlugin(
 
     suspend fun refreshThreads(
         logicalPath: String,
-        context: PluginHostContext,
+        context: SpitiServices,
     ): List<PadThreadDto> {
         val key = CacheKey(System.identityHashCode(context), logicalPath)
         val startRev = context.noteData.documentRevision(logicalPath)
@@ -350,46 +386,90 @@ class PadUIPlugin(
         return fetched
     }
 
-    suspend fun invokeAction(
-        action: String,
-        payload: JsonObject,
+    suspend fun createThread(
         logicalPath: String,
-        context: PluginHostContext,
+        utf16Start: Int,
+        utf16End: Int,
+        body: String?,
+        context: SpitiServices,
     ): Boolean {
-        val result = runCatching {
-            context.noteData.invokeNoteAction(
+        val store = makeStore() ?: return false
+        val ok = runCatching {
+            store.createThread(
                 logicalPath = logicalPath,
-                pluginId = pluginId,
-                actionId = action,
-                payloadJson = payload.toString(),
+                utf16Start = utf16Start,
+                utf16End = utf16End,
+                body = body,
                 author = context.editor.currentUserName,
                 role = "human",
             )
-        }.getOrNull() ?: return false
-        if (result.ok) {
+        }.isSuccess
+        if (ok) {
+            context.noteData.notifyLocalMutation(logicalPath, pluginId)
             refreshThreads(logicalPath, context)
             context.editor.invalidateDecorations(logicalPath)
         }
-        return result.ok
+        return ok
+    }
+
+    suspend fun replyThread(
+        logicalPath: String,
+        threadId: String,
+        body: String,
+        context: SpitiServices,
+    ): Boolean {
+        val store = makeStore() ?: return false
+        val ok = runCatching {
+            store.replyThread(
+                logicalPath = logicalPath,
+                threadId = threadId,
+                body = body,
+                author = context.editor.currentUserName,
+                role = "human",
+            )
+        }.isSuccess
+        if (ok) {
+            context.noteData.notifyLocalMutation(logicalPath, pluginId)
+            refreshThreads(logicalPath, context)
+            context.editor.invalidateDecorations(logicalPath)
+        }
+        return ok
+    }
+
+    suspend fun deleteThread(
+        logicalPath: String,
+        threadId: String,
+        context: SpitiServices,
+    ): Boolean {
+        val store = makeStore() ?: return false
+        val ok = runCatching {
+            store.deleteThread(
+                logicalPath = logicalPath,
+                threadId = threadId,
+                author = context.editor.currentUserName,
+                role = "human",
+            )
+        }.isSuccess
+        if (ok) {
+            context.noteData.notifyLocalMutation(logicalPath, pluginId)
+            refreshThreads(logicalPath, context)
+            context.editor.invalidateDecorations(logicalPath)
+        }
+        return ok
     }
 
     private suspend fun fetchThreads(
         logicalPath: String,
-        context: PluginHostContext,
+        context: SpitiServices,
     ): List<PadThreadDto> {
-        val res = runCatching {
-            context.noteData.invokeNoteAction(
+        val store = makeStore() ?: return emptyList()
+        return runCatching {
+            store.listThreads(
                 logicalPath = logicalPath,
-                pluginId = pluginId,
-                actionId = "list",
-                payloadJson = "{}",
                 author = context.editor.currentUserName,
                 role = "human",
             )
-        }.getOrNull() ?: return emptyList()
-        return withContext(Dispatchers.Default) {
-            PadWireJson.decodeThreads(res.payloadJson)
-        }
+        }.getOrDefault(emptyList())
     }
 }
 
@@ -400,7 +480,7 @@ private fun PadAnnotationCardView(
     initialThread: PadThreadDto?,
     logicalPath: String,
     isFocused: Boolean,
-    context: PluginHostContext,
+    context: SpitiServices,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -556,10 +636,9 @@ private fun PadAnnotationCardView(
                                 onClick = {
                                     isSubmitting = true
                                     scope.launch {
-                                        val ok = plugin.invokeAction(
-                                            action = "delete",
-                                            payload = JsonObject(mapOf("thread_id" to JsonPrimitive(current.id))),
+                                        val ok = plugin.deleteThread(
                                             logicalPath = logicalPath,
+                                            threadId = current.id,
                                             context = context,
                                         )
                                         isSubmitting = false
@@ -578,15 +657,10 @@ private fun PadAnnotationCardView(
                                 val trimmed = replyText.trim()
                                 isSubmitting = true
                                 scope.launch {
-                                    val ok = plugin.invokeAction(
-                                        action = "reply",
-                                        payload = JsonObject(
-                                            mapOf(
-                                                "thread_id" to JsonPrimitive(current.id),
-                                                "body" to JsonPrimitive(trimmed),
-                                            ),
-                                        ),
+                                    val ok = plugin.replyThread(
                                         logicalPath = logicalPath,
+                                        threadId = current.id,
+                                        body = trimmed,
                                         context = context,
                                     )
                                     isSubmitting = false
@@ -615,7 +689,7 @@ private fun PadAnnotationCardView(
 private fun PadNewCommentCardView(
     plugin: PadUIPlugin,
     overlay: PluginEditorOverlay,
-    context: PluginHostContext,
+    context: SpitiServices,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -673,16 +747,11 @@ private fun PadNewCommentCardView(
                     val trimmed = commentText.trim()
                     isSubmitting = true
                     scope.launch {
-                        val ok = plugin.invokeAction(
-                            action = "create",
-                            payload = JsonObject(
-                                mapOf(
-                                    "utf16_start" to JsonPrimitive(overlay.utf16Start),
-                                    "utf16_end" to JsonPrimitive(overlay.utf16EndExclusive),
-                                    "body" to JsonPrimitive(trimmed),
-                                ),
-                            ),
+                        val ok = plugin.createThread(
                             logicalPath = overlay.logicalPath,
+                            utf16Start = overlay.utf16Start,
+                            utf16End = overlay.utf16EndExclusive,
+                            body = trimmed,
                             context = context,
                         )
                         isSubmitting = false
@@ -701,7 +770,7 @@ private fun PadNewCommentCardView(
 private fun PadThreadsSheetView(
     plugin: PadUIPlugin,
     logicalPath: String,
-    context: PluginHostContext,
+    context: SpitiServices,
 ) {
     var threads by remember(logicalPath) { mutableStateOf<List<PadThreadDto>?>(null) }
 

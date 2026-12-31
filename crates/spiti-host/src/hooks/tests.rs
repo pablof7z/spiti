@@ -13,7 +13,7 @@ use notes_peer::{
     LocalNotes,
     checkpoint::{CheckpointStore, RoomCheckpoint},
     logical_path::LogicalPath,
-    spiti_plugin_api::CommandInvocationContext,
+    spiti_extension_core::CommandInvocationContext,
     view_definition::ViewDefinition,
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::WorkspacePath,
@@ -2278,11 +2278,11 @@ async fn plugin_property_update_fires_note_updated_and_respects_noop_and_agent_a
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     // 1. Human sets plugin-owned property (`mosaico = true`) with body unchanged.
-    let action_res = peer.invoke_plugin_note_action(
-        "/notes/trigger".into(),
-        "mosaico".into(),
-        "set_enabled".into(),
-        r#"{"enabled":true}"#.into(),
+    let action_res = peer.invoke_plugin_note_action_internal(
+        "/notes/trigger",
+        "mosaico",
+        "set_enabled",
+        serde_json::from_str(r#"{"enabled":true}"#).unwrap(),
         "Pablo".into(),
         "human".into(),
         None,
@@ -2309,7 +2309,7 @@ async fn plugin_property_update_fires_note_updated_and_respects_noop_and_agent_a
 
     // 2. Internal sidecar write leaving resolved properties unchanged must not fire.
     {
-        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        use notes_peer::spiti_extension_core::NoteSidecarStore;
         let note_id = ws.with_checkpoint(|store, _| {
             let catalog = store.file_catalog()?;
             let wp = catalog
@@ -2318,7 +2318,7 @@ async fn plugin_property_update_fires_note_updated_and_respects_noop_and_agent_a
                 .expect("trigger note must exist");
             Ok(catalog.winning_claim_at(&wp).unwrap().document)
         })?;
-        notes_peer::plugins::note_data::LoroPluginNoteStore::new(
+        notes_peer::plugins::note_data::LoroNoteSidecarStore::new(
             ws.store_mutex(),
             note_id,
             "/notes/trigger".to_owned(),
@@ -2337,11 +2337,11 @@ async fn plugin_property_update_fires_note_updated_and_respects_noop_and_agent_a
     );
 
     // 3. Agent-attributed plugin property write must be suppressed by ignore_agent_edits.
-    peer.invoke_plugin_note_action(
-        "/notes/trigger".into(),
-        "mosaico".into(),
-        "set_agent".into(),
-        r#"{"agent":"lumen-815-agy"}"#.into(),
+    peer.invoke_plugin_note_action_internal(
+        "/notes/trigger",
+        "mosaico",
+        "set_agent",
+        serde_json::from_str(r#"{"agent":"lumen-815-agy"}"#).unwrap(),
         "mosaico-hook".into(),
         "agent".into(),
         None,
@@ -2358,11 +2358,11 @@ async fn plugin_property_update_fires_note_updated_and_respects_noop_and_agent_a
     );
 
     // 4. Human clears `mosaico = false`; hook fires note.updated with key absent.
-    peer.invoke_plugin_note_action(
-        "/notes/trigger".into(),
-        "mosaico".into(),
-        "set_enabled".into(),
-        r#"{"enabled":false}"#.into(),
+    peer.invoke_plugin_note_action_internal(
+        "/notes/trigger",
+        "mosaico",
+        "set_enabled",
+        serde_json::from_str(r#"{"enabled":false}"#).unwrap(),
         "Pablo".into(),
         "human".into(),
         None,
@@ -2841,7 +2841,7 @@ fn adv_repro_1c_read_note_by_logical_path_returns_draft_when_published_checkpoin
 
 #[tokio::test]
 async fn non_property_plugin_writes_skip_hooks_and_preserve_agent_suppression() -> Result<()> {
-    use notes_peer::spiti_plugin_api::PluginNoteStore;
+    use notes_peer::spiti_extension_core::NoteSidecarStore;
 
     let dir = tempfile::TempDir::new()?;
     let state_path = dir.path().join("state.loro");
@@ -2911,7 +2911,7 @@ async fn non_property_plugin_writes_skip_hooks_and_preserve_agent_suppression() 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     // 1. Human non-property `pad` write must NOT fire user hooks.
-    notes_peer::plugins::note_data::LoroPluginNoteStore::new(
+    notes_peer::plugins::note_data::LoroNoteSidecarStore::new(
         ws.store_mutex(),
         note_id,
         "/notes/trigger".to_owned(),
@@ -2925,11 +2925,11 @@ async fn non_property_plugin_writes_skip_hooks_and_preserve_agent_suppression() 
 
     // 2. Subsequent agent-attributed property write must STILL be suppressed by
     // ignore_agent_edits because step 1 advanced `last_plugin_version` past the human pad write.
-    peer.invoke_plugin_note_action(
-        "/notes/trigger".into(),
-        "mosaico".into(),
-        "set_agent".into(),
-        r#"{"agent":"lumen-815-agy"}"#.into(),
+    peer.invoke_plugin_note_action_internal(
+        "/notes/trigger",
+        "mosaico",
+        "set_agent",
+        serde_json::from_str(r#"{"agent":"lumen-815-agy"}"#).unwrap(),
         "mosaico-hook".into(),
         "agent".into(),
         None,
@@ -2941,11 +2941,11 @@ async fn non_property_plugin_writes_skip_hooks_and_preserve_agent_suppression() 
     );
 
     // 3. Human property write fires user hook normally.
-    peer.invoke_plugin_note_action(
-        "/notes/trigger".into(),
-        "mosaico".into(),
-        "set_enabled".into(),
-        r#"{"enabled":true}"#.into(),
+    peer.invoke_plugin_note_action_internal(
+        "/notes/trigger",
+        "mosaico",
+        "set_enabled",
+        serde_json::from_str(r#"{"enabled":true}"#).unwrap(),
         "Pablo".into(),
         "human".into(),
         None,
@@ -3028,11 +3028,11 @@ async fn plugin_property_writes_fire_with_same_batch_catalog_change() -> Result<
     // CATALOG_ROOM + plugin/<existing> arriving in the same RoomDelta::Rooms batch
     // must NOT overwrite known_plugin_props for already-published /notes/existing before diffing.
     peer.save_note("notes/unrelated-new.md".into(), "# Unrelated\n".into())?;
-    peer.invoke_plugin_note_action(
-        "/notes/existing".into(),
-        "mosaico".into(),
-        "set_enabled".into(),
-        r#"{"enabled":true}"#.into(),
+    peer.invoke_plugin_note_action_internal(
+        "/notes/existing",
+        "mosaico",
+        "set_enabled",
+        serde_json::from_str(r#"{"enabled":true}"#).unwrap(),
         "Pablo".into(),
         "human".into(),
         None,
@@ -3162,7 +3162,7 @@ async fn active_reload_preserves_surviving_hooks() -> Result<()> {
 
 #[tokio::test]
 async fn human_pad_write_inside_debounce_window_does_not_defeat_ignore_agent_edits() -> Result<()> {
-    use notes_peer::spiti_plugin_api::PluginNoteStore;
+    use notes_peer::spiti_extension_core::NoteSidecarStore;
 
     let dir = tempfile::TempDir::new()?;
     let state_path = dir.path().join("state.loro");
@@ -3243,7 +3243,7 @@ async fn human_pad_write_inside_debounce_window_does_not_defeat_ignore_agent_edi
         Ok(())
     })?;
     tokio::time::sleep(Duration::from_millis(150)).await;
-    notes_peer::plugins::note_data::LoroPluginNoteStore::new(
+    notes_peer::plugins::note_data::LoroNoteSidecarStore::new(
         ws.store_mutex(),
         note_id,
         "/notes/task".to_owned(),
@@ -3258,17 +3258,17 @@ async fn human_pad_write_inside_debounce_window_does_not_defeat_ignore_agent_edi
 
     // Repro 2: Agent writes a plugin property (`mosaico.set_agent`), then 150ms later
     // (inside the 1s debounce window) a human writes another non-property `pad` annotation.
-    peer.invoke_plugin_note_action(
-        "/notes/task".into(),
-        "mosaico".into(),
-        "set_agent".into(),
-        r#"{"agent":"lumen-815-agy"}"#.into(),
+    peer.invoke_plugin_note_action_internal(
+        "/notes/task",
+        "mosaico",
+        "set_agent",
+        serde_json::from_str(r#"{"agent":"lumen-815-agy"}"#).unwrap(),
         "mosaico-hook".into(),
         "agent".into(),
         None,
     )?;
     tokio::time::sleep(Duration::from_millis(150)).await;
-    notes_peer::plugins::note_data::LoroPluginNoteStore::new(
+    notes_peer::plugins::note_data::LoroNoteSidecarStore::new(
         ws.store_mutex(),
         note_id,
         "/notes/task".to_owned(),
@@ -3283,21 +3283,21 @@ async fn human_pad_write_inside_debounce_window_does_not_defeat_ignore_agent_edi
 
     // Control: Human sets a plugin property, then 150ms later an agent updates another
     // plugin property inside the same debounce window -> hook MUST still fire!
-    peer.invoke_plugin_note_action(
-        "/notes/task".into(),
-        "mosaico".into(),
-        "set_enabled".into(),
-        r#"{"enabled":true}"#.into(),
+    peer.invoke_plugin_note_action_internal(
+        "/notes/task",
+        "mosaico",
+        "set_enabled",
+        serde_json::from_str(r#"{"enabled":true}"#).unwrap(),
         "Pablo".into(),
         "human".into(),
         None,
     )?;
     tokio::time::sleep(Duration::from_millis(150)).await;
-    peer.invoke_plugin_note_action(
-        "/notes/task".into(),
-        "mosaico".into(),
-        "set_agent".into(),
-        r#"{"agent":"agent-followup"}"#.into(),
+    peer.invoke_plugin_note_action_internal(
+        "/notes/task",
+        "mosaico",
+        "set_agent",
+        serde_json::from_str(r#"{"agent":"agent-followup"}"#).unwrap(),
         "mosaico-hook".into(),
         "agent".into(),
         None,

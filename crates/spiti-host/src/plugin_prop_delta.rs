@@ -84,8 +84,8 @@ mod tests {
     use std::sync::Mutex;
 
     use notes_peer::{
-        plugins::note_data::{LoroPluginNoteStore, plugin_data_room},
-        spiti_plugin_api::PluginNoteStore,
+        plugins::note_data::{LoroNoteSidecarStore, plugin_data_room},
+        spiti_extension_core::NoteSidecarStore,
         workspace::{CATALOG_ROOM, Catalog},
         workspace_path::WorkspacePath,
     };
@@ -134,7 +134,7 @@ mod tests {
         }
 
         // Clean persisted plugin room (has_pending == false).
-        let plugin_store = LoroPluginNoteStore::new(&store, id, "/notes/ver".into());
+        let plugin_store = LoroNoteSidecarStore::new(&store, id, "/notes/ver".into());
         plugin_store
             .upsert_entry("pad", "thread-1", r#"{"open":true}"#)
             .unwrap();
@@ -187,7 +187,7 @@ mod tests {
         let mut known_pub = BTreeMap::new();
 
         // Non-property `pad` write on published note -> unchanged (false).
-        let pub_plugin = LoroPluginNoteStore::new(&store, published_id, "/notes/pub".into());
+        let pub_plugin = LoroNoteSidecarStore::new(&store, published_id, "/notes/pub".into());
         pub_plugin
             .upsert_entry("pad", "thread-1", r#"{"status":"open"}"#)
             .unwrap();
@@ -255,7 +255,7 @@ mod tests {
                 .unwrap();
             loser_id
         };
-        let loser_plugin = LoroPluginNoteStore::new(&store, loser_id, "/notes/dup".into());
+        let loser_plugin = LoroNoteSidecarStore::new(&store, loser_id, "/notes/dup".into());
         loser_plugin
             .upsert_entry("mosaico", "enabled", "true")
             .unwrap();

@@ -13,8 +13,6 @@ import subprocess
 import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO_ROOT / "tools"))
-from plugin_manifest import android_ui_plugins, parse_manifest
 
 ANDROID_ROOT = REPO_ROOT / "apps" / "android"
 MANIFEST_PATH = ANDROID_ROOT / "app" / "src" / "main" / "AndroidManifest.xml"
@@ -24,8 +22,10 @@ JNI_LIBS_DIR = ANDROID_ROOT / "core-peer" / "src" / "main" / "jniLibs"
 
 
 def plugin_source_roots(root: pathlib.Path) -> list[pathlib.Path]:
-    plugins = parse_manifest(root / "plugins.yaml")
-    return [root / plugin["android_gradle_dir"] for plugin in android_ui_plugins(plugins)]
+    plugins_dir = root / "plugins"
+    if not plugins_dir.is_dir():
+        return []
+    return sorted(p for p in plugins_dir.glob("*/android") if p.is_dir())
 
 
 def iter_kotlin_files(*sources: pathlib.Path, include_tests: bool = False) -> list[pathlib.Path]:
@@ -340,23 +340,6 @@ def check_no_uniffi_error_message_field(errors: list[str], root: pathlib.Path = 
                 in_error_enum = False
 
 
-def check_plugin_registry_sync(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
-    sync_script = root / "tools" / "sync-plugins.py"
-    if not sync_script.is_file():
-        return
-    res = subprocess.run(
-        [sys.executable, str(sync_script), "--check"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode != 0:
-        detail = (res.stderr or res.stdout or "").strip()
-        errors.append(
-            f"[plugin-registry-sync] Generated plugin files are out of sync with plugins.yaml: {detail}"
-        )
-
-
 def check_no_manual_spiti_uri_codec(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
     forbidden_re = re.compile(
         r'"(?:spiti://[^"]*|https://notes\.f7z\.io/(?:invite|pair)[^"]*|#(?:peer|pair)\.[^"]*)"|\bLOCAL_GROUP_TOKEN\b'
@@ -431,7 +414,6 @@ def main() -> int:
     check_no_saved_view_terminology(errors)
     check_path_layer_guardrails(errors)
     check_no_uniffi_error_message_field(errors)
-    check_plugin_registry_sync(errors)
     check_no_manual_spiti_uri_codec(errors)
     check_no_deleted_omnibar_placement_abstractions(errors)
     check_placement_vocabulary_sync(errors)

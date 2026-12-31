@@ -4,7 +4,6 @@ members = [
     "crates/notes-peer",
     "crates/spiti-extension-core",
     "crates/spiti-host",
-    "crates/spiti-plugin-api",
     "plugins/mosaico/rust",
     "plugins/pad/rust",
 ]

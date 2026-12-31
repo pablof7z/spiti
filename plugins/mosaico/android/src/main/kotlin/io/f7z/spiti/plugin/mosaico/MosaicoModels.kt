@@ -1,31 +1,24 @@
 package io.f7z.spiti.plugin.mosaico
 
-import io.f7z.spiti.pluginkit.PluginActionResult
-import io.f7z.spiti.pluginkit.PluginHostContext
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import io.f7z.spiti.pluginkit.PluginMountBinding
+import kotlinx.coroutines.flow.Flow
 
-@Serializable
 enum class MosaicoQuestionKind {
-    @SerialName("single_choice") SINGLE_CHOICE,
-    @SerialName("multiple_choice") MULTIPLE_CHOICE,
-    @SerialName("freeform") FREEFORM,
+    SINGLE_CHOICE,
+    MULTIPLE_CHOICE,
+    FREEFORM,
 }
 
-@Serializable
 data class MosaicoQuestionOption(
     val id: String,
     val title: String,
     val description: String? = null,
 )
 
-@Serializable
 data class MosaicoQuestion(
     val id: String,
     val kind: MosaicoQuestionKind = MosaicoQuestionKind.SINGLE_CHOICE,
-    @SerialName("short_title") val shortTitle: String = "",
+    val shortTitle: String = "",
     val title: String,
     val description: String? = null,
     val options: List<MosaicoQuestionOption> = emptyList(),
@@ -33,41 +26,36 @@ data class MosaicoQuestion(
     val displayShortTitle: String get() = shortTitle.trim().ifEmpty { title }
 }
 
-@Serializable
 data class MosaicoQuestionAnswer(
-    @SerialName("question_id") val questionId: String,
+    val questionId: String,
     val values: List<String> = emptyList(),
 )
 
-@Serializable
 data class MosaicoAnswerSummary(
-    @SerialName("event_id") val eventId: String = "",
+    val eventId: String = "",
     val author: String = "",
-    @SerialName("created_at") val createdAt: Long = 0L,
+    val createdAt: Long = 0L,
     val answers: List<MosaicoQuestionAnswer> = emptyList(),
 )
 
-@Serializable
 data class MosaicoMessage(
     val id: String,
     val from: String = "",
-    @SerialName("is_self") val isSelf: Boolean = false,
+    val isSelf: Boolean = false,
     val recipients: List<String> = emptyList(),
     val body: String = "",
-    @SerialName("created_at") val createdAt: Long = 0L,
+    val createdAt: Long = 0L,
     val questions: List<MosaicoQuestion> = emptyList(),
     val answer: MosaicoAnswerSummary? = null,
 )
 
-@Serializable
 data class MosaicoChannelPayload(
     val channel: String = "",
     val about: String = "",
-    @SerialName("online_agents") val onlineAgents: List<MosaicoSessionSummary> = emptyList(),
+    val onlineAgents: List<MosaicoSessionSummary> = emptyList(),
     val messages: List<MosaicoMessage> = emptyList(),
 )
 
-@Serializable
 data class MosaicoSessionPayload(
     val handle: String = "",
     val agent: String = "",
@@ -78,7 +66,6 @@ data class MosaicoSessionPayload(
     val messages: List<MosaicoMessage> = emptyList(),
 )
 
-@Serializable
 data class MosaicoSessionSummary(
     val handle: String,
     val agent: String = "",
@@ -89,11 +76,10 @@ data class MosaicoSessionSummary(
     val displayName: String get() = title.ifBlank { "@${handle.trimStart('@')}" }
 }
 
-@Serializable
 data class MosaicoPermanentAgent(
     val slug: String,
     val harness: String = "",
-    @SerialName("use_criteria") val useCriteria: String = "",
+    val useCriteria: String = "",
     val description: String = "",
 )
 
@@ -106,10 +92,9 @@ data class MosaicoRosterMember(
     val status: String = "",
 )
 
-@Serializable
 data class MosaicoRosterPayload(
     val sessions: List<MosaicoSessionSummary> = emptyList(),
-    @SerialName("permanent_agents") val permanentAgents: List<MosaicoPermanentAgent> = emptyList(),
+    val permanentAgents: List<MosaicoPermanentAgent> = emptyList(),
 ) {
     fun allEntries(): List<MosaicoRosterMember> = sessions.map {
         MosaicoRosterMember(
@@ -130,57 +115,108 @@ data class MosaicoRosterPayload(
     }
 }
 
-@Serializable
-private data class MosaicoSendMessage(val target: String, val message: String)
-
-@Serializable
-private data class MosaicoSubmitAnswers(
-    @SerialName("question_event_id") val questionEventId: String,
-    val answers: List<MosaicoQuestionAnswer>,
-)
-
-internal suspend fun PluginHostContext.sendMosaicoMessage(path: String, target: String, message: String): PluginActionResult =
-    invokeVirtualAction(
-        path, "send_to_session", MosaicoWireJson.codec.encodeToString(MosaicoSendMessage(target, message)),
-    )
-
-internal suspend fun PluginHostContext.answerMosaicoQuestion(
-    path: String,
-    questionEventId: String,
-    answers: List<MosaicoQuestionAnswer>,
-): PluginActionResult = invokeVirtualAction(
-    path, "answer_question", MosaicoWireJson.codec.encodeToString(MosaicoSubmitAnswers(questionEventId, answers)),
-)
-
-@Serializable
 data class MosaicoSessionPropertyState(
-    @SerialName("unanswered_questions") val unansweredQuestions: Boolean? = null,
-    @SerialName("unanswered_count") val unansweredCount: Int = 0,
+    val unansweredQuestions: Boolean? = null,
+    val unansweredCount: Int = 0,
     val complete: Boolean = false,
 )
 
-@Serializable
 data class MosaicoSessionPropertiesDelta(
     val revision: Long = 0L,
-    @SerialName("full_snapshot") val fullSnapshot: Boolean = false,
+    val fullSnapshot: Boolean = false,
     val changed: Map<String, MosaicoSessionPropertyState> = emptyMap(),
 )
 
-object MosaicoWireJson {
-    val codec = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
+data class MosaicoCatalogChannel(
+    val path: String,
+    val workspace: String,
+    val about: String = "",
+)
 
-    fun decodeChannel(bytes: ByteArray): MosaicoChannelPayload? =
-        runCatching { codec.decodeFromString<MosaicoChannelPayload>(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+data class MosaicoCatalog(
+    val workspaces: List<String> = emptyList(),
+    val channels: List<MosaicoCatalogChannel> = emptyList(),
+)
 
-    fun decodeSession(bytes: ByteArray): MosaicoSessionPayload? =
-        runCatching { codec.decodeFromString<MosaicoSessionPayload>(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+data class MosaicoMountFiltersInput(
+    val workspace: String? = null,
+    val includeWorkspaces: List<String> = emptyList(),
+    val excludeWorkspaces: List<String> = emptyList(),
+    val includeChannels: List<String> = emptyList(),
+    val excludeChannels: List<String> = emptyList(),
+)
 
-    fun decodeRoster(bytes: ByteArray): MosaicoRosterPayload? =
-        runCatching { codec.decodeFromString<MosaicoRosterPayload>(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+data class MosaicoMountFilterEdit(val filter: String, val value: String)
 
-    fun decodeSessionPropertiesDelta(bytes: ByteArray): MosaicoSessionPropertiesDelta? =
-        runCatching { codec.decodeFromString<MosaicoSessionPropertiesDelta>(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+data class MosaicoMountFilterRow(
+    val id: String,
+    val value: String,
+    val description: String,
+    val selected: Boolean,
+    val available: Boolean,
+)
+
+data class MosaicoMountFilterState(
+    val selections: Map<String, List<String>>,
+    val rows: Map<String, List<MosaicoMountFilterRow>>,
+) {
+    fun filterInput(): MosaicoMountFiltersInput = MosaicoMountFiltersInput(
+        includeWorkspaces = selections["include_workspaces"].orEmpty(),
+        excludeWorkspaces = selections["exclude_workspaces"].orEmpty(),
+        includeChannels = selections["include_channels"].orEmpty(),
+        excludeChannels = selections["exclude_channels"].orEmpty(),
+    )
+}
+
+enum class MosaicoMountView(val wireName: String, val title: String) {
+    ALL("all", "Channels and sessions"),
+    CHANNELS("channels", "Channels"),
+    SESSIONS("sessions", "Sessions"),
+}
+
+data class MosaicoMountDraft(
+    val view: MosaicoMountView = MosaicoMountView.ALL,
+    val includeStopped: Boolean = false,
+    val selections: Map<String, List<String>> = emptyMap(),
+) {
+    internal operator fun get(filter: MosaicoMountFilter): List<String> = selections[filter.key].orEmpty()
+}
+
+/** Typed pure-Kotlin backend client backed by UniFFI `MosaicoClient` at the app composition root. */
+interface MosaicoBackendClient {
+    fun updateLocalConfig(relay: String?, nsec: String?)
+    suspend fun loadCatalog(relay: String?): MosaicoCatalog
+    suspend fun editMountFilters(
+        filters: MosaicoMountFiltersInput,
+        catalog: MosaicoCatalog,
+        edit: MosaicoMountFilterEdit? = null,
+    ): MosaicoMountFilterState
+    suspend fun saveMountOptions(
+        expectedGroupId: String,
+        original: PluginMountBinding?,
+        path: String?,
+        draft: MosaicoMountDraft,
+    ): PluginMountBinding
+    suspend fun readRoster(logicalPath: String): MosaicoRosterPayload
+    suspend fun readSession(logicalPath: String): MosaicoSessionPayload
+    suspend fun readChannelMounted(logicalPath: String): MosaicoChannelPayload
+    suspend fun sendSessionReply(logicalPath: String, target: String, message: String): MosaicoSessionPayload?
+    suspend fun answerSessionQuestion(
+        logicalPath: String,
+        questionEventId: String,
+        answers: List<MosaicoQuestionAnswer>,
+    ): MosaicoSessionPayload?
+    suspend fun sendChannelReplyMounted(logicalPath: String, target: String, message: String): MosaicoChannelPayload?
+    suspend fun answerChannelQuestionMounted(
+        logicalPath: String,
+        questionEventId: String,
+        answers: List<MosaicoQuestionAnswer>,
+    ): MosaicoChannelPayload?
+    suspend fun sessionPropertiesDelta(
+        handles: List<String>,
+        sinceRevision: Long,
+        relay: String? = null,
+    ): MosaicoSessionPropertiesDelta
+    fun subscribeRoster(): Flow<ULong>
+    fun subscribeVirtualPath(logicalPath: String): Flow<ULong>
 }

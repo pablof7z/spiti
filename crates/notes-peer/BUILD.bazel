@@ -17,7 +17,6 @@ rust_library(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = [
         "//crates/spiti-extension-core:lib",
-        "//crates/spiti-plugin-api:lib",
         "//plugins/mosaico/rust:lib",
         "//plugins/pad/rust:lib",
     ] + all_crate_deps(normal = True),
@@ -38,7 +37,6 @@ rust_static_library(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = [
         "//crates/spiti-extension-core:lib",
-        "//crates/spiti-plugin-api:lib",
         "//plugins/mosaico/rust:lib",
         "//plugins/pad/rust:lib",
     ] + all_crate_deps(normal = True),

@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::MosaicoActionResult;
 use fava_event_builder::EventBuilder;
 use fava_primitives::{Event, PublicKey};
 use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
-use spiti_plugin_api::{PluginError, ProviderActionResult};
+use spiti_extension_core::ExtensionError;
 
 use super::conversation::MosaicoResourcePath;
 use super::{
@@ -99,24 +100,24 @@ pub(super) enum MosaicoProviderAction {
 }
 
 impl MosaicoProviderAction {
-    pub(super) fn decode_str(action_id: &str, raw: &str) -> Result<Self, PluginError> {
+    pub(super) fn decode_str(action_id: &str, raw: &str) -> Result<Self, ExtensionError> {
         match action_id {
             "send_to_session" => serde_json::from_str::<SendToSessionPayload>(raw)
                 .map(Self::SendToSession)
                 .map_err(|e| {
-                    PluginError::InvalidAction(format!("invalid send_to_session payload: {e}"))
+                    ExtensionError::InvalidAction(format!("invalid send_to_session payload: {e}"))
                 }),
             "dispatch_agent" => serde_json::from_str::<DispatchAgentPayload>(raw)
                 .map(Self::DispatchAgent)
                 .map_err(|e| {
-                    PluginError::InvalidAction(format!("invalid dispatch_agent payload: {e}"))
+                    ExtensionError::InvalidAction(format!("invalid dispatch_agent payload: {e}"))
                 }),
             "answer_question" => serde_json::from_str::<AnswerQuestionPayload>(raw)
                 .map(Self::AnswerQuestion)
                 .map_err(|e| {
-                    PluginError::InvalidAction(format!("invalid answer_question payload: {e}"))
+                    ExtensionError::InvalidAction(format!("invalid answer_question payload: {e}"))
                 }),
-            other => Err(PluginError::InvalidAction(format!(
+            other => Err(ExtensionError::InvalidAction(format!(
                 "unsupported Mosaico action: {other}"
             ))),
         }
@@ -135,14 +136,14 @@ impl MosaicoPathProvider {
         &self,
         action_id: &str,
         params_json: &str,
-    ) -> Result<ProviderActionResult, PluginError> {
+    ) -> Result<MosaicoActionResult, ExtensionError> {
         let meta: DirectChannelActionMeta = serde_json::from_str(params_json).map_err(|error| {
-            PluginError::InvalidAction(format!("invalid {action_id} params JSON: {error}"))
+            ExtensionError::InvalidAction(format!("invalid {action_id} params JSON: {error}"))
         })?;
         let channel = meta
             .channel
             .as_deref()
-            .ok_or_else(|| PluginError::InvalidAction("A channel name is required.".into()))?;
+            .ok_or_else(|| ExtensionError::InvalidAction("A channel name is required.".into()))?;
         let relay = meta
             .relay
             .as_deref()
@@ -150,7 +151,7 @@ impl MosaicoPathProvider {
             .filter(|value| !value.is_empty());
         let destination = MosaicoResourcePath::direct_channel(channel)?;
         if action_id == "dispatch_agent" {
-            return Err(PluginError::InvalidAction(
+            return Err(ExtensionError::InvalidAction(
                 "Agent dispatch requires a mounted Mosaico view.".into(),
             ));
         }
@@ -165,7 +166,7 @@ impl MosaicoPathProvider {
         target: &str,
         target_pk: PublicKey,
         message: &str,
-    ) -> Result<String, PluginError> {
+    ) -> Result<String, ExtensionError> {
         let body = displayed_agent_handle(target)
             .map(|handle| format!("@{handle}"))
             .filter(|mention| !message.contains(mention))
@@ -189,7 +190,7 @@ impl MosaicoPathProvider {
         route_group_id: &str,
         channel_group_ids: &[String],
         message: &str,
-    ) -> Result<(String, String, PublicKey), PluginError> {
+    ) -> Result<(String, String, PublicKey), ExtensionError> {
         let nonce = LocalSigner::generate().public_key().to_hex();
         let backend_hex = backend_pk.to_hex();
         let mut dispatch_draft = EventBuilder::new()
@@ -259,7 +260,7 @@ impl MosaicoPathProvider {
         message: &str,
         workspace_hint: Option<&str>,
         relay_override: Option<&str>,
-    ) -> Result<DispatchActionPromptResult, PluginError> {
+    ) -> Result<DispatchActionPromptResult, ExtensionError> {
         let opts = MosaicoMountOptions {
             relay: relay_override.map(ToString::to_string),
             ..MosaicoMountOptions::default()
@@ -308,7 +309,7 @@ impl MosaicoPathProvider {
         let backend =
             Self::find_backend_for_agent(&profiles, target, requested_workspace.as_deref())
                 .ok_or_else(|| {
-                    PluginError::NotFound(format!(
+                    ExtensionError::NotFound(format!(
                         "No active Mosaico session or permanent agent `{target}` found on relay"
                     ))
                 })?;
@@ -321,7 +322,7 @@ impl MosaicoPathProvider {
                     .map(|c| strip_hash_prefix(&c.display_path).to_string())
             })
             .ok_or_else(|| {
-                PluginError::InvalidAction(format!(
+                ExtensionError::InvalidAction(format!(
                     "Cannot determine workspace for permanent agent `{target}`"
                 ))
             })?;
@@ -365,18 +366,18 @@ impl MosaicoPathProvider {
         opts: &MosaicoMountOptions,
         destination: MosaicoResourcePath<'_>,
         action: MosaicoProviderAction,
-    ) -> Result<ProviderActionResult, PluginError> {
+    ) -> Result<MosaicoActionResult, ExtensionError> {
         match action {
             MosaicoProviderAction::SendToSession(payload) => {
                 let target = payload.target.trim().trim_start_matches('@');
                 if target.is_empty() {
-                    return Err(PluginError::InvalidAction(
+                    return Err(ExtensionError::InvalidAction(
                         "missing target handle".to_string(),
                     ));
                 }
                 let message = payload.message.trim();
                 if message.is_empty() {
-                    return Err(PluginError::InvalidAction("missing message".to_string()));
+                    return Err(ExtensionError::InvalidAction("missing message".to_string()));
                 }
 
                 let session_opts = opts.including_stopped_sessions();
@@ -397,7 +398,7 @@ impl MosaicoPathProvider {
                     })
                     .or_else(|| PublicKey::from_hex(target).ok())
                     .ok_or_else(|| {
-                        PluginError::NotFound(format!(
+                        ExtensionError::NotFound(format!(
                             "Mosaico session @{target} not found on relay"
                         ))
                     })?;
@@ -408,7 +409,7 @@ impl MosaicoPathProvider {
                 {
                     gid
                 } else {
-                    return Err(PluginError::InvalidAction(format!(
+                    return Err(ExtensionError::InvalidAction(format!(
                         "Cannot determine NIP-29 channel for @{target}"
                     )));
                 };
@@ -421,7 +422,7 @@ impl MosaicoPathProvider {
                     message,
                 )?;
                 let updated = self.read_target(opts, destination).ok();
-                Ok(ProviderActionResult {
+                Ok(MosaicoActionResult {
                     message: Some(match displayed_agent_handle(target) {
                         Some(handle) => format!("Sent to @{handle} ({event_id})"),
                         None => format!("Sent to the linked agent ({event_id})"),
@@ -432,17 +433,19 @@ impl MosaicoPathProvider {
             MosaicoProviderAction::DispatchAgent(payload) => {
                 let target = payload.target.trim();
                 if target.is_empty() {
-                    return Err(PluginError::InvalidAction(
+                    return Err(ExtensionError::InvalidAction(
                         "missing target agent".to_string(),
                     ));
                 }
                 let workspace = strip_hash_prefix(&payload.workspace).trim();
                 if workspace.is_empty() {
-                    return Err(PluginError::InvalidAction("missing workspace".to_string()));
+                    return Err(ExtensionError::InvalidAction(
+                        "missing workspace".to_string(),
+                    ));
                 }
                 let message = payload.message.trim();
                 if message.is_empty() {
-                    return Err(PluginError::InvalidAction("missing message".to_string()));
+                    return Err(ExtensionError::InvalidAction("missing message".to_string()));
                 }
 
                 let channels = self.load_channels(opts)?;
@@ -450,7 +453,7 @@ impl MosaicoPathProvider {
 
                 let backend = Self::find_backend_for_agent(&profiles, target, Some(workspace))
                     .ok_or_else(|| {
-                        PluginError::NotFound(format!(
+                        ExtensionError::NotFound(format!(
                             "No Mosaico backend advertising agent `{target}` for workspace `{workspace}`"
                         ))
                     })?;
@@ -480,7 +483,7 @@ impl MosaicoPathProvider {
                     message,
                 )?;
 
-                Ok(ProviderActionResult {
+                Ok(MosaicoActionResult {
                     message: Some(format!(
                         "Dispatched @{target} ({dispatch_event_id}, prompt {prompt_event_id})"
                     )),
@@ -490,7 +493,7 @@ impl MosaicoPathProvider {
             MosaicoProviderAction::AnswerQuestion(payload) => {
                 let question_event_id = payload.question_event_id.trim();
                 if question_event_id.is_empty() {
-                    return Err(PluginError::InvalidAction(
+                    return Err(ExtensionError::InvalidAction(
                         "missing question_event_id".to_string(),
                     ));
                 }
@@ -507,7 +510,7 @@ impl MosaicoPathProvider {
                     self.find_session_conversation(handle, &session_opts, &profiles, &channels)?
                         .group_ids
                 } else {
-                    return Err(PluginError::InvalidAction(
+                    return Err(ExtensionError::InvalidAction(
                         "answer_question requires a channel or session path".to_string(),
                     ));
                 };
@@ -528,7 +531,7 @@ impl MosaicoPathProvider {
                     }
                 }
                 let (target_group_id, question_event) = matched.ok_or_else(|| {
-                    PluginError::NotFound(format!(
+                    ExtensionError::NotFound(format!(
                         "question event {question_event_id} not found in channel cache"
                     ))
                 })?;
@@ -536,12 +539,12 @@ impl MosaicoPathProvider {
                 let rows = event_tag_rows(&question_event);
                 let questions = nip29_questions::parse_questions(&rows).unwrap_or_default();
                 if questions.is_empty() {
-                    return Err(PluginError::InvalidAction(format!(
+                    return Err(ExtensionError::InvalidAction(format!(
                         "event {question_event_id} does not contain valid structured questions"
                     )));
                 }
                 if !nip29_questions::valid_question_answers(&questions, &answers) {
-                    return Err(PluginError::InvalidAction(
+                    return Err(ExtensionError::InvalidAction(
                         "answers failed validation against question schema".to_string(),
                     ));
                 }
@@ -559,7 +562,7 @@ impl MosaicoPathProvider {
 
                 let contribution =
                     nip29_questions::AnswerContribution::new(question_event_id, content, answers)
-                        .map_err(|e| PluginError::InvalidAction(e.to_string()))?;
+                        .map_err(|e| ExtensionError::InvalidAction(e.to_string()))?;
 
                 let mut draft = EventBuilder::new()
                     .kind(KIND_CHAT)
@@ -577,7 +580,7 @@ impl MosaicoPathProvider {
                     draft,
                 )?;
                 let updated = self.read_target(opts, destination).ok();
-                Ok(ProviderActionResult {
+                Ok(MosaicoActionResult {
                     message: Some(format!("Answered question ({event_id})")),
                     updated_payload: updated,
                 })

@@ -37,7 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import io.f7z.spiti.pluginkit.PluginHostContext
+import io.f7z.spiti.pluginkit.SpitiServices
 import io.f7z.spiti.pluginkit.PluginMountBinding
 import io.f7z.spiti.pluginkit.SpitiPluginTheme
 import kotlinx.coroutines.CancellationException
@@ -49,7 +49,8 @@ import kotlinx.coroutines.sync.withLock
 internal fun MosaicoMountEditorView(
     binding: PluginMountBinding?,
     suggestedMountPath: String?,
-    context: PluginHostContext,
+    context: SpitiServices,
+    client: MosaicoBackendClient?,
     onSaved: (PluginMountBinding) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -82,7 +83,8 @@ internal fun MosaicoMountEditorView(
             filterError = null
             try {
                 val input = filters?.filterInput() ?: saved.filterInput
-                val next = loadMosaicoMountFilters(context, input, catalog, edit)
+                val activeClient = checkNotNull(client) { "Mosaico backend is unavailable." }
+                val next = loadMosaicoMountFilters(activeClient, input, catalog, edit)
                 draft = draft.copy(selections = next.selections)
                 filters = next
             } catch (cancelled: CancellationException) {
@@ -100,7 +102,8 @@ internal fun MosaicoMountEditorView(
         loading = true
         catalogFailed = false
         try {
-            catalog = loadMosaicoCatalog(context, options?.relay)
+            val activeClient = checkNotNull(client) { "Mosaico backend is unavailable." }
+            catalog = loadMosaicoCatalog(activeClient, options?.relay)
             refreshFilters()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -201,7 +204,8 @@ internal fun MosaicoMountEditorView(
                     saving = true
                     scope.launch {
                         try {
-                            val saved = saveMosaicoMount(context, binding, mountPath, draft, editingGroupId)
+                            val activeClient = checkNotNull(client) { "Mosaico backend is unavailable." }
+                            val saved = saveMosaicoMount(activeClient, binding, mountPath, draft, editingGroupId)
                             onSaved(saved)
                             error = null
                         } catch (cancelled: CancellationException) {

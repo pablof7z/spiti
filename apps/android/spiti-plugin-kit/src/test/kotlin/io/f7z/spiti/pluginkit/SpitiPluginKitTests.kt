@@ -51,11 +51,13 @@ class SpitiPluginKitTests {
     }
 
     @Test
-    fun defaultSettingsEntryIsNullForMinimalPlugin() {
-        val plugin = object : SpitiUIPlugin {
-            override val pluginId: String = "sample"
+    fun minimalModuleRegistersZeroSettingsEntries() {
+        val module = object : SpitiModule {
+            override val id: String = "sample"
+            override fun register(host: ExtensionHost) {}
         }
-        val context = object : PluginHostContext {}
-        assertEquals(null, plugin.appSettingsEntry(context))
+        val host = ExtensionHost(object : SpitiServices {})
+        host.register(module)
+        assertTrue(host.chrome.appSettingsEntries().isEmpty())
     }
 }

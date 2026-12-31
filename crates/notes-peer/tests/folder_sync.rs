@@ -1067,13 +1067,13 @@ async fn folder_disk_rename_and_delete_preserve_or_prune_plugin_sidecar_data() -
                         storage_path: &str,
                         logical_path: &str,
                         plugin_id: &str|
-     -> Result<Vec<notes_peer::spiti_plugin_api::PluginNoteEntry>> {
-        use notes_peer::plugins::note_data::LoroPluginNoteStore;
-        use notes_peer::spiti_plugin_api::PluginNoteStore;
+     -> Result<Vec<notes_peer::spiti_extension_core::SidecarEntry>> {
+        use notes_peer::plugins::note_data::LoroNoteSidecarStore;
+        use notes_peer::spiti_extension_core::NoteSidecarStore;
         let id = note_id_at(db_path, storage_path)?;
         let store = std::sync::Mutex::new(CheckpointStore::open(db_path)?);
         Ok(
-            LoroPluginNoteStore::new(&store, id, logical_path.to_owned())
+            LoroNoteSidecarStore::new(&store, id, logical_path.to_owned())
                 .read_entries(plugin_id)?,
         )
     };
@@ -1084,10 +1084,10 @@ async fn folder_disk_rename_and_delete_preserve_or_prune_plugin_sidecar_data() -
     )?;
     let original_id = note_id_at(&alex_db, "projects/spiti/browser-session-2026-12-27.md")?;
     {
-        use notes_peer::plugins::note_data::LoroPluginNoteStore;
-        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        use notes_peer::plugins::note_data::LoroNoteSidecarStore;
+        use notes_peer::spiti_extension_core::NoteSidecarStore;
         let store = std::sync::Mutex::new(CheckpointStore::open(&alex_db)?);
-        LoroPluginNoteStore::new(
+        LoroNoteSidecarStore::new(
             &store,
             original_id,
             "/projects/spiti/browser-session-2026-12-27".to_owned(),

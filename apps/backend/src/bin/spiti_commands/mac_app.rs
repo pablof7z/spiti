@@ -36,7 +36,7 @@ struct WireControlUiResponse {
     #[serde(default)]
     result: Option<serde_json::Value>,
     #[serde(default)]
-    commands: Option<Vec<notes_peer::plugins::spiti_plugin_api::CommandDescriptor>>,
+    commands: Option<Vec<notes_peer::plugins::spiti_extension_core::CommandDescriptor>>,
     #[serde(default)]
     unavailable: bool,
 }

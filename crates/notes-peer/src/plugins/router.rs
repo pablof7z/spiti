@@ -3,12 +3,14 @@
 //! Resolves every `LogicalPath` against:
 //! 1. Real Loro notes via `PathResolver::resolve_existing` (ALWAYS wins on exact collision).
 //! 2. Synced `.settings.json` mounts (`Vec<MountBinding>`).
-//! 3. Compiled `PathProvider`s in `PluginRegistry` (or `UnavailablePlugin` if not compiled on this device).
+//! 3. Compiled `VirtualMountProvider`s in `PluginRegistry` (or `UnavailablePlugin` if not compiled on this device).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use spiti_plugin_api::{JsonObject, PathProvider, PluginError, ProviderContext, validate_rel_path};
+use spiti_extension_core::{
+    ExtensionError, JsonObject, MountContext, VirtualMountProvider, validate_rel_path,
+};
 
 use crate::logical_path::{LogicalPath, PathResolver};
 use crate::plugins::PluginRegistry;
@@ -82,7 +84,11 @@ impl<'a> NamespaceRouter<'a> {
         // 2. Match synced mounts (exact > pattern, longer prefix > shorter, tie-break by id).
         let (binding, mount_root, rel_path) = self.best_mount_match(logical_path)?;
 
-        if self.registry.path_provider(&binding.plugin_id).is_none() {
+        if self
+            .registry
+            .virtual_mount_provider(&binding.plugin_id)
+            .is_none()
+        {
             return Some(ResolvedPath::UnavailablePlugin {
                 plugin_id: binding.plugin_id.clone(),
                 mount_id: binding.id.clone(),
@@ -100,12 +106,20 @@ impl<'a> NamespaceRouter<'a> {
         })
     }
 
-    /// Resolves a virtual path directly to `(Arc<dyn PathProvider>, ProviderContext, mount_root, rel_path)`
+    /// Resolves a virtual path directly to `(Arc<dyn VirtualMountProvider>, MountContext, mount_root, rel_path)`
     /// so callers can drop any store mutex before executing provider I/O.
     pub fn resolve_provider(
         &self,
         logical_path: &LogicalPath,
-    ) -> Result<(Arc<dyn PathProvider>, ProviderContext, LogicalPath, String), PluginError> {
+    ) -> Result<
+        (
+            Arc<dyn VirtualMountProvider>,
+            MountContext,
+            LogicalPath,
+            String,
+        ),
+        ExtensionError,
+    > {
         match self.resolve(logical_path) {
             Some(ResolvedPath::Plugin {
                 plugin_id,
@@ -117,9 +131,9 @@ impl<'a> NamespaceRouter<'a> {
             }) => {
                 let provider = self
                     .registry
-                    .path_provider(&plugin_id)
-                    .ok_or_else(|| PluginError::NotFound(format!("plugin {plugin_id}")))?;
-                let ctx = ProviderContext {
+                    .virtual_mount_provider(&plugin_id)
+                    .ok_or_else(|| ExtensionError::NotFound(format!("plugin {plugin_id}")))?;
+                let ctx = MountContext {
                     group_id: self.group_id.clone(),
                     mount_id,
                     options,
@@ -127,11 +141,11 @@ impl<'a> NamespaceRouter<'a> {
                 Ok((provider, ctx, mount_root, rel_path))
             }
             Some(ResolvedPath::UnavailablePlugin { plugin_id, .. }) => {
-                Err(PluginError::CapabilityDenied(format!(
+                Err(ExtensionError::CapabilityDenied(format!(
                     "Plugin `{plugin_id}` is not compiled on this device"
                 )))
             }
-            _ => Err(PluginError::NotFound(logical_path.as_str().to_string())),
+            _ => Err(ExtensionError::NotFound(logical_path.as_str().to_string())),
         }
     }
 
@@ -150,7 +164,10 @@ impl<'a> NamespaceRouter<'a> {
                 MountMatcher::Pattern(pat) => expand_pattern_mounts(pat, existing_logical_dirs),
             };
 
-            let available = self.registry.path_provider(&binding.plugin_id).is_some();
+            let available = self
+                .registry
+                .virtual_mount_provider(&binding.plugin_id)
+                .is_some();
 
             for mount_root in roots {
                 if !seen.insert(mount_root.as_str().to_string()) {
@@ -178,14 +195,14 @@ impl<'a> NamespaceRouter<'a> {
     pub fn join_mount_rel_path(
         mount_root: &LogicalPath,
         rel_path: &str,
-    ) -> Result<LogicalPath, PluginError> {
+    ) -> Result<LogicalPath, ExtensionError> {
         let clean = validate_rel_path(rel_path)?;
         if clean.is_empty() {
             return Ok(mount_root.clone());
         }
         let joined = format!("{}/{clean}", mount_root.as_str().trim_end_matches('/'));
         LogicalPath::parse(&joined)
-            .map_err(|_| PluginError::InvalidAction(format!("invalid virtual path: {joined}")))
+            .map_err(|_| ExtensionError::InvalidAction(format!("invalid virtual path: {joined}")))
     }
 
     fn best_mount_match(
@@ -295,33 +312,32 @@ fn expand_pattern_mounts(pattern: &str, existing_dirs: &[LogicalPath]) -> Vec<Lo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spiti_plugin_api::{
-        ArtifactPayload, PathProvider, PluginCapabilities, PluginDescriptor, PluginError,
-        PluginRevisionStream, ProviderAction, ProviderActionResult, ProviderContext,
-        SpitiRustPlugin, VirtualNode, VirtualPage,
+    use spiti_extension_core::{
+        ExtensionCapabilities, ExtensionDescriptor, ExtensionError, MountContext, SpitiExtension,
+        VirtualMountProvider, VirtualNode, VirtualPage,
     };
 
     struct StubVirtualProvider;
 
-    impl PathProvider for StubVirtualProvider {
-        fn provider_id(&self) -> &'static str {
+    impl VirtualMountProvider for StubVirtualProvider {
+        fn module_id(&self) -> &'static str {
             "stub-virtual"
         }
 
         fn list_children(
             &self,
-            _ctx: &ProviderContext,
+            _ctx: &MountContext,
             _rel_path: &str,
             _cursor: Option<&str>,
             _limit: usize,
-        ) -> Result<VirtualPage, PluginError> {
+        ) -> Result<VirtualPage, ExtensionError> {
             Ok(VirtualPage {
                 nodes: Vec::new(),
                 next_cursor: None,
             })
         }
 
-        fn stat(&self, _ctx: &ProviderContext, rel_path: &str) -> Result<VirtualNode, PluginError> {
+        fn stat(&self, _ctx: &MountContext, rel_path: &str) -> Result<VirtualNode, ExtensionError> {
             Ok(VirtualNode {
                 rel_path: rel_path.to_string(),
                 title: rel_path.to_string(),
@@ -332,48 +348,23 @@ mod tests {
                 status_tone: None,
             })
         }
-
-        fn read(
-            &self,
-            _ctx: &ProviderContext,
-            _rel_path: &str,
-        ) -> Result<ArtifactPayload, PluginError> {
-            Err(PluginError::NotFound("stub".to_string()))
-        }
-
-        fn open_stream(
-            &self,
-            _ctx: &ProviderContext,
-            _rel_path: &str,
-        ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
-            Err(PluginError::NotFound("stub".to_string()))
-        }
-
-        fn invoke(
-            &self,
-            _ctx: &ProviderContext,
-            _rel_path: &str,
-            _action: ProviderAction,
-        ) -> Result<ProviderActionResult, PluginError> {
-            Err(PluginError::NotFound("stub".to_string()))
-        }
     }
 
     struct StubVirtualPlugin;
 
-    impl SpitiRustPlugin for StubVirtualPlugin {
-        fn descriptor(&self) -> PluginDescriptor {
-            PluginDescriptor {
+    impl SpitiExtension for StubVirtualPlugin {
+        fn descriptor(&self) -> ExtensionDescriptor {
+            ExtensionDescriptor {
                 id: "stub-virtual",
                 display_name: "Stub Virtual",
-                capabilities: PluginCapabilities {
+                capabilities: ExtensionCapabilities {
                     provides_paths: true,
                     ..Default::default()
                 },
             }
         }
 
-        fn path_provider(&self) -> Option<Arc<dyn PathProvider>> {
+        fn virtual_mount_provider(&self) -> Option<Arc<dyn VirtualMountProvider>> {
             Some(Arc::new(StubVirtualProvider))
         }
     }

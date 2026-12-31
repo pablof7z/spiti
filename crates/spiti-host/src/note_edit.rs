@@ -201,11 +201,14 @@ pub async fn apply_edits(
     session: Option<&EditSession>,
 ) -> Result<EditResponse> {
     let _guard = edit_lock.lock().await;
-    let plugin_owners: HashMap<String, notes_peer::plugins::ffi::FfiPluginPropertyDescriptor> =
-        peer.plugin_owned_property_descriptors()
-            .into_iter()
-            .map(|d| (d.key.to_ascii_lowercase(), d))
-            .collect();
+    let plugin_owners: HashMap<
+        String,
+        notes_peer::plugins::typed_ffi::FfiPluginPropertyDescriptor,
+    > = peer
+        .plugin_owned_property_descriptors()
+        .into_iter()
+        .map(|d| (d.key.to_ascii_lowercase(), d))
+        .collect();
 
     struct PreparedEdit {
         staged: Vec<StagedNote>,
@@ -706,7 +709,7 @@ pub(crate) fn commit_staged_notes(
 }
 
 fn validate_plugin_property_value(
-    desc: &notes_peer::plugins::ffi::FfiPluginPropertyDescriptor,
+    desc: &notes_peer::plugins::typed_ffi::FfiPluginPropertyDescriptor,
     key: &str,
     value: &Value,
 ) -> Result<()> {

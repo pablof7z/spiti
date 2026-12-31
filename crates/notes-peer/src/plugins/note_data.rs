@@ -15,9 +15,9 @@ use loro::{
     LoroDoc, LoroMap, LoroValue, ValueOrContainer,
     cursor::{Cursor, PosType, Side},
 };
-use spiti_plugin_api::{
-    PluginError, PluginNoteEntry, PluginNotePatch, PluginNoteSnapshot, PluginNoteStore,
-    PrepareNotePatch, ResolvedAnchorStatus, ResolvedTextAnchor, TextAnchor,
+use spiti_extension_core::{
+    ExtensionError, NoteSidecarPatch, NoteSidecarSnapshot, NoteSidecarStore, PrepareNotePatch,
+    ResolvedAnchorStatus, ResolvedTextAnchor, SidecarEntry, TextAnchor,
 };
 use uuid::Uuid;
 
@@ -138,29 +138,29 @@ impl PluginDataCatalog {
 }
 
 /// Validates a plugin ID or entry key before using it as a Loro container/map key.
-fn validate_key(label: &str, value: &str) -> Result<(), PluginError> {
+fn validate_key(label: &str, value: &str) -> Result<(), ExtensionError> {
     if value.is_empty() || value.len() > 128 || value.contains('/') || value.contains('\0') {
-        return Err(PluginError::InvalidAction(format!(
+        return Err(ExtensionError::InvalidAction(format!(
             "invalid {label}: {value:?}"
         )));
     }
     Ok(())
 }
 
-fn store_failure(error: impl std::fmt::Display) -> PluginError {
-    PluginError::ProviderFailure(error.to_string())
+fn store_failure(error: impl std::fmt::Display) -> ExtensionError {
+    ExtensionError::ProviderFailure(error.to_string())
 }
 
 struct NoteActionSnapshot {
     note_id: Uuid,
     note: LoroDoc,
-    entries: Vec<PluginNoteEntry>,
+    entries: Vec<SidecarEntry>,
     note_version: Vec<u8>,
     text_revision: Vec<u8>,
     sidecar_version: Option<Vec<u8>>,
 }
 
-impl PluginNoteSnapshot for NoteActionSnapshot {
+impl NoteSidecarSnapshot for NoteActionSnapshot {
     fn document_id(&self) -> Option<String> {
         Some(self.note_id.to_string())
     }
@@ -173,18 +173,18 @@ impl PluginNoteSnapshot for NoteActionSnapshot {
         Some(&self.text_revision)
     }
 
-    fn entries(&self) -> &[PluginNoteEntry] {
+    fn entries(&self) -> &[SidecarEntry] {
         &self.entries
     }
 
-    fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, PluginError> {
+    fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, ExtensionError> {
         create_anchor_in_doc(&self.note, start, end)
     }
 
     fn resolve_text_anchors(
         &self,
         anchors: &[TextAnchor],
-    ) -> Result<Vec<ResolvedTextAnchor>, PluginError> {
+    ) -> Result<Vec<ResolvedTextAnchor>, ExtensionError> {
         Ok(anchors
             .iter()
             .map(|anchor| resolve_anchor_in_doc(&self.note, anchor))
@@ -193,7 +193,7 @@ impl PluginNoteSnapshot for NoteActionSnapshot {
 }
 
 type CheckActionAdmission<'a> =
-    dyn Fn(&mut CheckpointStore) -> Result<(), PluginError> + Send + Sync + 'a;
+    dyn Fn(&mut CheckpointStore) -> Result<(), ExtensionError> + Send + Sync + 'a;
 
 /// The host compares the parsed JSON payload together with the registered action.
 pub(crate) struct NoteActionAttempt {
@@ -222,9 +222,9 @@ impl Drop for RunningNoteAction<'_> {
     }
 }
 
-/// Host implementation of `spiti_plugin_api::PluginNoteStore` backed by
+/// Host implementation of `spiti_extension_core::NoteSidecarStore` backed by
 /// `CheckpointStore`'s sibling `plugin/<note_uuid>` room and `note/<note_uuid>`.
-pub struct LoroPluginNoteStore<'a> {
+pub struct LoroNoteSidecarStore<'a> {
     store: &'a Mutex<CheckpointStore>,
     note_id: Uuid,
     logical_path: String,
@@ -235,7 +235,7 @@ pub struct LoroPluginNoteStore<'a> {
     admission: Option<(&'a str, Box<CheckActionAdmission<'a>>)>,
 }
 
-impl<'a> LoroPluginNoteStore<'a> {
+impl<'a> LoroNoteSidecarStore<'a> {
     pub fn new(store: &'a Mutex<CheckpointStore>, note_id: Uuid, logical_path: String) -> Self {
         Self {
             store,
@@ -269,7 +269,7 @@ impl<'a> LoroPluginNoteStore<'a> {
     pub(crate) fn with_action_admission(
         mut self,
         plugin_id: &'a str,
-        check: impl Fn(&mut CheckpointStore) -> Result<(), PluginError> + Send + Sync + 'a,
+        check: impl Fn(&mut CheckpointStore) -> Result<(), ExtensionError> + Send + Sync + 'a,
     ) -> Self {
         self.admission = Some((plugin_id, Box::new(check)));
         self
@@ -284,11 +284,11 @@ impl<'a> LoroPluginNoteStore<'a> {
         self.mutated.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(crate) fn revalidate_action_admission(&self) -> Result<(), PluginError> {
+    pub(crate) fn revalidate_action_admission(&self) -> Result<(), ExtensionError> {
         let (_, admit) = self
             .admission
             .as_ref()
-            .ok_or_else(|| PluginError::CapabilityDenied("the note is unavailable".into()))?;
+            .ok_or_else(|| ExtensionError::CapabilityDenied("the note is unavailable".into()))?;
         let mut store = self.store.lock().map_err(store_failure)?;
         admit(&mut store)
     }
@@ -297,12 +297,12 @@ impl<'a> LoroPluginNoteStore<'a> {
         doc.get_map(format!("plugin:{plugin_id}"))
     }
 
-    fn entries(doc: &LoroDoc, plugin_id: &str) -> Vec<PluginNoteEntry> {
+    fn entries(doc: &LoroDoc, plugin_id: &str) -> Vec<SidecarEntry> {
         let map = Self::plugin_map(doc, plugin_id);
         let mut entries = Vec::new();
         map.for_each(|key, val| {
             if let ValueOrContainer::Value(LoroValue::String(s)) = val {
-                entries.push(PluginNoteEntry {
+                entries.push(SidecarEntry {
                     key: key.to_string(),
                     value_json: s.to_string(),
                 });
@@ -312,11 +312,11 @@ impl<'a> LoroPluginNoteStore<'a> {
         entries
     }
 
-    fn version(store: &CheckpointStore, room: &str) -> Result<Option<Vec<u8>>, PluginError> {
+    fn version(store: &CheckpointStore, room: &str) -> Result<Option<Vec<u8>>, ExtensionError> {
         store.applied_version_header(room).map_err(store_failure)
     }
 
-    fn validate_patch(plugin_id: &str, patch: &PluginNotePatch) -> Result<(), PluginError> {
+    fn validate_patch(plugin_id: &str, patch: &NoteSidecarPatch) -> Result<(), ExtensionError> {
         validate_key("plugin_id", plugin_id)?;
         let mut keys = BTreeSet::new();
         for key in patch
@@ -327,7 +327,7 @@ impl<'a> LoroPluginNoteStore<'a> {
         {
             validate_key("entry key", key)?;
             if !keys.insert(key) {
-                return Err(PluginError::InvalidAction(format!(
+                return Err(ExtensionError::InvalidAction(format!(
                     "duplicate entry key: {key:?}"
                 )));
             }
@@ -340,9 +340,9 @@ impl<'a> LoroPluginNoteStore<'a> {
         guard: &mut CheckpointStore,
         room: &str,
         plugin_id: &str,
-        patch: &PluginNotePatch,
+        patch: &NoteSidecarPatch,
         receipt: Option<NoteActionReceiptWrite<'_>>,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), ExtensionError> {
         let checkpoint = guard.load(room).map_err(store_failure)?;
         let map = Self::plugin_map(&checkpoint.document, plugin_id);
         let mut changed = false;
@@ -355,7 +355,7 @@ impl<'a> LoroPluginNoteStore<'a> {
                 continue;
             }
             map.insert(&entry.key, entry.value_json.as_str())
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+                .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
             changed = true;
         }
 
@@ -401,11 +401,11 @@ impl<'a> LoroPluginNoteStore<'a> {
                     &[(PLUGIN_DATA_ROOM, &catalog_doc), (room, &checkpoint)],
                     self.local_origin,
                 )
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+                .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
         } else {
             guard
                 .save_with_local_origin(room, &checkpoint, self.local_origin)
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+                .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
         }
         self.mutated
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -413,47 +413,45 @@ impl<'a> LoroPluginNoteStore<'a> {
     }
 }
 
-impl PluginNoteStore for LoroPluginNoteStore<'_> {
+impl NoteSidecarStore for LoroNoteSidecarStore<'_> {
     fn note_logical_path(&self) -> &str {
         &self.logical_path
     }
 
-    fn read_entries(&self, plugin_id: &str) -> Result<Vec<PluginNoteEntry>, PluginError> {
+    fn read_entries(&self, plugin_id: &str) -> Result<Vec<SidecarEntry>, ExtensionError> {
         validate_key("plugin_id", plugin_id)?;
         let room = plugin_data_room(self.note_id);
-        let guard = self
-            .store
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("checkpoint store lock poisoned".into()))?;
+        let guard = self.store.lock().map_err(|_| {
+            ExtensionError::ProviderFailure("checkpoint store lock poisoned".into())
+        })?;
         if !guard
             .contains(&room)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?
+            .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?
         {
             return Ok(Vec::new());
         }
         let checkpoint = guard
             .load(&room)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
         Ok(Self::entries(&checkpoint.document, plugin_id))
     }
 
-    fn read_entry(&self, plugin_id: &str, key: &str) -> Result<Option<String>, PluginError> {
+    fn read_entry(&self, plugin_id: &str, key: &str) -> Result<Option<String>, ExtensionError> {
         validate_key("plugin_id", plugin_id)?;
         validate_key("entry key", key)?;
         let room = plugin_data_room(self.note_id);
-        let guard = self
-            .store
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("checkpoint store lock poisoned".into()))?;
+        let guard = self.store.lock().map_err(|_| {
+            ExtensionError::ProviderFailure("checkpoint store lock poisoned".into())
+        })?;
         if !guard
             .contains(&room)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?
+            .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?
         {
             return Ok(None);
         }
         let checkpoint = guard
             .load(&room)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
         let map = Self::plugin_map(&checkpoint.document, plugin_id);
         Ok(match map.get(key) {
             Some(ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
@@ -464,9 +462,9 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
     fn upsert_entries(
         &self,
         plugin_id: &str,
-        entries: &[PluginNoteEntry],
-    ) -> Result<(), PluginError> {
-        let patch = PluginNotePatch {
+        entries: &[SidecarEntry],
+    ) -> Result<(), ExtensionError> {
+        let patch = NoteSidecarPatch {
             upserts: entries.to_vec(),
             deletes: Vec::new(),
         };
@@ -483,12 +481,12 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         &self,
         plugin_id: &str,
         prepare: &PrepareNotePatch<'_>,
-    ) -> Result<serde_json::Value, PluginError> {
+    ) -> Result<serde_json::Value, ExtensionError> {
         let (namespace, admit) = self.admission.as_ref().ok_or_else(|| {
-            PluginError::CapabilityDenied("conditional note writes require admission".into())
+            ExtensionError::CapabilityDenied("conditional note writes require admission".into())
         })?;
         if *namespace != plugin_id {
-            return Err(PluginError::CapabilityDenied(
+            return Err(ExtensionError::CapabilityDenied(
                 "foreign plugin namespace".into(),
             ));
         }
@@ -533,7 +531,7 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
                     }
                 }
                 let note_version = Self::version(&guard, &note_room)?
-                    .ok_or_else(|| PluginError::NotFound("the note is unavailable".into()))?;
+                    .ok_or_else(|| ExtensionError::NotFound("the note is unavailable".into()))?;
                 let note = guard.load(&note_room).map_err(store_failure)?.document;
                 let sidecar_version = Self::version(&guard, &room)?;
                 let entries = if sidecar_version.is_some() {
@@ -588,46 +586,45 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
                         });
                 self.save_patch(&mut guard, &room, plugin_id, &patch, receipt)
                     .map_err(|error| {
-                        PluginError::InvalidAction(format!("Could not save the review: {error}"))
+                        ExtensionError::InvalidAction(format!("Could not save the review: {error}"))
                     })?;
             }
             return Ok(result);
         }
-        Err(PluginError::ProviderFailure(
+        Err(ExtensionError::ProviderFailure(
             "the note kept changing while saving; retry the action".into(),
         ))
     }
 
-    fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, PluginError> {
+    fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, ExtensionError> {
         validate_key("plugin_id", plugin_id)?;
         validate_key("entry key", key)?;
         let room = plugin_data_room(self.note_id);
-        let mut guard = self
-            .store
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("checkpoint store lock poisoned".into()))?;
+        let mut guard = self.store.lock().map_err(|_| {
+            ExtensionError::ProviderFailure("checkpoint store lock poisoned".into())
+        })?;
         if !guard
             .contains(&room)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?
+            .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?
         {
             return Ok(false);
         }
         let checkpoint = guard
             .load(&room)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
         let map = Self::plugin_map(&checkpoint.document, plugin_id);
         if map.get(key).is_none() {
             return Ok(false);
         }
         map.delete(key)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
         if let Some(msg) = &self.commit_message {
             checkpoint.document.set_next_commit_message(msg);
         }
         checkpoint.document.commit();
         guard
             .save_with_local_origin(&room, &checkpoint, self.local_origin)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
         self.mutated
             .store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(true)
@@ -637,33 +634,31 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         &self,
         utf16_start: u32,
         utf16_end: u32,
-    ) -> Result<TextAnchor, PluginError> {
+    ) -> Result<TextAnchor, ExtensionError> {
         let note_room = format!("note/{}", self.note_id);
-        let guard = self
-            .store
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("checkpoint store lock poisoned".into()))?;
+        let guard = self.store.lock().map_err(|_| {
+            ExtensionError::ProviderFailure("checkpoint store lock poisoned".into())
+        })?;
         let checkpoint = guard
             .load(&note_room)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
         create_anchor_in_doc(&checkpoint.document, utf16_start, utf16_end)
     }
 
     fn resolve_text_anchors(
         &self,
         anchors: &[TextAnchor],
-    ) -> Result<Vec<ResolvedTextAnchor>, PluginError> {
+    ) -> Result<Vec<ResolvedTextAnchor>, ExtensionError> {
         if anchors.is_empty() {
             return Ok(Vec::new());
         }
         let note_room = format!("note/{}", self.note_id);
-        let guard = self
-            .store
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("checkpoint store lock poisoned".into()))?;
+        let guard = self.store.lock().map_err(|_| {
+            ExtensionError::ProviderFailure("checkpoint store lock poisoned".into())
+        })?;
         let checkpoint = guard
             .load(&note_room)
-            .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
         Ok(anchors
             .iter()
             .map(|anchor| resolve_anchor_in_doc(&checkpoint.document, anchor))
@@ -679,7 +674,7 @@ pub fn create_anchor_in_doc(
     doc: &LoroDoc,
     utf16_start: u32,
     utf16_end: u32,
-) -> Result<TextAnchor, PluginError> {
+) -> Result<TextAnchor, ExtensionError> {
     let text = doc.get_text(NOTE_CONTENT_TEXT);
     let content = read_note_content(doc);
     let max_utf16 = text.len_utf16();
@@ -967,13 +962,13 @@ mod tests {
                 write_note_content(&checkpoint.document, "😀 A passage").unwrap();
                 guard.save(&note_room, &checkpoint).unwrap();
             }
-            let note = LoroPluginNoteStore::new(&store, note_id, "/test".into())
+            let note = LoroNoteSidecarStore::new(&store, note_id, "/test".into())
                 .with_action_admission("pad", |_| Ok(()));
             let preparations = std::cell::Cell::new(0);
             let result = note.apply_conditional_patch("pad", &|snapshot| {
                 preparations.set(preparations.get() + 1);
-                let patch = |value: &str| PluginNotePatch {
-                    upserts: vec![PluginNoteEntry {
+                let patch = |value: &str| NoteSidecarPatch {
+                    upserts: vec![SidecarEntry {
                         key: "t-root:reply".into(),
                         value_json: value.into(),
                     }],
@@ -982,7 +977,7 @@ mod tests {
                 if snapshot.entries().is_empty() {
                     note.upsert_entry("pad", "t-root", r#""concurrent root""#)?;
                     if originally_rejected {
-                        return Err(PluginError::NotFound("root missing".into()));
+                        return Err(ExtensionError::NotFound("root missing".into()));
                     }
                     return Ok((patch(r#""stale""#), serde_json::Value::Null));
                 }
@@ -1012,7 +1007,7 @@ mod tests {
             store.incarnation()
         };
         let open = |request| {
-            LoroPluginNoteStore::new(&store, note_id, "/test".into())
+            LoroNoteSidecarStore::new(&store, note_id, "/test".into())
                 .with_action_admission("pad", |_| Ok(()))
                 .with_attempt(Some(NoteActionAttempt {
                     incarnation,
@@ -1025,15 +1020,15 @@ mod tests {
         let resume = std::sync::Barrier::new(2);
         let committed = serde_json::json!({"root": "t-receipt"});
         let must_not_prepare =
-            |_: &dyn PluginNoteSnapshot| panic!("receipt check must not prepare a write");
+            |_: &dyn NoteSidecarSnapshot| panic!("receipt check must not prepare a write");
         std::thread::scope(|scope| {
             let working = scope.spawn(|| {
                 open(request.clone()).apply_conditional_patch("pad", &|_| {
                     paused.wait();
                     resume.wait();
                     Ok((
-                        PluginNotePatch {
-                            upserts: vec![PluginNoteEntry {
+                        NoteSidecarPatch {
+                            upserts: vec![SidecarEntry {
                                 key: "t-receipt".into(),
                                 value_json: "{}".into(),
                             }],
@@ -1047,10 +1042,13 @@ mod tests {
             let concurrent =
                 open(request.clone()).apply_conditional_patch("pad", &must_not_prepare);
             resume.wait();
-            assert!(matches!(concurrent, Err(PluginError::ProviderFailure(_))));
+            assert!(matches!(
+                concurrent,
+                Err(ExtensionError::ProviderFailure(_))
+            ));
             assert_eq!(working.join().unwrap().unwrap(), committed);
         });
-        let root_store = LoroPluginNoteStore::new(&store, note_id, "/test".into());
+        let root_store = LoroNoteSidecarStore::new(&store, note_id, "/test".into());
         assert_eq!(root_store.read_entries("pad").unwrap().len(), 1);
         assert!(root_store.delete_entry("pad", "t-receipt").unwrap());
         let check = open(request);
@@ -1074,7 +1072,7 @@ mod tests {
         let db_path = root.path().join("state.sqlite");
         let incarnation = CheckpointStore::open(&db_path).unwrap().incarnation();
         let replacement = Mutex::new(CheckpointStore::open(&db_path).unwrap());
-        let note = LoroPluginNoteStore::new(&replacement, Uuid::new_v4(), "/test".into())
+        let note = LoroNoteSidecarStore::new(&replacement, Uuid::new_v4(), "/test".into())
             .with_action_admission("pad", |_| Ok(()))
             .with_attempt(Some(NoteActionAttempt {
                 incarnation,
@@ -1083,7 +1081,7 @@ mod tests {
             }));
         let result =
             note.apply_conditional_patch("pad", &|_| panic!("a new store cannot retry the write"));
-        assert!(matches!(result, Err(PluginError::ProviderFailure(_))));
+        assert!(matches!(result, Err(ExtensionError::ProviderFailure(_))));
         assert!(!note.did_mutate());
     }
 
@@ -1092,16 +1090,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = Mutex::new(CheckpointStore::open(&tmp.path().join("db.sqlite")).unwrap());
         let note_id = Uuid::new_v4();
-        let note = LoroPluginNoteStore::new(&store, note_id, "/test".into());
-        let root = PluginNoteEntry {
+        let note = LoroNoteSidecarStore::new(&store, note_id, "/test".into());
+        let root = SidecarEntry {
             key: "t-root".into(),
             value_json: "{}".into(),
         };
-        let details = PluginNoteEntry {
+        let details = SidecarEntry {
             key: "t-root:question".into(),
             value_json: r#"{"options":[]}"#.into(),
         };
-        let invalid = PluginNoteEntry {
+        let invalid = SidecarEntry {
             key: "invalid/key".into(),
             value_json: "{}".into(),
         };
@@ -1146,13 +1144,13 @@ mod tests {
             .unwrap();
 
         let note_id = Uuid::new_v4();
-        let note = LoroPluginNoteStore::new(&store, note_id, "/test".into());
+        let note = LoroNoteSidecarStore::new(&store, note_id, "/test".into());
         let entries = [
-            PluginNoteEntry {
+            SidecarEntry {
                 key: "t-root".into(),
                 value_json: "{}".into(),
             },
-            PluginNoteEntry {
+            SidecarEntry {
                 key: "t-root:question".into(),
                 value_json: r#"{"options":[]}"#.into(),
             },
@@ -1192,7 +1190,7 @@ mod tests {
             guard.save(&format!("note/{note_id}"), &note).unwrap();
         }
 
-        let plugin_store = LoroPluginNoteStore::new(&store, note_id, "/hello".to_string());
+        let plugin_store = LoroNoteSidecarStore::new(&store, note_id, "/hello".to_string());
         plugin_store
             .upsert_entry("pad", "t1", r#"{"status":"open"}"#)
             .unwrap();
@@ -1217,7 +1215,7 @@ mod tests {
         let note_id = Uuid::new_v4();
         let plugin_room = plugin_data_room(note_id);
 
-        let first = LoroPluginNoteStore::new(&store, note_id, "/hello".to_string());
+        let first = LoroNoteSidecarStore::new(&store, note_id, "/hello".to_string());
         first.upsert_entry("mosaico", "k", r#"{"v":1}"#).unwrap();
         assert!(first.did_mutate());
 
@@ -1231,7 +1229,7 @@ mod tests {
         };
 
         // Identical write must be a strict no-op: no Loro commit, no save, no did_mutate.
-        let noop = LoroPluginNoteStore::new(&store, note_id, "/hello".to_string());
+        let noop = LoroNoteSidecarStore::new(&store, note_id, "/hello".to_string());
         noop.upsert_entry("mosaico", "k", r#"{"v":1}"#).unwrap();
         assert!(!noop.did_mutate());
 
@@ -1247,7 +1245,7 @@ mod tests {
         assert_eq!(seq_after_noop, seq_after_first);
 
         // Changing the value mutates Loro and advances the change log.
-        let changed = LoroPluginNoteStore::new(&store, note_id, "/hello".to_string());
+        let changed = LoroNoteSidecarStore::new(&store, note_id, "/hello".to_string());
         changed.upsert_entry("mosaico", "k", r#"{"v":2}"#).unwrap();
         assert!(changed.did_mutate());
 
@@ -1300,7 +1298,7 @@ mod tests {
         };
 
         // Matching upsert_entry repairs PLUGIN_DATA_ROOM without rewriting plugin/<uuid>.
-        let noop = LoroPluginNoteStore::new(&store, note_id, "/alpha".to_string());
+        let noop = LoroNoteSidecarStore::new(&store, note_id, "/alpha".to_string());
         noop.upsert_entry("mosaico", "enabled", "true").unwrap();
         assert!(!noop.did_mutate());
 

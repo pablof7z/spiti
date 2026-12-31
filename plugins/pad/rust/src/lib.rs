@@ -1,18 +1,18 @@
 //! Compiled `Pad for Spiti+` Rust plugin (`spiti-plugin-pad`).
 //!
 //! Stores anchored annotations inside each note's sibling `plugin/<note_uuid>`
-//! room via `spiti_plugin_api::PluginNoteStore` (zero dependency on `notes-peer` or `LoroDoc`).
+//! room via `spiti_extension_core::NoteSidecarStore` (zero dependency on `notes-peer` or `LoroDoc`).
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use spiti_plugin_api::{
-    CommandExecutionMode, CommandOutputField, CommandScope, PluginActionDescriptor,
-    PluginCapabilities, PluginDescriptor, PluginError, PluginNoteActionContext, PluginNoteEntry,
-    PluginNotePatch, PluginNoteSnapshot, PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin,
-    TextAnchor,
+use spiti_extension_core::{
+    ActionDescriptor, CommandExecutionMode, CommandOutputField, CommandScope,
+    ExtensionCapabilities, ExtensionDescriptor, ExtensionError, NoteActionContext,
+    NoteSidecarPatch, NoteSidecarSnapshot, NoteSidecarStore, ResolvedTextAnchor, SidecarEntry,
+    SpitiExtension, TextAnchor,
 };
 use uuid::Uuid;
 
@@ -101,15 +101,15 @@ struct QuestionOption {
 }
 
 impl TryFrom<QuestionInput> for Question {
-    type Error = PluginError;
+    type Error = ExtensionError;
 
-    fn try_from(input: QuestionInput) -> Result<Self, PluginError> {
+    fn try_from(input: QuestionInput) -> Result<Self, ExtensionError> {
         let options = input
             .options
             .into_iter()
             .map(|option| {
                 if option.wording.trim().is_empty() {
-                    return Err(PluginError::InvalidAction(
+                    return Err(ExtensionError::InvalidAction(
                         "question option wording must be nonempty".into(),
                     ));
                 }
@@ -138,7 +138,7 @@ fn normalized_question(
     }
 }
 
-fn read_questions(entries: &[PluginNoteEntry]) -> BTreeMap<&str, Option<Question>> {
+fn read_questions(entries: &[SidecarEntry]) -> BTreeMap<&str, Option<Question>> {
     entries
         .iter()
         .filter_map(|entry| {
@@ -166,16 +166,16 @@ impl PadPlugin {
     }
 }
 
-impl SpitiRustPlugin for PadPlugin {
+impl SpitiExtension for PadPlugin {
     fn uses_note_action_journal(&self) -> bool {
         true
     }
 
-    fn descriptor(&self) -> PluginDescriptor {
-        PluginDescriptor {
+    fn descriptor(&self) -> ExtensionDescriptor {
+        ExtensionDescriptor {
             id: PAD_PLUGIN_ID,
             display_name: "Pad",
-            capabilities: PluginCapabilities {
+            capabilities: ExtensionCapabilities {
                 provides_paths: false,
                 supports_write_back: true,
                 provides_hooks: false,
@@ -184,9 +184,9 @@ impl SpitiRustPlugin for PadPlugin {
         }
     }
 
-    fn note_action_descriptors(&self) -> Vec<PluginActionDescriptor> {
+    fn note_action_descriptors(&self) -> Vec<ActionDescriptor> {
         vec![
-            PluginActionDescriptor {
+            ActionDescriptor {
                 action_id: "list".to_string(),
                 title: "Pad: List Annotations".to_string(),
                 description:
@@ -205,7 +205,7 @@ impl SpitiRustPlugin for PadPlugin {
                 produces_output: true,
                 output_fields: Vec::new(),
             },
-            PluginActionDescriptor {
+            ActionDescriptor {
                 action_id: "create".to_string(),
                 title: "Pad: Create Annotation".to_string(),
                 description: "Highlight a selection or add an anchored comment".to_string(),
@@ -249,7 +249,7 @@ impl SpitiRustPlugin for PadPlugin {
                     may_be_missing: false,
                 }],
             },
-            PluginActionDescriptor {
+            ActionDescriptor {
                 action_id: "reply".to_string(),
                 title: "Pad: Add Comment".to_string(),
                 description: "Add a first comment or a reply to an existing annotation".to_string(),
@@ -272,7 +272,7 @@ impl SpitiRustPlugin for PadPlugin {
                     may_be_missing: false,
                 }],
             },
-            PluginActionDescriptor {
+            ActionDescriptor {
                 action_id: "send-review".to_string(),
                 title: "Pad: Send Replies".to_string(),
                 description: "Save a note's answers and replies together".to_string(),
@@ -307,7 +307,7 @@ impl SpitiRustPlugin for PadPlugin {
                 produces_output: true,
                 output_fields: Vec::new(),
             },
-            PluginActionDescriptor {
+            ActionDescriptor {
                 action_id: "metadata".to_string(),
                 title: "Pad: Update Annotation Properties".to_string(),
                 description: "Set annotation properties, or remove a property with null"
@@ -331,7 +331,7 @@ impl SpitiRustPlugin for PadPlugin {
                     may_be_missing: false,
                 }],
             },
-            PluginActionDescriptor {
+            ActionDescriptor {
                 action_id: "delete".to_string(),
                 title: "Pad: Delete Annotation".to_string(),
                 description: "Delete an annotation and its discussion from a note".to_string(),
@@ -353,11 +353,11 @@ impl SpitiRustPlugin for PadPlugin {
 
     fn invoke_note_action(
         &self,
-        ctx: &PluginNoteActionContext,
-        store: &dyn PluginNoteStore,
+        ctx: &NoteActionContext,
+        store: &dyn NoteSidecarStore,
         action_id: &str,
         payload: &Value,
-    ) -> Result<Value, PluginError> {
+    ) -> Result<Value, ExtensionError> {
         let action = PadNoteAction::decode(action_id, payload)?;
         if let PadNoteAction::List(args) = action {
             return handle_list(store, args.metadata.0);
@@ -529,7 +529,7 @@ enum PadNoteAction {
 }
 
 impl PadNoteAction {
-    fn decode(action_id: &str, payload: &Value) -> Result<Self, PluginError> {
+    fn decode(action_id: &str, payload: &Value) -> Result<Self, ExtensionError> {
         match action_id {
             "list" => {
                 if payload.is_null() {
@@ -537,33 +537,33 @@ impl PadNoteAction {
                 }
                 PadListArgs::deserialize(payload)
                     .map(Self::List)
-                    .map_err(|e| PluginError::InvalidAction(e.to_string()))
+                    .map_err(|e| ExtensionError::InvalidAction(e.to_string()))
             }
             "create" => PadCreateArgs::deserialize(payload)
                 .map(Self::Create)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
             "reply" => PadReplyArgs::deserialize(payload)
                 .map(Self::Reply)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
             "capture-comment" => PadCommentSelection::deserialize(payload)
                 .map(Self::CaptureComment)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
             "review-projection" => PadProjectionBasis::deserialize(payload)
                 .map(Self::ReviewProjection)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
             "commit-review" => PadReviewArgs::deserialize(payload)
                 .map(Self::CommitReview)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
             "send-review" => PadReviewArgs::deserialize(payload)
                 .map(Self::SendReview)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
             "metadata" => PadMetadataArgs::deserialize(payload)
                 .map(Self::Metadata)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
             "delete" => PadDeleteArgs::deserialize(payload)
                 .map(Self::Delete)
-                .map_err(|e| PluginError::InvalidAction(e.to_string())),
-            other => Err(PluginError::InvalidAction(format!(
+                .map_err(|e| ExtensionError::InvalidAction(e.to_string())),
+            other => Err(ExtensionError::InvalidAction(format!(
                 "unknown pad action '{other}' (expected list, create, reply, send-review, metadata, or delete)"
             ))),
         }
@@ -577,26 +577,26 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn load_annotation(entries: &[PluginNoteEntry], id: &str) -> Result<PadAnnotation, PluginError> {
+fn load_annotation(entries: &[SidecarEntry], id: &str) -> Result<PadAnnotation, ExtensionError> {
     let entry = entries
         .iter()
         .find(|entry| entry.key == id)
-        .ok_or_else(|| PluginError::NotFound(format!("pad annotation '{id}' not found")))?;
+        .ok_or_else(|| ExtensionError::NotFound(format!("pad annotation '{id}' not found")))?;
     StoredAnnotation::decode(&entry.value_json)
-        .map_err(|e| PluginError::ProviderFailure(format!("corrupt pad annotation '{id}': {e}")))
+        .map_err(|e| ExtensionError::ProviderFailure(format!("corrupt pad annotation '{id}': {e}")))
 }
 
-fn encode_entry(key: String, value: &impl Serialize) -> Result<PluginNoteEntry, PluginError> {
+fn encode_entry(key: String, value: &impl Serialize) -> Result<SidecarEntry, ExtensionError> {
     let value_json =
-        serde_json::to_string(value).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    Ok(PluginNoteEntry { key, value_json })
+        serde_json::to_string(value).map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
+    Ok(SidecarEntry { key, value_json })
 }
 
 fn reply_key(id: &str, message: &PadMessage) -> String {
     format!("{id}:{}", message.id)
 }
 
-fn read_replies(entries: &[PluginNoteEntry]) -> BTreeMap<&str, Vec<PadMessage>> {
+fn read_replies(entries: &[SidecarEntry]) -> BTreeMap<&str, Vec<PadMessage>> {
     // Each reply owns a key so two participants can append from independent replicas.
     let mut replies: BTreeMap<&str, Vec<PadMessage>> = BTreeMap::new();
     for entry in entries {
@@ -610,10 +610,10 @@ fn read_replies(entries: &[PluginNoteEntry]) -> BTreeMap<&str, Vec<PadMessage>> 
 }
 
 fn resolve_annotations(
-    resolve: impl FnOnce(&[TextAnchor]) -> Result<Vec<ResolvedTextAnchor>, PluginError>,
+    resolve: impl FnOnce(&[TextAnchor]) -> Result<Vec<ResolvedTextAnchor>, ExtensionError>,
     mut annotations: Vec<(PadAnnotation, Option<Question>)>,
     mut replies: BTreeMap<&str, Vec<PadMessage>>,
-) -> Result<Vec<ResolvedAnnotation>, PluginError> {
+) -> Result<Vec<ResolvedAnnotation>, ExtensionError> {
     let anchors: Vec<TextAnchor> = annotations
         .iter()
         .map(|(item, _)| item.anchor.clone())
@@ -639,11 +639,11 @@ fn resolve_annotations(
 }
 
 fn annotation_result(
-    snapshot: &dyn PluginNoteSnapshot,
+    snapshot: &dyn NoteSidecarSnapshot,
     annotation: PadAnnotation,
     question: Option<Question>,
     replies: BTreeMap<&str, Vec<PadMessage>>,
-) -> Result<Value, PluginError> {
+) -> Result<Value, ExtensionError> {
     let thread_id = annotation.id.clone();
     let mut resolved = resolve_annotations(
         |anchors| snapshot.resolve_text_anchors(anchors),
@@ -657,7 +657,7 @@ fn annotation_result(
 }
 
 fn project_annotations(
-    entries: &[PluginNoteEntry],
+    entries: &[SidecarEntry],
     filter: &Metadata,
 ) -> Vec<(PadAnnotation, Option<Question>)> {
     let questions = read_questions(entries);
@@ -688,7 +688,7 @@ fn project_annotations(
     items
 }
 
-fn handle_list(store: &dyn PluginNoteStore, filter: Metadata) -> Result<Value, PluginError> {
+fn handle_list(store: &dyn NoteSidecarStore, filter: Metadata) -> Result<Value, ExtensionError> {
     let entries = store.read_entries(PAD_PLUGIN_ID)?;
     let resolved = resolve_annotations(
         |anchors| store.resolve_text_anchors(anchors),
@@ -701,9 +701,9 @@ fn handle_list(store: &dyn PluginNoteStore, filter: Metadata) -> Result<Value, P
 /// Project current conversations and resolve only the slots absent from the caller's
 /// accepted placement basis. The basis never supplies coordinates to native code.
 fn prepare_review_projection(
-    snapshot: &dyn PluginNoteSnapshot,
+    snapshot: &dyn NoteSidecarSnapshot,
     basis: &PadProjectionBasis,
-) -> Result<(PluginNotePatch, Value), PluginError> {
+) -> Result<(NoteSidecarPatch, Value), ExtensionError> {
     let entries = snapshot.entries();
     let mut items = project_annotations(entries, &Metadata::new());
     let mut replies = read_replies(entries);
@@ -744,7 +744,7 @@ fn prepare_review_projection(
         })
         .collect();
     Ok((
-        PluginNotePatch::default(),
+        NoteSidecarPatch::default(),
         serde_json::json!({
             "threads": threads,
             "placements": placements,
@@ -754,12 +754,12 @@ fn prepare_review_projection(
     ))
 }
 
-fn message(ctx: &PluginNoteActionContext, body: &Value) -> Result<PadMessage, PluginError> {
+fn message(ctx: &NoteActionContext, body: &Value) -> Result<PadMessage, ExtensionError> {
     let body = body
         .as_str()
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .ok_or_else(|| PluginError::InvalidAction("'body' must be nonempty text".into()))?;
+        .ok_or_else(|| ExtensionError::InvalidAction("'body' must be nonempty text".into()))?;
     Ok(PadMessage {
         id: format!("m-{}", Uuid::new_v4().simple()),
         role: if ctx.role.is_empty() {
@@ -779,10 +779,10 @@ fn message(ctx: &PluginNoteActionContext, body: &Value) -> Result<PadMessage, Pl
 }
 
 fn prepare_create(
-    ctx: &PluginNoteActionContext,
-    snapshot: &dyn PluginNoteSnapshot,
+    ctx: &NoteActionContext,
+    snapshot: &dyn NoteSidecarSnapshot,
     args: &PadCreateArgs,
-) -> Result<(PluginNotePatch, Value), PluginError> {
+) -> Result<(NoteSidecarPatch, Value), ExtensionError> {
     let messages: Vec<_> = args
         .body
         .as_ref()
@@ -794,7 +794,7 @@ fn prepare_create(
     let mut metadata = args.metadata.0.clone();
     if question.is_some() {
         if messages.is_empty() {
-            return Err(PluginError::InvalidAction(
+            return Err(ExtensionError::InvalidAction(
                 "a question requires a nonempty prompt".into(),
             ));
         }
@@ -802,7 +802,7 @@ fn prepare_create(
             .get("kind")
             .is_some_and(|kind| kind.as_str() != Some(QUESTION_KIND))
         {
-            return Err(PluginError::InvalidAction(
+            return Err(ExtensionError::InvalidAction(
                 "question conflicts with metadata kind".into(),
             ));
         }
@@ -813,7 +813,7 @@ fn prepare_create(
     let end = args.utf16_end.unwrap_or(start);
     let anchor = snapshot.create_text_anchor(start, end)?;
     if messages.is_empty() && anchor.exact.is_empty() {
-        return Err(PluginError::InvalidAction(
+        return Err(ExtensionError::InvalidAction(
             "select text to create a highlight".into(),
         ));
     }
@@ -835,7 +835,7 @@ fn prepare_create(
     let question = question.or_else(|| normalized_question(&annotation, None));
     let result = annotation_result(snapshot, annotation, question, BTreeMap::new())?;
     Ok((
-        PluginNotePatch {
+        NoteSidecarPatch {
             upserts: entries,
             deletes: Vec::new(),
         },
@@ -844,11 +844,11 @@ fn prepare_create(
 }
 
 fn capture_comment(
-    snapshot: &dyn PluginNoteSnapshot,
+    snapshot: &dyn NoteSidecarSnapshot,
     selection: &PadCommentSelection,
-) -> Result<(PluginNotePatch, Value), PluginError> {
+) -> Result<(NoteSidecarPatch, Value), ExtensionError> {
     let reselect = || {
-        PluginError::InvalidAction(
+        ExtensionError::InvalidAction(
             "The note changed. Select the passage again before commenting.".into(),
         )
     };
@@ -867,19 +867,19 @@ fn capture_comment(
         document_id: snapshot.document_id().ok_or_else(reselect)?,
         anchor: snapshot.create_text_anchor(selection.utf16_start, selection.utf16_end)?,
     };
-    let value =
-        serde_json::to_value(capture).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    Ok((PluginNotePatch::default(), value))
+    let value = serde_json::to_value(capture)
+        .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
+    Ok((NoteSidecarPatch::default(), value))
 }
 
 fn prepare_review(
-    ctx: &PluginNoteActionContext,
-    snapshot: &dyn PluginNoteSnapshot,
+    ctx: &NoteActionContext,
+    snapshot: &dyn NoteSidecarSnapshot,
     args: &PadReviewArgs,
     include_resolved_threads: bool,
-) -> Result<(PluginNotePatch, Value), PluginError> {
+) -> Result<(NoteSidecarPatch, Value), ExtensionError> {
     if args.entries.is_empty() && args.comments.is_empty() {
-        return Err(PluginError::InvalidAction(
+        return Err(ExtensionError::InvalidAction(
             "the review has no replies".into(),
         ));
     }
@@ -891,7 +891,7 @@ fn prepare_review(
     for item in &args.entries {
         let id = item.thread_id.0.as_str();
         let annotation = load_annotation(entries, id).map_err(|error| match error {
-            PluginError::NotFound(_) => PluginError::InvalidAction(
+            ExtensionError::NotFound(_) => ExtensionError::InvalidAction(
                 "A conversation was deleted. Open Annotations to discard its draft.".into(),
             ),
             other => other,
@@ -900,7 +900,7 @@ fn prepare_review(
         let mut reply = message(ctx, &Value::String(item.body.clone()))?;
         if let Some(answer) = &item.answer {
             let question = normalized_question(&annotation, questions.get(id));
-            let invalid = || PluginError::InvalidAction(format!("invalid answer for '{id}'"));
+            let invalid = || ExtensionError::InvalidAction(format!("invalid answer for '{id}'"));
             let question = question.ok_or_else(invalid)?;
             if annotation
                 .messages
@@ -908,7 +908,7 @@ fn prepare_review(
                 .chain(appended.iter())
                 .any(|m| m.answer.is_some())
             {
-                return Err(PluginError::InvalidAction(format!(
+                return Err(ExtensionError::InvalidAction(format!(
                     "question '{id}' already has an answer"
                 )));
             }
@@ -936,14 +936,14 @@ fn prepare_review(
                 let question = normalized_question(&annotation, questions.get(id));
                 Ok((annotation, question))
             })
-            .collect::<Result<Vec<_>, PluginError>>()?
+            .collect::<Result<Vec<_>, ExtensionError>>()?
     } else {
         Vec::new()
     };
     let mut created = BTreeMap::new();
     for draft in &args.comments {
         if snapshot.document_id().as_deref() != Some(draft.capture.document_id.as_str()) {
-            return Err(PluginError::InvalidAction(
+            return Err(ExtensionError::InvalidAction(
                 "A comment draft belongs to a different note.".into(),
             ));
         }
@@ -958,7 +958,7 @@ fn prepare_review(
             .insert(draft.draft_id.as_str(), annotation.id.clone())
             .is_some()
         {
-            return Err(PluginError::InvalidAction(
+            return Err(ExtensionError::InvalidAction(
                 "Duplicate pending comment.".into(),
             ));
         }
@@ -967,7 +967,7 @@ fn prepare_review(
             annotations.push((annotation, None));
         }
     }
-    let patch = PluginNotePatch {
+    let patch = NoteSidecarPatch {
         upserts,
         deletes: Vec::new(),
     };
@@ -989,8 +989,8 @@ fn append_reply(
     annotation: &PadAnnotation,
     appended: &mut Vec<PadMessage>,
     mut reply: PadMessage,
-    upserts: &mut Vec<PluginNoteEntry>,
-) -> Result<(), PluginError> {
+    upserts: &mut Vec<SidecarEntry>,
+) -> Result<(), ExtensionError> {
     if let Some(last) = annotation
         .messages
         .iter()
@@ -1006,10 +1006,10 @@ fn append_reply(
 }
 
 fn prepare_reply(
-    ctx: &PluginNoteActionContext,
-    snapshot: &dyn PluginNoteSnapshot,
+    ctx: &NoteActionContext,
+    snapshot: &dyn NoteSidecarSnapshot,
     args: &PadReplyArgs,
-) -> Result<(PluginNotePatch, Value), PluginError> {
+) -> Result<(NoteSidecarPatch, Value), ExtensionError> {
     let id = args.thread_id.0.as_str();
     let entries = snapshot.entries();
     let annotation = load_annotation(entries, id)?;
@@ -1025,7 +1025,7 @@ fn prepare_reply(
     let question = normalized_question(&annotation, questions.get(id));
     let result = annotation_result(snapshot, annotation, question, replies)?;
     Ok((
-        PluginNotePatch {
+        NoteSidecarPatch {
             upserts,
             deletes: Vec::new(),
         },
@@ -1034,10 +1034,10 @@ fn prepare_reply(
 }
 
 fn prepare_metadata(
-    snapshot: &dyn PluginNoteSnapshot,
+    snapshot: &dyn NoteSidecarSnapshot,
     id: &str,
     changes: &Metadata,
-) -> Result<(PluginNotePatch, Value), PluginError> {
+) -> Result<(NoteSidecarPatch, Value), ExtensionError> {
     let entries = snapshot.entries();
     let mut annotation = load_annotation(entries, id)?;
     let questions = read_questions(entries);
@@ -1047,7 +1047,7 @@ fn prepare_metadata(
             .get("kind")
             .is_some_and(|kind| kind.as_str() != Some(QUESTION_KIND))
     {
-        return Err(PluginError::InvalidAction(
+        return Err(ExtensionError::InvalidAction(
             "cannot change the kind of a typed question".into(),
         ));
     }
@@ -1062,7 +1062,7 @@ fn prepare_metadata(
     let question = normalized_question(&annotation, typed);
     let result = annotation_result(snapshot, annotation, question, read_replies(entries))?;
     Ok((
-        PluginNotePatch {
+        NoteSidecarPatch {
             upserts: vec![entry],
             deletes: Vec::new(),
         },
@@ -1070,7 +1070,7 @@ fn prepare_metadata(
     ))
 }
 
-fn prepare_delete(snapshot: &dyn PluginNoteSnapshot, id: &str) -> (PluginNotePatch, Value) {
+fn prepare_delete(snapshot: &dyn NoteSidecarSnapshot, id: &str) -> (NoteSidecarPatch, Value) {
     let prefix = format!("{id}:");
     let entries = snapshot.entries();
     let deleted = entries.iter().any(|entry| entry.key == id);
@@ -1080,7 +1080,7 @@ fn prepare_delete(snapshot: &dyn PluginNoteSnapshot, id: &str) -> (PluginNotePat
         .map(|entry| entry.key.clone())
         .collect();
     (
-        PluginNotePatch {
+        NoteSidecarPatch {
             upserts: Vec::new(),
             deletes,
         },
@@ -1088,248 +1088,12 @@ fn prepare_delete(snapshot: &dyn PluginNoteSnapshot, id: &str) -> (PluginNotePat
     )
 }
 
-fn map_plugin_error(error: PluginError) -> spiti_extension_core::ExtensionError {
-    match error {
-        PluginError::NotFound(detail) => spiti_extension_core::ExtensionError::NotFound(detail),
-        PluginError::CapabilityDenied(detail) => {
-            spiti_extension_core::ExtensionError::CapabilityDenied(detail)
-        }
-        PluginError::InvalidConfig(detail) => {
-            spiti_extension_core::ExtensionError::InvalidConfig(detail)
-        }
-        PluginError::InvalidAction(detail) => {
-            spiti_extension_core::ExtensionError::InvalidInput(detail)
-        }
-        PluginError::ProviderFailure(detail) => {
-            spiti_extension_core::ExtensionError::ProviderFailure(detail)
-        }
-    }
-}
-
-fn map_extension_error(error: spiti_extension_core::ExtensionError) -> PluginError {
-    match error {
-        spiti_extension_core::ExtensionError::NotFound(detail) => PluginError::NotFound(detail),
-        spiti_extension_core::ExtensionError::CapabilityDenied(detail) => {
-            PluginError::CapabilityDenied(detail)
-        }
-        spiti_extension_core::ExtensionError::InvalidConfig(detail) => {
-            PluginError::InvalidConfig(detail)
-        }
-        spiti_extension_core::ExtensionError::InvalidInput(detail) => {
-            PluginError::InvalidAction(detail)
-        }
-        spiti_extension_core::ExtensionError::ProviderFailure(detail) => {
-            PluginError::ProviderFailure(detail)
-        }
-    }
-}
-
-struct SidecarNoteStoreAdapter<'a> {
-    logical_path: String,
-    inner: std::sync::Mutex<&'a mut dyn spiti_extension_core::NoteSidecarStore>,
-}
-
-impl PluginNoteStore for SidecarNoteStoreAdapter<'_> {
-    fn note_logical_path(&self) -> &str {
-        &self.logical_path
-    }
-
-    fn read_entries(&self, plugin_id: &str) -> Result<Vec<PluginNoteEntry>, PluginError> {
-        let store = self
-            .inner
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
-        let entries = store.list(plugin_id).map_err(map_extension_error)?;
-        Ok(entries
-            .into_iter()
-            .map(|entry| PluginNoteEntry {
-                key: entry.key,
-                value_json: entry.value_json,
-            })
-            .collect())
-    }
-
-    fn read_entry(&self, plugin_id: &str, key: &str) -> Result<Option<String>, PluginError> {
-        let store = self
-            .inner
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
-        store.get(plugin_id, key).map_err(map_extension_error)
-    }
-
-    fn upsert_entries(
-        &self,
-        plugin_id: &str,
-        entries: &[PluginNoteEntry],
-    ) -> Result<(), PluginError> {
-        let mut store = self
-            .inner
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
-        for entry in entries {
-            store
-                .upsert(plugin_id, &entry.key, &entry.value_json)
-                .map_err(map_extension_error)?;
-        }
-        Ok(())
-    }
-
-    fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, PluginError> {
-        let mut store = self
-            .inner
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
-        let existed = store
-            .get(plugin_id, key)
-            .map_err(map_extension_error)?
-            .is_some();
-        store.delete(plugin_id, key).map_err(map_extension_error)?;
-        Ok(existed)
-    }
-
-    fn create_text_anchor(
-        &self,
-        utf16_start: u32,
-        utf16_end: u32,
-    ) -> Result<TextAnchor, PluginError> {
-        let store = self
-            .inner
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
-        let anchor = store
-            .create_anchor(utf16_start, utf16_end)
-            .map_err(map_extension_error)?;
-        Ok(TextAnchor {
-            start_cursor: anchor.start_cursor,
-            end_cursor: anchor.end_cursor,
-            exact: anchor.exact,
-            prefix: anchor.prefix,
-            suffix: anchor.suffix,
-            hint_utf16_start: anchor.hint_utf16_start,
-        })
-    }
-
-    fn resolve_text_anchors(
-        &self,
-        anchors: &[TextAnchor],
-    ) -> Result<Vec<ResolvedTextAnchor>, PluginError> {
-        let store = self
-            .inner
-            .lock()
-            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
-        let mut out = Vec::with_capacity(anchors.len());
-        for anchor in anchors {
-            let core_anchor = spiti_extension_core::TextAnchor {
-                start_cursor: anchor.start_cursor.clone(),
-                end_cursor: anchor.end_cursor.clone(),
-                exact: anchor.exact.clone(),
-                prefix: anchor.prefix.clone(),
-                suffix: anchor.suffix.clone(),
-                hint_utf16_start: anchor.hint_utf16_start,
-            };
-            let resolved = store
-                .resolve_anchor(&core_anchor)
-                .map_err(map_extension_error)?;
-            out.push(ResolvedTextAnchor {
-                status: match resolved.status {
-                    spiti_extension_core::AnchorStatus::Exact => {
-                        spiti_plugin_api::ResolvedAnchorStatus::Resolved
-                    }
-                    spiti_extension_core::AnchorStatus::Fuzzy => {
-                        spiti_plugin_api::ResolvedAnchorStatus::Fallback
-                    }
-                    spiti_extension_core::AnchorStatus::Orphaned => {
-                        spiti_plugin_api::ResolvedAnchorStatus::Orphaned
-                    }
-                },
-                utf16_start: resolved.utf16_start,
-                utf16_end: resolved.utf16_end,
-                exact: resolved.exact,
-            });
-        }
-        Ok(out)
-    }
-}
-
-impl spiti_extension_core::HeadlessCommandHandler for PadPlugin {
-    fn descriptors(&self) -> Vec<spiti_extension_core::CommandDescriptor> {
-        self.note_action_descriptors()
-            .into_iter()
-            .map(|desc| spiti_extension_core::CommandDescriptor {
-                id: format!("plugin.{PAD_PLUGIN_ID}.{}", desc.action_id),
-                title: desc.title,
-                description: desc.description,
-                scope: match desc.scope {
-                    CommandScope::App => spiti_extension_core::CommandScope::App,
-                    CommandScope::Window => spiti_extension_core::CommandScope::Window,
-                    CommandScope::Path => spiti_extension_core::CommandScope::Path,
-                },
-                execution_mode: match desc.execution_mode {
-                    CommandExecutionMode::Headless => {
-                        spiti_extension_core::CommandExecutionMode::Headless
-                    }
-                    CommandExecutionMode::Ui => spiti_extension_core::CommandExecutionMode::Ui,
-                },
-                input_schema: desc.input_schema,
-                produces_output: desc.produces_output,
-                output_fields: desc
-                    .output_fields
-                    .into_iter()
-                    .map(|field| spiti_extension_core::CommandOutputField {
-                        id: field.id,
-                        label: field.label,
-                        semantic_type: field.semantic_type,
-                        may_be_missing: field.may_be_missing,
-                    })
-                    .collect(),
-            })
-            .collect()
-    }
-
-    fn execute(
-        &self,
-        command_id: &str,
-        ctx: &spiti_extension_core::HeadlessCommandContext,
-        store: Option<&mut dyn spiti_extension_core::NoteSidecarStore>,
-        args: &BTreeMap<String, spiti_extension_core::CommandValue>,
-    ) -> Result<spiti_extension_core::CommandValue, spiti_extension_core::ExtensionError> {
-        let store = store.ok_or_else(|| {
-            spiti_extension_core::ExtensionError::InvalidInput(
-                "pad headless commands require a note sidecar store".into(),
-            )
-        })?;
-        let action_id = command_id
-            .strip_prefix("plugin.pad.")
-            .or_else(|| command_id.strip_prefix("pad."))
-            .unwrap_or(command_id);
-        let payload = serde_json::to_value(args)
-            .map_err(|e| spiti_extension_core::ExtensionError::InvalidInput(e.to_string()))?;
-        let note_ctx = PluginNoteActionContext {
-            group_id: ctx.group_id.clone(),
-            logical_path: ctx.logical_path.clone().unwrap_or_default(),
-            author: ctx.author.clone(),
-            role: ctx.role.clone(),
-            group_settings: None,
-            invocation_context: None,
-        };
-        let adapter = SidecarNoteStoreAdapter {
-            logical_path: note_ctx.logical_path.clone(),
-            inner: std::sync::Mutex::new(store),
-        };
-        let result = self
-            .invoke_note_action(&note_ctx, &adapter, action_id, &payload)
-            .map_err(map_plugin_error)?;
-        serde_json::from_value(result)
-            .map_err(|e| spiti_extension_core::ExtensionError::ProviderFailure(e.to_string()))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
-    use spiti_plugin_api::ResolvedAnchorStatus;
+    use spiti_extension_core::ResolvedAnchorStatus;
 
     use super::*;
 
@@ -1349,10 +1113,10 @@ mod tests {
 
     struct MemSnapshot<'a> {
         store: &'a MemStore,
-        entries: Vec<PluginNoteEntry>,
+        entries: Vec<SidecarEntry>,
     }
 
-    impl PluginNoteSnapshot for MemSnapshot<'_> {
+    impl NoteSidecarSnapshot for MemSnapshot<'_> {
         fn document_id(&self) -> Option<String> {
             Some(self.store.document_id.to_string())
         }
@@ -1361,46 +1125,50 @@ mod tests {
             Some("# Note\n\n😀 selected".into())
         }
 
-        fn entries(&self) -> &[PluginNoteEntry] {
+        fn entries(&self) -> &[SidecarEntry] {
             &self.entries
         }
 
-        fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, PluginError> {
+        fn create_text_anchor(&self, start: u32, end: u32) -> Result<TextAnchor, ExtensionError> {
             self.store.create_text_anchor(start, end)
         }
 
         fn resolve_text_anchors(
             &self,
             anchors: &[TextAnchor],
-        ) -> Result<Vec<ResolvedTextAnchor>, PluginError> {
+        ) -> Result<Vec<ResolvedTextAnchor>, ExtensionError> {
             self.store.resolve_text_anchors(anchors)
         }
     }
 
-    impl PluginNoteStore for MemStore {
+    impl NoteSidecarStore for MemStore {
         fn note_logical_path(&self) -> &str {
             "/projects/spec"
         }
-        fn read_entries(&self, _plugin_id: &str) -> Result<Vec<PluginNoteEntry>, PluginError> {
+        fn read_entries(&self, _plugin_id: &str) -> Result<Vec<SidecarEntry>, ExtensionError> {
             Ok(self
                 .entries
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(k, v)| PluginNoteEntry {
+                .map(|(k, v)| SidecarEntry {
                     key: k.clone(),
                     value_json: v.clone(),
                 })
                 .collect())
         }
-        fn read_entry(&self, _plugin_id: &str, key: &str) -> Result<Option<String>, PluginError> {
+        fn read_entry(
+            &self,
+            _plugin_id: &str,
+            key: &str,
+        ) -> Result<Option<String>, ExtensionError> {
             Ok(self.entries.lock().unwrap().get(key).cloned())
         }
         fn upsert_entries(
             &self,
             _plugin_id: &str,
-            entries: &[PluginNoteEntry],
-        ) -> Result<(), PluginError> {
+            entries: &[SidecarEntry],
+        ) -> Result<(), ExtensionError> {
             self.entries.lock().unwrap().extend(
                 entries
                     .iter()
@@ -1412,8 +1180,8 @@ mod tests {
         fn apply_conditional_patch(
             &self,
             plugin_id: &str,
-            prepare: &spiti_plugin_api::PrepareNotePatch<'_>,
-        ) -> Result<Value, PluginError> {
+            prepare: &spiti_extension_core::PrepareNotePatch<'_>,
+        ) -> Result<Value, ExtensionError> {
             let (patch, result) = prepare(&MemSnapshot {
                 store: self,
                 entries: self.read_entries(plugin_id)?,
@@ -1431,14 +1199,14 @@ mod tests {
             Ok(result)
         }
 
-        fn delete_entry(&self, _plugin_id: &str, key: &str) -> Result<bool, PluginError> {
+        fn delete_entry(&self, _plugin_id: &str, key: &str) -> Result<bool, ExtensionError> {
             Ok(self.entries.lock().unwrap().remove(key).is_some())
         }
         fn create_text_anchor(
             &self,
             utf16_start: u32,
             utf16_end: u32,
-        ) -> Result<TextAnchor, PluginError> {
+        ) -> Result<TextAnchor, ExtensionError> {
             Ok(TextAnchor {
                 start_cursor: vec![1],
                 end_cursor: vec![2],
@@ -1455,7 +1223,7 @@ mod tests {
         fn resolve_text_anchors(
             &self,
             anchors: &[TextAnchor],
-        ) -> Result<Vec<ResolvedTextAnchor>, PluginError> {
+        ) -> Result<Vec<ResolvedTextAnchor>, ExtensionError> {
             Ok(anchors
                 .iter()
                 .map(|a| ResolvedTextAnchor {
@@ -1472,7 +1240,7 @@ mod tests {
     fn highlight_and_comments_share_id_and_explicit_properties() {
         let plugin = PadPlugin::new();
         let store = MemStore::new();
-        let human = PluginNoteActionContext {
+        let human = NoteActionContext {
             group_id: "g1".into(),
             logical_path: "/projects/spec".into(),
             author: "Pablo".into(),
@@ -1480,12 +1248,12 @@ mod tests {
             group_settings: None,
             invocation_context: None,
         };
-        let agent = PluginNoteActionContext {
+        let agent = NoteActionContext {
             author: "Review agent".into(),
             role: "agent".into(),
             ..human.clone()
         };
-        let invoke = |ctx: &PluginNoteActionContext, action, payload: Value| {
+        let invoke = |ctx: &NoteActionContext, action, payload: Value| {
             plugin
                 .invoke_note_action(ctx, &store, action, &payload)
                 .unwrap()
@@ -1554,7 +1322,7 @@ mod tests {
     fn typed_questions_preserve_option_identity_across_scalar_kind_edits() {
         let plugin = PadPlugin::new();
         let store = MemStore::new();
-        let ctx = PluginNoteActionContext {
+        let ctx = NoteActionContext {
             group_id: "g1".into(),
             logical_path: "/projects/spec".into(),
             author: "Agent".into(),
@@ -1643,7 +1411,7 @@ mod tests {
         let plugin = PadPlugin::new();
         let store = MemStore::new();
         let replacement = MemStore::new();
-        let ctx = PluginNoteActionContext {
+        let ctx = NoteActionContext {
             group_id: "g1".into(),
             logical_path: "/projects/spec".into(),
             author: "Reviewer".into(),
@@ -1700,7 +1468,7 @@ mod tests {
     fn mixed_review_validates_all_entries_before_saving_and_retains_option_identity() {
         let plugin = PadPlugin::new();
         let store = MemStore::new();
-        let ctx = PluginNoteActionContext {
+        let ctx = NoteActionContext {
             group_id: "g1".into(),
             logical_path: "/projects/spec".into(),
             author: "Reviewer".into(),
@@ -1752,7 +1520,7 @@ mod tests {
             }),
         );
         assert!(
-            matches!(missing, Err(PluginError::InvalidAction(detail)) if detail.contains("deleted"))
+            matches!(missing, Err(ExtensionError::InvalidAction(detail)) if detail.contains("deleted"))
         );
         assert_eq!(store.read_entries(PAD_PLUGIN_ID).unwrap(), original);
 
@@ -1781,7 +1549,7 @@ mod tests {
     fn invalid_typed_question_inputs_leave_no_entries() {
         let plugin = PadPlugin::new();
         let store = MemStore::new();
-        let ctx = PluginNoteActionContext {
+        let ctx = NoteActionContext {
             group_id: "g1".into(),
             logical_path: "/projects/spec".into(),
             author: "Agent".into(),

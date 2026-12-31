@@ -3138,7 +3138,6 @@ dependencies = [
  "serde",
  "serde_json",
  "spiti-extension-core",
- "spiti-plugin-api",
  "spiti-plugin-mosaico",
  "spiti-plugin-pad",
  "tempfile",
@@ -4563,15 +4562,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spiti-plugin-api"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "spiti-plugin-mosaico"
 version = "0.1.0"
 dependencies = [
@@ -4597,7 +4587,6 @@ dependencies = [
  "serde",
  "serde_json",
  "spiti-extension-core",
- "spiti-plugin-api",
  "tempfile",
  "tokio",
 ]
@@ -4609,7 +4598,6 @@ dependencies = [
  "serde",
  "serde_json",
  "spiti-extension-core",
- "spiti-plugin-api",
  "uuid",
 ]
 

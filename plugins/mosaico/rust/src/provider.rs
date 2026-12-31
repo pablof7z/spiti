@@ -1,4 +1,4 @@
-//! `MosaicoPathProvider` implementing `spiti_plugin_api::PathProvider` over
+//! `MosaicoPathProvider` implementing `spiti_extension_core::PathProvider` over
 //! direct NIP-29 via Fava2.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -9,11 +9,24 @@ use fava_nip19::Nip19;
 use fava_primitives::{Event, PublicKey};
 use fava_simple_groups::SimpleGroupMetadata;
 use serde::{Deserialize, Serialize};
-use spiti_plugin_api::{
-    ArtifactPayload, NodeCapabilities, PathProvider, PluginError, PluginRevisionStream,
-    ProviderAction, ProviderActionResult, ProviderContext, StatusTone, VirtualNode, VirtualPage,
-    validate_rel_path,
+use spiti_extension_core::{
+    ExtensionError, JsonObject, MountContext, RevisionStream, StatusTone, VirtualMountProvider,
+    VirtualNode, VirtualPage, validate_rel_path,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MosaicoArtifact {
+    pub resource_kind: String,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MosaicoActionResult {
+    pub message: Option<String>,
+    pub updated_payload: Option<MosaicoArtifact>,
+}
 
 use crate::client::{
     CHAT_BACKFILL_LIMIT, MosaicoNip29Client, all_tag_values, ensure_hash_prefix, first_tag_value,
@@ -199,7 +212,7 @@ impl MosaicoPathProvider {
     pub fn load_catalog(
         &self,
         relay_override: Option<&str>,
-    ) -> Result<MosaicoCatalogDto, PluginError> {
+    ) -> Result<MosaicoCatalogDto, ExtensionError> {
         let opts = MosaicoMountOptions {
             relay: relay_override.map(ToString::to_string),
             ..MosaicoMountOptions::default()
@@ -262,14 +275,14 @@ impl MosaicoPathProvider {
         })
     }
 
-    fn parse_options(ctx: &ProviderContext) -> MosaicoMountOptions {
+    fn parse_options(ctx: &MountContext) -> MosaicoMountOptions {
         ctx.options.deserialize().unwrap_or_default()
     }
 
     fn load_profiles(
         &self,
         opts: &MosaicoMountOptions,
-    ) -> Result<HashMap<PublicKey, DecodedProfile>, PluginError> {
+    ) -> Result<HashMap<PublicKey, DecodedProfile>, ExtensionError> {
         let events = self.client.fetch_profiles(opts.relay.as_deref())?;
         Ok(decode_profiles_map(events))
     }
@@ -301,7 +314,7 @@ impl MosaicoPathProvider {
     fn load_statuses(
         &self,
         opts: &MosaicoMountOptions,
-    ) -> Result<HashMap<PublicKey, DecodedStatus>, PluginError> {
+    ) -> Result<HashMap<PublicKey, DecodedStatus>, ExtensionError> {
         let events = self.client.fetch_statuses(opts.relay.as_deref())?;
         Ok(decode_statuses_map(events))
     }
@@ -309,7 +322,7 @@ impl MosaicoPathProvider {
     fn load_channels(
         &self,
         opts: &MosaicoMountOptions,
-    ) -> Result<Vec<ResolvedChannel>, PluginError> {
+    ) -> Result<Vec<ResolvedChannel>, ExtensionError> {
         let metas = self.client.fetch_group_metadata(opts.relay.as_deref())?;
         Ok(resolve_channel_paths(&metas))
     }
@@ -319,7 +332,7 @@ impl MosaicoPathProvider {
         opts: &MosaicoMountOptions,
         profiles: &HashMap<PublicKey, DecodedProfile>,
         channels: &[ResolvedChannel],
-    ) -> Result<Vec<LiveSessionRecord>, PluginError> {
+    ) -> Result<Vec<LiveSessionRecord>, ExtensionError> {
         let statuses = self.load_statuses(opts)?;
         let status_pks: Vec<PublicKey> = statuses.keys().copied().collect();
         let profiles = self.hydrate_missing_profiles(opts, profiles, &status_pks);
@@ -397,7 +410,10 @@ impl MosaicoPathProvider {
         resolve_group_id_in_channels(channel_slug_or_hash, channels)
     }
 
-    fn channel_nodes(&self, opts: &MosaicoMountOptions) -> Result<Vec<VirtualNode>, PluginError> {
+    fn channel_nodes(
+        &self,
+        opts: &MosaicoMountOptions,
+    ) -> Result<Vec<VirtualNode>, ExtensionError> {
         let channels = self.load_channels(opts)?;
         let profiles = self.load_profiles(opts).unwrap_or_default();
         let sessions = self
@@ -440,7 +456,10 @@ impl MosaicoPathProvider {
             .collect())
     }
 
-    fn session_nodes(&self, opts: &MosaicoMountOptions) -> Result<Vec<VirtualNode>, PluginError> {
+    fn session_nodes(
+        &self,
+        opts: &MosaicoMountOptions,
+    ) -> Result<Vec<VirtualNode>, ExtensionError> {
         let channels = self.load_channels(opts).unwrap_or_default();
         let profiles = self.load_profiles(opts)?;
         let sessions = self.load_sessions(opts, &profiles, &channels)?;
@@ -480,7 +499,7 @@ impl MosaicoPathProvider {
         group_id: &str,
         limit: usize,
         profiles: &HashMap<PublicKey, DecodedProfile>,
-    ) -> Result<(Vec<FoldedChannelMessage>, RawFeedCursor), PluginError> {
+    ) -> Result<(Vec<FoldedChannelMessage>, RawFeedCursor), ExtensionError> {
         let events = self
             .client
             .fetch_channel_messages(opts.relay.as_deref(), group_id, limit)?;
@@ -496,7 +515,7 @@ impl MosaicoPathProvider {
         group_id: &str,
         limit: usize,
         profiles: &HashMap<PublicKey, DecodedProfile>,
-    ) -> Result<(Vec<MosaicoMessageDto>, RawFeedCursor), PluginError> {
+    ) -> Result<(Vec<MosaicoMessageDto>, RawFeedCursor), ExtensionError> {
         let (folded, cursor) =
             self.fetch_folded_channel_messages(opts, group_id, limit, profiles)?;
         Ok((folded.into_iter().map(|m| m.dto).collect(), cursor))
@@ -652,7 +671,7 @@ impl MosaicoPathProvider {
         target: MosaicoResourcePath<'_>,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<VirtualPage, PluginError> {
+    ) -> Result<VirtualPage, ExtensionError> {
         let all: Vec<VirtualNode> = match target {
             MosaicoResourcePath::Root => match opts.view {
                 MosaicoViewMode::All => vec![
@@ -700,7 +719,7 @@ impl MosaicoPathProvider {
         &self,
         opts: &MosaicoMountOptions,
         target: MosaicoResourcePath<'_>,
-    ) -> Result<ArtifactPayload, PluginError> {
+    ) -> Result<MosaicoArtifact, ExtensionError> {
         if matches!(target, MosaicoResourcePath::Root) {
             let channels = self.load_channels(opts).unwrap_or_default();
             let profiles = self.load_profiles(opts)?;
@@ -716,17 +735,12 @@ impl MosaicoPathProvider {
                 permanent_agents,
             };
             let bytes = serde_json::to_vec(&dto)
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-            return Ok(ArtifactPayload {
+                .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
+            return Ok(MosaicoArtifact {
                 resource_kind: "mosaico.roster".to_string(),
                 content_type: "application/json".to_string(),
                 bytes,
                 cursor: None,
-                capabilities: NodeCapabilities {
-                    readable: true,
-                    streamable: true,
-                    writable: true,
-                },
             });
         }
 
@@ -783,17 +797,12 @@ impl MosaicoPathProvider {
                 messages,
             };
             let bytes = serde_json::to_vec(&dto)
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-            return Ok(ArtifactPayload {
+                .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
+            return Ok(MosaicoArtifact {
                 resource_kind: "mosaico.session".to_string(),
                 content_type: "application/json".to_string(),
                 bytes,
                 cursor: Some(session_cursor),
-                capabilities: NodeCapabilities {
-                    readable: true,
-                    streamable: true,
-                    writable: true,
-                },
             });
         }
 
@@ -803,8 +812,8 @@ impl MosaicoPathProvider {
         ) {
             let page = self.list_target(opts, target, None, 200)?;
             let bytes = serde_json::to_vec(&page)
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-            return Ok(ArtifactPayload {
+                .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
+            return Ok(MosaicoArtifact {
                 resource_kind: if matches!(target, MosaicoResourcePath::ChannelIndex) {
                     "mosaico.channels_index".to_string()
                 } else {
@@ -813,30 +822,25 @@ impl MosaicoPathProvider {
                 content_type: "application/json".to_string(),
                 bytes,
                 cursor: None,
-                capabilities: NodeCapabilities {
-                    readable: true,
-                    streamable: false,
-                    writable: false,
-                },
             });
         }
 
-        Err(PluginError::NotFound(target.rel_path().into_owned()))
+        Err(ExtensionError::NotFound(target.rel_path().into_owned()))
     }
 }
 
-impl PathProvider for MosaicoPathProvider {
-    fn provider_id(&self) -> &'static str {
+impl VirtualMountProvider for MosaicoPathProvider {
+    fn module_id(&self) -> &'static str {
         "mosaico"
     }
 
     fn list_children(
         &self,
-        ctx: &ProviderContext,
+        ctx: &MountContext,
         rel_path: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Result<VirtualPage, PluginError> {
+    ) -> Result<VirtualPage, ExtensionError> {
         self.list_target(
             &Self::parse_options(ctx),
             MosaicoResourcePath::mounted(validate_rel_path(rel_path)?),
@@ -845,7 +849,7 @@ impl PathProvider for MosaicoPathProvider {
         )
     }
 
-    fn stat(&self, ctx: &ProviderContext, rel_path: &str) -> Result<VirtualNode, PluginError> {
+    fn stat(&self, ctx: &MountContext, rel_path: &str) -> Result<VirtualNode, ExtensionError> {
         let target = MosaicoResourcePath::mounted(validate_rel_path(rel_path)?);
         let opts = Self::parse_options(ctx);
         match target {
@@ -914,34 +918,50 @@ impl PathProvider for MosaicoPathProvider {
                 badge_text: None,
                 status_tone: None,
             }),
-            MosaicoResourcePath::Unknown(path) => Err(PluginError::NotFound(path.to_string())),
+            MosaicoResourcePath::Unknown(path) => Err(ExtensionError::NotFound(path.to_string())),
         }
     }
 
-    fn read(&self, ctx: &ProviderContext, rel_path: &str) -> Result<ArtifactPayload, PluginError> {
+    fn patch_mount_options(
+        &self,
+        original: &JsonObject,
+        current: &JsonObject,
+        edits_json: &str,
+    ) -> Result<JsonObject, ExtensionError> {
+        crate::mount_filters::patch_mount_options(original, current, edits_json)
+    }
+}
+
+impl MosaicoPathProvider {
+    pub fn read_mounted(
+        &self,
+        ctx: &MountContext,
+        rel_path: &str,
+    ) -> Result<MosaicoArtifact, ExtensionError> {
         self.read_target(
             &Self::parse_options(ctx),
             MosaicoResourcePath::mounted(validate_rel_path(rel_path)?),
         )
     }
 
-    fn open_stream(
+    pub fn open_mounted_stream(
         &self,
-        ctx: &ProviderContext,
+        ctx: &MountContext,
         rel_path: &str,
-    ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
+    ) -> Result<Box<dyn RevisionStream>, ExtensionError> {
         let target = MosaicoResourcePath::mounted(validate_rel_path(rel_path)?);
         self.open_target_stream(&Self::parse_options(ctx), target)
     }
 
-    fn invoke(
+    pub fn invoke_mounted(
         &self,
-        ctx: &ProviderContext,
+        ctx: &MountContext,
         rel_path: &str,
-        action: ProviderAction,
-    ) -> Result<ProviderActionResult, PluginError> {
+        action_id: &str,
+        payload_json: &str,
+    ) -> Result<MosaicoActionResult, ExtensionError> {
         let target = MosaicoResourcePath::mounted(validate_rel_path(rel_path)?);
-        let parsed = MosaicoProviderAction::decode_str(&action.action_id, &action.payload_json)?;
+        let parsed = MosaicoProviderAction::decode_str(action_id, payload_json)?;
         self.invoke_target(&Self::parse_options(ctx), target, parsed)
     }
 }
@@ -1585,11 +1605,13 @@ mod tests {
             Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
         ));
         let provider = MosaicoPathProvider::new(client);
-        let ctx = ProviderContext {
+        let ctx = MountContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options: spiti_plugin_api::JsonObject::from_json_str(r#"{"workspace":"household"}"#)
-                .unwrap(),
+            options: spiti_extension_core::JsonObject::from_json_str(
+                r#"{"workspace":"household"}"#,
+            )
+            .unwrap(),
         };
 
         let root = provider.list_children(&ctx, "", None, 50).unwrap();
@@ -1601,7 +1623,7 @@ mod tests {
         assert_eq!(channels.nodes[1].rel_path, "channels/household/android");
 
         // Exact channel filtering prevents #household/android messages leaking into #household
-        let payload = provider.read(&ctx, "channels/household").unwrap();
+        let payload = provider.read_mounted(&ctx, "channels/household").unwrap();
         let dto: MosaicoChannelPayloadDto = serde_json::from_slice(&payload.bytes).unwrap();
         assert_eq!(dto.channel, "#household");
         assert_eq!(dto.messages.len(), 1);
@@ -1609,7 +1631,7 @@ mod tests {
         assert_eq!(dto.messages[0].from, "quill-964-agy");
 
         // Roster includes both live sessions and permanent agents
-        let roster_payload = provider.read(&ctx, "").unwrap();
+        let roster_payload = provider.read_mounted(&ctx, "").unwrap();
         let roster: MosaicoRosterPayloadDto =
             serde_json::from_slice(&roster_payload.bytes).unwrap();
         assert_eq!(roster.sessions.len(), 1);
@@ -1619,13 +1641,11 @@ mod tests {
 
         // Write-back publishes signed kind:9 directly into NIP-29 group via Fava2
         let send_res = provider
-            .invoke(
+            .invoke_mounted(
                 &ctx,
                 "channels/household",
-                ProviderAction {
-                    action_id: "send_to_session".to_string(),
-                    payload_json: r#"{"target":"quill-964-agy","message":"ship it"}"#.to_string(),
-                },
+                "send_to_session",
+                r#"{"target":"quill-964-agy","message":"ship it"}"#,
             )
             .unwrap();
         assert!(send_res.message.is_some());
@@ -1786,15 +1806,17 @@ mod tests {
             Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
         ));
         let provider = MosaicoPathProvider::new(client);
-        let ctx = ProviderContext {
+        let ctx = MountContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options: spiti_plugin_api::JsonObject::from_json_str(r#"{"workspace":"household"}"#)
-                .unwrap(),
+            options: spiti_extension_core::JsonObject::from_json_str(
+                r#"{"workspace":"household"}"#,
+            )
+            .unwrap(),
         };
 
         // Initial read: q1 is unanswered, orphan answer remains visible.
-        let initial = provider.read(&ctx, "channels/household").unwrap();
+        let initial = provider.read_mounted(&ctx, "channels/household").unwrap();
         let initial_cursor = initial.cursor.clone().unwrap();
         let dto: MosaicoChannelPayloadDto = serde_json::from_slice(&initial.bytes).unwrap();
         assert_eq!(dto.messages.len(), 3);
@@ -1804,7 +1826,9 @@ mod tests {
 
         // Open live stream and wait for initial sync before pushing answers.
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let mut stream = provider.open_stream(&ctx, "channels/household").unwrap();
+        let mut stream = provider
+            .open_mounted_stream(&ctx, "channels/household")
+            .unwrap();
         assert_eq!(stream.initial_revision().unwrap(), None);
         let _initial_rev = rt
             .block_on(async {
@@ -1857,7 +1881,7 @@ mod tests {
                             .expect("stream error")
                             .expect("stream ended unexpectedly");
                         assert!(rev > 0);
-                        let snap = provider.read(&ctx, "channels/household").unwrap();
+                        let snap = provider.read_mounted(&ctx, "channels/household").unwrap();
                         let cur = snap.cursor.clone().unwrap();
                         if cur.starts_with("120:") {
                             let dto: MosaicoChannelPayloadDto =
@@ -1973,58 +1997,57 @@ mod tests {
             Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
         ));
         let provider = MosaicoPathProvider::new(client);
-        let ctx = ProviderContext {
+        let ctx = MountContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options: spiti_plugin_api::JsonObject::from_json_str(r#"{"workspace":"household"}"#)
-                .unwrap(),
+            options: spiti_extension_core::JsonObject::from_json_str(
+                r#"{"workspace":"household"}"#,
+            )
+            .unwrap(),
         };
 
         // 1. Validation failures: invalid option ID and duplicate question ID.
-        let bad_option = provider.invoke(
+        let bad_option = provider.invoke_mounted(
             &ctx,
             "channels/household",
-            ProviderAction {
-                action_id: "answer_question".to_string(),
-                payload_json: serde_json::json!({
-                    "question_event_id": q_root_id,
-                    "answers": [{"question_id": "deploy", "values": ["bogus"]}]
-                })
-                .to_string(),
-            },
+            "answer_question",
+            &serde_json::json!({
+                "question_event_id": q_root_id,
+                "answers": [{"question_id": "deploy", "values": ["bogus"]}]
+            })
+            .to_string(),
         );
-        assert!(matches!(bad_option, Err(PluginError::InvalidAction(_))));
+        assert!(matches!(bad_option, Err(ExtensionError::InvalidAction(_))));
 
-        let dup_question = provider.invoke(
+        let dup_question = provider.invoke_mounted(
             &ctx,
             "channels/household",
-            ProviderAction {
-                action_id: "answer_question".to_string(),
-                payload_json: serde_json::json!({
-                    "question_event_id": q_root_id,
-                    "answers": [
-                        {"question_id": "deploy", "values": ["yes"]},
-                        {"question_id": "deploy", "values": ["no"]}
-                    ]
-                })
-                .to_string(),
-            },
+            "answer_question",
+            &serde_json::json!({
+                "question_event_id": q_root_id,
+                "answers": [
+                    {"question_id": "deploy", "values": ["yes"]},
+                    {"question_id": "deploy", "values": ["no"]}
+                ]
+            })
+            .to_string(),
         );
-        assert!(matches!(dup_question, Err(PluginError::InvalidAction(_))));
+        assert!(matches!(
+            dup_question,
+            Err(ExtensionError::InvalidAction(_))
+        ));
 
         // 2. Answer from channels/household.
         let ch_res = provider
-            .invoke(
+            .invoke_mounted(
                 &ctx,
                 "channels/household",
-                ProviderAction {
-                    action_id: "answer_question".to_string(),
-                    payload_json: serde_json::json!({
-                        "question_event_id": q_root_id,
-                        "answers": [{"question_id": "deploy", "values": ["yes"]}]
-                    })
-                    .to_string(),
-                },
+                "answer_question",
+                &serde_json::json!({
+                    "question_event_id": q_root_id,
+                    "answers": [{"question_id": "deploy", "values": ["yes"]}]
+                })
+                .to_string(),
             )
             .unwrap();
         let ch_dto: MosaicoChannelPayloadDto =
@@ -2036,17 +2059,15 @@ mod tests {
 
         // 3. Answer question living in the SECOND channel (#household/android) via sessions/quill-964-agy.
         let sess_res = provider
-            .invoke(
+            .invoke_mounted(
                 &ctx,
                 "sessions/quill-964-agy",
-                ProviderAction {
-                    action_id: "answer_question".to_string(),
-                    payload_json: serde_json::json!({
-                        "question_event_id": q_android_id,
-                        "answers": [{"question_id": "deploy", "values": ["no"]}]
-                    })
-                    .to_string(),
-                },
+                "answer_question",
+                &serde_json::json!({
+                    "question_event_id": q_android_id,
+                    "answers": [{"question_id": "deploy", "values": ["no"]}]
+                })
+                .to_string(),
             )
             .unwrap();
         let sess_dto: MosaicoSessionPayloadDto =
@@ -2156,26 +2177,26 @@ mod tests {
             Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
         ));
         let provider = MosaicoPathProvider::new(client);
-        let ctx = ProviderContext {
+        let ctx = MountContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options: spiti_plugin_api::JsonObject::from_json_str(r#"{"workspace":"household"}"#)
-                .unwrap(),
+            options: spiti_extension_core::JsonObject::from_json_str(
+                r#"{"workspace":"household"}"#,
+            )
+            .unwrap(),
         };
 
         let long_answer = "x".repeat(3_995);
         let res = provider
-            .invoke(
+            .invoke_mounted(
                 &ctx,
                 "channels/household",
-                ProviderAction {
-                    action_id: "answer_question".to_string(),
-                    payload_json: serde_json::json!({
-                        "question_event_id": q_id,
-                        "answers": [{"question_id": "notes", "values": [long_answer]}]
-                    })
-                    .to_string(),
-                },
+                "answer_question",
+                &serde_json::json!({
+                    "question_event_id": q_id,
+                    "answers": [{"question_id": "notes", "values": [long_answer]}]
+                })
+                .to_string(),
             )
             .expect("3,995-char freeform answer should succeed with truncated content");
         assert!(res.message.is_some());
@@ -2254,15 +2275,19 @@ mod tests {
             Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
         ));
         let provider = MosaicoPathProvider::new(client);
-        let ctx = ProviderContext {
+        let ctx = MountContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options: spiti_plugin_api::JsonObject::from_json_str(r#"{"workspace":"household"}"#)
-                .unwrap(),
+            options: spiti_extension_core::JsonObject::from_json_str(
+                r#"{"workspace":"household"}"#,
+            )
+            .unwrap(),
         };
 
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let mut stream = provider.open_stream(&ctx, "channels/household").unwrap();
+        let mut stream = provider
+            .open_mounted_stream(&ctx, "channels/household")
+            .unwrap();
         assert_eq!(stream.initial_revision().unwrap(), None);
         let initial_rev = rt
             .block_on(async {
@@ -2272,7 +2297,7 @@ mod tests {
             .expect("stream error")
             .expect("stream ended unexpectedly");
 
-        let initial = provider.read(&ctx, "channels/household").unwrap();
+        let initial = provider.read_mounted(&ctx, "channels/household").unwrap();
         let initial_cursor = initial.cursor.clone().unwrap();
 
         // Answer arrives with ts=104 (< latest message ts=105, simulating clock skew).
@@ -2301,7 +2326,7 @@ mod tests {
             .expect("stream ended unexpectedly");
         assert!(next_rev > initial_rev);
 
-        let updated_artifact = provider.read(&ctx, "channels/household").unwrap();
+        let updated_artifact = provider.read_mounted(&ctx, "channels/household").unwrap();
         let updated_cursor = updated_artifact.cursor.clone().unwrap();
         assert_ne!(updated_cursor, initial_cursor);
 
@@ -2377,13 +2402,13 @@ mod tests {
             Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
         ));
         let provider = MosaicoPathProvider::new(client);
-        let ctx = ProviderContext {
+        let ctx = MountContext {
             group_id: "g1".to_string(),
             mount_id: "m1".to_string(),
-            options: spiti_plugin_api::JsonObject::empty(),
+            options: spiti_extension_core::JsonObject::empty(),
         };
 
-        let artifact = provider.read(&ctx, "channels/digdig").unwrap();
+        let artifact = provider.read_mounted(&ctx, "channels/digdig").unwrap();
         let payload: MosaicoChannelPayloadDto = serde_json::from_slice(&artifact.bytes).unwrap();
         assert_eq!(payload.messages.len(), 2);
 
@@ -2467,7 +2492,7 @@ mod tests {
 
     async fn wait_for_session_properties(
         provider: &MosaicoPathProvider,
-        stream: &mut Box<dyn spiti_plugin_api::PluginRevisionStream>,
+        stream: &mut Box<dyn spiti_extension_core::RevisionStream>,
         handles: &[String],
         predicate: impl Fn(&MosaicoSessionPropertiesDeltaDto) -> bool,
     ) -> MosaicoSessionPropertiesDeltaDto {
@@ -2561,8 +2586,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
 
         let handles = vec!["@flint-138-agy".to_string(), "ember-agy".to_string()];
-        let mut init_stream =
-            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
+        let mut init_stream = plugin.open_session_roster_stream();
         let _ = init_stream.initial_revision().unwrap();
         let snap1 = rt.block_on(wait_for_session_properties(
             &provider,
@@ -2593,8 +2617,7 @@ mod tests {
             })
         );
 
-        let mut stream =
-            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
+        let mut stream = plugin.open_session_roster_stream();
         assert_eq!(stream.initial_revision().unwrap(), Some(snap1.revision));
 
         // Ordinary chat message (no questions/answers) must NOT bump roster_rev or wake waiters.
@@ -2761,8 +2784,7 @@ mod tests {
         let handles = vec!["flint-138-agy".to_string()];
         let rt = tokio::runtime::Runtime::new().unwrap();
 
-        let mut init_stream =
-            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
+        let mut init_stream = plugin.open_session_roster_stream();
         let _ = init_stream.initial_revision().unwrap();
         let initial = rt.block_on(wait_for_session_properties(
             &provider,
@@ -2780,8 +2802,7 @@ mod tests {
             Some(false)
         );
 
-        let mut stream =
-            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
+        let mut stream = plugin.open_session_roster_stream();
         assert_eq!(stream.initial_revision().unwrap(), Some(initial.revision));
 
         // 1. Question arrival wakes waiter.
@@ -2974,8 +2995,7 @@ mod tests {
         let provider = MosaicoPathProvider::new(client);
         let handles = vec!["slug-only-agy".to_string()];
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let mut stream =
-            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
+        let mut stream = plugin.open_session_roster_stream();
         let _ = stream.initial_revision().unwrap();
         let snap = rt.block_on(wait_for_session_properties(
             &provider,
@@ -3146,8 +3166,7 @@ mod tests {
         );
 
         // Once the relay answers the held REQ and delivers EOSE, the session becomes complete.
-        let mut stream =
-            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
+        let mut stream = plugin.open_session_roster_stream();
         let _ = stream.initial_revision().unwrap();
         mock_relay.silent(false);
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -3223,8 +3242,7 @@ mod tests {
         let handles = vec!["flint-138-agy".to_string()];
         let rt = tokio::runtime::Runtime::new().unwrap();
 
-        let mut init_stream =
-            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
+        let mut init_stream = plugin.open_session_roster_stream();
         let _ = init_stream.initial_revision().unwrap();
         let initial = rt.block_on(wait_for_session_properties(
             &provider,
@@ -3265,8 +3283,7 @@ mod tests {
             })
             .count();
 
-        let mut stream =
-            spiti_plugin_api::SpitiRustPlugin::open_stream(&plugin, "session_roster", "").unwrap();
+        let mut stream = plugin.open_session_roster_stream();
         assert_eq!(stream.initial_revision().unwrap(), Some(initial.revision));
 
         // Simulate relay sending CLOSED on the already-synced channel subscription.

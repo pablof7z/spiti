@@ -48,6 +48,8 @@ dependencies {
     implementation(project(":core-domain"))
     implementation(project(":core-peer"))
     implementation(project(":spiti-plugin-kit"))
+    implementation(project(":plugin-mosaico"))
+    implementation(project(":plugin-pad"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -89,5 +91,3 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.espresso.core)
 }
-
-apply(from = "generated-plugins.gradle.kts")

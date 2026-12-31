@@ -32,7 +32,7 @@ use fava_simple_groups::{
     KIND_SIMPLE_GROUP_METADATA, SimpleGroup, SimpleGroupMetadata, SimpleGroupPublish,
 };
 use fava_transport_websocket::WebSocketTransport;
-use spiti_plugin_api::PluginError;
+use spiti_extension_core::ExtensionError;
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{Notify, oneshot, watch};
 
@@ -125,7 +125,7 @@ pub(crate) struct SyncedSubscription {
 }
 
 impl SyncedSubscription {
-    pub(crate) async fn wait_initial_sync(&self, timeout: Duration) -> Result<(), PluginError> {
+    pub(crate) async fn wait_initial_sync(&self, timeout: Duration) -> Result<(), ExtensionError> {
         self.check_closed()?;
         if self.eose.load(Ordering::Acquire) {
             return Ok(());
@@ -138,7 +138,7 @@ impl SyncedSubscription {
         let _ = tokio::time::timeout(timeout, notified).await;
         self.check_closed()?;
         if !self.eose.load(Ordering::Acquire) {
-            return Err(PluginError::ProviderFailure(
+            return Err(ExtensionError::ProviderFailure(
                 "Mosaico relay timed out waiting for EOSE".to_string(),
             ));
         }
@@ -153,9 +153,9 @@ impl SyncedSubscription {
         self.closed_reason.lock().ok().and_then(|g| g.clone())
     }
 
-    pub(crate) fn check_closed(&self) -> Result<(), PluginError> {
+    pub(crate) fn check_closed(&self) -> Result<(), ExtensionError> {
         if let Some(reason) = self.closed_reason() {
-            return Err(PluginError::ProviderFailure(format!(
+            return Err(ExtensionError::ProviderFailure(format!(
                 "Mosaico relay closed subscription: {reason}"
             )));
         }
@@ -257,7 +257,7 @@ impl RelaySession {
         }
     }
 
-    pub(crate) fn query_cached_groups(&self) -> Result<Vec<SimpleGroupMetadata>, PluginError> {
+    pub(crate) fn query_cached_groups(&self) -> Result<Vec<SimpleGroupMetadata>, ExtensionError> {
         let events = self
             .fava
             .query(
@@ -267,7 +267,9 @@ impl RelaySession {
             )
             .only_on_relays([self.relay.clone()])
             .get()
-            .map_err(|e| PluginError::ProviderFailure(format!("Fava2 group query failed: {e}")))?;
+            .map_err(|e| {
+                ExtensionError::ProviderFailure(format!("Fava2 group query failed: {e}"))
+            })?;
 
         let mut latest_by_id: HashMap<String, (u64, SimpleGroupMetadata)> = HashMap::new();
         for ev in events {
@@ -287,15 +289,17 @@ impl RelaySession {
         Ok(out)
     }
 
-    pub(crate) fn query_cached_profiles(&self) -> Result<Vec<Arc<Event>>, PluginError> {
+    pub(crate) fn query_cached_profiles(&self) -> Result<Vec<Arc<Event>>, ExtensionError> {
         self.fava
             .query(Filter::new().kinds(KIND_PROFILE).limit(CACHE_QUERY_LIMIT))
             .only_on_relays([self.relay.clone()])
             .get()
-            .map_err(|e| PluginError::ProviderFailure(format!("Fava2 profile query failed: {e}")))
+            .map_err(|e| {
+                ExtensionError::ProviderFailure(format!("Fava2 profile query failed: {e}"))
+            })
     }
 
-    pub(crate) fn query_cached_statuses(&self) -> Result<Vec<Arc<Event>>, PluginError> {
+    pub(crate) fn query_cached_statuses(&self) -> Result<Vec<Arc<Event>>, ExtensionError> {
         self.fava
             .query(
                 Filter::new()
@@ -305,7 +309,7 @@ impl RelaySession {
             )
             .only_on_relays([self.relay.clone()])
             .get()
-            .map_err(|e| PluginError::ProviderFailure(format!("Fava2 status query failed: {e}")))
+            .map_err(|e| ExtensionError::ProviderFailure(format!("Fava2 status query failed: {e}")))
     }
 
     fn bump_sub_change(&self) {
@@ -392,7 +396,7 @@ impl RelaySession {
     fn ensure_sub_on_runtime(
         self: &Arc<Self>,
         key: &BackoffKey,
-    ) -> Result<Option<Arc<SyncedSubscription>>, PluginError> {
+    ) -> Result<Option<Arc<SyncedSubscription>>, ExtensionError> {
         if self.is_shutdown() {
             return Ok(None);
         }
@@ -418,7 +422,7 @@ impl RelaySession {
         }
         let outcome = {
             let Ok(lifecycle) = self.lifecycle.lock() else {
-                return Err(PluginError::ProviderFailure(
+                return Err(ExtensionError::ProviderFailure(
                     "Retry lifecycle lock poisoned".to_string(),
                 ));
             };
@@ -428,7 +432,9 @@ impl RelaySession {
                 match key {
                     BackoffKey::Base(kind) => {
                         let mut slot = self.base_slot(*kind).lock().map_err(|_| {
-                            PluginError::ProviderFailure("Base sub slot lock poisoned".to_string())
+                            ExtensionError::ProviderFailure(
+                                "Base sub slot lock poisoned".to_string(),
+                            )
                         })?;
                         if let Some(existing) =
                             slot.as_ref().filter(|s| s.closed_reason().is_none())
@@ -443,7 +449,7 @@ impl RelaySession {
                     }
                     BackoffKey::Channel(gid) => {
                         let mut map = self.channels.lock().map_err(|_| {
-                            PluginError::ProviderFailure("Channel map lock poisoned".to_string())
+                            ExtensionError::ProviderFailure("Channel map lock poisoned".to_string())
                         })?;
                         if let Some(existing) = map.get(gid).filter(|s| s.closed_reason().is_none())
                         {
@@ -540,7 +546,7 @@ impl Drop for RelaySession {
 
 #[derive(Clone)]
 struct ResolvedDefaultConfig {
-    default_relay_url: Result<String, PluginError>,
+    default_relay_url: Result<String, ExtensionError>,
     signer: Option<Arc<LocalSigner>>,
 }
 
@@ -554,7 +560,7 @@ struct DefaultsCacheKey {
     env_mosaico: Option<String>,
 }
 
-type DefaultsCacheSlot = Arc<OnceLock<Result<ResolvedDefaultConfig, PluginError>>>;
+type DefaultsCacheSlot = Arc<OnceLock<Result<ResolvedDefaultConfig, ExtensionError>>>;
 
 #[derive(Default)]
 struct DefaultsCacheState {
@@ -597,9 +603,9 @@ impl ClientInner {
 
     fn prepare_defaults_slot(
         &self,
-    ) -> Result<(MosaicoLocalConfig, DefaultsCacheKey, DefaultsCacheSlot), PluginError> {
+    ) -> Result<(MosaicoLocalConfig, DefaultsCacheKey, DefaultsCacheSlot), ExtensionError> {
         let mut cache = self.resolved_defaults.lock().map_err(|_| {
-            PluginError::ProviderFailure("Mosaico defaults cache lock poisoned".to_string())
+            ExtensionError::ProviderFailure("Mosaico defaults cache lock poisoned".to_string())
         })?;
         let local_cfg = self.local_config();
         let env_relay = if local_cfg.relay.is_none() {
@@ -648,7 +654,7 @@ impl ClientInner {
         &self,
         local_cfg: &MosaicoLocalConfig,
         slot: &DefaultsCacheSlot,
-    ) -> Result<ResolvedDefaultConfig, PluginError> {
+    ) -> Result<ResolvedDefaultConfig, ExtensionError> {
         slot.get_or_init(|| {
             let default_relay_url = resolve_relay_url(None, local_cfg);
             let signer = resolve_signer(local_cfg)?.map(Arc::new);
@@ -665,7 +671,7 @@ impl ClientInner {
         &self,
         cache_key: &DefaultsCacheKey,
         slot: &DefaultsCacheSlot,
-        result: &Result<ResolvedDefaultConfig, PluginError>,
+        result: &Result<ResolvedDefaultConfig, ExtensionError>,
     ) {
         // Never permanently cache a missing/invalid relay or signer error; evict the failed
         // slot so creating or repairing `~/.mosaico/config.json` recovers on the next call.
@@ -687,7 +693,7 @@ impl ClientInner {
     }
 
     #[cfg(test)]
-    fn resolve_defaults(&self) -> Result<ResolvedDefaultConfig, PluginError> {
+    fn resolve_defaults(&self) -> Result<ResolvedDefaultConfig, ExtensionError> {
         let (local_cfg, cache_key, slot) = self.prepare_defaults_slot()?;
         let result = self.init_defaults_slot(&local_cfg, &slot);
         self.evict_failed_defaults_slot(&cache_key, &slot, &result);
@@ -696,7 +702,7 @@ impl ClientInner {
 
     async fn resolve_defaults_async(
         self: &Arc<Self>,
-    ) -> Result<ResolvedDefaultConfig, PluginError> {
+    ) -> Result<ResolvedDefaultConfig, ExtensionError> {
         let (local_cfg, cache_key, slot) = self.prepare_defaults_slot()?;
         let result = if let Some(cached) = slot.get() {
             cached.clone()
@@ -706,16 +712,16 @@ impl ClientInner {
             tokio::task::spawn_blocking(move || this.init_defaults_slot(&local_cfg, &slot_for_init))
                 .await
                 .map_err(|_| {
-                    PluginError::ProviderFailure("Mosaico defaults task failed".to_string())
+                    ExtensionError::ProviderFailure("Mosaico defaults task failed".to_string())
                 })?
         };
         self.evict_failed_defaults_slot(&cache_key, &slot, &result);
         result
     }
 
-    fn runtime(&self) -> Result<Arc<Runtime>, PluginError> {
+    fn runtime(&self) -> Result<Arc<Runtime>, ExtensionError> {
         let mut guard = self.runtime.lock().map_err(|_| {
-            PluginError::ProviderFailure("Mosaico runtime lock poisoned".to_string())
+            ExtensionError::ProviderFailure("Mosaico runtime lock poisoned".to_string())
         })?;
         if let Some(rt) = guard.as_ref() {
             return Ok(Arc::clone(rt));
@@ -726,7 +732,7 @@ impl ClientInner {
             .enable_all()
             .build()
             .map_err(|e| {
-                PluginError::ProviderFailure(format!("Failed to start Mosaico runtime: {e}"))
+                ExtensionError::ProviderFailure(format!("Failed to start Mosaico runtime: {e}"))
             })?;
         let rt = Arc::new(rt);
         *guard = Some(Arc::clone(&rt));
@@ -737,7 +743,7 @@ impl ClientInner {
         self: &Arc<Self>,
         rt_handle: Handle,
         mount_relay: Option<&str>,
-    ) -> Result<Arc<RelaySession>, PluginError> {
+    ) -> Result<Arc<RelaySession>, ExtensionError> {
         for _attempt in 0..MAX_SESSION_BUILD_ATTEMPTS {
             let gen_before = *self.config_gen.borrow();
             let defaults = self.resolve_defaults_async().await?;
@@ -746,7 +752,7 @@ impl ClientInner {
                 None => defaults.default_relay_url?,
             };
             let relay = RelayUrl::parse(&relay_url_str).map_err(|e| {
-                PluginError::InvalidConfig(format!(
+                ExtensionError::InvalidConfig(format!(
                     "Invalid Mosaico relay URL `{relay_url_str}`: {e}"
                 ))
             })?;
@@ -756,7 +762,7 @@ impl ClientInner {
 
             {
                 let guard = self.sessions.lock().map_err(|_| {
-                    PluginError::ProviderFailure("Mosaico session lock poisoned".to_string())
+                    ExtensionError::ProviderFailure("Mosaico session lock poisoned".to_string())
                 })?;
                 if *self.config_gen.borrow() != gen_before {
                     continue;
@@ -782,7 +788,7 @@ impl ClientInner {
             }
             let outcome = {
                 let mut guard = self.sessions.lock().map_err(|_| {
-                    PluginError::ProviderFailure("Mosaico session lock poisoned".to_string())
+                    ExtensionError::ProviderFailure("Mosaico session lock poisoned".to_string())
                 })?;
                 if *self.config_gen.borrow() != gen_before {
                     InstallOutcome::ConfigChanged
@@ -814,7 +820,7 @@ impl ClientInner {
                 }
             }
         }
-        Err(PluginError::ProviderFailure(
+        Err(ExtensionError::ProviderFailure(
             "Mosaico config changed repeatedly while connecting to relay".to_string(),
         ))
     }
@@ -824,7 +830,7 @@ impl ClientInner {
         rt_handle: Handle,
         mount_relay: Option<&str>,
         authors: Vec<PublicKey>,
-    ) -> Result<Vec<Arc<Event>>, PluginError> {
+    ) -> Result<Vec<Arc<Event>>, ExtensionError> {
         if authors.is_empty() {
             return Ok(Vec::new());
         }
@@ -833,7 +839,7 @@ impl ClientInner {
             .await?;
         let missing: Vec<PublicKey> = {
             let fetched = session.fetched_profile_authors.lock().map_err(|_| {
-                PluginError::ProviderFailure("Fetched profile authors lock poisoned".to_string())
+                ExtensionError::ProviderFailure("Fetched profile authors lock poisoned".to_string())
             })?;
             let mut dedup = HashSet::new();
             authors
@@ -847,7 +853,7 @@ impl ClientInner {
             let mut synced_pks = Vec::new();
             for chunk in missing.chunks(100) {
                 if session.is_shutdown() {
-                    return Err(PluginError::ProviderFailure(
+                    return Err(ExtensionError::ProviderFailure(
                         "Mosaico relay session shut down while fetching author profiles"
                             .to_string(),
                     ));
@@ -881,7 +887,7 @@ impl ClientInner {
             .only_on_relays([session.relay.clone()])
             .get()
             .map_err(|e| {
-                PluginError::ProviderFailure(format!("Fava2 author profile query failed: {e}"))
+                ExtensionError::ProviderFailure(format!("Fava2 author profile query failed: {e}"))
             })
     }
 }
@@ -1034,7 +1040,7 @@ impl MosaicoNip29Client {
             for gid in &group_ids {
                 let _ = session.ensure_sub_on_runtime(&BackoffKey::Channel(gid.clone()));
             }
-            Ok::<_, PluginError>(session.roster.delta(&handles_owned, since_revision))
+            Ok::<_, ExtensionError>(session.roster.delta(&handles_owned, since_revision))
         });
 
         match result {
@@ -1059,18 +1065,18 @@ impl MosaicoNip29Client {
     }
 
     #[cfg(test)]
-    fn resolve_defaults(&self) -> Result<ResolvedDefaultConfig, PluginError> {
+    fn resolve_defaults(&self) -> Result<ResolvedDefaultConfig, ExtensionError> {
         self.inner.resolve_defaults()
     }
 
-    fn runtime(&self) -> Result<Arc<Runtime>, PluginError> {
+    fn runtime(&self) -> Result<Arc<Runtime>, ExtensionError> {
         self.inner.runtime()
     }
 
     /// Executes an async future on the dedicated Mosaico Tokio runtime without
     /// calling `block_on` on the caller thread (safe even when called from an
     /// outer Tokio runtime).
-    fn run_async<F, T>(&self, fut: F) -> Result<T, PluginError>
+    fn run_async<F, T>(&self, fut: F) -> Result<T, ExtensionError>
     where
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
@@ -1081,11 +1087,12 @@ impl MosaicoNip29Client {
             let result = fut.await;
             let _ = tx.send(result);
         });
-        rx.recv()
-            .map_err(|_| PluginError::ProviderFailure("Mosaico runtime task cancelled".to_string()))
+        rx.recv().map_err(|_| {
+            ExtensionError::ProviderFailure("Mosaico runtime task cancelled".to_string())
+        })
     }
 
-    async fn spawn_oneshot<F, T>(&self, fut: F) -> Result<T, PluginError>
+    async fn spawn_oneshot<F, T>(&self, fut: F) -> Result<T, ExtensionError>
     where
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
@@ -1095,8 +1102,9 @@ impl MosaicoNip29Client {
         rt.spawn(async move {
             let _ = tx.send(fut.await);
         });
-        rx.await
-            .map_err(|_| PluginError::ProviderFailure("Mosaico runtime task cancelled".to_string()))
+        rx.await.map_err(|_| {
+            ExtensionError::ProviderFailure("Mosaico runtime task cancelled".to_string())
+        })
     }
 
     pub(crate) fn initial_sync_timeout(&self) -> Duration {
@@ -1106,7 +1114,7 @@ impl MosaicoNip29Client {
     pub(crate) async fn ensure_session_async(
         &self,
         mount_relay: Option<&str>,
-    ) -> Result<Arc<RelaySession>, PluginError> {
+    ) -> Result<Arc<RelaySession>, ExtensionError> {
         let inner = Arc::clone(&self.inner);
         let rt_handle = self.runtime()?.handle().clone();
         let mount_relay_owned = mount_relay.map(ToString::to_string);
@@ -1122,7 +1130,7 @@ impl MosaicoNip29Client {
         &self,
         session: &Arc<RelaySession>,
         kind: BaseSubKind,
-    ) -> Result<Option<Arc<SyncedSubscription>>, PluginError> {
+    ) -> Result<Option<Arc<SyncedSubscription>>, ExtensionError> {
         let session = Arc::clone(session);
         self.spawn_oneshot(async move { session.ensure_sub_on_runtime(&BackoffKey::Base(kind)) })
             .await?
@@ -1132,7 +1140,7 @@ impl MosaicoNip29Client {
         &self,
         session: &Arc<RelaySession>,
         group_id: &str,
-    ) -> Result<Option<Arc<SyncedSubscription>>, PluginError> {
+    ) -> Result<Option<Arc<SyncedSubscription>>, ExtensionError> {
         let session = Arc::clone(session);
         let key = BackoffKey::Channel(group_id.to_string());
         self.spawn_oneshot(async move { session.ensure_sub_on_runtime(&key) })
@@ -1143,7 +1151,7 @@ impl MosaicoNip29Client {
         &self,
         mount_relay: Option<&str>,
         authors: &[PublicKey],
-    ) -> Result<Vec<Arc<Event>>, PluginError> {
+    ) -> Result<Vec<Arc<Event>>, ExtensionError> {
         let inner = Arc::clone(&self.inner);
         let rt_handle = self.runtime()?.handle().clone();
         let mount_relay_owned = mount_relay.map(ToString::to_string);
@@ -1160,7 +1168,10 @@ impl MosaicoNip29Client {
         .await?
     }
 
-    fn ensure_session(&self, mount_relay: Option<&str>) -> Result<Arc<RelaySession>, PluginError> {
+    fn ensure_session(
+        &self,
+        mount_relay: Option<&str>,
+    ) -> Result<Arc<RelaySession>, ExtensionError> {
         let inner = Arc::clone(&self.inner);
         let rt_handle = self.runtime()?.handle().clone();
         let mount_relay_owned = mount_relay.map(ToString::to_string);
@@ -1176,7 +1187,7 @@ impl MosaicoNip29Client {
     pub(crate) fn query_cached_statuses_and_profiles(
         &self,
         mount_relay: Option<&str>,
-    ) -> Result<(Vec<Arc<Event>>, Vec<Arc<Event>>), PluginError> {
+    ) -> Result<(Vec<Arc<Event>>, Vec<Arc<Event>>), ExtensionError> {
         let session = self.ensure_session(mount_relay)?;
         let statuses = session.query_cached_statuses()?;
         let profiles = session.query_cached_profiles()?;
@@ -1187,7 +1198,7 @@ impl MosaicoNip29Client {
     pub fn fetch_group_metadata(
         &self,
         mount_relay: Option<&str>,
-    ) -> Result<Vec<SimpleGroupMetadata>, PluginError> {
+    ) -> Result<Vec<SimpleGroupMetadata>, ExtensionError> {
         let inner = Arc::clone(&self.inner);
         let rt_handle = self.runtime()?.handle().clone();
         let mount_relay_owned = mount_relay.map(ToString::to_string);
@@ -1198,7 +1209,7 @@ impl MosaicoNip29Client {
             let groups = session
                 .ensure_sub_on_runtime(&BackoffKey::Base(BaseSubKind::Groups))?
                 .ok_or_else(|| {
-                    PluginError::ProviderFailure(
+                    ExtensionError::ProviderFailure(
                         "Mosaico groups subscription temporarily unavailable".to_string(),
                     )
                 })?;
@@ -1219,7 +1230,7 @@ impl MosaicoNip29Client {
     pub fn fetch_profiles(
         &self,
         mount_relay: Option<&str>,
-    ) -> Result<Vec<Arc<Event>>, PluginError> {
+    ) -> Result<Vec<Arc<Event>>, ExtensionError> {
         let inner = Arc::clone(&self.inner);
         let rt_handle = self.runtime()?.handle().clone();
         let mount_relay_owned = mount_relay.map(ToString::to_string);
@@ -1230,7 +1241,7 @@ impl MosaicoNip29Client {
             let profiles = session
                 .ensure_sub_on_runtime(&BackoffKey::Base(BaseSubKind::Profiles))?
                 .ok_or_else(|| {
-                    PluginError::ProviderFailure(
+                    ExtensionError::ProviderFailure(
                         "Mosaico profiles subscription temporarily unavailable".to_string(),
                     )
                 })?;
@@ -1249,7 +1260,7 @@ impl MosaicoNip29Client {
         &self,
         mount_relay: Option<&str>,
         authors: &[PublicKey],
-    ) -> Result<Vec<Arc<Event>>, PluginError> {
+    ) -> Result<Vec<Arc<Event>>, ExtensionError> {
         if authors.is_empty() {
             return Ok(Vec::new());
         }
@@ -1272,7 +1283,7 @@ impl MosaicoNip29Client {
     pub fn fetch_statuses(
         &self,
         mount_relay: Option<&str>,
-    ) -> Result<Vec<Arc<Event>>, PluginError> {
+    ) -> Result<Vec<Arc<Event>>, ExtensionError> {
         let inner = Arc::clone(&self.inner);
         let rt_handle = self.runtime()?.handle().clone();
         let mount_relay_owned = mount_relay.map(ToString::to_string);
@@ -1283,7 +1294,7 @@ impl MosaicoNip29Client {
             let statuses = session
                 .ensure_sub_on_runtime(&BackoffKey::Base(BaseSubKind::Statuses))?
                 .ok_or_else(|| {
-                    PluginError::ProviderFailure(
+                    ExtensionError::ProviderFailure(
                         "Mosaico statuses subscription temporarily unavailable".to_string(),
                     )
                 })?;
@@ -1301,7 +1312,7 @@ impl MosaicoNip29Client {
         mount_relay: Option<&str>,
         group_id: &str,
         limit: usize,
-    ) -> Result<Vec<Arc<Event>>, PluginError> {
+    ) -> Result<Vec<Arc<Event>>, ExtensionError> {
         let inner = Arc::clone(&self.inner);
         let rt_handle = self.runtime()?.handle().clone();
         let mount_relay_owned = mount_relay.map(ToString::to_string);
@@ -1313,14 +1324,14 @@ impl MosaicoNip29Client {
             let ch_sub = session
                 .ensure_sub_on_runtime(&BackoffKey::Channel(group_id_owned.clone()))?
                 .ok_or_else(|| {
-                    PluginError::ProviderFailure(format!(
+                    ExtensionError::ProviderFailure(format!(
                         "Mosaico channel subscription `{group_id_owned}` temporarily unavailable"
                     ))
                 })?;
             ch_sub.wait_initial_sync(inner.initial_sync_timeout).await?;
 
             let h_tag = SingleLetterTag::from_char('h')
-                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+                .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
             let mut events = session
                 .fava
                 .query(
@@ -1332,7 +1343,7 @@ impl MosaicoNip29Client {
                 .only_on_relays([session.relay.clone()])
                 .get()
                 .map_err(|e| {
-                    PluginError::ProviderFailure(format!("Fava2 chat query failed: {e}"))
+                    ExtensionError::ProviderFailure(format!("Fava2 chat query failed: {e}"))
                 })?;
 
             events.sort_by_key(|e| (e.created_at.as_secs(), e.id));
@@ -1347,7 +1358,7 @@ impl MosaicoNip29Client {
         &self,
         mount_relay: Option<&str>,
         dispatch_event_id: &str,
-    ) -> Result<PublicKey, PluginError> {
+    ) -> Result<PublicKey, ExtensionError> {
         let session = self.ensure_session(mount_relay)?;
         let target_id = dispatch_event_id.to_string();
         let sync_timeout = self.inner.initial_sync_timeout;
@@ -1356,7 +1367,7 @@ impl MosaicoNip29Client {
             let deadline = tokio::time::Instant::now() + DISPATCH_ACK_TIMEOUT;
             loop {
                 if session.is_shutdown() {
-                    return Err(PluginError::ProviderFailure(
+                    return Err(ExtensionError::ProviderFailure(
                         "Mosaico relay session shut down while waiting for dispatch ACK"
                             .to_string(),
                     ));
@@ -1370,7 +1381,7 @@ impl MosaicoNip29Client {
                         let remaining =
                             deadline.saturating_duration_since(tokio::time::Instant::now());
                         if remaining.is_zero() {
-                            return Err(PluginError::ProviderFailure(format!(
+                            return Err(ExtensionError::ProviderFailure(format!(
                                 "Timed out waiting for spawned session ACK for dispatch {target_id}"
                             )));
                         }
@@ -1385,7 +1396,7 @@ impl MosaicoNip29Client {
                             let remaining =
                                 deadline.saturating_duration_since(tokio::time::Instant::now());
                             if remaining.is_zero() {
-                                return Err(PluginError::ProviderFailure(format!(
+                                return Err(ExtensionError::ProviderFailure(format!(
                                     "Timed out waiting for spawned session ACK for dispatch {target_id}"
                                 )));
                             }
@@ -1410,7 +1421,7 @@ impl MosaicoNip29Client {
                 };
 
                 if session.is_shutdown() {
-                    return Err(PluginError::ProviderFailure(
+                    return Err(ExtensionError::ProviderFailure(
                         "Mosaico relay session shut down while waiting for dispatch ACK"
                             .to_string(),
                     ));
@@ -1427,7 +1438,7 @@ impl MosaicoNip29Client {
                     .only_on_relays([session.relay.clone()])
                     .get()
                     .map_err(|e| {
-                        PluginError::ProviderFailure(format!("Fava2 status query failed: {e}"))
+                        ExtensionError::ProviderFailure(format!("Fava2 status query failed: {e}"))
                     })?;
 
                 for ev in events {
@@ -1438,7 +1449,7 @@ impl MosaicoNip29Client {
 
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
-                    return Err(PluginError::ProviderFailure(format!(
+                    return Err(ExtensionError::ProviderFailure(format!(
                         "Timed out waiting for spawned session ACK for dispatch {target_id}"
                     )));
                 }
@@ -1466,7 +1477,7 @@ impl MosaicoNip29Client {
         mount_relay: Option<&str>,
         group_id: &str,
         draft: EventBuilder,
-    ) -> Result<String, PluginError> {
+    ) -> Result<String, ExtensionError> {
         let inner = Arc::clone(&self.inner);
         let rt_handle = self.runtime()?.handle().clone();
         let mount_relay_owned = mount_relay.map(ToString::to_string);
@@ -1475,7 +1486,7 @@ impl MosaicoNip29Client {
         self.run_async(async move {
             let defaults = inner.resolve_defaults_async().await?;
             let signer = defaults.signer.ok_or_else(|| {
-                PluginError::CapabilityDenied(
+                ExtensionError::CapabilityDenied(
                     "No Nostr signing key configured in Settings → Nostr".to_string(),
                 )
             })?;
@@ -1484,7 +1495,7 @@ impl MosaicoNip29Client {
                 .await?;
             let group =
                 SimpleGroup::new(&group_id_owned, [session.relay.as_str()]).map_err(|e| {
-                    PluginError::InvalidAction(format!(
+                    ExtensionError::InvalidAction(format!(
                         "Invalid NIP-29 group `{group_id_owned}`: {e}"
                     ))
                 })?;
@@ -1495,7 +1506,9 @@ impl MosaicoNip29Client {
                 .publish(&fava, draft)
                 .with_session(Session::Signer(signer))
                 .start()
-                .map_err(|e| PluginError::ProviderFailure(format!("Fava2 publish failed: {e}")))?;
+                .map_err(|e| {
+                    ExtensionError::ProviderFailure(format!("Fava2 publish failed: {e}"))
+                })?;
 
             let Some(mut state_live) = fava.publication(pub_id) else {
                 return Ok(String::new());
@@ -1505,26 +1518,26 @@ impl MosaicoNip29Client {
             loop {
                 let snap = state_live.snapshot();
                 if let Some(err) = &snap.signing_error {
-                    return Err(PluginError::ProviderFailure(format!(
+                    return Err(ExtensionError::ProviderFailure(format!(
                         "Mosaico signing failed: {err}"
                     )));
                 }
                 if let Some(answer) = snap.record.answers.get(&relay) {
                     return match answer {
                         RelayAnswer::Accepted { .. } => Ok(snap.record.event.id.to_hex()),
-                        RelayAnswer::Refused { message } => Err(PluginError::ProviderFailure(
+                        RelayAnswer::Refused { message } => Err(ExtensionError::ProviderFailure(
                             format!("Relay refused event: {message}"),
                         )),
                     };
                 }
                 if snap.record.gave_up.contains(&relay) {
-                    return Err(PluginError::ProviderFailure(
+                    return Err(ExtensionError::ProviderFailure(
                         "Relay did not accept event before giving up".to_string(),
                     ));
                 }
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
-                    return Err(PluginError::ProviderFailure(
+                    return Err(ExtensionError::ProviderFailure(
                         "Timed out waiting for relay OK".to_string(),
                     ));
                 }
@@ -1532,7 +1545,7 @@ impl MosaicoNip29Client {
                     .await
                     .is_err()
                 {
-                    return Err(PluginError::ProviderFailure(
+                    return Err(ExtensionError::ProviderFailure(
                         "Timed out waiting for relay OK".to_string(),
                     ));
                 }
@@ -1541,10 +1554,10 @@ impl MosaicoNip29Client {
     }
 }
 
-fn resolve_signer(local_cfg: &MosaicoLocalConfig) -> Result<Option<LocalSigner>, PluginError> {
+fn resolve_signer(local_cfg: &MosaicoLocalConfig) -> Result<Option<LocalSigner>, ExtensionError> {
     match resolve_operator_nsec(local_cfg) {
         Ok(raw) => Ok(Some(parse_local_signer(&raw)?)),
-        Err(PluginError::CapabilityDenied(_)) => Ok(None),
+        Err(ExtensionError::CapabilityDenied(_)) => Ok(None),
         Err(other) => Err(other),
     }
 }
@@ -1556,7 +1569,7 @@ fn build_relay_session(
     transport_override: Option<Arc<dyn Transport>>,
     roster_rev_tx: Arc<watch::Sender<u64>>,
     rt_handle: Handle,
-) -> Result<Arc<RelaySession>, PluginError> {
+) -> Result<Arc<RelaySession>, ExtensionError> {
     let store = MemoryPublicationStore::new();
     let cache = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let pool = match transport_override {
@@ -1573,7 +1586,7 @@ fn build_relay_session(
     let fava = Fava::builder(store, cache, pool)
         .auth_policies([PreparedAuthPolicy::from(auth_policy)])
         .build()
-        .map_err(|e| PluginError::ProviderFailure(format!("Fava2 init failed: {e}")))?;
+        .map_err(|e| ExtensionError::ProviderFailure(format!("Fava2 init failed: {e}")))?;
 
     if let Some(local_signer) = signer {
         fava.log_in(Session::Signer(local_signer));
@@ -1719,7 +1732,7 @@ fn schedule_retry_locked(
 fn start_managed_sub(
     session: &Arc<RelaySession>,
     key: &BackoffKey,
-) -> Result<Arc<SyncedSubscription>, PluginError> {
+) -> Result<Arc<SyncedSubscription>, ExtensionError> {
     let eose = Arc::new(AtomicBool::new(false));
     let eose_notify = Arc::new(Notify::new());
     let (change_rev, _rx) = watch::channel(1u64);
@@ -1815,7 +1828,7 @@ fn start_managed_sub(
         }
         BackoffKey::Channel(gid) => {
             let group = SimpleGroup::new(gid, [session.relay.as_str()]).map_err(|e| {
-                PluginError::InvalidAction(format!("Invalid NIP-29 group `{gid}`: {e}"))
+                ExtensionError::InvalidAction(format!("Invalid NIP-29 group `{gid}`: {e}"))
             })?;
             group
                 .content_subscribe(&session.fava, move |filter| {

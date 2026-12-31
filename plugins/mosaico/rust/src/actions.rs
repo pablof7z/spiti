@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use spiti_plugin_api::{CommandInvocationContext, PluginError};
+use spiti_extension_core::{CommandInvocationContext, ExtensionError};
 
 /// One user-configured Mosaico Action stored in synced group plugin settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +80,7 @@ impl MosaicoActionProjection {
     pub fn apply_settings(
         &mut self,
         revision: u64,
-        settings: Option<&spiti_plugin_api::JsonObject>,
+        settings: Option<&spiti_extension_core::JsonObject>,
     ) {
         let parsed: MosaicoGroupSettings = settings
             .and_then(|obj| obj.deserialize().ok())
@@ -143,8 +143,8 @@ impl MosaicoActionProjection {
 pub(crate) fn mutate_actions_settings(
     mutation_id: &str,
     params_json: &str,
-    current: Option<&spiti_plugin_api::JsonObject>,
-) -> Result<Option<spiti_plugin_api::JsonObject>, PluginError> {
+    current: Option<&spiti_extension_core::JsonObject>,
+) -> Result<Option<spiti_extension_core::JsonObject>, ExtensionError> {
     let mut settings: MosaicoGroupSettings = current
         .and_then(|obj| obj.deserialize().ok())
         .unwrap_or_default();
@@ -152,7 +152,7 @@ pub(crate) fn mutate_actions_settings(
     match mutation_id {
         "upsert_action" => {
             let action: MosaicoAction = serde_json::from_str(params_json).map_err(|e| {
-                PluginError::InvalidAction(format!("invalid upsert_action params: {e}"))
+                ExtensionError::InvalidAction(format!("invalid upsert_action params: {e}"))
             })?;
             if let Some(slot) = settings
                 .actions
@@ -171,7 +171,7 @@ pub(crate) fn mutate_actions_settings(
                 action: MosaicoAction,
             }
             let params: RenameParams = serde_json::from_str(params_json).map_err(|e| {
-                PluginError::InvalidAction(format!("invalid rename_action params: {e}"))
+                ExtensionError::InvalidAction(format!("invalid rename_action params: {e}"))
             })?;
             if let Some(idx) = settings
                 .actions
@@ -189,23 +189,23 @@ pub(crate) fn mutate_actions_settings(
                 id: String,
             }
             let params: DeleteParams = serde_json::from_str(params_json).map_err(|e| {
-                PluginError::InvalidAction(format!("invalid delete_action params: {e}"))
+                ExtensionError::InvalidAction(format!("invalid delete_action params: {e}"))
             })?;
             settings
                 .actions
                 .retain(|a| !a.id.eq_ignore_ascii_case(&params.id));
         }
         other => {
-            return Err(PluginError::NotFound(format!(
+            return Err(ExtensionError::NotFound(format!(
                 "unsupported Mosaico settings mutation: {other}"
             )));
         }
     }
 
-    let value =
-        serde_json::to_value(&settings).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    let obj = spiti_plugin_api::JsonObject::from_value(value)
-        .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+    let value = serde_json::to_value(&settings)
+        .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
+    let obj = spiti_extension_core::JsonObject::from_value(value)
+        .map_err(|e| ExtensionError::ProviderFailure(e.to_string()))?;
     Ok(Some(obj))
 }
 
@@ -279,7 +279,7 @@ pub fn inspect_action(action: MosaicoAction) -> ActionInspection {
 pub(crate) fn inspect_invoked_action(
     action: MosaicoAction,
     has_selection: bool,
-) -> Result<ActionInspection, PluginError> {
+) -> Result<ActionInspection, ExtensionError> {
     let mut template = eval_selection_sections(&action.prompt, has_selection)?;
     if template.total_asks == 0 {
         template.asks.extend(standalone_ask(&action));
@@ -399,7 +399,7 @@ pub fn format_spiti_context_envelope(ctx: &ActionRenderContext) -> String {
 pub fn render_action(
     action: &MosaicoAction,
     ctx: &ActionRenderContext,
-) -> Result<String, PluginError> {
+) -> Result<String, ExtensionError> {
     let mut body = render_action_prompt(&action.prompt, ctx)?;
 
     // If the action declares a top-level `ask_question` (and didn't already embed `{ask:...}`),
@@ -419,7 +419,7 @@ pub fn render_action(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                PluginError::InvalidAction(format!(
+                ExtensionError::InvalidAction(format!(
                     "missing required input `ask_0` (`{q}`) for action prompt"
                 ))
             })?;
@@ -451,7 +451,7 @@ pub fn render_action(
 pub fn render_action_prompt(
     template: &str,
     ctx: &ActionRenderContext,
-) -> Result<String, PluginError> {
+) -> Result<String, ExtensionError> {
     let selection = ctx
         .selection
         .as_deref()
@@ -493,7 +493,7 @@ pub fn render_action_prompt(
             rest = after;
         } else if let Some(after_prefix) = candidate.strip_prefix("{ask:") {
             let Some(end) = after_prefix.find('}') else {
-                return Err(PluginError::InvalidAction(
+                return Err(ExtensionError::InvalidAction(
                     "unclosed `{ask:...}` placeholder in action prompt".to_string(),
                 ));
             };
@@ -520,7 +520,7 @@ pub fn render_action_prompt(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| {
-                        PluginError::InvalidAction(format!(
+                        ExtensionError::InvalidAction(format!(
                             "missing required input `{key}` (`{question}`) for action prompt"
                         ))
                     })?;
@@ -549,7 +549,7 @@ struct EvaluatedTemplate {
 fn eval_selection_sections(
     input: &str,
     has_selection: bool,
-) -> Result<EvaluatedTemplate, PluginError> {
+) -> Result<EvaluatedTemplate, ExtensionError> {
     const POS_OPEN: &str = "{{#selection}}";
     const NEG_OPEN: &str = "{{^selection}}";
     const CLOSE: &str = "{{/selection}}";
@@ -565,7 +565,7 @@ fn eval_selection_sections(
         segment: &str,
         keep: bool,
         evaluated: &mut EvaluatedTemplate,
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), ExtensionError> {
         let mut cursor = segment;
         while let Some(start) = cursor.find("{ask:") {
             if keep {
@@ -573,7 +573,7 @@ fn eval_selection_sections(
             }
             let after_prefix = &cursor[start + 5..];
             let Some(end) = after_prefix.find('}') else {
-                return Err(PluginError::InvalidAction(
+                return Err(ExtensionError::InvalidAction(
                     "unclosed `{ask:...}` placeholder in action prompt".to_string(),
                 ));
             };
@@ -625,7 +625,7 @@ fn eval_selection_sections(
         annotate_asks(&rest[..idx], true, &mut evaluated)?;
 
         if kind == 2 {
-            return Err(PluginError::InvalidAction(
+            return Err(ExtensionError::InvalidAction(
                 "unexpected closing tag `{{/selection}}` without matching opening tag".to_string(),
             ));
         }
@@ -637,13 +637,13 @@ fn eval_selection_sections(
         };
         let after_open = &rest[idx + open_tag.len()..];
         let Some(close_idx) = after_open.find(CLOSE) else {
-            return Err(PluginError::InvalidAction(format!(
+            return Err(ExtensionError::InvalidAction(format!(
                 "unclosed conditional section `{open_tag}` (missing `{CLOSE}`)"
             )));
         };
         let inner = &after_open[..close_idx];
         if inner.contains(POS_OPEN) || inner.contains(NEG_OPEN) {
-            return Err(PluginError::InvalidAction(format!(
+            return Err(ExtensionError::InvalidAction(format!(
                 "unclosed or nested conditional section inside `{open_tag}`"
             )));
         }
@@ -1030,7 +1030,7 @@ mod tests {
     #[test]
     fn action_projection_re_inspects_only_modified_action_on_single_edit() {
         let mut projection = MosaicoActionProjection::default();
-        let initial = spiti_plugin_api::JsonObject::from_json_str(
+        let initial = spiti_extension_core::JsonObject::from_json_str(
             r#"{"actions":[
                 {"id":"a1","title":"One","prompt":"Review {path}"},
                 {"id":"a2","title":"Two","prompt":"Fix {ask:what?}"},
