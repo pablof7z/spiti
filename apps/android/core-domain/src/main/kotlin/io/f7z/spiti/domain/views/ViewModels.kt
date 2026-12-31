@@ -3,9 +3,11 @@ package io.f7z.spiti.domain.views
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.HouseholdRoster
+import kotlinx.serialization.Serializable
 import java.util.Locale
 import java.util.UUID
 
+@Serializable
 enum class ViewPresentation(val rawValue: String, val label: String, val defaultIcon: String) {
     NOTES("notes", "Notes", "doc.text.magnifyingglass"),
     TODOS("todos", "Todos", "checklist"),
@@ -14,43 +16,48 @@ enum class ViewPresentation(val rawValue: String, val label: String, val default
     KANBAN("kanban", "Kanban", "rectangle.split.3x1"),
 }
 
+@Serializable
 enum class NotesViewLayout(val rawValue: String, val label: String) {
     LIST("list", "List"),
     CARDS("cards", "Cards"),
 }
 
+@Serializable
 enum class TodoViewLayout(val rawValue: String, val label: String) {
     NESTED("nested", "Nested"),
     GROUPED("grouped", "Grouped"),
     LIST("list", "List"),
 }
 
+@Serializable
 enum class CalendarViewLayout(val rawValue: String, val label: String) {
     MONTH("month", "Month"),
     AGENDA("agenda", "Agenda"),
 }
 
+@Serializable
 enum class FilterMatchMode(val rawValue: String, val label: String) {
     ALL("all", "All"),
     ANY("any", "Any"),
 }
 
+@Serializable
 sealed class FilterField {
-    data object Type : FilterField()
-    data object Status : FilterField()
-    data object Assigned : FilterField()
-    data object Mentions : FilterField()
-    data object Path : FilterField()
-    data object Tags : FilterField()
-    data object Due : FilterField()
-    data object Date : FilterField()
-    data object DateRange : FilterField()
-    data object CreatedAt : FilterField()
-    data object UpdatedAt : FilterField()
-    data object Presence : FilterField()
-    data object LastPresence : FilterField()
-    data object Text : FilterField()
-    data class Property(val key: String) : FilterField()
+    @Serializable data object Type : FilterField()
+    @Serializable data object Status : FilterField()
+    @Serializable data object Assigned : FilterField()
+    @Serializable data object Mentions : FilterField()
+    @Serializable data object Path : FilterField()
+    @Serializable data object Tags : FilterField()
+    @Serializable data object Due : FilterField()
+    @Serializable data object Date : FilterField()
+    @Serializable data object DateRange : FilterField()
+    @Serializable data object CreatedAt : FilterField()
+    @Serializable data object UpdatedAt : FilterField()
+    @Serializable data object Presence : FilterField()
+    @Serializable data object LastPresence : FilterField()
+    @Serializable data object Text : FilterField()
+    @Serializable data class Property(val key: String) : FilterField()
 
     val label: String
         get() = when (this) {
@@ -139,6 +146,7 @@ sealed class FilterField {
     }
 }
 
+@Serializable
 enum class FilterOperator(val rawValue: String, val label: String) {
     EQUALS("equals", "is"),
     NOT_EQUALS("notEquals", "is not"),
@@ -157,6 +165,7 @@ enum class FilterOperator(val rawValue: String, val label: String) {
         get() = this != EXISTS && this != IS_EMPTY
 }
 
+@Serializable
 enum class DateFilterPreset(val rawValue: String, val label: String) {
     OVERDUE("overdue", "Overdue"),
     TODAY("today", "Today"),
@@ -165,6 +174,7 @@ enum class DateFilterPreset(val rawValue: String, val label: String) {
     HAS_DATE("hasDate", "Has Date"),
 }
 
+@Serializable
 enum class RelativeDateUnit(val rawValue: String, val singularLabel: String) {
     MINUTES("minutes", "minute"),
     HOURS("hours", "hour"),
@@ -177,26 +187,29 @@ enum class RelativeDateUnit(val rawValue: String, val singularLabel: String) {
     fun label(amount: Int): String = if (kotlin.math.abs(amount) == 1) singularLabel else rawValue
 }
 
+@Serializable
 enum class RelativeDateDirection(val wireValue: String, val label: String) {
     AGO("ago", "ago"),
     FROM_NOW("in the future", "from now"),
 }
 
+@Serializable
 enum class DateWindowDirection(val label: String) {
     PAST("Past"),
     NEXT("Next"),
 }
 
+@Serializable
 sealed class FilterDateValue {
-    data class Absolute(val iso: String) : FilterDateValue()
-    data class RelativeDays(val days: Int) : FilterDateValue()
-    data class Relative(
+    @Serializable data class Absolute(val iso: String) : FilterDateValue()
+    @Serializable data class RelativeDays(val days: Int) : FilterDateValue()
+    @Serializable data class Relative(
         val amount: Int,
         val unit: RelativeDateUnit,
         val direction: RelativeDateDirection,
     ) : FilterDateValue()
-    data class Preset(val preset: DateFilterPreset) : FilterDateValue()
-    data class Window(val direction: DateWindowDirection, val days: Int) : FilterDateValue() {
+    @Serializable data class Preset(val preset: DateFilterPreset) : FilterDateValue()
+    @Serializable data class Window(val direction: DateWindowDirection, val days: Int) : FilterDateValue() {
         init { require(days > 0) }
     }
 
@@ -223,17 +236,18 @@ sealed class FilterDateValue {
         }
 }
 
+@Serializable
 sealed class FilterValue {
-    data class Str(val value: String) : FilterValue()
-    data class StringList(val values: List<String>) : FilterValue()
-    data class BoundedPaths(val paths: List<String>, val maxDepth: Int) : FilterValue() {
+    @Serializable data class Str(val value: String) : FilterValue()
+    @Serializable data class StringList(val values: List<String>) : FilterValue()
+    @Serializable data class BoundedPaths(val paths: List<String>, val maxDepth: Int) : FilterValue() {
         init { require(maxDepth > 0) }
 
         val depthLabel: String
             get() = if (maxDepth == 1) "Immediate Children" else "Up to $maxDepth Levels"
     }
-    data class DateVal(val value: FilterDateValue) : FilterValue()
-    data object None : FilterValue()
+    @Serializable data class DateVal(val value: FilterDateValue) : FilterValue()
+    @Serializable data object None : FilterValue()
 
     val stringValue: String
         get() = when (this) {
@@ -254,6 +268,7 @@ sealed class FilterValue {
         }
 }
 
+@Serializable
 data class FilterRule(
     val id: String = UUID.randomUUID().toString(),
     val field: FilterField,
@@ -261,6 +276,7 @@ data class FilterRule(
     val value: FilterValue = FilterValue.None,
 )
 
+@Serializable
 data class FilterGroup(
     val id: String = UUID.randomUUID().toString(),
     val match: FilterMatchMode = FilterMatchMode.ALL,
@@ -280,9 +296,10 @@ data class FilterGroup(
         }
 }
 
+@Serializable
 sealed class FilterNode {
-    data class Rule(val rule: FilterRule) : FilterNode()
-    data class Group(val group: FilterGroup) : FilterNode()
+    @Serializable data class Rule(val rule: FilterRule) : FilterNode()
+    @Serializable data class Group(val group: FilterGroup) : FilterNode()
 
     val id: String
         get() = when (this) {
