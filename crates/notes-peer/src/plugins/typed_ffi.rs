@@ -567,9 +567,15 @@ impl PadStore {
             role,
             None,
         )?;
-        serde_json::from_value(result.payload).map_err(|e| PadError::ProviderFailure {
-            detail: format!("failed to decode pad reply result: {e}"),
-        })
+        #[derive(Deserialize)]
+        struct WireReplyThreadResult {
+            thread: FfiPadThread,
+        }
+        let decoded: WireReplyThreadResult =
+            serde_json::from_value(result.payload).map_err(|e| PadError::ProviderFailure {
+                detail: format!("failed to decode pad reply result: {e}"),
+            })?;
+        Ok(decoded.thread)
     }
 
     pub fn create_question(

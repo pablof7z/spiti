@@ -330,7 +330,7 @@ class MosaicoClientBridge(
     private fun mapRoster(r: FfiMosaicoRosterPayload) = MosaicoRosterPayload(
         sessions = r.sessions.map(::mapSessionSummary),
         permanentAgents = r.permanentAgents.map {
-            MosaicoPermanentAgent(it.slug, it.harness, it.useCriteria, it.description)
+            MosaicoPermanentAgent(it.slug, it.harness, it.useCriteria, it.description.orEmpty())
         },
     )
 

@@ -392,13 +392,14 @@ class SpitiPluginHost(
     }
 
     fun editorAnnotationCard(
-        key: PluginScopedId,
+        pluginId: String,
+        decorationId: String,
         logicalPath: String,
         isFocused: Boolean,
         onDismiss: () -> Unit,
     ): (@Composable () -> Unit)? {
-        val ext = extensionHost.editor.extension(key.pluginId) ?: return null
-        return runPluginHookSafely(null) { ext.annotationCard(key.itemId, logicalPath, isFocused, onDismiss) }
+        val ext = extensionHost.editor.extension(pluginId) ?: return null
+        return runPluginHookSafely(null) { ext.annotationCard(decorationId, logicalPath, isFocused, onDismiss) }
     }
 
     fun editorOverlayView(
