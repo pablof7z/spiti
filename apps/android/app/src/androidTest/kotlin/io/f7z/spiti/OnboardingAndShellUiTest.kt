@@ -266,8 +266,10 @@ class OnboardingAndShellUiTest {
         composeRule.onNodeWithText("Discard draft").performClick()
         composeRule.waitUntil(10_000) {
             store.uiState.value.editorSaveIssue == null &&
-                store.uiState.value.destination.activeNotePath == "home.md"
+                store.uiState.value.destination == WorkspaceDestination.Home
         }
+        composeRule.runOnIdle { store.openNote("home.md") }
+        composeRule.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == "home.md" }
         assertTrue(path !in store.uiState.value.notesMap)
     }
 
