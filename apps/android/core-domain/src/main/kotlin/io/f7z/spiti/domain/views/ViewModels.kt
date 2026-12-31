@@ -3,91 +3,36 @@ package io.f7z.spiti.domain.views
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.HouseholdRoster
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.Transient
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
-import kotlinx.serialization.json.JsonDecoder
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonEncoder
 import java.util.Locale
 import java.util.UUID
 
-@Serializable
 enum class ViewPresentation(val rawValue: String, val label: String, val defaultIcon: String) {
-    @SerialName("notes")
     NOTES("notes", "Notes", "doc.text.magnifyingglass"),
-
-    @SerialName("todos")
     TODOS("todos", "Todos", "checklist"),
-
-    @SerialName("calendar")
     CALENDAR("calendar", "Calendar", "calendar"),
-
-    @SerialName("contacts")
     CONTACTS("contacts", "Contacts", "person.crop.circle"),
-
-    @SerialName("kanban")
-    KANBAN("kanban", "Kanban", "rectangle.split.3x1")
+    KANBAN("kanban", "Kanban", "rectangle.split.3x1"),
 }
 
-@Serializable
 enum class NotesViewLayout(val rawValue: String, val label: String) {
-    @SerialName("list")
     LIST("list", "List"),
-
-    @SerialName("cards")
-    CARDS("cards", "Cards")
+    CARDS("cards", "Cards"),
 }
 
-@Serializable(with = TodoViewLayoutSerializer::class)
 enum class TodoViewLayout(val rawValue: String, val label: String) {
     NESTED("nested", "Nested"),
     GROUPED("grouped", "Grouped"),
-    LIST("list", "List")
+    LIST("list", "List"),
 }
 
-object TodoViewLayoutSerializer : KSerializer<TodoViewLayout> {
-    override val descriptor: SerialDescriptor =
-        PrimitiveSerialDescriptor("TodoViewLayout", PrimitiveKind.STRING)
-
-    override fun deserialize(decoder: Decoder): TodoViewLayout {
-        val raw = decoder.decodeString().trim().lowercase(Locale.ROOT)
-        return when (raw) {
-            "nested" -> TodoViewLayout.NESTED
-            "grouped" -> TodoViewLayout.GROUPED
-            "list" -> TodoViewLayout.LIST
-            else -> throw SerializationException("Unknown TodoViewLayout: $raw")
-        }
-    }
-
-    override fun serialize(encoder: Encoder, value: TodoViewLayout) {
-        encoder.encodeString(value.rawValue)
-    }
-}
-
-@Serializable
 enum class CalendarViewLayout(val rawValue: String, val label: String) {
-    @SerialName("month")
     MONTH("month", "Month"),
-
-    @SerialName("agenda")
-    AGENDA("agenda", "Agenda")
+    AGENDA("agenda", "Agenda"),
 }
 
-@Serializable
 enum class FilterMatchMode(val rawValue: String, val label: String) {
-    @SerialName("all")
     ALL("all", "All"),
-
-    @SerialName("any")
-    ANY("any", "Any")
+    ANY("any", "Any"),
 }
 
 sealed class FilterField {
@@ -150,7 +95,7 @@ sealed class FilterField {
                 FilterOperator.IN_LIST,
                 FilterOperator.NOT_IN_LIST,
                 FilterOperator.IS_EMPTY,
-                FilterOperator.EXISTS
+                FilterOperator.EXISTS,
             )
             Mentions -> listOf(
                 FilterOperator.IN_LIST,
@@ -158,13 +103,13 @@ sealed class FilterField {
                 FilterOperator.EQUALS,
                 FilterOperator.NOT_EQUALS,
                 FilterOperator.IS_EMPTY,
-                FilterOperator.EXISTS
+                FilterOperator.EXISTS,
             )
             Path -> listOf(
                 FilterOperator.IN_LIST,
                 FilterOperator.NOT_IN_LIST,
                 FilterOperator.STARTS_WITH,
-                FilterOperator.NOT_EQUALS
+                FilterOperator.NOT_EQUALS,
             )
             Text -> listOf(FilterOperator.CONTAINS, FilterOperator.NOT_EQUALS)
             Presence -> listOf(FilterOperator.EXISTS, FilterOperator.IS_EMPTY)
@@ -175,161 +120,71 @@ sealed class FilterField {
                 FilterOperator.GREATER_THAN,
                 FilterOperator.EQUALS,
                 FilterOperator.EXISTS,
-                FilterOperator.IS_EMPTY
+                FilterOperator.IS_EMPTY,
             )
             is Property -> listOf(
                 FilterOperator.EQUALS,
                 FilterOperator.NOT_EQUALS,
                 FilterOperator.CONTAINS,
                 FilterOperator.EXISTS,
-                FilterOperator.IS_EMPTY
+                FilterOperator.IS_EMPTY,
             )
         }
 
     companion object {
         val standardFields: List<FilterField>
             get() = listOf(
-            Type, Status, Assigned, Mentions, Path, Tags, Due, Date, CreatedAt, UpdatedAt, Presence, LastPresence, Text
-        )
-
-        fun fromRawString(raw: String): FilterField = when (raw.lowercase(Locale.ROOT)) {
-            "type" -> Type
-            "status" -> Status
-            "assigned" -> Assigned
-            "mentions" -> Mentions
-            "path" -> Path
-            "tags" -> Tags
-            "due" -> Due
-            "date" -> Date
-            "date_range", "daterange", "date-range" -> DateRange
-            "created_at", "createdat" -> CreatedAt
-            "updated_at", "updatedat" -> UpdatedAt
-            "presence" -> Presence
-            "last_presence", "lastpresence" -> LastPresence
-            "text" -> Text
-            else -> if (raw.lowercase(Locale.ROOT).startsWith("property:")) {
-                Property(raw.drop("property:".length))
-            } else {
-                Property(raw)
-            }
-        }
+                Type, Status, Assigned, Mentions, Path, Tags, Due, Date, CreatedAt, UpdatedAt, Presence, LastPresence, Text,
+            )
     }
 }
 
-internal val FilterField.wireName: String
-    get() = when (this) {
-        FilterField.Type -> "type"
-        FilterField.Status -> "status"
-        FilterField.Assigned -> "assigned"
-        FilterField.Mentions -> "mentions"
-        FilterField.Path -> "path"
-        FilterField.Tags -> "tags"
-        FilterField.Due -> "due"
-        FilterField.Date -> "date"
-        FilterField.DateRange -> "date_range"
-        FilterField.CreatedAt -> "created_at"
-        FilterField.UpdatedAt -> "updated_at"
-        FilterField.Presence -> "presence"
-        FilterField.LastPresence -> "last_presence"
-        FilterField.Text -> "text"
-        is FilterField.Property -> "property:$key"
-    }
-
-@Serializable
 enum class FilterOperator(val rawValue: String, val label: String) {
-    @SerialName("equals")
     EQUALS("equals", "is"),
-
-    @SerialName("notEquals")
     NOT_EQUALS("notEquals", "is not"),
-
-    @SerialName("inList")
     IN_LIST("inList", "is any of"),
-
-    @SerialName("notInList")
     NOT_IN_LIST("notInList", "is none of"),
-
-    @SerialName("startsWith")
     STARTS_WITH("startsWith", "starts with"),
-
-    @SerialName("contains")
     CONTAINS("contains", "contains"),
-
-    @SerialName("lessThan")
     LESS_THAN("lessThan", "before"),
-
-    @SerialName("lessThanOrEqual")
     LESS_THAN_OR_EQUAL("lessThanOrEqual", "on or before"),
-
-    @SerialName("greaterThan")
     GREATER_THAN("greaterThan", "after"),
-
-    @SerialName("greaterThanOrEqual")
     GREATER_THAN_OR_EQUAL("greaterThanOrEqual", "on or after"),
-
-    @SerialName("exists")
     EXISTS("exists", "is set"),
-
-    @SerialName("isEmpty")
     IS_EMPTY("isEmpty", "is empty");
 
     val requiresValue: Boolean
         get() = this != EXISTS && this != IS_EMPTY
 }
 
-@Serializable
 enum class DateFilterPreset(val rawValue: String, val label: String) {
-    @SerialName("overdue")
     OVERDUE("overdue", "Overdue"),
-
-    @SerialName("today")
     TODAY("today", "Today"),
-
-    @SerialName("next7Days")
     NEXT_7_DAYS("next7Days", "Next 7 Days"),
-
-    @SerialName("past7Days")
     PAST_7_DAYS("past7Days", "Past 7 Days"),
-
-    @SerialName("hasDate")
-    HAS_DATE("hasDate", "Has Date");
-
-    companion object {
-        fun fromRaw(raw: String): DateFilterPreset? =
-            entries.firstOrNull { it.rawValue == raw }
-    }
+    HAS_DATE("hasDate", "Has Date"),
 }
 
-@Serializable
 enum class RelativeDateUnit(val rawValue: String, val singularLabel: String) {
-    @SerialName("minutes") MINUTES("minutes", "minute"),
-    @SerialName("hours") HOURS("hours", "hour"),
-    @SerialName("days") DAYS("days", "day"),
-    @SerialName("weeks") WEEKS("weeks", "week"),
-    @SerialName("months") MONTHS("months", "month");
+    MINUTES("minutes", "minute"),
+    HOURS("hours", "hour"),
+    DAYS("days", "day"),
+    WEEKS("weeks", "week"),
+    MONTHS("months", "month");
 
     val isSubDay: Boolean get() = this == MINUTES || this == HOURS
 
     fun label(amount: Int): String = if (kotlin.math.abs(amount) == 1) singularLabel else rawValue
-
-    companion object {
-        fun fromRaw(raw: String): RelativeDateUnit? =
-            entries.firstOrNull { it.rawValue.equals(raw.trim(), ignoreCase = true) }
-    }
 }
 
-@Serializable
 enum class RelativeDateDirection(val wireValue: String, val label: String) {
-    @SerialName("ago") AGO("ago", "ago"),
-    @SerialName("in the future") FROM_NOW("in the future", "from now");
+    AGO("ago", "ago"),
+    FROM_NOW("in the future", "from now"),
+}
 
-    companion object {
-        fun fromWire(raw: String): RelativeDateDirection? = when (raw.trim().lowercase(Locale.ROOT)) {
-            "ago" -> AGO
-            "in the future", "from now" -> FROM_NOW
-            else -> null
-        }
-    }
+enum class DateWindowDirection(val label: String) {
+    PAST("Past"),
+    NEXT("Next"),
 }
 
 sealed class FilterDateValue {
@@ -343,8 +198,6 @@ sealed class FilterDateValue {
     data class Preset(val preset: DateFilterPreset) : FilterDateValue()
     data class Window(val direction: DateWindowDirection, val days: Int) : FilterDateValue() {
         init { require(days > 0) }
-
-        val bounds: IntRange get() = if (direction == DateWindowDirection.PAST) -days..0 else 0..days
     }
 
     val displayLabel: String
@@ -368,12 +221,6 @@ sealed class FilterDateValue {
             is Preset -> preset.label
             is Window -> "${direction.label} $days ${if (days == 1) "day" else "days"}"
         }
-}
-
-@Serializable
-enum class DateWindowDirection(val label: String) {
-    @SerialName("past") PAST("Past"),
-    @SerialName("next") NEXT("Next"),
 }
 
 sealed class FilterValue {
@@ -411,14 +258,13 @@ data class FilterRule(
     val id: String = UUID.randomUUID().toString(),
     val field: FilterField,
     val op: FilterOperator,
-    val value: FilterValue = FilterValue.None
+    val value: FilterValue = FilterValue.None,
 )
 
-@Serializable(with = FilterGroupWireSerializer::class)
 data class FilterGroup(
     val id: String = UUID.randomUUID().toString(),
     val match: FilterMatchMode = FilterMatchMode.ALL,
-    val children: List<FilterNode> = emptyList()
+    val children: List<FilterNode> = emptyList(),
 ) {
     val isEmpty: Boolean get() = children.isEmpty()
 
@@ -432,22 +278,6 @@ data class FilterGroup(
                 is FilterNode.Group -> node.group.ruleCount
             }
         }
-}
-
-object FilterGroupWireSerializer : KSerializer<FilterGroup> {
-    override val descriptor: SerialDescriptor = JsonElement.serializer().descriptor
-
-    override fun deserialize(decoder: Decoder): FilterGroup {
-        val jsonDecoder = decoder as? JsonDecoder
-            ?: throw SerializationException("FilterGroup requires JSON")
-        return ViewQueryWire.decodeFilter(jsonDecoder.decodeJsonElement())
-    }
-
-    override fun serialize(encoder: Encoder, value: FilterGroup) {
-        val jsonEncoder = encoder as? JsonEncoder
-            ?: throw SerializationException("FilterGroup requires JSON")
-        jsonEncoder.encodeJsonElement(ViewQueryWire.encodeFilter(value))
-    }
 }
 
 sealed class FilterNode {
@@ -466,7 +296,6 @@ object ViewAssigneeToken {
     const val UNASSIGNED = "unassigned"
 }
 
-@Serializable
 data class WorkspaceView(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
@@ -483,8 +312,8 @@ data class WorkspaceView(
     val order: Int = 0,
     val extendsPath: String? = null,
     val kanbanConfig: KanbanBoardConfig? = null,
-    // Null represents a programmatically constructed, fully authored View.
-    @Transient val authoredOptions: Set<ViewDocument.Option>? = null,
+    val rowProperties: List<String>? = null,
+    val authoredOptions: Set<ViewDocument.Option>? = null,
 ) {
     val effectiveKanbanConfig: KanbanBoardConfig get() = kanbanConfig ?: KanbanBoardConfig.defaults
 
@@ -494,9 +323,7 @@ data class WorkspaceView(
     val systemIcon: String
         get() {
             val trimmed = icon?.trim()
-            if (trimmed.isNullOrEmpty() || emojiIcon != null) {
-                return viewAs.defaultIcon
-            }
+            if (trimmed.isNullOrEmpty() || emojiIcon != null) return viewAs.defaultIcon
             return trimmed
         }
 }
@@ -504,7 +331,7 @@ data class WorkspaceView(
 data class ViewSidebarSummary(
     val view: WorkspaceView,
     val matchingCount: Int,
-    val hasUnread: Boolean
+    val hasUnread: Boolean,
 ) {
     val id: String get() = view.id
 }
@@ -541,16 +368,14 @@ object ViewRuleFormatter {
                         when {
                             hasUnassigned && people.isEmpty() -> "Assigned to someone"
                             !hasUnassigned && people.isNotEmpty() -> "Not assigned to ${joinWithOr(people)}"
-                            hasUnassigned && people.isNotEmpty() ->
-                                "Assigned to someone other than ${joinWithOr(people)}"
+                            hasUnassigned && people.isNotEmpty() -> "Assigned to someone other than ${joinWithOr(people)}"
                             else -> "Anyone"
                         }
                     } else {
                         when {
                             hasUnassigned && people.isEmpty() -> "Unassigned"
                             !hasUnassigned && people.isNotEmpty() -> "Assigned to ${joinWithOr(people)}"
-                            hasUnassigned && people.isNotEmpty() ->
-                                "Unassigned or assigned to ${joinWithOr(people)}"
+                            hasUnassigned && people.isNotEmpty() -> "Unassigned or assigned to ${joinWithOr(people)}"
                             else -> "Anyone"
                         }
                     }
@@ -569,9 +394,8 @@ object ViewRuleFormatter {
 
             FilterField.Type -> {
                 val labels = rule.value.listValue.map(::displayTypeName)
-                if (labels.isEmpty()) {
-                    "All types"
-                } else {
+                if (labels.isEmpty()) "All types"
+                else {
                     val joined = joinWithOr(labels)
                     if (isNegated) "Not $joined" else joined.replaceFirstChar { it.uppercaseChar() }
                 }
@@ -593,9 +417,8 @@ object ViewRuleFormatter {
 
             FilterField.Path -> {
                 val paths = rule.value.listValue
-                if (paths.isEmpty()) {
-                    "Anywhere"
-                } else {
+                if (paths.isEmpty()) "Anywhere"
+                else {
                     val joined = joinWithOr(paths)
                     val prefix = if (isNegated) "Not in $joined" else "In $joined"
                     val boundedPaths = rule.value as? FilterValue.BoundedPaths
@@ -617,7 +440,9 @@ object ViewRuleFormatter {
                 else -> "Has active presence"
             }
 
-            FilterField.Due, FilterField.Date, FilterField.DateRange, FilterField.CreatedAt, FilterField.UpdatedAt, FilterField.LastPresence -> {
+            FilterField.Due, FilterField.Date, FilterField.DateRange,
+            FilterField.CreatedAt, FilterField.UpdatedAt, FilterField.LastPresence,
+            -> {
                 val fieldName = when (rule.field) {
                     FilterField.Due -> "Due"
                     FilterField.Date, FilterField.DateRange -> "Date"
@@ -626,22 +451,7 @@ object ViewRuleFormatter {
                     FilterField.LastPresence -> "Last presence"
                     else -> rule.field.label
                 }
-                when (rule.op) {
-                    FilterOperator.EXISTS -> "Has ${fieldName.lowercase(Locale.ROOT)} date"
-                    FilterOperator.IS_EMPTY -> "No ${fieldName.lowercase(Locale.ROOT)} date"
-                    else -> {
-                        val dateVal = (rule.value as? FilterValue.DateVal)?.value
-                        when (dateVal) {
-                            is FilterDateValue.Preset -> datePresetPhrase(rule.field, fieldName, dateVal.preset, isNegated)
-                            is FilterDateValue.Window -> "$fieldName ${if (isNegated) "outside" else "in"} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
-                            is FilterDateValue.RelativeDays, is FilterDateValue.Relative ->
-                                "$fieldName ${humanDateOperator(rule.op)} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
-                            is FilterDateValue.Absolute ->
-                                "$fieldName ${humanDateOperator(rule.op)} ${dateVal.iso}"
-                            null -> "$fieldName ${humanDateOperator(rule.op)} ${rule.value.stringValue}"
-                        }
-                    }
-                }
+                formatDateRule(rule, fieldName, isNegated)
             }
 
             is FilterField.Property -> {
@@ -649,20 +459,10 @@ object ViewRuleFormatter {
                 when (rule.op) {
                     FilterOperator.EXISTS -> "$key is set"
                     FilterOperator.IS_EMPTY -> "$key is empty"
-                    else -> {
-                        val dateVal = (rule.value as? FilterValue.DateVal)?.value
-                        if (dateVal != null) {
-                            when (dateVal) {
-                                is FilterDateValue.Preset -> datePresetPhrase(rule.field, key, dateVal.preset, isNegated)
-                                is FilterDateValue.Window -> "$key ${if (isNegated) "outside" else "in"} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
-                                is FilterDateValue.RelativeDays, is FilterDateValue.Relative ->
-                                    "$key ${humanDateOperator(rule.op)} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
-                                is FilterDateValue.Absolute ->
-                                    "$key ${humanDateOperator(rule.op)} ${dateVal.iso}"
-                            }
-                        } else {
-                            "$key ${rule.op.label} ${rule.value.stringValue}"
-                        }
+                    else -> if (rule.value is FilterValue.DateVal) {
+                        formatDateRule(rule, key, isNegated)
+                    } else {
+                        "$key ${rule.op.label} ${rule.value.stringValue}"
                     }
                 }
             }
@@ -683,26 +483,35 @@ object ViewRuleFormatter {
                 }
             }
         }
-        if (groupPhrases.isNotEmpty()) {
-            parts.add(groupPhrases.joinToString(connector))
-        }
+        if (groupPhrases.isNotEmpty()) parts.add(groupPhrases.joinToString(connector))
         return parts.joinToString(" and ")
+    }
+
+    private fun formatDateRule(rule: FilterRule, fieldName: String, isNegated: Boolean): String = when (rule.op) {
+        FilterOperator.EXISTS -> "Has ${fieldName.lowercase(Locale.ROOT)} date"
+        FilterOperator.IS_EMPTY -> "No ${fieldName.lowercase(Locale.ROOT)} date"
+        else -> when (val dateVal = (rule.value as? FilterValue.DateVal)?.value) {
+            is FilterDateValue.Preset -> datePresetPhrase(rule.field, fieldName, dateVal.preset, isNegated)
+            is FilterDateValue.Window -> "$fieldName ${if (isNegated) "outside" else "in"} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
+            is FilterDateValue.RelativeDays, is FilterDateValue.Relative ->
+                "$fieldName ${humanDateOperator(rule.op)} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
+            is FilterDateValue.Absolute -> "$fieldName ${humanDateOperator(rule.op)} ${dateVal.iso}"
+            null -> "$fieldName ${humanDateOperator(rule.op)} ${rule.value.stringValue}"
+        }
     }
 
     private fun datePresetPhrase(
         field: FilterField,
         fieldName: String,
         preset: DateFilterPreset,
-        isNegated: Boolean
+        isNegated: Boolean,
     ): String {
         val lowerField = fieldName.lowercase(Locale.ROOT)
         return when (preset) {
             DateFilterPreset.OVERDUE -> if (isNegated) "Not overdue" else "Overdue"
             DateFilterPreset.TODAY -> if (isNegated) "Not $lowerField today" else "$fieldName today"
-            DateFilterPreset.NEXT_7_DAYS ->
-                if (isNegated) "Not $lowerField in next 7 days" else "$fieldName in next 7 days"
-            DateFilterPreset.PAST_7_DAYS ->
-                if (isNegated) "Not $lowerField in past 7 days" else "$fieldName in past 7 days"
+            DateFilterPreset.NEXT_7_DAYS -> if (isNegated) "Not $lowerField in next 7 days" else "$fieldName in next 7 days"
+            DateFilterPreset.PAST_7_DAYS -> if (isNegated) "Not $lowerField in past 7 days" else "$fieldName in past 7 days"
             DateFilterPreset.HAS_DATE -> {
                 val noun = if (field == FilterField.Due) "due date" else "date"
                 if (isNegated) "No $noun" else "Has a $noun"
@@ -732,9 +541,7 @@ object ViewRuleFormatter {
         if (lower == ViewAssigneeToken.CURRENT_USER || lower == "me") return "current user"
         if (lower == ViewAssigneeToken.UNASSIGNED) return "unassigned"
         val uuid = MemberReference.parseUuid(token)
-        if (uuid != null) {
-            roster?.memberById(uuid)?.let { return it.name }
-        }
+        if (uuid != null) roster?.memberById(uuid)?.let { return it.name }
         return token
     }
 

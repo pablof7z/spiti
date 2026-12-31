@@ -2,9 +2,11 @@ package io.f7z.spiti
 
 import android.app.Application
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
+import io.f7z.spiti.domain.views.ViewEngineRuntime
 import io.f7z.spiti.peer.AndroidDnsInit
 import io.f7z.spiti.peer.LocalStorageLayout
 import io.f7z.spiti.peer.SpitiDeepLinkNativeCodec
+import io.f7z.spiti.peer.ViewEngineBridge
 import io.f7z.spiti.state.WorkspaceStore
 import java.io.File
 
@@ -19,6 +21,7 @@ class SpitiApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         NotesInviteLinkParser.deepLinkCodec = SpitiDeepLinkNativeCodec
+        ViewEngineRuntime.codec = ViewEngineBridge
         AndroidDnsInit.init(this)
         storageLayout = LocalStorageLayout(this)
         workspaceStore = WorkspaceStore(

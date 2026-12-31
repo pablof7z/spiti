@@ -36,28 +36,31 @@ import io.f7z.spiti.domain.views.InlineWorkspaceBlock
 import io.f7z.spiti.domain.views.InlineWorkspaceContent
 import io.f7z.spiti.domain.views.InlineWorkspaceIssue
 import io.f7z.spiti.domain.views.KanbanIdentity
+import io.f7z.spiti.domain.views.ResolvedViewEvaluation
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.views.ViewDocument
-import io.f7z.spiti.domain.views.ViewEvaluator
+import io.f7z.spiti.domain.views.ViewEvaluationResult
 import io.f7z.spiti.domain.views.ViewPresentation
+import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.WorkspaceView
-import io.f7z.spiti.domain.views.todoOutline
-import io.f7z.spiti.domain.views.WorkspaceFilterState
+import io.f7z.spiti.domain.views.todoOutlineFromGroups
 import io.f7z.spiti.state.WorkspaceUiState
-import io.f7z.spiti.state.workspaceFilterDirectory
-import io.f7z.spiti.state.bindWorkspaceFilterPath
 import io.f7z.spiti.ui.views.InlineKanbanCards
 import io.f7z.spiti.ui.views.TodoItemSwipeRow
 import io.f7z.spiti.ui.views.ViewScreen
 import io.f7z.spiti.ui.views.applyKanbanCardMove
 import io.f7z.spiti.ui.views.rememberTodoSession
 import kotlinx.coroutines.launch
+import uniffi.notes_peer.ViewEngineException
 
 data class InlineNoteActions(
     val logicalPathForStorage: (String) -> String?,
     val toggle: suspend (path: String, expectedSource: String, lineLocation: Int) -> Int?,
     val toggleEditor: suspend (expectedSource: String, lineLocation: Int) -> Int?,
     val moveNote: suspend (path: String, expectedSource: String, markdown: String) -> Boolean,
+    val evaluateView: (WorkspaceView, String, ViewStickyRetention.Input?) -> ViewEvaluationResult = { _, _, _ -> ViewEvaluationResult.EMPTY },
+    val evaluateViewAtPath: (viewPath: String) -> Result<ResolvedViewEvaluation> = { Result.failure(IllegalStateException("Unavailable")) },
+    val evaluateInlineView: (hostPath: String, blockJson: String) -> Result<ResolvedViewEvaluation> = { _, _ -> Result.failure(IllegalStateException("Unavailable")) },
 )
 
 @Composable
@@ -74,26 +77,9 @@ internal fun InlineWorkspaceViewCard(
     val roster = state.roster
     val readOnly = !state.canMutateGroupSettings
     val identity = remember(roster) { KanbanIdentity.fromRoster(roster) }
-    val context = remember(index, state.notesMap, identity, roster, state.groupPresenceByPath) {
-        ViewEvaluator.Context(
-            index = index,
-            textForPath = { state.notesMap[it].orEmpty() },
-            currentMemberId = identity.memberId,
-            currentMemberNames = identity.names,
-            roster = roster,
-            groupPresenceByPath = state.groupPresenceByPath,
-        )
-    }
-    val directory = remember(hostPath, index, actions.logicalPathForStorage) {
-        workspaceFilterDirectory(hostPath, actions.logicalPathForStorage)
-    }
-    val content = remember(block, hostPath, directory, context, state.fileViews) {
-        block.resolve(
-            hostPath, context, directory,
-            bindPath = ::bindWorkspaceFilterPath,
-            directoryForDefinition = { path -> workspaceFilterDirectory(path, actions.logicalPathForStorage) },
-            lookupView = state::viewDefinitionForStorage,
-        )
+
+    val content = remember(block, hostPath, index, state.notesMap, state.fileViews, state.groupPresenceByPath) {
+        resolveInlineContent(block, hostPath, state, actions)
     }
     val scope = rememberCoroutineScope()
     var showFullView by remember(block) { mutableStateOf(false) }
@@ -143,8 +129,8 @@ internal fun InlineWorkspaceViewCard(
                         val matched = evaluation.todoGroups.flatMap { it.items }
                         EmbeddedTodos(
                             view = content.view,
-                            context = context,
-                            matchingItemIds = matched.mapTo(mutableSetOf()) { it.id },
+                            state = state,
+                            evaluation = evaluation,
                             showMatchedCompleted = matched.any { it.isChecked },
                             readOnly = readOnly,
                             onOpenNote = onOpenNote,
@@ -178,7 +164,7 @@ internal fun InlineWorkspaceViewCard(
         }
     }
     if (showFullView && content is InlineWorkspaceContent.View) {
-        InlineViewDialog(content.view, state, onOpenNote, onDismiss = { showFullView = false })
+        InlineViewDialog(content.view, state, actions.evaluateView, onOpenNote, onDismiss = { showFullView = false })
     }
     if (showSource) {
         AlertDialog(
@@ -192,6 +178,50 @@ internal fun InlineWorkspaceViewCard(
             confirmButton = { TextButton(onClick = { showSource = false }) { Text("Done") } },
         )
     }
+}
+
+private fun resolveInlineContent(
+    block: InlineWorkspaceBlock,
+    hostPath: String,
+    state: WorkspaceUiState,
+    actions: InlineNoteActions,
+): InlineWorkspaceContent = when (block) {
+    is InlineWorkspaceBlock.View -> {
+        actions.evaluateInlineView(hostPath, block.rawJson).fold(
+            onSuccess = { resolved ->
+                val view = resolved.resolvedView
+                val fullPath = resolved.baseViewPath?.takeUnless { resolved.hasInlineOverrides }
+                val evaluation = if (view.viewAs == ViewPresentation.TODOS) resolved.result else null
+                InlineWorkspaceContent.View(view, evaluation, fullPath)
+            },
+            onFailure = { error -> InlineWorkspaceContent.Unavailable(error.toInlineIssue()) },
+        )
+    }
+    is InlineWorkspaceBlock.Column -> {
+        val spec = block.spec ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.InvalidColumn)
+        val boardStoragePath = state.index.notePaths.existingDocumentReference(spec.path, hostPath)
+            ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.MissingBoard)
+        actions.evaluateViewAtPath(boardStoragePath).fold(
+            onSuccess = { resolved ->
+                val view = resolved.resolvedView
+                if (view.viewAs != ViewPresentation.KANBAN) {
+                    return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.NotKanban, boardStoragePath)
+                }
+                val buckets = resolved.result.kanbanBoard?.buckets.orEmpty()
+                val bucket = spec.match(buckets)
+                    ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.MissingColumn, boardStoragePath)
+                InlineWorkspaceContent.Column(view, bucket)
+            },
+            onFailure = { error -> InlineWorkspaceContent.Unavailable(error.toInlineIssue(), boardStoragePath) },
+        )
+    }
+}
+
+private fun Throwable.toInlineIssue(): InlineWorkspaceIssue = when (this) {
+    is ViewEngineException.MissingBase -> InlineWorkspaceIssue.MissingBase(missingPath)
+    is ViewEngineException.ChainedBase -> InlineWorkspaceIssue.ChainedBase
+    is ViewEngineException.MissingView -> InlineWorkspaceIssue.MissingBoard
+    else -> InlineWorkspaceIssue.InvalidView
 }
 
 private fun InlineWorkspaceIssue.message(): String = when (this) {
@@ -208,8 +238,8 @@ private fun InlineWorkspaceIssue.message(): String = when (this) {
 @Composable
 private fun EmbeddedTodos(
     view: WorkspaceView,
-    context: ViewEvaluator.Context,
-    matchingItemIds: Set<String>,
+    state: WorkspaceUiState,
+    evaluation: ViewEvaluationResult,
     showMatchedCompleted: Boolean,
     readOnly: Boolean,
     onOpenNote: (String) -> Unit,
@@ -218,16 +248,11 @@ private fun EmbeddedTodos(
 ) {
     val todoSession = rememberTodoSession(view.id, view.filter, view.todoLayout)
     val recentlyCompleted = todoSession.completedIds
-    val outline = remember(context, view.sort, matchingItemIds, showMatchedCompleted, recentlyCompleted) {
-        context.index.todoOutline(
-            filter = WorkspaceFilterState(),
-            // Evaluation already bounded the matching pages. Keep recently completed rows
-            // visible while rebuilding the presentation from the selected item IDs.
-            sort = view.sort.copy(limit = null),
-            allowedItemIds = todoSession.allowedItems(matchingItemIds),
+    val outline = remember(state.index, evaluation.todoGroups, showMatchedCompleted, recentlyCompleted) {
+        state.index.todoOutlineFromGroups(
+            groups = evaluation.todoGroups,
             sessionCompletedIds = recentlyCompleted,
             includeMatchedCompletedInSections = showMatchedCompleted,
-            sortContext = context.itemSortContext,
         )
     }
     val sections = outline.sections
@@ -256,7 +281,7 @@ private fun EmbeddedTodos(
                             canMoveUp = false,
                             canMoveDown = false,
                             onToggle = {
-                                todoSession.toggle(item, context.textForPath(item.pagePath), toggle, onActionError)
+                                todoSession.toggle(item, state.notesMap[item.pagePath], toggle, onActionError)
                             },
                             onOpenLinkedOrPromote = { onOpenNote(row.linkedNote?.path ?: item.pagePath) },
                             onStartEdit = { onOpenNote(item.pagePath) },
@@ -276,6 +301,7 @@ private fun EmbeddedTodos(
 private fun InlineViewDialog(
     view: WorkspaceView,
     state: WorkspaceUiState,
+    evaluateView: (WorkspaceView, String, ViewStickyRetention.Input?) -> ViewEvaluationResult,
     onOpenNote: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -289,12 +315,13 @@ private fun InlineViewDialog(
                     notesMap = state.notesMap,
                     roster = state.roster,
                     groupPresenceByPath = state.groupPresenceByPath,
-                            sidebarNodes = state.sidebarTree,
+                    sidebarNodes = state.sidebarTree,
                     canMutateHouseholdViews = false,
                     isReadOnly = true,
                     onSaveView = { _, _, _ -> "Edit the View in its source note." },
                     onOpenPage = { path -> onDismiss(); onOpenNote(path) },
                     onSaveNote = { _, _ -> },
+                    evaluateView = evaluateView,
                     canPin = false,
                     modifier = Modifier.weight(1f),
                 )
@@ -318,8 +345,7 @@ internal fun InsertInlineWorkspaceBlockDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (chooseBoard != null) {
-                    val resolved = state.resolveViewForExecution(chooseBoard).resolvedView
-                    resolved?.effectiveKanbanConfig?.columns.orEmpty().forEach { column ->
+                    chooseBoard.effectiveKanbanConfig.columns.forEach { column ->
                         TextButton(onClick = {
                             val path = state.index.notePaths.logicalPath(chooseBoard.id)
                             onInsert(InlineKanbanColumn(path, column.id).format())

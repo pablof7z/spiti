@@ -35,10 +35,13 @@ import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.RecentSearchesStore
 import io.f7z.spiti.domain.views.WorkspaceLayoutDefaults
 import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ResolvedViewEvaluation
 import io.f7z.spiti.domain.views.ViewDocument
+import io.f7z.spiti.domain.views.ViewEvalOptions
 import io.f7z.spiti.domain.views.ViewEvaluationResult
-import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewResolution
+import io.f7z.spiti.domain.views.ViewStickyRetention
+import io.f7z.spiti.peer.ViewEngineBridge
 import io.f7z.spiti.domain.views.ViewSidebarSummary
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.SettingsPathTarget
@@ -304,13 +307,6 @@ data class WorkspaceUiState(
 
     fun viewDefinitionForStorage(storagePath: String): WorkspaceView? =
         fileViews[storagePath.lowercase(Locale.ROOT)]
-
-    fun resolveViewForExecution(view: WorkspaceView): ViewResolution =
-        ViewDocument.resolveForExecution(
-            view, index.notePaths,
-            index.notePaths::containingDirectory,
-            ::bindWorkspaceFilterPath, ::viewDefinitionForStorage,
-        )
 
     fun resolvedAppearance(forNotePath: String? = destination.activeNotePath): AppearanceSettings {
         val scope = forNotePath?.let { LayeredSettingsResolver.scopePath(it) } ?: "/"
@@ -585,16 +581,21 @@ class WorkspaceStore(
                             current.livePluginProperties + (pluginId to LivePluginProperties(descriptors.keys, rows))
                         }
                         val index = projectPluginProperties(current.checkpointIndex ?: current.index, live)
-                        val context = ViewEvaluator.Context(
-                            index, { current.notesMap[it].orEmpty() }, current.roster?.currentMember?.id,
-                            unseenPaths = current.unseenPaths, roster = current.roster,
-                            groupPresenceByPath = current.groupPresenceByPath,
-                        )
+                        val updatedSummaries = activeNotes?.let { notes ->
+                            val opts = buildViewEvalOptions(
+                                liveProperties = live,
+                                unseenPaths = current.unseenPaths,
+                                groupPresenceByPath = current.groupPresenceByPath,
+                            )
+                            runCatching {
+                                ViewEngineBridge.evaluateSidebarSummaries(notes, current.viewSummaries.map { it.view }, opts)
+                            }.getOrNull()
+                        } ?: current.viewSummaries
                         current.copy(
                             pathMetadata = current.pathMetadata.replaceSource(PathMetadataSource.Plugin(pluginId), byStorage),
                             livePluginProperties = live,
                             index = index,
-                            viewSummaries = current.viewSummaries.map { ViewEvaluator.sidebarSummary(it.view, context) },
+                            viewSummaries = updatedSummaries,
                         )
                     }
                 }
@@ -929,18 +930,20 @@ class WorkspaceStore(
             if (!changed) return@update current
             val updatedCheckpoint = baseCheckpoint.withResolvedPropertiesByPath(updatedResolved)
             val projectedIndex = projectPluginProperties(updatedCheckpoint, current.livePluginProperties)
-            val context = ViewEvaluator.Context(
-                projectedIndex,
-                { current.notesMap[it].orEmpty() },
-                current.roster?.currentMember?.id,
-                unseenPaths = current.unseenPaths,
-                roster = current.roster,
-                groupPresenceByPath = current.groupPresenceByPath,
-            )
+            val updatedSummaries = activeNotes?.let { notes ->
+                val opts = buildViewEvalOptions(
+                    liveProperties = current.livePluginProperties,
+                    unseenPaths = current.unseenPaths,
+                    groupPresenceByPath = current.groupPresenceByPath,
+                )
+                runCatching {
+                    ViewEngineBridge.evaluateSidebarSummaries(notes, current.viewSummaries.map { it.view }, opts)
+                }.getOrNull()
+            } ?: current.viewSummaries
             current.copy(
                 checkpointIndex = updatedCheckpoint,
                 index = projectedIndex,
-                viewSummaries = current.viewSummaries.map { ViewEvaluator.sidebarSummary(it.view, context) },
+                viewSummaries = updatedSummaries,
             )
         }
     }
@@ -1322,9 +1325,8 @@ class WorkspaceStore(
 
         val root = LayeredSettingsResolver.rootSharedNode(decodedPathSettings).second
         val allFileViews = withContext(Dispatchers.Default) {
-            builtIndex.entries.asSequence()
-                .filter { it.isView }
-                .mapNotNull { entry -> ViewDocument.parseForExecution(entry.path, notesMap[entry.path].orEmpty()) }
+            runCatching { ViewEngineBridge.listViews(notes) }
+                .getOrDefault(emptyList())
                 .associateBy { it.id.lowercase(Locale.ROOT) }
         }
         fun lookupFileView(wanted: String, fromSourcePath: String = ""): WorkspaceView? {
@@ -1335,30 +1337,26 @@ class WorkspaceStore(
             .firstOrNull { it.id == io.f7z.spiti.domain.views.WorkspaceLayoutDefaults.DEFAULT_ID }
             ?.pinnedPaths
             ?: builtIndex.entries.filter { it.isPinned && it.isDiscoveryAdmitted }.map { it.path }
-        val pinnedViews = personalPins.mapNotNull { lookupFileView(it) }
-            .filter { builtIndex.entry(it.id)?.isDiscoveryAdmitted == true }
-            .mapNotNull { view ->
-                ViewDocument.resolveForExecution(
-                    view, builtIndex.notePaths,
-                    builtIndex.notePaths::containingDirectory,
-                    ::bindWorkspaceFilterPath,
-                    { path -> allFileViews[path.lowercase(Locale.ROOT)] },
-                ).resolvedView?.copy(isPinned = true)
-            }
-            .distinctBy { it.id }
         val previousState = _uiState.value
         val live = previousState.livePluginProperties.takeIf { previousState.activeGroupId == snapshotData.groupId }.orEmpty()
         val projectedIndex = projectPluginProperties(builtIndex, live)
-        val evalCtx = ViewEvaluator.Context(
-            index = projectedIndex,
-            textForPath = { notesMap[it] ?: "" },
-            currentMemberId = snapshotData.roster?.currentMember?.id,
+        val initialEvalOpts = buildViewEvalOptions(
+            liveProperties = live,
             unseenPaths = nextUnseen,
-            roster = snapshotData.roster,
             groupPresenceByPath = _uiState.value.groupPresenceByPath,
         )
+        val pinnedViews = withContext(Dispatchers.Default) {
+            personalPins.mapNotNull { lookupFileView(it) }
+                .filter { builtIndex.entry(it.id)?.isDiscoveryAdmitted == true }
+                .mapNotNull { view ->
+                    ViewEngineBridge.resolveViewAtPath(notes, view.id, initialEvalOpts)
+                        .resolvedView?.copy(isPinned = true)
+                }
+                .distinctBy { it.id }
+        }
         val viewSummaries = withContext(Dispatchers.Default) {
-            pinnedViews.map { ViewEvaluator.sidebarSummary(it, evalCtx) }
+            runCatching { ViewEngineBridge.evaluateSidebarSummaries(notes, pinnedViews, initialEvalOpts) }
+                .getOrDefault(emptyList())
         }
 
         val updatedRegistry = syncRegistryNameIfChanged(
@@ -1388,12 +1386,13 @@ class WorkspaceStore(
             val currentLive = current.livePluginProperties.takeIf { current.activeGroupId == snapshotData.groupId }.orEmpty()
             val index = if (currentLive == live) projectedIndex else projectPluginProperties(builtIndex, currentLive)
             val summaries = if (currentLive == live) viewSummaries else {
-                val context = ViewEvaluator.Context(
-                    index, { notesMap[it].orEmpty() }, snapshotData.roster?.currentMember?.id,
-                    unseenPaths = nextUnseen, roster = snapshotData.roster,
+                val opts = buildViewEvalOptions(
+                    liveProperties = currentLive,
+                    unseenPaths = nextUnseen,
                     groupPresenceByPath = current.groupPresenceByPath,
                 )
-                pinnedViews.map { ViewEvaluator.sidebarSummary(it, context) }
+                runCatching { ViewEngineBridge.evaluateSidebarSummaries(notes, pinnedViews, opts) }
+                    .getOrDefault(viewSummaries)
             }
             val nextStatus = snapshotData.syncSnapshot?.let { syncStatus(it) } ?: current.syncStatus
             val missingNote = current.destination is WorkspaceDestination.Note &&
@@ -3048,16 +3047,100 @@ class WorkspaceStore(
         return observation.raw
     }
 
-    fun evaluateView(view: WorkspaceView, extraSearch: String = ""): ViewEvaluationResult {
-        val state = _uiState.value
-        val ctx = ViewEvaluator.Context(
-            index = state.index,
-            textForPath = { state.notesMap[it].orEmpty() },
-            currentMemberId = state.roster?.currentMember?.id,
-            unseenPaths = state.unseenPaths,
-            roster = state.roster,
+    private fun buildViewEvalOptions(
+        liveProperties: Map<String, LivePluginProperties>,
+        unseenPaths: Set<String>,
+        groupPresenceByPath: Map<String, NotePresenceSummary>,
+        extraSearch: String = "",
+        stickyRetention: ViewStickyRetention.Input? = null,
+        excludingHostPath: String? = null,
+    ): ViewEvalOptions {
+        val mergedLive = mutableMapOf<String, MutableMap<String, ObservedProperty>>()
+        val availableKeys = linkedSetOf<String>()
+        for (bundle in liveProperties.values) {
+            availableKeys.addAll(bundle.availableKeys)
+            for ((path, props) in bundle.rows) {
+                mergedLive.getOrPut(path) { mutableMapOf() }.putAll(props)
+            }
+        }
+        return ViewEvalOptions(
+            extraSearchText = extraSearch,
+            presenceOverride = groupPresenceByPath.takeIf { it.isNotEmpty() },
+            liveProperties = mergedLive,
+            availableLivePropertyKeys = availableKeys,
+            unseenPaths = unseenPaths,
+            excludingHostPath = excludingHostPath,
+            stickyRetention = stickyRetention,
         )
-        return ViewEvaluator.evaluate(view, extraSearchText = extraSearch, context = ctx)
+    }
+
+    fun evaluateView(
+        view: WorkspaceView,
+        extraSearch: String = "",
+        stickyRetention: ViewStickyRetention.Input? = null,
+    ): ViewEvaluationResult {
+        val notes = activeNotes ?: return ViewEvaluationResult.EMPTY
+        val state = _uiState.value
+        val options = buildViewEvalOptions(
+            liveProperties = state.livePluginProperties,
+            unseenPaths = state.unseenPaths,
+            groupPresenceByPath = state.groupPresenceByPath,
+            extraSearch = extraSearch,
+            stickyRetention = stickyRetention,
+        )
+        return ViewEngineBridge.evaluateView(notes, view, options)
+    }
+
+    fun resolveViewForExecution(view: WorkspaceView): ViewResolution {
+        val notes = activeNotes ?: return ViewResolution.Resolved(view)
+        val state = _uiState.value
+        val options = buildViewEvalOptions(
+            liveProperties = state.livePluginProperties,
+            unseenPaths = state.unseenPaths,
+            groupPresenceByPath = state.groupPresenceByPath,
+        )
+        val saved = state.viewDefinitionForStorage(view.id)
+        return if (saved != null && saved == view) {
+            ViewEngineBridge.resolveViewAtPath(notes, view.id, options)
+        } else {
+            val baseTarget = view.extendsPath?.trim()?.takeIf(String::isNotEmpty)
+            if (baseTarget != null) {
+                val basePath = state.index.notePaths.existingDocumentReference(baseTarget, view.id)
+                    ?: return ViewResolution.UnresolvedBase(baseTarget)
+                val baseView = state.viewDefinitionForStorage(basePath)
+                    ?: return ViewResolution.UnresolvedBase(baseTarget)
+                if (!baseView.extendsPath.isNullOrBlank()) {
+                    return ViewResolution.ChainedExtensionNotAllowed(baseView.id)
+                }
+            }
+            val result = ViewEngineBridge.evaluateView(notes, view, options)
+            val err = result.executionError
+            if (err != null) ViewResolution.InvalidDefinition(err)
+            else ViewResolution.Resolved(view)
+        }
+    }
+
+    fun evaluateViewAtPath(viewPath: String): Result<ResolvedViewEvaluation> {
+        val notes = activeNotes ?: return Result.failure(IllegalStateException("Workspace is not open."))
+        val state = _uiState.value
+        val options = buildViewEvalOptions(
+            liveProperties = state.livePluginProperties,
+            unseenPaths = state.unseenPaths,
+            groupPresenceByPath = state.groupPresenceByPath,
+        )
+        return ViewEngineBridge.evaluateViewAtPath(notes, viewPath, options)
+    }
+
+    fun evaluateInlineView(hostPath: String, blockJson: String): Result<ResolvedViewEvaluation> {
+        val notes = activeNotes ?: return Result.failure(IllegalStateException("Workspace is not open."))
+        val state = _uiState.value
+        val options = buildViewEvalOptions(
+            liveProperties = state.livePluginProperties,
+            unseenPaths = state.unseenPaths,
+            groupPresenceByPath = state.groupPresenceByPath,
+            excludingHostPath = hostPath,
+        )
+        return ViewEngineBridge.evaluateInlineView(notes, hostPath, blockJson, options)
     }
 
     fun quickSearch(query: String): List<QuickOpenItem> {

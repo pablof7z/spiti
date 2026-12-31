@@ -94,13 +94,15 @@ import io.f7z.spiti.domain.views.TodoDueFilter
 import io.f7z.spiti.domain.views.ItemSortContext
 import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.views.TodoViewLayout
+import io.f7z.spiti.domain.views.WorkspaceFilterFacets
 import io.f7z.spiti.domain.views.WorkspaceFilterState
 import io.f7z.spiti.domain.views.WorkspacePersonFilter
 import io.f7z.spiti.domain.views.WorkspaceScopeFilter
 import io.f7z.spiti.domain.views.WorkspaceTodoItem
 import io.f7z.spiti.domain.views.WorkspaceTodoOutline
+import io.f7z.spiti.domain.views.WorkspaceTodoPageGroup
 import io.f7z.spiti.domain.views.checklistPreview
-import io.f7z.spiti.domain.views.todoOutline
+import io.f7z.spiti.domain.views.todoOutlineFromGroups
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspaceScope
@@ -118,7 +120,7 @@ fun TodosScreen(
     roster: HouseholdRoster? = null,
     scope: WorkspaceScope = WorkspaceScope.home,
     todoLayout: TodoViewLayout = TodoViewLayout.NESTED,
-    allowedItemIds: Set<String>? = null,
+    todoGroups: List<WorkspaceTodoPageGroup> = emptyList(),
     nonMatchingItemIds: Set<String> = emptySet(),
     nonMatchingGroupPaths: Set<String> = emptySet(),
     includeMatchedCompletedInSections: Boolean = false,
@@ -169,24 +171,16 @@ fun TodosScreen(
 
     val outline = remember(
         index,
-        effectiveFilter,
-        effectiveSort,
-        sortContext,
-        scope,
+        todoGroups,
         sessionCompletedIds,
         showingHiddenCompleted,
-        allowedItemIds,
         nonMatchingItemIds,
         includeMatchedCompletedInSections,
     ) {
-        index.todoOutline(
-            filter = effectiveFilter,
-            sort = effectiveSort,
-            sortContext = sortContext,
-            scope = scope,
+        index.todoOutlineFromGroups(
+            groups = todoGroups,
             sessionCompletedIds = sessionCompletedIds,
             includeHiddenCompleted = showingHiddenCompleted,
-            allowedItemIds = todoSession.allowedItems(allowedItemIds),
             nonMatchingItemIds = nonMatchingItemIds,
             includeMatchedCompletedInSections = includeMatchedCompletedInSections,
         )
@@ -887,7 +881,7 @@ fun TodosScreen(
     if (showFilterSheet) {
         TodosFilterBottomSheet(
             filter = filterState,
-            facets = index.todos.facets,
+            facets = WorkspaceFilterFacets.EMPTY,
             roster = roster,
             onUpdate = { filterState = it },
             onDismiss = { showFilterSheet = false },

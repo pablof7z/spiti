@@ -9,13 +9,15 @@ import io.f7z.spiti.domain.views.FilterOperator
 import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.IcsExporter
-import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.domain.views.WorkspaceCalendarItem
+import io.f7z.spiti.domain.views.WorkspaceCalendarItemKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 
@@ -23,15 +25,46 @@ class CalendarParityRegressionTests {
     @Test
     fun `timed events retain wall clock coordinates and the end of day across DST`() {
         val zone = ZoneId.of("America/New_York")
-        val notes = mapOf(
-            "spring.md" to "---\ndate-range: 2026-03-08 09:00 to 2026-03-08 10:30\n---\n# Breakfast\n",
-            "fall.md" to "---\ndate-range: 2026-11-01 09:00 to 2026-11-02 00:00\n---\n# Workshop\n",
-        )
-        val items = WorkspaceIndex.build(notes.keys.toList(), notes::getValue, zoneId = zone).calendar.items
-        val spring = items.single { it.pagePath == "spring.md" }
-        val fall = items.single { it.pagePath == "fall.md" }
         val springDay = LocalDate.of(2026, 3, 8)
         val fallDay = LocalDate.of(2026, 11, 1)
+        val spring = WorkspaceCalendarItem(
+            id = "spring.md#date-range",
+            pagePath = "spring.md",
+            title = "Breakfast",
+            icon = null,
+            isContact = false,
+            directoryLabel = null,
+            topLevelFolder = null,
+            updatedAtMs = 0L,
+            dueDate = null,
+            kind = WorkspaceCalendarItemKind.DATE_RANGE,
+            startEpochMs = LocalDateTime.of(2026, 3, 8, 9, 0).atZone(zone).toInstant().toEpochMilli(),
+            endEpochMs = LocalDateTime.of(2026, 3, 8, 10, 30).atZone(zone).toInstant().toEpochMilli(),
+            isAllDay = false,
+            effectiveTags = emptySet(),
+            effectiveMemberIds = emptySet(),
+            mentionedFallbackNames = emptyList(),
+            frontmatterProperties = emptyMap(),
+        )
+        val fall = WorkspaceCalendarItem(
+            id = "fall.md#date-range",
+            pagePath = "fall.md",
+            title = "Workshop",
+            icon = null,
+            isContact = false,
+            directoryLabel = null,
+            topLevelFolder = null,
+            updatedAtMs = 0L,
+            dueDate = null,
+            kind = WorkspaceCalendarItemKind.DATE_RANGE,
+            startEpochMs = LocalDateTime.of(2026, 11, 1, 9, 0).atZone(zone).toInstant().toEpochMilli(),
+            endEpochMs = LocalDateTime.of(2026, 11, 2, 0, 0).atZone(zone).toInstant().toEpochMilli(),
+            isAllDay = false,
+            effectiveTags = emptySet(),
+            effectiveMemberIds = emptySet(),
+            mentionedFallbackNames = emptyList(),
+            frontmatterProperties = emptyMap(),
+        )
 
         assertEquals(540 to 630, spring.timedSegment(springDay, zone))
         assertEquals("9:00 AM", spring.shortTimeLabel(springDay, zone))
@@ -42,11 +75,28 @@ class CalendarParityRegressionTests {
     @Test
     fun `calendar export folds UTF-8 lines without changing their unfolded text`() {
         val title = "A".repeat(66) + "📅".repeat(40) + " Αθήνα"
-        val items = WorkspaceIndex.build(
-            paths = listOf("event.md"),
-            textForPath = { "---\ndate: 2026-03-08\n---\n# $title\n" },
-            zoneId = ZoneOffset.UTC,
-        ).calendar.items
+        val dayMs = LocalDate.of(2026, 3, 8).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val items = listOf(
+            WorkspaceCalendarItem(
+                id = "event.md#date",
+                pagePath = "event.md",
+                title = title,
+                icon = null,
+                isContact = false,
+                directoryLabel = null,
+                topLevelFolder = null,
+                updatedAtMs = 0L,
+                dueDate = null,
+                kind = WorkspaceCalendarItemKind.DATE,
+                startEpochMs = dayMs,
+                endEpochMs = dayMs,
+                isAllDay = true,
+                effectiveTags = emptySet(),
+                effectiveMemberIds = emptySet(),
+                mentionedFallbackNames = emptyList(),
+                frontmatterProperties = emptyMap(),
+            )
+        )
         val result = checkNotNull(IcsExporter.export(
             items = items,
             viewTitle = "Calendar",

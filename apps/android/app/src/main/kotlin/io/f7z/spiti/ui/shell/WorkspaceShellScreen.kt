@@ -72,7 +72,6 @@ import io.f7z.spiti.domain.views.ResolvedPinnedCommand
 import io.f7z.spiti.domain.views.SettingsPathTarget
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewResolution
-import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.domain.workspace.WorkspaceScope
@@ -904,6 +903,15 @@ private fun ShellMainContent(
                                     moveNote = { path, expected, markdown ->
                                         store.saveNoteIfUnchanged(state.activeGroupId, path, expected, markdown)
                                     },
+                                    evaluateView = { view, query, retention ->
+                                        store.evaluateView(view, query, retention)
+                                    },
+                                    evaluateViewAtPath = { viewPath ->
+                                        store.evaluateViewAtPath(viewPath)
+                                    },
+                                    evaluateInlineView = { hostPath, blockJson ->
+                                        store.evaluateInlineView(hostPath, blockJson)
+                                    },
                                 ),
                                 directorySort = LayeredSettingsResolver.resolveFolderSort(
                                     LayeredSettingsResolver.scopePath(currentPath),
@@ -1064,9 +1072,7 @@ private fun WorkspaceViewContent(
         store.saveView(state.activeGroupId, draft, baseline, expectedSource)
     },
     resolve: (WorkspaceView) -> ViewResolution = { draft ->
-        val resolution = state.resolveViewForExecution(draft)
-        val validationError = resolution.resolvedView?.let { ViewEvaluator.validationError(it, state.index) }
-        if (validationError == null) resolution else ViewResolution.InvalidDefinition(validationError)
+        store.resolveViewForExecution(draft)
     },
 ) {
     ViewScreen(
@@ -1083,6 +1089,7 @@ private fun WorkspaceViewContent(
             state.pluginOwnedPropertyDescriptors,
         ),
         sidebarNodes = state.sidebarTree,
+        evaluateView = { view, query, retention -> store.evaluateView(view, query, retention) },
         groupId = state.activeGroupId,
         canMutateHouseholdViews = state.canMutateGroupSettings,
         isReadOnly = state.syncStatus == SyncStatus.APPROVAL_REQUIRED,

@@ -83,7 +83,6 @@ import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewEvaluationResult
-import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.ViewRuleFormatter
 import io.f7z.spiti.domain.views.SortSpec
@@ -135,6 +134,7 @@ fun SearchAndQuickOpenScreen(
     onToggleChecklist: (suspend (String, String, Int) -> Int?)? = null,
     onCreateCalendarNote: suspend (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
     sortFields: Map<SortKey, String> = io.f7z.spiti.ui.views.buildSortFields(index.allPropertyKeys, emptyList()),
+    evaluateView: (WorkspaceView, String, ViewStickyRetention.Input?) -> ViewEvaluationResult = { _, _, _ -> ViewEvaluationResult.EMPTY },
     modifier: Modifier = Modifier,
 ) {
     val queryField = launcher.searchField
@@ -218,25 +218,6 @@ fun SearchAndQuickOpenScreen(
         )
     }
 
-    val evalContext = remember(index, notesMap, roster, unseenPaths, groupPresenceByPath) {
-        ViewEvaluator.Context(
-            index = index,
-            textForPath = { notesMap[it].orEmpty() },
-            currentMemberId = roster?.currentMemberId,
-            roster = roster,
-            unseenPaths = unseenPaths,
-            groupPresenceByPath = groupPresenceByPath,
-        )
-    }
-
-    val evaluation = remember(hasActiveSearch, isPureQuickOpenMode, previewView, query, evalContext) {
-        if (hasActiveSearch && !isPureQuickOpenMode) {
-            ViewEvaluator.evaluate(previewView, extraSearchText = query, context = evalContext)
-        } else {
-            ViewEvaluationResult.EMPTY
-        }
-    }
-
     val stickyRetention = remember { ViewStickyRetention() }
     val retentionKey = remember(previewView.filter, viewAs, query) {
         ViewStickyRetention.ResetKey(
@@ -246,18 +227,24 @@ fun SearchAndQuickOpenScreen(
             searchQuery = query,
         )
     }
-    LaunchedEffect(hasActiveSearch, evaluation, retentionKey, index) {
+
+    val evaluation = remember(hasActiveSearch, isPureQuickOpenMode, previewView, query, retentionKey, index, notesMap, unseenPaths, groupPresenceByPath) {
+        if (hasActiveSearch && !isPureQuickOpenMode) {
+            evaluateView(previewView, query, stickyRetention.inputFor(retentionKey))
+        } else {
+            ViewEvaluationResult.EMPTY
+        }
+    }
+
+    LaunchedEffect(hasActiveSearch, evaluation, retentionKey) {
         if (hasActiveSearch) {
-            stickyRetention.sync(evaluation, retentionKey, index)
+            stickyRetention.record(evaluation, retentionKey)
         } else {
             stickyRetention.clear()
         }
     }
     DisposableEffect(Unit) {
         onDispose { stickyRetention.clear() }
-    }
-    val resolved = remember(evaluation, retentionKey, previewView, index, evalContext) {
-        stickyRetention.resolved(evaluation, retentionKey, previewView, index, evalContext.itemSortContext)
     }
 
     val quickOpenItems = remember(query, index.entries, quickOpenHistory, activeFolder, activeScope, isPureQuickOpenMode, canMutateHouseholdViews) {
@@ -467,11 +454,10 @@ fun SearchAndQuickOpenScreen(
                                 roster = roster,
                                 scope = activeScope,
                                 todoLayout = todoLayout,
+                                todoGroups = evaluation.todoGroups,
                                 sortOverride = sort,
-                                sortContext = evalContext.itemSortContext,
-                                allowedItemIds = resolved.allowedTodoItemIds,
-                                nonMatchingItemIds = resolved.nonMatchingTodoItemIds,
-                                nonMatchingGroupPaths = resolved.nonMatchingTodoGroupPaths,
+                                nonMatchingItemIds = evaluation.nonMatchingTodoIds,
+                                nonMatchingGroupPaths = evaluation.nonMatchingTodoGroupPaths,
                                 embeddedInView = true,
                                 searchQueryOverride = query,
                                 onToggleChecklist = onToggleChecklist,
@@ -485,8 +471,8 @@ fun SearchAndQuickOpenScreen(
 
                         ViewPresentation.CALENDAR -> {
                             CalendarScreen(
-                                items = resolved.calendarItems,
-                                nonMatchingItemIds = resolved.nonMatchingCalendarItemIds,
+                                items = evaluation.calendarItems,
+                                nonMatchingItemIds = evaluation.nonMatchingCalendarIds,
                                 hasFilters = true,
                                 layout = calendarLayout,
                                 onLayoutChange = { calendarLayout = it },
@@ -506,8 +492,8 @@ fun SearchAndQuickOpenScreen(
                                 notesMap = notesMap,
                                 roster = roster,
                                 activeScope = activeScope,
-                                overrideContacts = resolved.entries,
-                                nonMatchingPaths = resolved.nonMatchingEntryPaths,
+                                overrideContacts = evaluation.entries,
+                                nonMatchingPaths = evaluation.nonMatchingEntryPaths,
                                 embeddedInView = true,
                                 searchQueryOverride = query,
                                 onOpenContact = { path ->
@@ -520,8 +506,8 @@ fun SearchAndQuickOpenScreen(
 
                         ViewPresentation.NOTES, ViewPresentation.KANBAN -> {
                             NotesViewContent(
-                                entries = resolved.entries,
-                                nonMatchingPaths = resolved.nonMatchingEntryPaths,
+                                entries = evaluation.entries,
+                                nonMatchingPaths = evaluation.nonMatchingEntryPaths,
                                 layout = notesLayout,
                                 onOpenPage = { path ->
                                     recordSearchIfMeaningful()

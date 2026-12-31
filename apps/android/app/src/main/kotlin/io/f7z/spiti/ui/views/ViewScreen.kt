@@ -133,7 +133,7 @@ import io.f7z.spiti.domain.views.NotesViewLayout
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewAssigneeToken
 import io.f7z.spiti.domain.views.ViewDocument
-import io.f7z.spiti.domain.views.ViewEvaluator
+import io.f7z.spiti.domain.views.ViewEvaluationResult
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.views.ViewRuleFormatter
@@ -359,6 +359,7 @@ internal fun ViewScreen(
     onCreateCalendarNote: suspend (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
     onOpenTagSearch: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    evaluateView: (WorkspaceView, String, ViewStickyRetention.Input?) -> ViewEvaluationResult = { _, _, _ -> ViewEvaluationResult.EMPTY },
     resolveForEvaluation: (WorkspaceView) -> ViewResolution = { ViewResolution.Resolved(it) },
     baseViewCandidates: List<WorkspaceView> = emptyList(),
     canPin: Boolean = true,
@@ -511,10 +512,8 @@ internal fun ViewScreen(
 
     val kanbanIdentity = remember(roster) { KanbanIdentity.fromRoster(roster) }
     val boardConfig = effectiveView.effectiveKanbanConfig
-    val kanbanIssues = remember(boardConfig, effectiveView.filter, kanbanIdentity) {
-        boardConfig.columns.mapNotNull { column ->
-            KanbanBoard.unreachableReason(column, effectiveView.filter, kanbanIdentity)?.let { column.id to it }
-        }.toMap()
+    val kanbanIssues = remember(boardConfig, effectiveView.filter) {
+        KanbanBoard.validateColumns(boardConfig.columns, effectiveView.filter)
     }
     val updateBoardConfig: (KanbanBoardConfig) -> Unit = { config ->
         if (config != boardConfig) {
@@ -524,26 +523,6 @@ internal fun ViewScreen(
                 persist(liveDraftView.copy(kanbanConfig = config, authoredOptions = authoredOptions()))
             }
         }
-    }
-
-    val evalContext = remember(index, notesMap, kanbanIdentity, unseenPaths, roster, groupPresenceByPath) {
-        ViewEvaluator.Context(
-            index = index,
-            textForPath = { notesMap[it].orEmpty() },
-            currentMemberId = kanbanIdentity.memberId,
-            unseenPaths = unseenPaths,
-            currentMemberNames = kanbanIdentity.names,
-            roster = roster,
-            groupPresenceByPath = groupPresenceByPath,
-        )
-    }
-
-    val evaluation = remember(effectiveView, inlineSearchQuery, evalContext) {
-        ViewEvaluator.evaluate(
-            view = effectiveView,
-            extraSearchText = inlineSearchQuery,
-            context = evalContext,
-        )
     }
 
     val retentionKey = remember(view.id, effectiveView.filter, effectiveView.viewAs, inlineSearchQuery, boardConfig) {
@@ -556,21 +535,15 @@ internal fun ViewScreen(
         )
     }
 
-    LaunchedEffect(evaluation, retentionKey, index) {
-        stickyRetention.sync(evaluation = evaluation, key = retentionKey, index = index)
+    val evaluation = remember(effectiveView, inlineSearchQuery, retentionKey, index, notesMap, unseenPaths, groupPresenceByPath) {
+        evaluateView(effectiveView, inlineSearchQuery, stickyRetention.inputFor(retentionKey))
+    }
+
+    LaunchedEffect(evaluation, retentionKey) {
+        stickyRetention.record(evaluation = evaluation, key = retentionKey)
     }
     DisposableEffect(view.id) {
         onDispose { stickyRetention.clear() }
-    }
-
-    val resolved = remember(evaluation, retentionKey, effectiveView, index, evalContext) {
-        stickyRetention.resolved(
-            evaluation = evaluation,
-            key = retentionKey,
-            view = effectiveView,
-            index = index,
-            sortContext = evalContext.itemSortContext,
-        )
     }
 
     Column(
@@ -821,11 +794,10 @@ internal fun ViewScreen(
                         roster = roster,
                         scope = activeScope,
                         todoLayout = effectiveView.todoLayout,
+                        todoGroups = evaluation.todoGroups,
                         sortOverride = effectiveView.sort,
-                        sortContext = evalContext.itemSortContext,
-                        allowedItemIds = resolved.allowedTodoItemIds,
-                        nonMatchingItemIds = resolved.nonMatchingTodoItemIds,
-                        nonMatchingGroupPaths = resolved.nonMatchingTodoGroupPaths,
+                        nonMatchingItemIds = evaluation.nonMatchingTodoIds,
+                        nonMatchingGroupPaths = evaluation.nonMatchingTodoGroupPaths,
                         includeMatchedCompletedInSections = includeMatchedCompleted,
                         isReadOnly = isReadOnly,
                         embeddedInView = true,
@@ -838,8 +810,8 @@ internal fun ViewScreen(
 
                 ViewPresentation.CALENDAR -> {
                     CalendarScreen(
-                        items = resolved.calendarItems,
-                        nonMatchingItemIds = resolved.nonMatchingCalendarItemIds,
+                        items = evaluation.calendarItems,
+                        nonMatchingItemIds = evaluation.nonMatchingCalendarIds,
                         hasFilters = !effectiveView.filter.isEmpty || inlineSearchQuery.isNotBlank(),
                         layout = effectiveView.calendarLayout,
                         onLayoutChange = {
@@ -859,8 +831,8 @@ internal fun ViewScreen(
                         notesMap = notesMap,
                         roster = roster,
                         activeScope = activeScope,
-                        overrideContacts = resolved.entries,
-                        nonMatchingPaths = resolved.nonMatchingEntryPaths,
+                        overrideContacts = evaluation.entries,
+                        nonMatchingPaths = evaluation.nonMatchingEntryPaths,
                         embeddedInView = true,
                         isReadOnly = isReadOnly,
                         searchQueryOverride = inlineSearchQuery,
@@ -890,7 +862,7 @@ internal fun ViewScreen(
                         },
                         onCreate = { column, title, description ->
                             when (val card = KanbanBoard.create(
-                                effectiveView, column, title, description, notesMap.keys, kanbanIdentity,
+                                effectiveView, column, title, description, notesMap.keys, kanbanIdentity, roster,
                             )) {
                                 is KanbanCreation.Ready -> onCreateCalendarNote(card.path, card.markdown)
                                 is KanbanCreation.Rejected -> card.reason
@@ -903,8 +875,8 @@ internal fun ViewScreen(
 
                 ViewPresentation.NOTES -> {
                     NotesViewContent(
-                        entries = resolved.entries,
-                        nonMatchingPaths = resolved.nonMatchingEntryPaths,
+                        entries = evaluation.entries,
+                        nonMatchingPaths = evaluation.nonMatchingEntryPaths,
                         layout = effectiveView.notesLayout,
                         onOpenPage = onOpenPage,
                         onOpenTag = onOpenTagSearch,

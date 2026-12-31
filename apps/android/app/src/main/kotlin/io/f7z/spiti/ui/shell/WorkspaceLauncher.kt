@@ -258,6 +258,7 @@ internal fun WorkspaceLauncher(
                                 onClearRecentSearches = { store.clearRecentSearches() },
                                 onSaveView = { view -> store.upsertView(view) },
                                 onSaveNote = { path, markdown -> store.saveNote(path, markdown) },
+                                evaluateView = { view, query, retention -> store.evaluateView(view, query, retention) },
                                 onToggleChecklist = { path, expected, line ->
                                     store.toggleWorkspaceChecklist(groupId, path, expected, line)
                                 },

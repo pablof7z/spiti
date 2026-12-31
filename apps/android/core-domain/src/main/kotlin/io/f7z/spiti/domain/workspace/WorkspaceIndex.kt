@@ -6,17 +6,9 @@ import io.f7z.spiti.domain.markdown.MarkdownBlockKind
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
-import io.f7z.spiti.domain.views.WorkspaceCalendarItem
 import io.f7z.spiti.domain.views.ItemSortContext
-import io.f7z.spiti.domain.views.ItemSorter
 import io.f7z.spiti.domain.views.SortSpec
-import io.f7z.spiti.domain.views.WorkspaceCalendarExtractor
-import io.f7z.spiti.domain.views.WorkspaceCalendarSnapshot
 import io.f7z.spiti.domain.views.WorkspacePageFilterMetadata
-import io.f7z.spiti.domain.views.WorkspaceSearchIndex
-import io.f7z.spiti.domain.views.WorkspaceTodoExtractor
-import io.f7z.spiti.domain.views.WorkspaceTodoPageGroup
-import io.f7z.spiti.domain.views.WorkspaceTodoSnapshot
 import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
@@ -103,14 +95,11 @@ class WorkspaceIndex(
     val entries: List<WorkspaceEntrySummary>,
     val allTags: List<WorkspaceTagSummary>,
     val contactTags: List<WorkspaceTagSummary>,
-    val todos: WorkspaceTodoSnapshot = WorkspaceTodoSnapshot.EMPTY,
-    val calendar: WorkspaceCalendarSnapshot = WorkspaceCalendarSnapshot.EMPTY,
     val allPropertyKeys: List<String> = emptyList(),
     val summaryPropertyKeys: List<String> = emptyList(),
     val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
     val resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
     val unavailablePropertyKeys: Set<String> = emptySet(),
-    private val sourceSearchIndex: WorkspaceSearchIndex? = null,
 ) {
     fun withLiveProperties(
         byPath: Map<String, Map<String, ObservedProperty>>,
@@ -119,13 +108,12 @@ class WorkspaceIndex(
         if (byPath.isEmpty() && availableKeys.isEmpty()) return this
         return WorkspaceIndex(
             entries = entries, allTags = allTags, contactTags = contactTags,
-            todos = todos, calendar = calendar, allPropertyKeys = allPropertyKeys,
+            allPropertyKeys = allPropertyKeys,
             summaryPropertyKeys = summaryPropertyKeys, propertyRegistry = propertyRegistry,
             resolvedPropertiesByPath = resolvedPropertiesByPath.mapValues { (path, captured) ->
                 captured + byPath[path].orEmpty()
             },
             unavailablePropertyKeys = unavailablePropertyKeys - availableKeys,
-            sourceSearchIndex = searchIndex,
         )
     }
 
@@ -152,14 +140,11 @@ class WorkspaceIndex(
             entries = entries,
             allTags = allTags,
             contactTags = contactTags,
-            todos = todos,
-            calendar = calendar,
             allPropertyKeys = nextAllPropertyKeys,
             summaryPropertyKeys = nextSummaryPropertyKeys,
             propertyRegistry = propertyRegistry,
             resolvedPropertiesByPath = updated,
             unavailablePropertyKeys = unavailablePropertyKeys,
-            sourceSearchIndex = searchIndex,
         )
     }
 
@@ -182,26 +167,10 @@ class WorkspaceIndex(
         WorkspacePath.Catalog(entries.asSequence().filterNot { it.isDraft }.map { it.path }.asIterable())
     }
 
-    val searchIndex: WorkspaceSearchIndex = sourceSearchIndex ?: WorkspaceSearchIndex.build(
-        entries = entries,
-        entriesByLowerPath = entriesByLowerPath,
-        todos = todos,
-        calendar = calendar,
-        notePaths = notePaths,
-    )
-
     fun entry(forPath: String): WorkspaceEntrySummary? =
         entriesByLowerPath[forPath.lowercase(Locale.ROOT)]
 
     val activeEntries: List<WorkspaceEntrySummary> by lazy { entries.filter { it.isDiscoveryAdmitted } }
-
-    val activeTodoGroups: List<WorkspaceTodoPageGroup> by lazy {
-        todos.sourceGroups.filter { entry(it.pagePath)?.isDiscoveryAdmitted == true }
-    }
-
-    val activeCalendarItems: List<WorkspaceCalendarItem> by lazy {
-        calendar.items.filter { entry(it.pagePath)?.isDiscoveryAdmitted == true }
-    }
 
     fun isContact(path: String): Boolean =
         entry(path)?.isContact == true
@@ -305,7 +274,7 @@ class WorkspaceIndex(
             val parent = WorkspacePath.parentDirectory(entry.path)
             parent.equals(dir, ignoreCase = true)
         }
-        return ItemSorter.sort(children, sort, sortContext.zone, sortContext::forEntry)
+        return SortSpec.sort(children, sort, sortContext::forEntry)
     }
 
     fun search(
@@ -394,8 +363,6 @@ class WorkspaceIndex(
         val summary: WorkspaceEntrySummary,
         val customPropertyKeys: List<Pair<String, String>>,
         val builtInSummaryPropertyKeys: List<String>,
-        val todo: Pair<WorkspaceTodoPageGroup, Map<String, String>>?,
-        val calendar: Pair<List<io.f7z.spiti.domain.views.WorkspaceCalendarItem>, Map<String, String>>
     )
 
     class PageCache {
@@ -531,15 +498,11 @@ class WorkspaceIndex(
                 checklistPreview = twoLinePreview(previewBody, omittingTitle = explicitTitle)
             )
 
-            val todo = WorkspaceTodoExtractor.extractPageGroup(summary, document, pageMetadata)
-            val calendar = WorkspaceCalendarExtractor.extractItems(summary, document, pageMetadata, zoneId)
             return Page(
                 source = source,
                 summary = summary,
                 customPropertyKeys = customPropertyKeys,
                 builtInSummaryPropertyKeys = builtInKeys,
-                todo = todo,
-                calendar = calendar
             )
         }
 
@@ -557,10 +520,6 @@ class WorkspaceIndex(
             }
             val globalTagCounts = mutableMapOf<String, Int>()
             val contactTagCounts = mutableMapOf<String, Int>()
-            val todoGroups = mutableListOf<WorkspaceTodoPageGroup>()
-            val todoFallbackNames = mutableMapOf<String, String>()
-            val calendarItems = mutableListOf<io.f7z.spiti.domain.views.WorkspaceCalendarItem>()
-            val calendarFallbackNames = mutableMapOf<String, String>()
             val propertyKeysById = linkedMapOf<String, String>()
             val builtInKeysById = linkedMapOf<String, String>()
 
@@ -600,24 +559,10 @@ class WorkspaceIndex(
                         contactTagCounts[tag] = (contactTagCounts[tag] ?: 0) + 1
                     }
                 }
-                page.todo?.let { (group, names) ->
-                    todoGroups.add(group)
-                    for ((id, name) in names) {
-                        todoFallbackNames.putIfAbsent(id, name)
-                    }
-                }
-                if (page.calendar.first.isNotEmpty()) {
-                    calendarItems.addAll(page.calendar.first)
-                    for ((id, name) in page.calendar.second) {
-                        calendarFallbackNames.putIfAbsent(id, name)
-                    }
-                }
             }
 
             val allTags = sortedTagSummaries(globalTagCounts)
             val contactTags = sortedTagSummaries(contactTagCounts)
-            val todos = WorkspaceTodoExtractor.buildSnapshot(todoGroups, todoFallbackNames, propertyRows)
-            val calendar = WorkspaceCalendarExtractor.buildSnapshot(calendarItems, calendarFallbackNames)
             val allPropertyKeys = (propertyKeysById.values + propertyRegistry.allRegisteredKeys)
                 .distinctBy(PropertySchema::normalizeKey).sortedWith(DomainCollator::compareCaseInsensitive)
             val summaryPropertyKeys = (allPropertyKeys + builtInKeysById.values)
@@ -627,8 +572,6 @@ class WorkspaceIndex(
                 entries = entries,
                 allTags = allTags,
                 contactTags = contactTags,
-                todos = todos,
-                calendar = calendar,
                 allPropertyKeys = allPropertyKeys,
                 summaryPropertyKeys = summaryPropertyKeys,
                 propertyRegistry = propertyRegistry,

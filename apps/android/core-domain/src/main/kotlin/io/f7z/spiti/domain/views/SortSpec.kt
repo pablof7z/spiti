@@ -1,6 +1,11 @@
 package io.f7z.spiti.domain.views
 
 import io.f7z.spiti.domain.markdown.PropertySchema
+import io.f7z.spiti.domain.workspace.HouseholdRoster
+import io.f7z.spiti.domain.workspace.NotePresenceSummary
+import io.f7z.spiti.domain.workspace.ObservedProperty
+import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
+import io.f7z.spiti.domain.workspace.WorkspaceItemMetadata
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -14,12 +19,13 @@ import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
 
 /**
- * Standalone, serializable ordering primitive matching iOS `SortSpec`.
- * A string or array defines the ordering. An object with `by` and `limit`
- * bounds the sorted result.
+ * Standalone, serializable ordering primitive matching Rust `view_engine::sort::SortSpec`.
+ * Actual sorting is performed in Rust via `ViewEngineRuntime.sortItems(...)`.
  */
 enum class SortDirection(val rawValue: String) {
     ASCENDING("asc"),
@@ -66,8 +72,7 @@ sealed class SortKey {
         }
 
     companion object {
-        fun canonicalPropertyKey(raw: String): String =
-            PropertySchema.normalizeKey(raw)
+        fun canonicalPropertyKey(raw: String): String = PropertySchema.normalizeKey(raw)
 
         fun parseWireKey(raw: String, strict: Boolean = false): SortKey? {
             val trimmed = raw.trim()
@@ -103,7 +108,7 @@ sealed class SortKey {
 
 data class SortClause(
     val key: SortKey,
-    val direction: SortDirection
+    val direction: SortDirection,
 ) {
     val wireToken: String
         get() = (if (direction == SortDirection.DESCENDING) "-" else "") + key.wireKey
@@ -118,6 +123,55 @@ data class SortClause(
             return SortClause(parsedKey, if (descending) SortDirection.DESCENDING else SortDirection.ASCENDING)
         }
     }
+}
+
+/** Pure sortable projection passed to Rust `sort_items` for non-View surfaces. */
+data class SortableItem(
+    val title: String,
+    val path: String,
+    val createdAt: Instant? = null,
+    val updatedAt: Instant? = null,
+    val lastPresence: Instant? = null,
+    val matchingCount: Int? = null,
+    val roster: HouseholdRoster? = null,
+    val resolvedProperties: Map<String, ObservedProperty>? = null,
+)
+
+class ItemSortContext(
+    private val metadata: WorkspaceItemMetadata,
+    val zone: ZoneId = ZoneId.systemDefault(),
+    private val roster: HouseholdRoster? = null,
+) {
+    constructor(
+        presenceByPath: Map<String, NotePresenceSummary>? = null,
+        zone: ZoneId = ZoneId.systemDefault(),
+        roster: HouseholdRoster? = null,
+        resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
+    ) : this(WorkspaceItemMetadata(presenceByPath, resolvedPropertiesByPath), zone, roster)
+
+    fun forEntry(entry: WorkspaceEntrySummary): SortableItem = forPath(
+        title = entry.title,
+        path = entry.path,
+        createdAt = entry.createdAt,
+        updatedAtMs = entry.updatedAtMs,
+    )
+
+    fun forPath(
+        title: String,
+        path: String,
+        createdAt: Instant? = null,
+        updatedAtMs: Long = 0L,
+        matchingCount: Int? = null,
+    ): SortableItem = SortableItem(
+        title = title,
+        path = path,
+        createdAt = createdAt,
+        updatedAt = updatedAtMs.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
+        lastPresence = metadata.presenceFor(path)?.lastSeenMs?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
+        matchingCount = matchingCount,
+        roster = roster,
+        resolvedProperties = metadata.resolvedProperties(path),
+    )
 }
 
 @Serializable(with = SortSpecSerializer::class)
@@ -171,6 +225,17 @@ data class SortSpec(
             TODO_MOST_ITEMS to "Most Todos",
         )
 
+        /** Routes non-View sorting through canonical Rust `view_engine::sort::sort_items`. */
+        fun <T> sort(
+            items: List<T>,
+            spec: SortSpec,
+            project: (T) -> SortableItem,
+        ): List<T> {
+            if (items.size < 2) return items
+            val indices = ViewEngineRuntime.sortItems(items.map(project), spec)
+            return indices.mapNotNull { idx -> items.getOrNull(idx) }
+        }
+
         private fun decodeClauses(wire: JsonElement?, strict: Boolean): List<SortClause>? = when (wire) {
             is JsonPrimitive -> wire.takeIf { it.isString }
                 ?.let { SortClause.parse(it.content, strict = strict) }?.let(::listOf)
@@ -206,8 +271,7 @@ data class SortSpec(
         }
 
         fun decodeStrict(wire: JsonElement): SortSpec =
-            decode(wire, strict = true)
-                ?: throw SerializationException("Unknown sort: $wire")
+            decode(wire, strict = true) ?: throw SerializationException("Unknown sort: $wire")
     }
 }
 

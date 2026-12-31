@@ -80,7 +80,7 @@ import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.FolderCollapseWindow
 import io.f7z.spiti.domain.views.ItemSortContext
-import io.f7z.spiti.domain.views.ItemSorter
+import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.ResolvedPinnedCommand
 import io.f7z.spiti.domain.views.SettingsPathTarget
@@ -1080,7 +1080,7 @@ private fun flattenSidebarTree(
 
     fun visit(list: List<WorkspaceSidebarNode>, folderPath: String, depth: Int) {
         val sort = LayeredSettingsResolver.resolveFolderSort(folderPath, sharedSettings)
-        val sorted = ItemSorter.sort(list, sort, sortContext.zone) { node ->
+        val sorted = SortSpec.sort(list, sort) { node ->
             val entry = index.entry(node.notePath)
             sortContext.forPath(
                 title = node.title,

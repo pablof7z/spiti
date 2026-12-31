@@ -110,7 +110,10 @@ class KanbanBoardUiTest {
                             null
                         }
                     },
-                    resolveForEvaluation = { draft -> ViewDocument.resolve(draft) { base } },
+                    resolveForEvaluation = { draft ->
+                        if (draft.extendsPath == base.id) ViewResolution.Resolved(draft.copy(filter = base.filter), base.id)
+                        else ViewResolution.Resolved(draft)
+                    },
                     onMoveKanbanNote = { path, previous, markdown ->
                         assertEquals(notes[path], previous)
                         notes[path] = markdown
@@ -287,7 +290,12 @@ class KanbanBoardUiTest {
                     onOpenPage = {},
                     onSaveNote = { _, _ -> },
                     resolveForEvaluation = { draft ->
-                        ViewDocument.resolve(draft) { path -> replacement.takeIf { it.id == path } }
+                        val ext = draft.extendsPath?.trim()?.takeIf(String::isNotEmpty)
+                        when {
+                            ext == null -> ViewResolution.Resolved(draft)
+                            ext == replacement.id -> ViewResolution.Resolved(draft, replacement.id)
+                            else -> ViewResolution.UnresolvedBase(ext)
+                        }
                     },
                     baseViewCandidates = listOf(replacement),
                 )

@@ -5,19 +5,8 @@ import io.f7z.spiti.domain.markdown.SmartURLPaste
 import io.f7z.spiti.domain.views.CalendarDateGrid
 import io.f7z.spiti.domain.views.CalendarViewLayout
 import io.f7z.spiti.domain.views.ContactRecordMapper
-import io.f7z.spiti.domain.views.FilterField
-import io.f7z.spiti.domain.views.FilterGroup
-import io.f7z.spiti.domain.views.FilterNode
-import io.f7z.spiti.domain.views.FilterOperator
-import io.f7z.spiti.domain.views.FilterRule
-import io.f7z.spiti.domain.views.FilterValue
-import io.f7z.spiti.domain.views.WorkspaceView
-import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
-import io.f7z.spiti.domain.views.SortSpec
-import io.f7z.spiti.domain.views.SortDirection
-import io.f7z.spiti.domain.views.SortKey
-import io.f7z.spiti.domain.views.SettingsNode
+import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.workspace.DomainPlainSummary
 import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
@@ -172,34 +161,7 @@ class DifferentialParityRegressionTests {
         val contactRecord = ContactRecordMapper.fromNoteDocument("contacts/elena.md", notes["contacts/elena.md"]!!)!!
         assertEquals(listOf("electrician", "athens", "emergency"), contactRecord.tags)
 
-        val view = WorkspaceView(
-            id = "thin-space-tag",
-            title = "Thin Tag",
-            viewAs = ViewPresentation.NOTES,
-            filter = FilterGroup(
-                id = "g",
-                children = listOf(
-                    FilterNode.Rule(
-                        FilterRule(
-                            id = "r",
-                            field = FilterField.Tags,
-                            op = FilterOperator.IN_LIST,
-                            value = FilterValue.StringList(listOf("thin-tag")),
-                        )
-                    )
-                ),
-            ),
-        )
-        val eval = ViewEvaluator.evaluate(
-            view = view,
-            context = ViewEvaluator.Context(
-                index = index,
-                textForPath = { notes[it].orEmpty() },
-                currentMemberId = null,
-                zoneId = ZoneOffset.UTC,
-            ),
-        )
-        assertEquals(listOf("single-quote.md"), eval.entries.map { it.path })
+        assertTrue(index.entry("single-quote.md")?.tags?.contains("thin-tag") == true)
     }
 
     @Test
@@ -274,73 +236,6 @@ class DifferentialParityRegressionTests {
     }
 
     @Test
-    fun `view decodes explicit null fields, rejects flat todoLayout, and ViewEvaluator treats empty hashtag query as no match`() {
-        val withNullsJson = """
-            {
-              "id": "views/with-nulls.md",
-              "title": "Explicit Nulls",
-              "icon": null,
-              "isPinned": null,
-              "filter": null,
-              "sort": null,
-              "viewAs": null,
-              "notesLayout": null,
-              "todoLayout": null,
-              "calendarLayout": null,
-              "showMatchingCount": null,
-              "showUnreadIndicator": null,
-              "order": null
-            }
-        """.trimIndent()
-        val decoded = SettingsNode.settingsJson.decodeFromString<WorkspaceView>(withNullsJson)
-        assertEquals("Explicit Nulls", decoded.title)
-        assertNull(decoded.icon)
-        assertEquals(ViewPresentation.NOTES, decoded.viewAs)
-
-        val badFlatJson = """{"id":"views/bad-flat.md","title":"Unsupported Flat","todoLayout":"flat"}"""
-        assertTrue(runCatching { SettingsNode.settingsJson.decodeFromString<WorkspaceView>(badFlatJson) }.isFailure)
-
-        // ViewEvaluator query "#" must return empty results
-        val notes = mapOf(
-            "a.md" to "# Tagged Note\n- [ ] Task #urgent\n",
-            "b.md" to "# Untagged Note\nPlain text.\n",
-        )
-        val index = WorkspaceIndex.build(
-            paths = notes.keys.toList(),
-            textForPath = { notes[it].orEmpty() },
-            zoneId = ZoneOffset.UTC,
-        )
-        val hashQueryView = WorkspaceView(
-            id = "hash-only",
-            title = "Hash Only",
-            viewAs = ViewPresentation.NOTES,
-            filter = FilterGroup(
-                id = "g",
-                children = listOf(
-                    FilterNode.Rule(
-                        FilterRule(
-                            id = "r",
-                            field = FilterField.Text,
-                            op = FilterOperator.CONTAINS,
-                            value = FilterValue.Str("#"),
-                        )
-                    )
-                ),
-            ),
-        )
-        val res = ViewEvaluator.evaluate(
-            view = hashQueryView,
-            context = ViewEvaluator.Context(
-                index = index,
-                textForPath = { notes[it].orEmpty() },
-                currentMemberId = null,
-                zoneId = ZoneOffset.UTC,
-            ),
-        )
-        assertTrue("Query '#' should match nothing", res.entries.isEmpty())
-    }
-
-    @Test
     fun `Collator sorting places Eclair and eclair with E before item and Zoo and sorts numbers naturally`() {
         val prevLocale = Locale.getDefault()
         try {
@@ -390,14 +285,6 @@ class DifferentialParityRegressionTests {
                 listOf("éclair", "Éclair", "item", "Zoo"),
                 roster.choices.map { it.name },
             )
-
-            // ViewEvaluator title sort uses case-insensitive Collator
-            val titleSorted = ViewEvaluator.sortEntries(
-                entries = index.entries,
-                sort = SortSpec(SortKey.Title, SortDirection.ASCENDING),
-            ).map { it.title }
-            assertTrue(titleSorted.indexOf("Éclair") < titleSorted.indexOf("item"))
-            assertTrue(titleSorted.indexOf("item") < titleSorted.indexOf("Zoo"))
         } finally {
             Locale.setDefault(prevLocale)
         }
