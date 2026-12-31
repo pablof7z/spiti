@@ -44,41 +44,6 @@ pub enum ResolvedOpenTarget {
     Uri { uri: String },
 }
 
-/// Returns `true` only when resolving `raw_target` may need to probe the default synced
-/// workspace for existing logical path prefixes.
-pub fn needs_default_workspace_probe(
-    raw_target: &str,
-    cwd: &Path,
-    explicit_workspace_flag: Option<&str>,
-) -> bool {
-    if explicit_workspace_flag
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty())
-    {
-        return false;
-    }
-    let raw = raw_target.trim();
-    if raw.is_empty() || raw == "/" || is_explicit_local_syntax(raw) {
-        return false;
-    }
-    if file_uri_to_path(raw).is_some()
-        || !matches!(
-            parse_spiti_url(raw.to_owned()),
-            FfiSpitiUrlParseResult::NotSpiti
-        )
-        || workspace_link_openable_uri(raw.to_owned()).is_some()
-        || workspace_link_has_document_local_scheme(raw.to_owned())
-    {
-        return false;
-    }
-    let candidate_exists_on_disk = if raw.starts_with('/') {
-        fs::metadata(raw).is_ok()
-    } else {
-        fs::metadata(cwd.join(raw)).is_ok()
-    };
-    !candidate_exists_on_disk
-}
-
 pub struct OpenResolveInput<'a> {
     pub raw_target: &'a str,
     pub cwd: &'a Path,
@@ -90,35 +55,19 @@ pub struct OpenResolveInput<'a> {
     pub env_workspace: Option<&'a str>,
     /// Known synced group markdown dirs and registered local workspace roots.
     pub known_roots: &'a [KnownWorkspaceRoot],
-    /// Whether a default synced workspace is available (from env selector or sole joined group).
-    pub has_default_workspace: bool,
 }
 
 /// Deterministic resolver for `spiti open <target>`.
 ///
 /// Precedence:
-/// 1. Explicit CLI flag (`-w` / `-g`): always treat `<target>` as a logical Spiti+ path.
-/// 2. Bare `"/"`: always treat as the logical root of the default/active workspace (never macOS `/`).
-/// 3. Existing local filesystem target (or explicit `./`, `../`, `~`, `~/` syntax):
-///    - Resolve `realpath` (following symlinks).
-///    - Longest canonical path-component prefix match against `known_roots` (`Path::strip_prefix`):
-///      - If inside a synced group's markdown root -> `WorkspacePath { group_id: Some(id), ... }`.
-///      - If inside an existing local workspace root -> `LocalDirectory` rooted at that workspace.
-///      - Otherwise open the directory (or parent directory focused on the file) as `LocalDirectory`.
-/// 4. Missing target:
-///    - If explicit `./`, `../`, or `~/` syntax: require existing parent dir on disk -> `LocalDirectory` draft.
-///    - Else check longest non-root logical prefix in the default workspace (via `logical_prefix_exists`):
-///      - If a non-root prefix exists in the default workspace -> `WorkspacePath` draft.
-///      - Else if the filesystem parent directory exists on disk AND is not bare `/` -> `LocalDirectory` draft.
-///      - Else if a default workspace is available -> `WorkspacePath` draft.
-///      - Else error clearly.
-pub fn resolve_open_target<F>(
-    input: &OpenResolveInput<'_>,
-    logical_prefix_exists: F,
-) -> Result<ResolvedOpenTarget>
-where
-    F: Fn(&LogicalPath) -> bool,
-{
+/// 1. Explicit URI (`file://`, `spiti://`, `http://`, `https://`, custom openable schemes).
+/// 2. Explicit CLI workspace flag (`-w` / `-g`): always treat `<target>` as a logical Spiti+ path.
+/// 3. Bare `"/"`: always treat as the logical root of the active/default workspace (never macOS `/`).
+/// 4. Local filesystem path:
+///    - Existing path on disk (excluding `/`): canonicalize and match against `known_roots`.
+///    - Explicit local syntax (`.`, `..`, `~`, `./`, `../`, `~/`): require existing parent dir on disk.
+/// 5. Otherwise: treat `<target>` as a logical Spiti+ path in the active/default workspace.
+pub fn resolve_open_target(input: &OpenResolveInput<'_>) -> Result<ResolvedOpenTarget> {
     let raw = input.raw_target.trim();
     if raw.is_empty() {
         bail!("open target cannot be empty");
@@ -227,53 +176,18 @@ where
         return resolve_missing_local_candidate(candidate, input.known_roots, raw);
     }
 
-    // 4b. Target does not exist on disk and is not explicitly `./`/`~/` syntax.
-    // Check if a non-root prefix exists in the default workspace first.
-    let parsed_logical = LogicalPath::parse(raw).ok();
-    if input.has_default_workspace
-        && let Some(logical) = parsed_logical.as_ref()
-        && has_existing_non_root_prefix(logical, &logical_prefix_exists)
-    {
-        return Ok(ResolvedOpenTarget::WorkspacePath {
-            group_id: None,
-            selector: input
-                .env_workspace
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            logical_path: logical.clone(),
-        });
-    }
-
-    // 4c. Check if parent directory exists on local disk (excluding bare `/` so `/new-note`
-    // does not try to open macOS `/` as a local workspace!).
-    if let Some(candidate) = fs_candidate.as_deref()
-        && let Some(parent) = candidate.parent()
-        && !parent.as_os_str().is_empty()
-        && parent != Path::new("/")
-        && parent.is_dir()
-    {
-        return resolve_missing_local_candidate(candidate, input.known_roots, raw);
-    }
-
-    // 4d. Fall back to default workspace if available.
-    if input.has_default_workspace
-        && let Some(logical) = parsed_logical
-    {
-        return Ok(ResolvedOpenTarget::WorkspacePath {
-            group_id: None,
-            selector: input
-                .env_workspace
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            logical_path: logical,
-        });
-    }
-
-    bail!(
-        "could not resolve {raw:?}: path does not exist on disk and no default workspace is configured (pass -w <workspace> or open an existing directory)"
-    )
+    // 4b. Active/default workspace logical path.
+    let logical_path =
+        LogicalPath::parse(raw).with_context(|| format!("invalid Spiti+ path {raw:?}"))?;
+    Ok(ResolvedOpenTarget::WorkspacePath {
+        group_id: None,
+        selector: input
+            .env_workspace
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        logical_path,
+    })
 }
 
 fn is_explicit_local_syntax(raw: &str) -> bool {
@@ -434,31 +348,6 @@ fn resolve_missing_local_candidate(
     })
 }
 
-fn has_existing_non_root_prefix<F>(logical: &LogicalPath, prefix_exists: &F) -> bool
-where
-    F: Fn(&LogicalPath) -> bool,
-{
-    let segments: Vec<&str> = logical
-        .as_str()
-        .trim_start_matches('/')
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect();
-    if segments.is_empty() {
-        return false;
-    }
-    // Check from longest prefix down to 1-segment prefix (excluding bare `/`).
-    for len in (1..=segments.len()).rev() {
-        let candidate_str = format!("/{}", segments[..len].join("/"));
-        if let Ok(candidate) = LogicalPath::parse(&candidate_str)
-            && prefix_exists(&candidate)
-        {
-            return true;
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
@@ -472,18 +361,14 @@ mod tests {
         let dir = tmp.path().join("projects");
         fs::create_dir_all(&dir).unwrap();
 
-        let resolved = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: "/projects",
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: Some("personal"),
-                env_workspace: None,
-                known_roots: &[],
-                has_default_workspace: true,
-            },
-            |_| false,
-        )
+        let resolved = resolve_open_target(&OpenResolveInput {
+            raw_target: "/projects",
+            cwd: tmp.path(),
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: Some("personal"),
+            env_workspace: None,
+            known_roots: &[],
+        })
         .unwrap();
 
         assert_eq!(
@@ -499,18 +384,14 @@ mod tests {
     #[test]
     fn bare_slash_always_resolves_to_logical_workspace_root_never_macos_root() {
         let tmp = tempdir().unwrap();
-        let resolved = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: "/",
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: Some("personal"),
-                known_roots: &[],
-                has_default_workspace: true,
-            },
-            |_| false,
-        )
+        let resolved = resolve_open_target(&OpenResolveInput {
+            raw_target: "/",
+            cwd: tmp.path(),
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: None,
+            env_workspace: Some("personal"),
+            known_roots: &[],
+        })
         .unwrap();
 
         assert_eq!(
@@ -524,26 +405,22 @@ mod tests {
     }
 
     #[test]
-    fn dot_and_tilde_open_local_directory_even_with_env_group_and_zero_joined_groups() {
+    fn dot_and_tilde_open_local_directory_even_with_env_group() {
         let tmp = tempdir().unwrap();
         let home = tmp.path().join("home");
         let src = home.join("src");
         fs::create_dir_all(&src).unwrap();
         let canonical_src = fs::canonicalize(&src).unwrap();
 
-        // `spiti open .` with zero joined groups and SPITI_GROUP set
-        let dot = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: ".",
-                cwd: &src,
-                home_dir: Some(&home),
-                explicit_workspace_flag: None,
-                env_workspace: Some("personal"),
-                known_roots: &[],
-                has_default_workspace: false,
-            },
-            |_| false,
-        )
+        // `spiti open .` with SPITI_GROUP set
+        let dot = resolve_open_target(&OpenResolveInput {
+            raw_target: ".",
+            cwd: &src,
+            home_dir: Some(&home),
+            explicit_workspace_flag: None,
+            env_workspace: Some("personal"),
+            known_roots: &[],
+        })
         .unwrap();
         assert_eq!(
             dot,
@@ -555,42 +432,34 @@ mod tests {
         );
 
         // `spiti open ~/src`
-        let tilde = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: "~/src",
-                cwd: tmp.path(),
-                home_dir: Some(&home),
-                explicit_workspace_flag: None,
-                env_workspace: Some("personal"),
-                known_roots: &[],
-                has_default_workspace: false,
-            },
-            |_| false,
-        )
+        let tilde = resolve_open_target(&OpenResolveInput {
+            raw_target: "~/src",
+            cwd: tmp.path(),
+            home_dir: Some(&home),
+            explicit_workspace_flag: None,
+            env_workspace: Some("personal"),
+            known_roots: &[],
+        })
         .unwrap();
         assert_eq!(tilde, dot);
     }
 
     #[test]
-    fn existing_file_and_missing_local_draft_resolve_cleanly() {
+    fn existing_file_and_explicit_local_draft_resolve_cleanly() {
         let tmp = tempdir().unwrap();
         let work = tmp.path().join("work");
         fs::create_dir_all(&work).unwrap();
         fs::write(work.join("file-here.md"), "# Here\n").unwrap();
         let canonical_work = fs::canonicalize(&work).unwrap();
 
-        let existing = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: "file-here.md",
-                cwd: &work,
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: None,
-                known_roots: &[],
-                has_default_workspace: false,
-            },
-            |_| false,
-        )
+        let existing = resolve_open_target(&OpenResolveInput {
+            raw_target: "file-here.md",
+            cwd: &work,
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: None,
+            env_workspace: None,
+            known_roots: &[],
+        })
         .unwrap();
         assert_eq!(
             existing,
@@ -601,18 +470,14 @@ mod tests {
             }
         );
 
-        let draft = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: "./new-draft.md",
-                cwd: &work,
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: None,
-                known_roots: &[],
-                has_default_workspace: true,
-            },
-            |_| true,
-        )
+        let draft = resolve_open_target(&OpenResolveInput {
+            raw_target: "./new-draft.md",
+            cwd: &work,
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: None,
+            env_workspace: None,
+            known_roots: &[],
+        })
         .unwrap();
         assert_eq!(
             draft,
@@ -625,25 +490,16 @@ mod tests {
     }
 
     #[test]
-    fn missing_path_distinguishes_logical_prefix_vs_local_parent() {
+    fn non_existent_logical_path_resolves_to_default_workspace() {
         let tmp = tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        let canonical_repo = fs::canonicalize(&repo).unwrap();
-
-        // `/projects/spiti/non-existent` where `/projects/spiti` exists in default workspace
-        let logical = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: "/projects/spiti/non-existent",
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: Some("personal"),
-                known_roots: &[],
-                has_default_workspace: true,
-            },
-            |p| p.as_str() == "/projects/spiti",
-        )
+        let logical = resolve_open_target(&OpenResolveInput {
+            raw_target: "/projects/spiti/non-existent",
+            cwd: tmp.path(),
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: None,
+            env_workspace: Some("personal"),
+            known_roots: &[],
+        })
         .unwrap();
         assert_eq!(
             logical,
@@ -651,30 +507,6 @@ mod tests {
                 group_id: None,
                 selector: Some("personal".into()),
                 logical_path: LogicalPath::parse("/projects/spiti/non-existent").unwrap(),
-            }
-        );
-
-        // `<tmp>/repo/new-note.md` where parent exists on disk and `/tmp` is NOT in workspace
-        let raw_local = repo.join("new-note.md").to_string_lossy().into_owned();
-        let local = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: &raw_local,
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: Some("personal"),
-                known_roots: &[],
-                has_default_workspace: true,
-            },
-            |p| p.as_str() == "/projects/spiti",
-        )
-        .unwrap();
-        assert_eq!(
-            local,
-            ResolvedOpenTarget::LocalDirectory {
-                canonical_dir: canonical_repo,
-                relative_path: Some("new-note.md".into()),
-                create_if_missing: true,
             }
         );
     }
@@ -700,18 +532,14 @@ mod tests {
 
         // Via symlink inside synced group markdown dir -> resolves to synced WorkspacePath!
         let via_link = link.join("projects/spiti/note.md");
-        let matched = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: via_link.to_str().unwrap(),
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: None,
-                known_roots: &known,
-                has_default_workspace: false,
-            },
-            |_| false,
-        )
+        let matched = resolve_open_target(&OpenResolveInput {
+            raw_target: via_link.to_str().unwrap(),
+            cwd: tmp.path(),
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: None,
+            env_workspace: None,
+            known_roots: &known,
+        })
         .unwrap();
         assert_eq!(
             matched,
@@ -723,18 +551,14 @@ mod tests {
         );
 
         // Sibling with shared string prefix does NOT match synced group!
-        let sibling = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: sibling_root.to_str().unwrap(),
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: None,
-                known_roots: &known,
-                has_default_workspace: false,
-            },
-            |_| false,
-        )
+        let sibling = resolve_open_target(&OpenResolveInput {
+            raw_target: sibling_root.to_str().unwrap(),
+            cwd: tmp.path(),
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: None,
+            env_workspace: None,
+            known_roots: &known,
+        })
         .unwrap();
         assert_eq!(
             sibling,
@@ -747,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn uris_resolve_without_default_workspace_and_reject_workspace_flag() {
+    fn uris_resolve_directly_and_reject_workspace_flag() {
         let tmp = tempdir().unwrap();
         for uri in [
             "spiti://personal/projects/spiti",
@@ -756,18 +580,14 @@ mod tests {
             "mosaico://channel/household",
             "mailto:a@b.com",
         ] {
-            let resolved = resolve_open_target(
-                &OpenResolveInput {
-                    raw_target: uri,
-                    cwd: tmp.path(),
-                    home_dir: Some(tmp.path()),
-                    explicit_workspace_flag: None,
-                    env_workspace: Some("personal"),
-                    known_roots: &[],
-                    has_default_workspace: false,
-                },
-                |_| false,
-            )
+            let resolved = resolve_open_target(&OpenResolveInput {
+                raw_target: uri,
+                cwd: tmp.path(),
+                home_dir: Some(tmp.path()),
+                explicit_workspace_flag: None,
+                env_workspace: Some("personal"),
+                known_roots: &[],
+            })
             .unwrap();
             assert_eq!(
                 resolved,
@@ -776,18 +596,14 @@ mod tests {
                 }
             );
 
-            let err = resolve_open_target(
-                &OpenResolveInput {
-                    raw_target: uri,
-                    cwd: tmp.path(),
-                    home_dir: Some(tmp.path()),
-                    explicit_workspace_flag: Some("personal"),
-                    env_workspace: None,
-                    known_roots: &[],
-                    has_default_workspace: true,
-                },
-                |_| false,
-            )
+            let err = resolve_open_target(&OpenResolveInput {
+                raw_target: uri,
+                cwd: tmp.path(),
+                home_dir: Some(tmp.path()),
+                explicit_workspace_flag: Some("personal"),
+                env_workspace: None,
+                known_roots: &[],
+            })
             .unwrap_err();
             assert!(
                 err.to_string()
@@ -796,18 +612,14 @@ mod tests {
             );
         }
 
-        let bad_err = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: "spiti://g-11111111222233334444555555555555/projects/spiti",
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: None,
-                known_roots: &[],
-                has_default_workspace: false,
-            },
-            |_| false,
-        )
+        let bad_err = resolve_open_target(&OpenResolveInput {
+            raw_target: "spiti://g-11111111222233334444555555555555/projects/spiti",
+            cwd: tmp.path(),
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: None,
+            env_workspace: None,
+            known_roots: &[],
+        })
         .unwrap_err();
         assert!(
             bad_err.to_string().contains("unsupported or invalid URI"),
@@ -825,18 +637,14 @@ mod tests {
         let canonical_work = fs::canonicalize(&work).unwrap();
 
         let dir_uri = format!("file://{}", work.display());
-        let dir_resolved = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: &dir_uri,
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: None,
-                known_roots: &[],
-                has_default_workspace: false,
-            },
-            |_| false,
-        )
+        let dir_resolved = resolve_open_target(&OpenResolveInput {
+            raw_target: &dir_uri,
+            cwd: tmp.path(),
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: None,
+            env_workspace: None,
+            known_roots: &[],
+        })
         .unwrap();
         assert_eq!(
             dir_resolved,
@@ -848,18 +656,14 @@ mod tests {
         );
 
         let file_uri = format!("file://{}", file.display());
-        let file_resolved = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: &file_uri,
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: None,
-                known_roots: &[],
-                has_default_workspace: false,
-            },
-            |_| false,
-        )
+        let file_resolved = resolve_open_target(&OpenResolveInput {
+            raw_target: &file_uri,
+            cwd: tmp.path(),
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: None,
+            env_workspace: None,
+            known_roots: &[],
+        })
         .unwrap();
         assert_eq!(
             file_resolved,
@@ -871,18 +675,14 @@ mod tests {
         );
 
         let draft_uri = format!("file://{}", work.join("draft.md").display());
-        let draft_resolved = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: &draft_uri,
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: None,
-                known_roots: &[],
-                has_default_workspace: false,
-            },
-            |_| false,
-        )
+        let draft_resolved = resolve_open_target(&OpenResolveInput {
+            raw_target: &draft_uri,
+            cwd: tmp.path(),
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: None,
+            env_workspace: None,
+            known_roots: &[],
+        })
         .unwrap();
         assert_eq!(
             draft_resolved,
@@ -893,33 +693,25 @@ mod tests {
             }
         );
 
-        let root_err = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: "file:///",
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: None,
-                env_workspace: None,
-                known_roots: &[],
-                has_default_workspace: false,
-            },
-            |_| false,
-        )
+        let root_err = resolve_open_target(&OpenResolveInput {
+            raw_target: "file:///",
+            cwd: tmp.path(),
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: None,
+            env_workspace: None,
+            known_roots: &[],
+        })
         .unwrap_err();
         assert!(root_err.to_string().contains("filesystem root"));
 
-        let flag_err = resolve_open_target(
-            &OpenResolveInput {
-                raw_target: &file_uri,
-                cwd: tmp.path(),
-                home_dir: Some(tmp.path()),
-                explicit_workspace_flag: Some("personal"),
-                env_workspace: None,
-                known_roots: &[],
-                has_default_workspace: true,
-            },
-            |_| false,
-        )
+        let flag_err = resolve_open_target(&OpenResolveInput {
+            raw_target: &file_uri,
+            cwd: tmp.path(),
+            home_dir: Some(tmp.path()),
+            explicit_workspace_flag: Some("personal"),
+            env_workspace: None,
+            known_roots: &[],
+        })
         .unwrap_err();
         assert!(
             flag_err
@@ -937,18 +729,14 @@ mod tests {
             "blob:https://example.com/1",
             "about:blank",
         ] {
-            let err = resolve_open_target(
-                &OpenResolveInput {
-                    raw_target: bad,
-                    cwd: tmp.path(),
-                    home_dir: Some(tmp.path()),
-                    explicit_workspace_flag: None,
-                    env_workspace: Some("personal"),
-                    known_roots: &[],
-                    has_default_workspace: true,
-                },
-                |_| false,
-            )
+            let err = resolve_open_target(&OpenResolveInput {
+                raw_target: bad,
+                cwd: tmp.path(),
+                home_dir: Some(tmp.path()),
+                explicit_workspace_flag: None,
+                env_workspace: Some("personal"),
+                known_roots: &[],
+            })
             .unwrap_err();
             assert!(
                 err.to_string().contains("unsupported or invalid URI"),
@@ -962,18 +750,14 @@ mod tests {
         let canonical_tmp = fs::canonicalize(tmp.path()).unwrap();
 
         for raw in ["foo:bar", "./foo:bar"] {
-            let resolved = resolve_open_target(
-                &OpenResolveInput {
-                    raw_target: raw,
-                    cwd: tmp.path(),
-                    home_dir: Some(tmp.path()),
-                    explicit_workspace_flag: None,
-                    env_workspace: None,
-                    known_roots: &[],
-                    has_default_workspace: false,
-                },
-                |_| false,
-            )
+            let resolved = resolve_open_target(&OpenResolveInput {
+                raw_target: raw,
+                cwd: tmp.path(),
+                home_dir: Some(tmp.path()),
+                explicit_workspace_flag: None,
+                env_workspace: None,
+                known_roots: &[],
+            })
             .unwrap();
             assert_eq!(
                 resolved,
@@ -984,57 +768,5 @@ mod tests {
                 }
             );
         }
-    }
-
-    #[test]
-    fn needs_default_workspace_probe_skips_uris_explicit_flags_and_local_paths() {
-        let tmp = tempdir().unwrap();
-        fs::write(tmp.path().join("exists.md"), "# Exists\n").unwrap();
-
-        assert!(!needs_default_workspace_probe(
-            "/projects/spiti",
-            tmp.path(),
-            Some("personal")
-        ));
-        assert!(!needs_default_workspace_probe("/", tmp.path(), None));
-        assert!(!needs_default_workspace_probe(".", tmp.path(), None));
-        assert!(!needs_default_workspace_probe("./new.md", tmp.path(), None));
-        assert!(!needs_default_workspace_probe("~/src", tmp.path(), None));
-        assert!(!needs_default_workspace_probe(
-            "exists.md",
-            tmp.path(),
-            None
-        ));
-        assert!(!needs_default_workspace_probe(
-            "spiti://personal/projects/spiti",
-            tmp.path(),
-            None
-        ));
-        assert!(!needs_default_workspace_probe(
-            "https://example.com",
-            tmp.path(),
-            None
-        ));
-        assert!(!needs_default_workspace_probe(
-            "file:///tmp/foo",
-            tmp.path(),
-            None
-        ));
-        assert!(!needs_default_workspace_probe(
-            "javascript:alert(1)",
-            tmp.path(),
-            None
-        ));
-
-        assert!(needs_default_workspace_probe(
-            "/projects/spiti",
-            tmp.path(),
-            None
-        ));
-        assert!(needs_default_workspace_probe(
-            "projects/spiti",
-            tmp.path(),
-            None
-        ));
     }
 }

@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     env,
     io::{Write, stdout},
     path::{Path, PathBuf},
@@ -15,19 +14,17 @@ use notes_peer::{
 };
 use spiti_host::{
     config::ResolvedConfig,
-    control_socket::ControlRequest,
     local_workspaces,
     mac_ipc::{MacUiCommandRequest, MacUiRunParams},
     open_resolver::{
-        KnownWorkspaceRoot, OpenResolveInput, ResolvedOpenTarget, needs_default_workspace_probe,
-        resolve_open_target,
+        KnownWorkspaceRoot, OpenResolveInput, ResolvedOpenTarget, resolve_open_target,
     },
 };
 use uuid::Uuid;
 
 use super::{
     mac_app::{ResponseWait, send_app_command},
-    resolve_group, rpc,
+    resolve_group,
 };
 use crate::spiti_cli::OpenArgs;
 
@@ -43,26 +40,14 @@ pub(crate) async fn open(
         .map(PathBuf::from);
     let known_roots = collect_known_workspace_roots();
 
-    let needs_default_probe = needs_default_workspace_probe(&args.path, &cwd, explicit_flag);
-
-    let (default_group_id, default_logical_paths) = if needs_default_probe {
-        probe_default_workspace_paths(socket, env_selector).await
-    } else {
-        (None, BTreeSet::new())
-    };
-
-    let resolved = resolve_open_target(
-        &OpenResolveInput {
-            raw_target: &args.path,
-            cwd: &cwd,
-            home_dir: home_dir.as_deref(),
-            explicit_workspace_flag: explicit_flag,
-            env_workspace: env_selector,
-            known_roots: &known_roots,
-            has_default_workspace: default_group_id.is_some(),
-        },
-        |candidate| default_logical_paths.contains(candidate.as_str()),
-    )?;
+    let resolved = resolve_open_target(&OpenResolveInput {
+        raw_target: &args.path,
+        cwd: &cwd,
+        home_dir: home_dir.as_deref(),
+        explicit_workspace_flag: explicit_flag,
+        env_workspace: env_selector,
+        known_roots: &known_roots,
+    })?;
 
     let disposition = resolve_disposition(&args);
 
@@ -72,7 +57,7 @@ pub(crate) async fn open(
             selector,
             logical_path,
         } => {
-            let resolved_group = match group_id.or(default_group_id) {
+            let resolved_group = match group_id {
                 Some(id) if selector.is_none() => {
                     let (_, name) = resolve_group(socket, Some(&id.to_string()))
                         .await
@@ -235,51 +220,6 @@ fn collect_known_workspace_roots() -> Vec<KnownWorkspaceRoot> {
         }
     }
     roots
-}
-
-async fn probe_default_workspace_paths(
-    socket: &Path,
-    env_selector: Option<&str>,
-) -> (Option<Uuid>, BTreeSet<String>) {
-    let Ok((group_id, _)) = resolve_group(socket, env_selector).await else {
-        return (None, BTreeSet::new());
-    };
-    let mut prefixes = BTreeSet::new();
-    let req = ControlRequest::List {
-        group: Some(group_id.hyphenated().to_string()),
-        prefix: None,
-    };
-    if let Ok(value) = rpc(socket, &req).await
-        && let Some(notes) = value.get("notes").and_then(|v| v.as_array())
-    {
-        for note in notes {
-            let Some(raw) = note
-                .get("path")
-                .or_else(|| note.get("logical_path"))
-                .and_then(|v| v.as_str())
-            else {
-                continue;
-            };
-            let normalized = raw
-                .strip_suffix(".md")
-                .or_else(|| raw.strip_suffix(".MD"))
-                .unwrap_or(raw);
-            let clean = if normalized.starts_with('/') {
-                normalized.to_owned()
-            } else {
-                format!("/{normalized}")
-            };
-            let segments: Vec<&str> = clean
-                .trim_start_matches('/')
-                .split('/')
-                .filter(|s| !s.is_empty())
-                .collect();
-            for len in 1..=segments.len() {
-                prefixes.insert(format!("/{}", segments[..len].join("/")));
-            }
-        }
-    }
-    (Some(group_id), prefixes)
 }
 
 fn resolve_disposition(args: &OpenArgs) -> Option<Disposition> {

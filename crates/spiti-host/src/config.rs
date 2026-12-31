@@ -472,7 +472,7 @@ impl ResolvedConfig {
     }
 }
 
-/// Converts a group name into a lowercased ASCII slug suitable for symlink names.
+/// Converts a group name into a lowercased ASCII slug.
 pub fn slugify_group_name(name: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
@@ -491,7 +491,7 @@ pub fn slugify_group_name(name: &str) -> String {
     out
 }
 
-/// Computes deterministic slug -> group_id symlink mappings.
+/// Computes deterministic group_id -> slug mappings.
 /// Groups are ordered by UUID so slug collisions never swap across restarts.
 pub fn compute_group_slugs(groups: &[(Uuid, Option<String>)]) -> BTreeMap<Uuid, Option<String>> {
     let mut sorted: Vec<(Uuid, Option<String>)> = groups.to_vec();
@@ -519,71 +519,6 @@ pub fn compute_group_slugs(groups: &[(Uuid, Option<String>)]) -> BTreeMap<Uuid, 
     result
 }
 
-/// Reconciles relative symlinks `<groups_dir>/<slug> -> <group-id>` without
-/// touching real directories or clobbering unrelated files.
-#[cfg(unix)]
-pub fn sync_group_symlinks(
-    groups_dir: &Path,
-    groups: &[(Uuid, Option<String>)],
-) -> Result<BTreeMap<Uuid, Option<String>>> {
-    fs::create_dir_all(groups_dir)
-        .with_context(|| format!("create groups dir {}", groups_dir.display()))?;
-    let slugs = compute_group_slugs(groups);
-    let desired: BTreeMap<String, String> = slugs
-        .iter()
-        .filter_map(|(id, slug)| slug.as_ref().map(|s| (s.clone(), id.to_string())))
-        .collect();
-
-    // Remove stale symlinks that point to a UUID target and are no longer desired.
-    for entry in fs::read_dir(groups_dir)? {
-        let entry = entry?;
-        let meta = fs::symlink_metadata(entry.path())?;
-        if !meta.file_type().is_symlink() {
-            continue;
-        }
-        let Ok(target) = fs::read_link(entry.path()) else {
-            continue;
-        };
-        let target_str = target.to_string_lossy();
-        if Uuid::parse_str(&target_str).is_err() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if desired.get(&name).map(String::as_str) != Some(target_str.as_ref()) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-
-    // Create or update desired relative symlinks atomically via temp symlink + rename.
-    for (slug, target) in &desired {
-        let link_path = groups_dir.join(slug);
-        if let Ok(meta) = fs::symlink_metadata(&link_path) {
-            if meta.file_type().is_symlink() {
-                if fs::read_link(&link_path).ok().as_deref() == Some(Path::new(target)) {
-                    continue;
-                }
-            } else {
-                // Never overwrite a real directory or file.
-                continue;
-            }
-        }
-        ensure!(
-            !slug.contains('/') && slug != "." && slug != "..",
-            "invalid group slug {slug}"
-        );
-        let tmp_link = groups_dir.join(format!(".slug-{}-{}.tmp", std::process::id(), slug));
-        let _ = fs::remove_file(&tmp_link);
-        std::os::unix::fs::symlink(target, &tmp_link)
-            .with_context(|| format!("create temp symlink {} -> {}", tmp_link.display(), target))?;
-        fs::rename(&tmp_link, &link_path).with_context(|| {
-            let _ = fs::remove_file(&tmp_link);
-            format!("install symlink {} -> {}", link_path.display(), target)
-        })?;
-    }
-
-    Ok(slugs)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,49 +536,25 @@ mod tests {
     }
 
     #[test]
-    fn symlinks_handle_collisions_renames_and_empty_names() -> Result<()> {
-        let dir = tempdir()?;
+    fn group_slugs_handle_collisions_renames_and_empty_names() -> Result<()> {
         let id_a = Uuid::parse_str("00000000-0000-0000-0000-000000000001")?;
         let id_b = Uuid::parse_str("00000000-0000-0000-0000-000000000002")?;
         let id_c = Uuid::parse_str("00000000-0000-0000-0000-000000000003")?;
-        fs::create_dir_all(dir.path().join(id_a.to_string()))?;
-        fs::create_dir_all(dir.path().join(id_b.to_string()))?;
-        fs::create_dir_all(dir.path().join(id_c.to_string()))?;
 
-        let slugs = sync_group_symlinks(
-            dir.path(),
-            &[
-                (id_b, Some("Home!".into())),
-                (id_a, Some("Home".into())),
-                (id_c, Some("???".into())),
-            ],
-        )?;
+        let slugs = compute_group_slugs(&[
+            (id_b, Some("Home!".into())),
+            (id_a, Some("Home".into())),
+            (id_c, Some("???".into())),
+        ]);
         assert_eq!(slugs[&id_a].as_deref(), Some("home"));
         assert_eq!(slugs[&id_b].as_deref(), Some("home-00000000"));
         assert_eq!(slugs[&id_c], None);
-        assert_eq!(
-            fs::read_link(dir.path().join("home"))?,
-            Path::new(&id_a.to_string())
-        );
-        assert_eq!(
-            fs::read_link(dir.path().join("home-00000000"))?,
-            Path::new(&id_b.to_string())
-        );
 
-        // Rename id_a -> "Family": old "home" updates to id_b, "family" points to id_a.
-        sync_group_symlinks(
-            dir.path(),
-            &[(id_a, Some("Family".into())), (id_b, Some("Home!".into()))],
-        )?;
-        assert_eq!(
-            fs::read_link(dir.path().join("family"))?,
-            Path::new(&id_a.to_string())
-        );
-        assert_eq!(
-            fs::read_link(dir.path().join("home"))?,
-            Path::new(&id_b.to_string())
-        );
-        assert!(!dir.path().join("home-00000000").exists());
+        // Rename id_a -> "Family": "home" moves to id_b, "family" maps to id_a.
+        let renamed =
+            compute_group_slugs(&[(id_a, Some("Family".into())), (id_b, Some("Home!".into()))]);
+        assert_eq!(renamed[&id_a].as_deref(), Some("family"));
+        assert_eq!(renamed[&id_b].as_deref(), Some("home"));
         Ok(())
     }
 

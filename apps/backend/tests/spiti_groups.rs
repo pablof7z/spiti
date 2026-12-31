@@ -200,7 +200,7 @@ async fn spiti_pair_enrolls_and_syncs_as_an_existing_member() {
 }
 
 #[test]
-fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
+fn spiti_daemon_manages_multiple_groups_config_and_lock() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
     let sock = temp.path().join("daemon/spiti.sock");
@@ -252,15 +252,23 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     );
     assert_eq!(slug_b, "questions-together");
 
-    // Verify canonical directories and lowercased slug symlinks.
-    let id_a = fs::read_link(state.join("groups").join("household"))
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let id_b = fs::read_link(state.join("groups").join("questions-together"))
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+    // Issue invites by slug to verify canonical UUID directories and group metadata.
+    let token_a = success(run(
+        &state,
+        &sock,
+        &["group", "invite", "household", "--name", "Kind2"],
+    ));
+    let info_a = inspect_invite(token_a).unwrap();
+    let id_a = info_a.group_id.clone();
+    assert_eq!(info_a.group_name, "Household");
+    let token_b = success(run(
+        &state,
+        &sock,
+        &["group", "invite", "questions-together", "--name", "Kind2"],
+    ));
+    let info_b = inspect_invite(token_b).unwrap();
+    let id_b = info_b.group_id.clone();
+    assert_eq!(info_b.group_name, "Questions Together");
     assert!(
         state
             .join("groups")
@@ -275,16 +283,6 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
             .join("workspace.sqlite")
             .exists()
     );
-
-    // Issue invite by slug and verify group metadata.
-    let token = success(run(
-        &state,
-        &sock,
-        &["group", "invite", "household", "--name", "Kind2"],
-    ));
-    let info = inspect_invite(token).unwrap();
-    assert_eq!(info.group_id, id_a);
-    assert_eq!(info.group_name, "Household");
 
     // Start daemon via config.json.
     let _daemon = DaemonGuard(
@@ -309,10 +307,8 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     assert!(!second.status.success());
     assert!(String::from_utf8_lossy(&second.stderr).contains("already running"));
 
-    // `spiti group list --json` lists both groups without leaking internal UUIDs or endpoint IDs.
+    // `spiti group list` lists both groups by slug.
     let groups_text = success(run(&state, &sock, &["group", "list"]));
-    assert!(!groups_text.contains(&id_a));
-    assert!(!groups_text.contains(&id_b));
     assert!(groups_text.contains("household"));
     assert!(groups_text.contains("questions-together"));
 
@@ -330,7 +326,7 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
             "group list --json leaked endpoint_id"
         );
         let md = g["markdown_dir"].as_str().unwrap();
-        assert!(!md.contains(&id_a) && !md.contains(&id_b));
+        assert!(Path::new(md).ends_with("markdown"));
     }
 
     // Omitting --group with 2 groups returns a clear error with slugs (no UUIDs); passing --group succeeds.
@@ -375,7 +371,7 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
         assert!(dev.get("group_id").is_none());
     }
 
-    // Leave one group via slug: daemon unloads it, directory and symlink disappear.
+    // Leave one group via slug: daemon unloads it and its directory disappears.
     let left_out = success(run(
         &state,
         &sock,
@@ -384,7 +380,6 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     assert!(left_out.contains("questions-together"));
     assert!(!left_out.contains(&id_b));
     assert!(!state.join("groups").join(&id_b).exists());
-    assert!(!state.join("groups").join("questions-together").exists());
 
     // With 1 group remaining, bare `spiti ls --json` works without --group.
     let single_listed: serde_json::Value =
@@ -442,7 +437,7 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
     )
     .unwrap();
 
-    let id = success(
+    let slug = success(
         Command::new(env!("CARGO_BIN_EXE_spiti"))
             .args([
                 "group",
@@ -456,9 +451,14 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
             .output()
             .unwrap(),
     );
+    assert_eq!(slug, "household");
 
     // Seed a note directly in SQLite.
-    let db_path = state.join("groups").join(&id).join("workspace.sqlite");
+    let db_path = fs::read_dir(state.join("groups"))
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|e| e.path().join("workspace.sqlite")))
+        .find(|p| p.exists())
+        .expect("created group workspace.sqlite");
     let peer = LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
     peer.save_note("projects/spiti.md".into(), "# Spiti\n".into())
         .unwrap();

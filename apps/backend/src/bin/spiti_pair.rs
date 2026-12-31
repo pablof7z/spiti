@@ -14,8 +14,7 @@ use spiti_host::{config::ResolvedConfig, control_socket::ControlRequest};
 use uuid::Uuid;
 
 use crate::{
-    lock_group_changes, read_stdin_string, refresh_disk_symlinks, resolve_disk_group_id, rpc_call,
-    scan_disk_groups,
+    lock_group_changes, read_stdin_string, resolve_disk_group_id, rpc_call, scan_disk_groups,
     spiti_cli::{DeviceListArgs, DevicePairArgs, DeviceRemoveArgs},
 };
 
@@ -92,9 +91,6 @@ pub(super) async fn run_pair(cfg: &ResolvedConfig, args: DevicePairArgs) -> Resu
             format!("publish '{group_name}'; previously listed groups are enrolled")
         })?;
         println!("Paired '{group_name}' [{id}]");
-    }
-    if !enrolled.is_empty() {
-        refresh_disk_symlinks(&cfg.groups_dir).context("groups enrolled; refresh group aliases")?;
     }
     if cfg.socket_path.exists() {
         let mut failed = Vec::new();

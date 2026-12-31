@@ -26,7 +26,7 @@ use spiti_cli::{
 use spiti_host::{
     cli_path::{display_path_without_catalog, missing_note_error},
     cli_session::{EditSession, resolve_current_cli_session},
-    config::{HookEvent, ResolvedConfig, slugify_group_name, sync_group_symlinks},
+    config::{HookEvent, ResolvedConfig, slugify_group_name},
     control_socket::{ControlRequest, ControlSocketServer},
     daemon::{DaemonLock, GroupManager},
     hooks::{
@@ -405,8 +405,6 @@ async fn run_join(cfg: &ResolvedConfig, args: GroupJoinArgs) -> Result<()> {
     fs::rename(&staging_dir, &final_dir)
         .with_context(|| format!("move enrolled group into {}", final_dir.display()))?;
 
-    refresh_disk_symlinks(&cfg.groups_dir)?;
-
     let mut hot_reloaded = false;
     if cfg.socket_path.exists() {
         if rpc_call(
@@ -496,10 +494,7 @@ async fn run_groups(cfg: &ResolvedConfig, args: GroupListArgs) -> Result<()> {
             .iter()
             .map(|(id, name)| {
                 let slug = slugs.get(id).cloned().flatten();
-                let md = slug
-                    .as_deref()
-                    .map(|s| cfg.groups_dir.join(s).join("markdown"))
-                    .unwrap_or_else(|| cfg.groups_dir.join(id.to_string()).join("markdown"));
+                let md = cfg.groups_dir.join(id.to_string()).join("markdown");
                 serde_json::json!({
                     "slug": slug,
                     "name": name,
@@ -524,11 +519,7 @@ async fn run_groups(cfg: &ResolvedConfig, args: GroupListArgs) -> Result<()> {
             .cloned()
             .flatten()
             .unwrap_or_else(|| "-".into());
-        let md = if slug != "-" {
-            cfg.groups_dir.join(&slug).join("markdown")
-        } else {
-            cfg.groups_dir.join(id.to_string()).join("markdown")
-        };
+        let md = cfg.groups_dir.join(id.to_string()).join("markdown");
         println!("{slug}\t{display}\t{}", md.display());
     }
     Ok(())
@@ -565,7 +556,6 @@ async fn run_leave(cfg: &ResolvedConfig, args: GroupLeaveArgs) -> Result<()> {
         fs::remove_dir_all(&dir)
             .with_context(|| format!("remove group directory {}", dir.display()))?;
     }
-    refresh_disk_symlinks(&cfg.groups_dir)?;
     println!("Left group {label}");
     Ok(())
 }
@@ -609,7 +599,6 @@ async fn run_group(action: GroupCommand) -> Result<()> {
             peer.pause().await;
             let final_dir = cfg.groups_dir.join(parsed_id.to_string());
             fs::rename(&staging, &final_dir)?;
-            refresh_disk_symlinks(&cfg.groups_dir)?;
             let scanned = scan_disk_groups(&cfg.groups_dir)?;
             let slugs = spiti_host::config::compute_group_slugs(&scanned);
             let label = slugs
@@ -1044,15 +1033,6 @@ fn scan_disk_groups(groups_dir: &Path) -> Result<Vec<(Uuid, Option<String>)>> {
     Ok(out)
 }
 
-fn refresh_disk_symlinks(groups_dir: &Path) -> Result<()> {
-    let groups = scan_disk_groups(groups_dir)?;
-    #[cfg(unix)]
-    {
-        sync_group_symlinks(groups_dir, &groups)?;
-    }
-    Ok(())
-}
-
 fn resolve_disk_group_id(groups_dir: &Path, selector: &str) -> Result<Uuid> {
     let trimmed = selector.trim();
     if let Ok(id) = Uuid::parse_str(trimmed) {
@@ -1065,14 +1045,15 @@ fn resolve_disk_group_id(groups_dir: &Path, selector: &str) -> Result<Uuid> {
         );
         return Ok(id);
     }
-    let link = groups_dir.join(trimmed);
-    if let Ok(target) = fs::read_link(&link)
-        && let Ok(id) = Uuid::parse_str(&target.to_string_lossy())
-    {
-        return Ok(id);
-    }
     let needle = trimmed.to_ascii_lowercase();
     let groups = scan_disk_groups(groups_dir)?;
+    let slugs = spiti_host::config::compute_group_slugs(&groups);
+    if let Some((id, _)) = slugs
+        .iter()
+        .find(|(_, slug)| slug.as_deref() == Some(needle.as_str()))
+    {
+        return Ok(*id);
+    }
     let matches: Vec<Uuid> = groups
         .into_iter()
         .filter(|(_, name)| {

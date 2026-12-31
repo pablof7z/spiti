@@ -17,7 +17,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    config::{HookConfig, compute_group_slugs, slugify_group_name, sync_group_symlinks},
+    config::{HookConfig, compute_group_slugs, slugify_group_name},
     hook_store::HookConfigStore,
     hooks::{
         HookErrorStore, MAX_CONCURRENT_HOOKS, hook_errors_path_for_log,
@@ -423,7 +423,6 @@ impl GroupManager {
                 eprintln!("Skipping group {group_id} on startup: {err:#}");
             }
         }
-        self.refresh_symlinks().await?;
         Ok(())
     }
 
@@ -459,7 +458,6 @@ impl GroupManager {
         let name_lock = Arc::new(RwLock::new(group_name.clone()));
         let (stop_tx, mut stop_rx) = watch::channel(false);
 
-        let manager_weak = Arc::downgrade(self);
         let ws_bg = workspace.clone();
         let peer_bg = peer.clone();
         let name_bg = name_lock.clone();
@@ -494,9 +492,6 @@ impl GroupManager {
                     };
                     if changed {
                         *name_bg.write().await = latest_name;
-                        if let Some(mgr) = manager_weak.upgrade() {
-                            let _ = mgr.refresh_symlinks().await;
-                        }
                     }
                 }
                 ticks = ticks.wrapping_add(1);
@@ -560,7 +555,7 @@ impl GroupManager {
             hook_task: tokio::sync::Mutex::new(hook_handle),
         });
         self.groups.write().await.insert(group_id, entry);
-        self.summary_for(group_id, self.sync_group_directory().await?)
+        self.summary_for(group_id, self.group_directory().await)
     }
 
     pub async fn unload_group(&self, group_id: Uuid) -> Result<bool> {
@@ -568,7 +563,6 @@ impl GroupManager {
         let removed = self.groups.write().await.remove(&group_id);
         if let Some(entry) = removed {
             entry.stop().await;
-            self.refresh_symlinks().await?;
             Ok(true)
         } else {
             Ok(false)
@@ -605,24 +599,6 @@ impl GroupManager {
         Self::capture_group_names(&active).await.resolve()
     }
 
-    async fn sync_group_directory(&self) -> Result<Vec<GroupDirectoryEntry>> {
-        let active = self.groups.read().await;
-        let groups = Self::capture_group_names(&active).await;
-        #[cfg(unix)]
-        if let Some(groups_dir) = &self.groups_dir {
-            let slugs = sync_group_symlinks(groups_dir, &groups.names)?;
-            return Ok(groups.with_slugs(slugs));
-        }
-        Ok(groups.resolve())
-    }
-
-    pub async fn refresh_symlinks(&self) -> Result<()> {
-        if self.groups_dir.is_some() {
-            self.sync_group_directory().await?;
-        }
-        Ok(())
-    }
-
     pub async fn list_groups(&self) -> Vec<GroupSummary> {
         self.group_directory()
             .await
@@ -644,15 +620,11 @@ impl GroupManager {
     }
 
     fn group_summary(&self, group: GroupDirectoryEntry) -> GroupSummary {
-        let markdown_dir = match (self.groups_dir.as_ref(), group.slug.as_deref()) {
-            (Some(groups_dir), Some(slug)) => groups_dir.join(slug).join("markdown"),
-            _ => group.entry.markdown_dir.clone(),
-        };
         GroupSummary {
             id: group.entry.group_id.to_string(),
             name: group.name,
             slug: group.slug,
-            markdown_dir: markdown_dir.to_string_lossy().into_owned(),
+            markdown_dir: group.entry.markdown_dir.to_string_lossy().into_owned(),
             endpoint_id: group.entry.peer.endpoint_id(),
         }
     }
@@ -874,11 +846,6 @@ mod tests {
         assert_eq!(by_slug.group_id, secondary_id);
         assert_eq!(by_id.group_id, secondary_id);
         assert_eq!(response_label, listed_slug);
-        #[cfg(unix)]
-        assert_eq!(
-            fs::read_link(groups_dir.join(listed_slug))?,
-            Path::new(&secondary_id_string)
-        );
         Ok(())
     }
 }
