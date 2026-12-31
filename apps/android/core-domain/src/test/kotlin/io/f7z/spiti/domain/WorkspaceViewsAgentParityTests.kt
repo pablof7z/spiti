@@ -40,7 +40,6 @@ import io.f7z.spiti.domain.views.SettingsPathTarget
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.views.WorkspaceCalendarSnapshot
 import io.f7z.spiti.domain.views.WorkspaceFilterState
-import io.f7z.spiti.domain.views.todoOutline
 import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.NoteChangeDayGroup

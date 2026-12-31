@@ -284,7 +284,7 @@ object ViewEngineBridge : ViewEngineCodec {
             FfiNotePresence(
                 storagePath = path,
                 activeCount = summary.activeCount.coerceAtLeast(0).toUInt(),
-                lastSeenMs = summary.lastSeenMs,
+                lastSeenMs = summary.lastSeenMs ?: 0L,
             )
         },
         liveProperties = liveProperties.map { (path, props) ->
@@ -776,7 +776,7 @@ object ViewEngineBridge : ViewEngineCodec {
     private fun FfiViewEntry.toDomain(): WorkspaceEntrySummary {
         val props = frontmatterProperties
         val dueRaw = props["due"]
-        val dueDate = dueRaw?.let(NoteDocument::extractCalendarISODate)
+        val dueDate = dueRaw?.let(NoteDocument::parseISODate)
         return WorkspaceEntrySummary(
             path = storagePath,
             title = displayTitle.ifEmpty { title },
