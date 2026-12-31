@@ -3267,6 +3267,7 @@ final class SegmentedEditorTests: XCTestCase {
             profileStore: UserProfileStore(storageDirectory: dir)
         )
         XCTAssertEqual(UIReviewScenario(rawValue: "typing-perf-linklist"), .typingPerfLinklist)
+        XCTAssertEqual(store.resolvedStartPageStoragePath, "home.md")
         XCTAssertGreaterThanOrEqual(store.paths.count, 219)
 
         let rootText = store.text(for: "home.md")

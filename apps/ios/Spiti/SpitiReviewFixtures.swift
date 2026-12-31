@@ -473,6 +473,7 @@ enum SpitiReviewFixtures {
                 let body = "# Note \(i)\n\nSynthetic note \(i) in #projects for realistic folder-watcher and catalog load.\n\n- [ ] Task \(i)\n"
                 store.edit(path, text: body)
             }
+            try? store.reload()
 
         case .gfmShowcase:
             store.edit("home.md", text: """

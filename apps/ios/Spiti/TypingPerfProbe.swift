@@ -63,6 +63,7 @@ final class TypingPerfProbe {
     }
 
     var isEnabled: Bool { outputURL != nil }
+    var isMarkedReady: Bool { isReady }
 
     func markEditorReady() {
         guard outputURL != nil else { return }
@@ -290,6 +291,7 @@ final class LauncherPerfProbe {
     }
 
     var isEnabled: Bool { outputURL != nil }
+    var isMarkedReady: Bool { isReady }
 
     func markLauncherReady(entryCount: Int) {
         guard outputURL != nil else { return }

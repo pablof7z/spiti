@@ -291,14 +291,14 @@ final class MarkdownInputTextView: UITextView {
     #if DEBUG || SPITI_EDITOR_PERF
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil, TypingPerfProbe.shared.isEnabled {
+        if window != nil, TypingPerfProbe.shared.isEnabled, !TypingPerfProbe.shared.isMarkedReady {
             attemptPerfProbeFocus(remainingAttempts: 24)
         }
     }
 
     private func attemptPerfProbeFocus(remainingAttempts: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self, self.window != nil, self.isEditable else { return }
+            guard let self, self.window != nil, self.isEditable, !TypingPerfProbe.shared.isMarkedReady else { return }
             if !self.isFirstResponder {
                 _ = self.becomeFirstResponder()
             }
