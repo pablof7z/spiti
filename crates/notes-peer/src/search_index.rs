@@ -14,7 +14,7 @@ use crate::{
     workspace_path::WorkspacePath,
 };
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"14";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"15";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 const UNCLASSIFIED_DOCUMENT_KIND: &str = "uncertain";
 
@@ -28,6 +28,9 @@ pub struct IndexedNoteContent {
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub created_by: String,
+    pub created_by_commit: String,
+    pub updated_by: String,
+    pub content_oplog_vv: Vec<u8>,
 }
 
 /// Persisted plugin-owned property projected from SQLite `search_property` + `search_catalog`.
@@ -87,6 +90,9 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              created_at_ms INTEGER NOT NULL DEFAULT 0,
              updated_at_ms INTEGER NOT NULL,
              created_by TEXT NOT NULL DEFAULT '',
+             created_by_commit TEXT NOT NULL DEFAULT '',
+             updated_by TEXT NOT NULL DEFAULT '',
+             content_oplog_vv BLOB NOT NULL DEFAULT X'',
              markdown TEXT NOT NULL DEFAULT ''
          ) STRICT;
          CREATE INDEX IF NOT EXISTS idx_search_note_document
@@ -359,19 +365,15 @@ pub(crate) fn index_note_in_tx(
         String::new()
     };
     let meta = extract_metadata(&markdown);
-    let created_at_ms = crate::history::note_created_at_ms(document);
-    let updated_at_ms = crate::history::note_updated_at_ms(document);
-    let created_by = match document.get_map("note").get("created_by") {
-        Some(loro::ValueOrContainer::Value(LoroValue::String(s))) => s.trim().to_owned(),
-        _ => String::new(),
-    };
+    let indexed_meta = crate::history::extract_indexed_note_metadata(document);
 
     tx.prepare_cached(
         "INSERT INTO search_note (
              room, path, path_lower, has_document, is_directly_archived,
              document_kind, has_todo, has_open_todo, has_done_todo,
-             created_at_ms, updated_at_ms, created_by, markdown
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             created_at_ms, updated_at_ms, created_by, created_by_commit,
+             updated_by, content_oplog_vv, markdown
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(room) DO UPDATE SET
              path = excluded.path,
              path_lower = excluded.path_lower,
@@ -384,6 +386,9 @@ pub(crate) fn index_note_in_tx(
              created_at_ms = excluded.created_at_ms,
              updated_at_ms = excluded.updated_at_ms,
              created_by = excluded.created_by,
+             created_by_commit = excluded.created_by_commit,
+             updated_by = excluded.updated_by,
+             content_oplog_vv = excluded.content_oplog_vv,
              markdown = excluded.markdown",
     )?
     .execute(params![
@@ -398,9 +403,12 @@ pub(crate) fn index_note_in_tx(
         i64::from(meta.has_todo),
         i64::from(meta.has_open_todo),
         i64::from(meta.has_done_todo),
-        created_at_ms,
-        updated_at_ms,
-        created_by,
+        indexed_meta.created_at_ms,
+        indexed_meta.updated_at_ms,
+        indexed_meta.created_by,
+        indexed_meta.created_by_commit,
+        indexed_meta.updated_by,
+        indexed_meta.content_oplog_vv,
         markdown,
     ])?;
 
@@ -650,6 +658,9 @@ fn map_indexed_note_content_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ind
         created_at_ms: row.get(4)?,
         updated_at_ms: row.get(5)?,
         created_by: row.get(6)?,
+        created_by_commit: row.get(7)?,
+        updated_by: row.get(8)?,
+        content_oplog_vv: row.get(9)?,
     })
 }
 
@@ -658,7 +669,8 @@ pub(crate) fn read_indexed_note_content(
     room: &str,
 ) -> Result<Option<IndexedNoteContent>> {
     let mut stmt = db.prepare_cached(
-        "SELECT room, path, has_document, markdown, created_at_ms, updated_at_ms, created_by
+        "SELECT room, path, has_document, markdown, created_at_ms, updated_at_ms,
+                created_by, created_by_commit, updated_by, content_oplog_vv
          FROM search_note
          WHERE room = ?1",
     )?;
@@ -703,7 +715,8 @@ pub(crate) fn read_notes_markdown_for_rooms(
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "SELECT room, path, has_document, markdown, created_at_ms, updated_at_ms, created_by
+            "SELECT room, path, has_document, markdown, created_at_ms, updated_at_ms,
+                    created_by, created_by_commit, updated_by, content_oplog_vv
              FROM search_note
              WHERE room IN ({placeholders}) AND has_document = 1"
         );

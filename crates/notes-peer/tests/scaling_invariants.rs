@@ -690,3 +690,151 @@ fn read_note_markdown_paths_avoid_loro_decodes() -> Result<()> {
     );
     Ok(())
 }
+
+/// Ensures `LocalNotes::local_editor_snapshot()`, `LocalNotes::notes()`, and
+/// `LocalNotes::notes_for_search_request()` perform zero `LoroDoc` snapshot decodes for indexed
+/// notes, even when `room_checkpoint.snapshot` blobs are corrupted after indexing.
+#[test]
+fn workspace_snapshots_avoid_loro_decodes_and_match_direct_loro_metadata() -> Result<()> {
+    let _guard = lock_counters();
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let local = LocalNotes::open(db.to_string_lossy().into_owned())?;
+
+    local.save_note(
+        "Projects/Alpha.md".into(),
+        "---\nstatus: in-progress\n---\n# Alpha\n\nBody text.\n".into(),
+    )?;
+    local.save_note_with_agent_session(
+        "Projects/Beta.md".into(),
+        "---\nstatus: planning\n---\n# Beta\n\nAgent edit.\n".into(),
+        "sess-1".into(),
+        Some("Wave A.2".into()),
+    )?;
+
+    // Capture expected values directly from LoroDoc checkpoints BEFORE corrupting snapshots.
+    let expected_by_path: BTreeMap<String, _> = {
+        let mut store = CheckpointStore::open(&db)?;
+        let catalog = store.file_catalog()?;
+        let mut out = BTreeMap::new();
+        for entry in catalog.active() {
+            let cp = store.load(&entry.room)?;
+            let doc = &cp.document;
+            let markdown = doc.get_text("content").to_string();
+            let meta = notes_peer::history::extract_note_metadata_with_local_npub(
+                doc,
+                store.author(),
+                None,
+                None,
+                None,
+            );
+            let vv = notes_peer::history::content_oplog_vv(doc);
+            out.insert(entry.path.as_str().to_owned(), (markdown, meta, vv));
+        }
+        out
+    };
+    assert_eq!(expected_by_path.len(), 2);
+
+    // Baseline snapshot before corruption (to capture exact remote_version, edit_base, properties).
+    let baseline_snapshot = local.local_editor_snapshot()?;
+    let baseline_by_path: BTreeMap<String, _> = baseline_snapshot
+        .notes
+        .into_iter()
+        .map(|n| (n.path.clone(), n))
+        .collect();
+    for (path, (expected_md, expected_meta, _)) in &expected_by_path {
+        let note = &baseline_by_path[path];
+        assert_eq!(&note.markdown, expected_md);
+        assert_eq!(note.created_at_ms, expected_meta.created_at_ms);
+        assert_eq!(note.updated_at_ms, expected_meta.updated_at_ms);
+        assert_eq!(note.created_by_id, expected_meta.created_by_id);
+        assert_eq!(note.created_by_name, expected_meta.created_by_name);
+        assert_eq!(note.updated_by_id, expected_meta.updated_by_id);
+        assert_eq!(note.updated_by_name, expected_meta.updated_by_name);
+    }
+    assert_eq!(
+        baseline_by_path["Projects/Beta.md"]
+            .updated_by_name
+            .as_deref(),
+        Some("Agent · Wave A.2")
+    );
+    assert_eq!(
+        baseline_by_path["Projects/Alpha.md"].resolved_properties["status"].raw,
+        "in-progress"
+    );
+
+    // Corrupt every note room's LoroDoc snapshot in SQLite so any `store.load("note/...")` fails.
+    {
+        let conn = rusqlite::Connection::open(&db)?;
+        let updated = conn.execute(
+            "UPDATE room_checkpoint SET snapshot = X'DEADBEEF' WHERE room LIKE 'note/%'",
+            [],
+        )?;
+        assert_eq!(updated, 2);
+    }
+
+    // 1. local_editor_snapshot() must succeed with zero LoroDoc note loads and exact field parity.
+    perf_counters::reset_note_room_loads();
+    let after_corrupt_snapshot = local.local_editor_snapshot()?;
+    assert_eq!(
+        perf_counters::note_room_loads(),
+        0,
+        "local_editor_snapshot() must perform zero note LoroDoc decodes"
+    );
+    assert_eq!(after_corrupt_snapshot.notes.len(), 2);
+    for note in &after_corrupt_snapshot.notes {
+        let expected = &baseline_by_path[&note.path];
+        assert_eq!(note.markdown, expected.markdown);
+        assert_eq!(note.created_at_ms, expected.created_at_ms);
+        assert_eq!(note.updated_at_ms, expected.updated_at_ms);
+        assert_eq!(note.created_by_id, expected.created_by_id);
+        assert_eq!(note.created_by_name, expected.created_by_name);
+        assert_eq!(note.updated_by_id, expected.updated_by_id);
+        assert_eq!(note.updated_by_name, expected.updated_by_name);
+        assert_eq!(note.remote_version, expected.remote_version);
+        assert_eq!(note.content_hash, expected.content_hash);
+        assert_eq!(note.edit_base, expected.edit_base);
+        assert_eq!(note.resolved_properties, expected.resolved_properties);
+    }
+
+    // 2. notes() must succeed with zero LoroDoc note loads and exact field parity.
+    perf_counters::reset_note_room_loads();
+    let after_corrupt_notes = local.notes()?;
+    assert_eq!(
+        perf_counters::note_room_loads(),
+        0,
+        "notes() must perform zero note LoroDoc decodes"
+    );
+    assert_eq!(after_corrupt_notes.len(), 2);
+    for note in &after_corrupt_notes {
+        let expected = &baseline_by_path[&note.path];
+        assert_eq!(note.markdown, expected.markdown);
+        assert_eq!(note.created_at_ms, expected.created_at_ms);
+        assert_eq!(note.updated_at_ms, expected.updated_at_ms);
+        assert_eq!(note.created_by_id, expected.created_by_id);
+        assert_eq!(note.created_by_name, expected.created_by_name);
+        assert_eq!(note.updated_by_id, expected.updated_by_id);
+        assert_eq!(note.updated_by_name, expected.updated_by_name);
+        assert_eq!(note.remote_version, expected.remote_version);
+        assert_eq!(note.edit_base, expected.edit_base);
+        assert_eq!(note.resolved_properties, expected.resolved_properties);
+    }
+
+    // 3. notes_for_search_request(None) must succeed with zero LoroDoc note loads.
+    perf_counters::reset_note_room_loads();
+    let search_snapshot = local.notes_for_search_request(None)?;
+    assert_eq!(
+        perf_counters::note_room_loads(),
+        0,
+        "notes_for_search_request() must perform zero note LoroDoc decodes"
+    );
+    assert_eq!(search_snapshot.notes.len(), 2);
+    for note in &search_snapshot.notes {
+        let expected = &baseline_by_path[&note.path];
+        assert_eq!(note.markdown, expected.markdown);
+        assert_eq!(note.created_at_ms, expected.created_at_ms);
+        assert_eq!(note.updated_at_ms, expected.updated_at_ms);
+        assert_eq!(note.properties, expected.resolved_properties);
+    }
+    Ok(())
+}

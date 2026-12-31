@@ -149,7 +149,7 @@ impl From<&crate::checkpoint::FileCatalog> for PeerFileVisibility {
 
 /// The snapshot an editor used to produce an edit. The note ID prevents a
 /// draft for a deleted note from being applied to its replacement.
-#[derive(uniffi::Object)]
+#[derive(Debug, PartialEq, Eq, uniffi::Object)]
 pub struct PeerNoteEditBase {
     note_id: Uuid,
     version: loro::VersionVector,
@@ -1676,7 +1676,7 @@ impl LocalNotes {
             let catalog = store.file_catalog()?;
             let context = self.property_read_context_preloaded(&store)?;
             self.read_notes_from_rooms(
-                &store,
+                &mut store,
                 &context,
                 catalog
                     .active()
@@ -1743,7 +1743,7 @@ impl LocalNotes {
             let files = store.file_catalog()?;
             let context = self.property_read_context_preloaded(&store)?;
             let mut notes = self.read_notes_from_rooms(
-                &store,
+                &mut store,
                 &context,
                 files
                     .editor_notes()
@@ -1799,7 +1799,7 @@ impl LocalNotes {
                 }
             }
             let mut notes = self.read_notes_from_rooms(
-                &store,
+                &mut store,
                 &context,
                 rooms.iter().map(|(room, path)| (room.as_str(), *path)),
             )?;
@@ -2194,7 +2194,7 @@ impl LocalNotes {
             let visibility = PeerFileVisibility::from(&files);
             let context = self.property_read_context(&store)?;
             let mut notes =
-                self.read_notes_from_rooms(&store, &context, [(room.as_str(), &final_path)])?;
+                self.read_notes_from_rooms(&mut store, &context, [(room.as_str(), &final_path)])?;
             let note = notes.pop().context("published note unavailable")?;
             Ok(PeerPublishedDraft {
                 note,
@@ -2785,10 +2785,18 @@ impl LocalNotes {
 
     fn read_notes_from_rooms<'a>(
         &self,
-        store: &CheckpointStore,
+        store: &mut CheckpointStore,
         context: &PropertyReadContext,
         rooms: impl IntoIterator<Item = (&'a str, &'a WorkspacePath)>,
     ) -> Result<Vec<PeerNote>> {
+        store.ensure_search_index_populated()?;
+        let room_entries: Vec<(&'a str, &'a WorkspacePath)> = rooms.into_iter().collect();
+        if room_entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let room_refs: Vec<&str> = room_entries.iter().map(|(room, _)| *room).collect();
+        let mut indexed_by_room = store.read_notes_markdown_for_rooms(&room_refs)?;
+
         let local_author = store.author();
         let local_fork_authors = store.local_fork_authors()?;
         let people = context.people.as_ref();
@@ -2796,50 +2804,63 @@ impl LocalNotes {
             .and_then(|roster| roster.peers.get(&self.peer.endpoint_id()))
             .and_then(|peer| peer.person);
         let local_npub = &context.local_npub;
-        let mut available = Vec::new();
-        for (room, path) in rooms {
-            if store.has_document(room)? {
-                let note_id =
-                    Uuid::parse_str(room.strip_prefix("note/").context("invalid note room")?)?;
-                let checkpoint = store.load(room)?;
-                let markdown = checkpoint.document.get_text("content").to_string();
-                let (properties, meta) = self.project_note_properties(
-                    store,
-                    context,
-                    room,
-                    &markdown,
-                    &checkpoint.document,
-                )?;
-                let vv = crate::history::content_oplog_vv(&checkpoint.document);
-                let remote_version = crate::workspace::remote_version_token_with_npub(
-                    &vv,
-                    local_author,
-                    &local_fork_authors,
-                    current_member_id,
-                    local_npub.as_deref(),
-                    people,
-                );
-                let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
-                available.push(PeerNote {
-                    path: path.as_str().to_owned(),
-                    markdown,
-                    is_draft: false,
-                    created_at_ms: meta.created_at_ms,
-                    updated_at_ms: meta.updated_at_ms,
-                    created_by_id: meta.created_by_id,
-                    created_by_name: meta.created_by_name,
-                    updated_by_id: meta.updated_by_id,
-                    updated_by_name: meta.updated_by_name,
-                    note_id: note_id.to_string(),
-                    remote_version,
-                    content_hash,
-                    edit_base: Arc::new(PeerNoteEditBase {
-                        note_id,
-                        version: vv,
-                    }),
-                    resolved_properties: properties.values,
-                });
-            }
+        let mut available = Vec::with_capacity(room_entries.len());
+        for (room, path) in room_entries {
+            let (markdown, properties, meta, vv) =
+                if let Some(indexed) = indexed_by_room.remove(room) {
+                    let (properties, meta) =
+                        self.project_indexed_note_properties(store, context, room, &indexed)?;
+                    let vv = if indexed.content_oplog_vv.is_empty() {
+                        loro::VersionVector::default()
+                    } else {
+                        loro::VersionVector::decode(&indexed.content_oplog_vv)?
+                    };
+                    (indexed.markdown, properties, meta, vv)
+                } else if store.has_document(room)? {
+                    let checkpoint = store.load(room)?;
+                    let markdown = checkpoint.document.get_text("content").to_string();
+                    let (properties, meta) = self.project_note_properties(
+                        store,
+                        context,
+                        room,
+                        &markdown,
+                        &checkpoint.document,
+                    )?;
+                    let vv = crate::history::content_oplog_vv(&checkpoint.document);
+                    (markdown, properties, meta, vv)
+                } else {
+                    continue;
+                };
+            let note_id =
+                Uuid::parse_str(room.strip_prefix("note/").context("invalid note room")?)?;
+            let remote_version = crate::workspace::remote_version_token_with_npub(
+                &vv,
+                local_author,
+                &local_fork_authors,
+                current_member_id,
+                local_npub.as_deref(),
+                people,
+            );
+            let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
+            available.push(PeerNote {
+                path: path.as_str().to_owned(),
+                markdown,
+                is_draft: false,
+                created_at_ms: meta.created_at_ms,
+                updated_at_ms: meta.updated_at_ms,
+                created_by_id: meta.created_by_id,
+                created_by_name: meta.created_by_name,
+                updated_by_id: meta.updated_by_id,
+                updated_by_name: meta.updated_by_name,
+                note_id: note_id.to_string(),
+                remote_version,
+                content_hash,
+                edit_base: Arc::new(PeerNoteEditBase {
+                    note_id,
+                    version: vv,
+                }),
+                resolved_properties: properties.values,
+            });
         }
         Ok(available)
     }
@@ -2863,18 +2884,30 @@ impl LocalNotes {
             .iter()
             .map(|view| view.path.as_str())
             .collect();
-        let mut notes = Vec::new();
-        for entry in catalog.active() {
-            let room = &entry.room;
-            let path = entry.path.as_str();
-            if definition_paths.contains(path) {
-                continue;
-            }
-            let checkpoint = store.load(room).map_err(|_| WorkspaceError::Read)?;
-            let document = &checkpoint.document;
-            let markdown = document.get_text("content").to_string();
-            let (properties, history) =
-                self.project_note_properties(&store, &group, room, &markdown, document)?;
+        let candidate_entries: Vec<(&str, &str)> = catalog
+            .active()
+            .filter_map(|entry| {
+                let path = entry.path.as_str();
+                (!definition_paths.contains(path)).then_some((entry.room.as_str(), path))
+            })
+            .collect();
+        let room_refs: Vec<&str> = candidate_entries.iter().map(|(room, _)| *room).collect();
+        let mut indexed_by_room = store.read_notes_markdown_for_rooms(&room_refs)?;
+        let mut notes = Vec::with_capacity(candidate_entries.len());
+        for (room, path) in candidate_entries {
+            let (markdown, properties, history) =
+                if let Some(indexed) = indexed_by_room.remove(room) {
+                    let (properties, history) =
+                        self.project_indexed_note_properties(&store, &group, room, &indexed)?;
+                    (indexed.markdown, properties, history)
+                } else {
+                    let checkpoint = store.load(room).map_err(|_| WorkspaceError::Read)?;
+                    let document = &checkpoint.document;
+                    let markdown = document.get_text("content").to_string();
+                    let (properties, history) =
+                        self.project_note_properties(&store, &group, room, &markdown, document)?;
+                    (markdown, properties, history)
+                };
             notes.push(SearchNote {
                 path: path.to_owned(),
                 markdown,
@@ -3064,13 +3097,13 @@ impl LocalNotes {
         Ok(context)
     }
 
-    pub fn project_note_properties(
+    fn resolve_note_properties_with_metadata(
         &self,
         store: &impl crate::checkpoint::CheckpointRead,
         context: &PropertyReadContext,
         room: &str,
         markdown: &str,
-        document: &loro::LoroDoc,
+        history: history::NoteMetadata,
     ) -> Result<(
         crate::property_schema::ResolvedNoteProperties,
         history::NoteMetadata,
@@ -3092,13 +3125,6 @@ impl LocalNotes {
                     .or_insert(property.value);
             }
         }
-        let history = history::extract_note_metadata_with_local_npub(
-            document,
-            store.author(),
-            Some(self.peer.endpoint_id()),
-            context.local_npub.as_deref(),
-            context.people.as_ref(),
-        );
         let properties = crate::property_schema::resolve_note_properties(
             markdown,
             &plugin_properties,
@@ -3112,6 +3138,51 @@ impl LocalNotes {
             &context.property_types,
         );
         Ok((properties, history))
+    }
+
+    fn project_indexed_note_properties(
+        &self,
+        store: &impl crate::checkpoint::CheckpointRead,
+        context: &PropertyReadContext,
+        room: &str,
+        indexed: &crate::search_index::IndexedNoteContent,
+    ) -> Result<(
+        crate::property_schema::ResolvedNoteProperties,
+        history::NoteMetadata,
+    )> {
+        let history = history::resolve_indexed_note_metadata(
+            indexed.created_at_ms,
+            indexed.updated_at_ms,
+            &indexed.created_by,
+            &indexed.created_by_commit,
+            &indexed.updated_by,
+            store.author(),
+            Some(self.peer.endpoint_id()),
+            context.local_npub.as_deref(),
+            context.people.as_ref(),
+        );
+        self.resolve_note_properties_with_metadata(store, context, room, &indexed.markdown, history)
+    }
+
+    pub fn project_note_properties(
+        &self,
+        store: &impl crate::checkpoint::CheckpointRead,
+        context: &PropertyReadContext,
+        room: &str,
+        markdown: &str,
+        document: &loro::LoroDoc,
+    ) -> Result<(
+        crate::property_schema::ResolvedNoteProperties,
+        history::NoteMetadata,
+    )> {
+        let history = history::extract_note_metadata_with_local_npub(
+            document,
+            store.author(),
+            Some(self.peer.endpoint_id()),
+            context.local_npub.as_deref(),
+            context.people.as_ref(),
+        );
+        self.resolve_note_properties_with_metadata(store, context, room, markdown, history)
     }
 
     fn read_asset_metas(&self) -> Result<Vec<PeerAssetMeta>> {

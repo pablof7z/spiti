@@ -159,13 +159,26 @@ pub fn extract_note_metadata(
     extract_note_metadata_with_local_npub(doc, local_author, local_endpoint, None, people)
 }
 
-pub fn extract_note_metadata_with_local_npub(
-    doc: &LoroDoc,
-    local_author: u64,
-    local_endpoint: Option<EndpointId>,
-    local_npub: Option<&str>,
-    people: Option<&People>,
-) -> NoteMetadata {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexedNoteMetadata {
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub created_by: String,
+    pub created_by_commit: String,
+    pub updated_by: String,
+    pub content_oplog_vv: Vec<u8>,
+}
+
+struct ScannedNoteMetadata {
+    created_at_ms: i64,
+    updated_at_ms: i64,
+    map_created_by: Option<String>,
+    first_commit: Option<(u64, Option<AgentCommitAttribution>)>,
+    last_commit: Option<(u64, Option<AgentCommitAttribution>)>,
+    content_vv: VersionVector,
+}
+
+fn scan_note_metadata_and_vv(doc: &LoroDoc) -> ScannedNoteMetadata {
     let map_updated_at_ms = match doc.get_map("note").get("updated_at_ms") {
         Some(ValueOrContainer::Value(LoroValue::I64(ts))) if ts > 0 => ts,
         _ => 0,
@@ -186,9 +199,18 @@ pub fn extract_note_metadata_with_local_npub(
     let mut last_content_commit: Option<(u32, u64, i64, Option<AgentCommitAttribution>)> = None;
     let mut last_any_commit: Option<(u32, u64, i64, Option<AgentCommitAttribution>)> = None;
     let mut earliest_ts_ms: Option<i64> = None;
+    let mut content_vv = VersionVector::default();
 
     if !tips.is_empty() {
         let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
+            let is_content = !is_non_content_commit_message(meta.message.as_deref());
+            if is_content {
+                let end = meta.id.counter.saturating_add(meta.len as i32);
+                let entry = content_vv.entry(meta.id.peer).or_insert(0);
+                if end > *entry {
+                    *entry = end;
+                }
+            }
             let attribution = parse_commit_attribution(meta.message.as_deref());
             let end_lamport = meta
                 .lamport
@@ -223,7 +245,7 @@ pub fn extract_note_metadata_with_local_npub(
                     attribution.clone(),
                 ));
             }
-            if !is_non_content_commit_message(meta.message.as_deref())
+            if is_content
                 && last_content_commit
                     .as_ref()
                     .is_none_or(|prev| (end_lamport, meta.id.peer) > (prev.0, prev.1))
@@ -249,12 +271,133 @@ pub fn extract_note_metadata_with_local_npub(
         .or(earliest_ts_ms)
         .unwrap_or(updated_at_ms);
 
-    let (created_by_id, created_by_name) = if let Some(creator_id) = map_created_by {
+    ScannedNoteMetadata {
+        created_at_ms,
+        updated_at_ms,
+        map_created_by,
+        first_commit: first_commit.map(|(_, peer_id, _, attr)| (peer_id, attr)),
+        last_commit: last_commit.map(|(_, peer_id, _, attr)| (peer_id, attr)),
+        content_vv,
+    }
+}
+
+fn encode_commit_author(peer_id: u64, attribution: Option<&AgentCommitAttribution>) -> String {
+    match attribution {
+        Some(attr) => format!("{peer_id}|{}", format_commit_attribution(attr)),
+        None => peer_id.to_string(),
+    }
+}
+
+fn decode_commit_author(raw: &str) -> Option<(u64, Option<AgentCommitAttribution>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.split_once('|') {
+        Some((peer_str, msg)) => {
+            let peer_id = peer_str.parse::<u64>().ok()?;
+            Some((peer_id, parse_commit_attribution(Some(msg))))
+        }
+        None => Some((trimmed.parse::<u64>().ok()?, None)),
+    }
+}
+
+/// Extracts all SQLite `search_note` metadata columns and `content_oplog_vv` in a single oplog pass.
+pub fn extract_indexed_note_metadata(doc: &LoroDoc) -> IndexedNoteMetadata {
+    let scanned = scan_note_metadata_and_vv(doc);
+    let created_by = scanned.map_created_by.unwrap_or_default();
+    let created_by_commit = if created_by.is_empty() {
+        scanned
+            .first_commit
+            .as_ref()
+            .map(|(peer_id, attr)| encode_commit_author(*peer_id, attr.as_ref()))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let updated_by = scanned
+        .last_commit
+        .as_ref()
+        .map(|(peer_id, attr)| encode_commit_author(*peer_id, attr.as_ref()))
+        .unwrap_or_default();
+    IndexedNoteMetadata {
+        created_at_ms: scanned.created_at_ms,
+        updated_at_ms: scanned.updated_at_ms,
+        created_by,
+        created_by_commit,
+        updated_by,
+        content_oplog_vv: scanned.content_vv.encode(),
+    }
+}
+
+/// Resolves `NoteMetadata` from indexed `search_note` columns without decoding a `LoroDoc`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_indexed_note_metadata(
+    created_at_ms: i64,
+    updated_at_ms: i64,
+    created_by: &str,
+    created_by_commit: &str,
+    updated_by: &str,
+    local_author: u64,
+    local_endpoint: Option<EndpointId>,
+    local_npub: Option<&str>,
+    people: Option<&People>,
+) -> NoteMetadata {
+    let (created_by_id, created_by_name) = if !created_by.trim().is_empty() {
+        let creator_id = created_by.trim().to_owned();
+        let name = resolve_member_name(&creator_id, people);
+        (Some(creator_id), name)
+    } else if let Some((peer_id, attribution)) = decode_commit_author(created_by_commit) {
+        resolve_commit_author(
+            peer_id,
+            attribution.as_ref(),
+            local_author,
+            local_endpoint,
+            local_npub,
+            people,
+        )
+    } else {
+        (None, None)
+    };
+    let (updated_by_id, updated_by_name) =
+        if let Some((peer_id, attribution)) = decode_commit_author(updated_by) {
+            resolve_commit_author(
+                peer_id,
+                attribution.as_ref(),
+                local_author,
+                local_endpoint,
+                local_npub,
+                people,
+            )
+        } else {
+            (None, None)
+        };
+
+    NoteMetadata {
+        created_at_ms,
+        updated_at_ms,
+        created_by_id,
+        created_by_name,
+        updated_by_id,
+        updated_by_name,
+    }
+}
+
+pub fn extract_note_metadata_with_local_npub(
+    doc: &LoroDoc,
+    local_author: u64,
+    local_endpoint: Option<EndpointId>,
+    local_npub: Option<&str>,
+    people: Option<&People>,
+) -> NoteMetadata {
+    let scanned = scan_note_metadata_and_vv(doc);
+
+    let (created_by_id, created_by_name) = if let Some(creator_id) = scanned.map_created_by {
         let name = resolve_member_name(&creator_id, people);
         (Some(creator_id), name)
     } else {
-        match first_commit {
-            Some((_, peer_id, _, attribution)) => resolve_commit_author(
+        match scanned.first_commit {
+            Some((peer_id, attribution)) => resolve_commit_author(
                 peer_id,
                 attribution.as_ref(),
                 local_author,
@@ -265,8 +408,8 @@ pub fn extract_note_metadata_with_local_npub(
             None => (None, None),
         }
     };
-    let (updated_by_id, updated_by_name) = match last_commit {
-        Some((_, peer_id, _, attribution)) => resolve_commit_author(
+    let (updated_by_id, updated_by_name) = match scanned.last_commit {
+        Some((peer_id, attribution)) => resolve_commit_author(
             peer_id,
             attribution.as_ref(),
             local_author,
@@ -278,8 +421,8 @@ pub fn extract_note_metadata_with_local_npub(
     };
 
     NoteMetadata {
-        created_at_ms,
-        updated_at_ms,
+        created_at_ms: scanned.created_at_ms,
+        updated_at_ms: scanned.updated_at_ms,
         created_by_id,
         created_by_name,
         updated_by_id,
