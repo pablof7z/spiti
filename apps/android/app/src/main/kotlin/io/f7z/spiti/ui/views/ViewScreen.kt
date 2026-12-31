@@ -711,12 +711,12 @@ internal fun ViewScreen(
                             showRenameDialog = true
                         },
                         onEditIcon = { showIconPicker = true },
-                        onExportIcs = if (effectiveView.viewAs == ViewPresentation.CALENDAR && resolved.calendarItems.isNotEmpty()) {
+                        onExportIcs = if (effectiveView.viewAs == ViewPresentation.CALENDAR && evaluation.calendarItems.isNotEmpty()) {
                             {
                                 scope.launch {
                                     exportCalendarIcs(
                                         context = context,
-                                        items = resolved.calendarItems,
+                                        items = evaluation.calendarItems,
                                         viewTitle = liveDraftView.title,
                                         groupId = groupId,
                                     )

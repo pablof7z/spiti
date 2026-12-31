@@ -143,6 +143,10 @@ class ViewStickyRetention {
         seenCalendarItems = emptyList()
         lastPageTodoSignatures = emptyMap()
     }
+
+    companion object {
+        const val NON_MATCHING_OPACITY = 0.45f
+    }
 }
 
 /**
