@@ -422,6 +422,81 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(headingCustomQuery.families, ["Georgia"])
     }
 
+    func testCreateGroupViewEnablesCreateToolbarButtonAfterTypingNames() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first)
+        let window = try XCTUnwrap(scene.windows.first)
+        let originalRoot = window.rootViewController
+        defer { window.rootViewController = originalRoot }
+
+        struct Host: View {
+            @State private var pushed = false
+            var body: some View {
+                NavigationStack {
+                    NavigationLink(isActive: $pushed) {
+                        CreateGroupView(existingProfileName: "", create: { _, _ in })
+                    } label: {
+                        Text("Create a Workspace")
+                    }
+                }
+                .onAppear {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        pushed = true
+                    }
+                }
+            }
+        }
+
+        let host = UIHostingController(rootView: Host())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+
+        func collectSubviews<T: UIView>(ofType type: T.Type, in root: UIView) -> [T] {
+            var result: [T] = []
+            if let match = root as? T { result.append(match) }
+            for child in root.subviews { result.append(contentsOf: collectSubviews(ofType: type, in: child)) }
+            return result
+        }
+        func findNavController(in vc: UIViewController) -> UINavigationController? {
+            if let nav = vc as? UINavigationController { return nav }
+            for child in vc.children {
+                if let found = findNavController(in: child) { return found }
+            }
+            return nil
+        }
+        func createBarButton(in item: UINavigationItem) -> UIBarButtonItem? {
+            var items: [UIBarButtonItem] = []
+            items.append(contentsOf: item.rightBarButtonItems ?? [])
+            for group in item.trailingItemGroups { items.append(contentsOf: group.barButtonItems) }
+            return items.first { $0.title == "Create" || $0.accessibilityIdentifier == "create-group-submit" }
+        }
+
+        let nav = try XCTUnwrap(findNavController(in: host))
+        let topItem = try XCTUnwrap(nav.topViewController?.navigationItem)
+        let textFields = collectSubviews(ofType: UITextField.self, in: host.view)
+        XCTAssertEqual(textFields.count, 2)
+
+        XCTAssertEqual(createBarButton(in: topItem)?.isEnabled, false)
+
+        textFields[0].becomeFirstResponder()
+        textFields[0].insertText("Testing123")
+        textFields[1].becomeFirstResponder()
+        textFields[1].insertText("Pablo Testing")
+        textFields[0].becomeFirstResponder()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+
+        XCTAssertEqual(createBarButton(in: topItem)?.isEnabled, true)
+
+        textFields[0].text = ""
+        textFields[0].sendActions(for: .editingChanged)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+
+        XCTAssertEqual(createBarButton(in: topItem)?.isEnabled, false)
+    }
+
     private func makeRectImage(size: CGSize, color: UIColor) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

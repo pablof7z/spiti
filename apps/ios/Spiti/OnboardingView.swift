@@ -221,10 +221,17 @@ struct CreateGroupView: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Create", action: submit)
-                    .disabled(!canCreate || creating)
-                    .accessibilityIdentifier("create-group-submit")
+            if canCreate && !creating {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create", action: submit)
+                        .accessibilityIdentifier("create-group-submit")
+                }
+            } else {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create", action: submit)
+                        .disabled(true)
+                        .accessibilityIdentifier("create-group-submit")
+                }
             }
         }
         .alert("Couldn’t create the workspace", isPresented: $failed) {
