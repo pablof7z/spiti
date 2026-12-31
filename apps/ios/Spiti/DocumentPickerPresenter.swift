@@ -1,6 +1,6 @@
 import Foundation
 import PhotosUI
-import SpitiPluginKit
+import SpitiExtensionPoints
 import UIKit
 import UniformTypeIdentifiers
 

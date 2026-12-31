@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import NotesPeer
 import os
-import SpitiPluginKit
+import SpitiExtensionPoints
 import UIKit
 
 enum WorkspaceWriteError: LocalizedError, Equatable {
@@ -544,10 +544,10 @@ final class WorkspaceStore {
         profileStore: UserProfileStore? = nil,
         beforeSave: ((String) throws -> Void)? = nil,
         preopenedNotes: LocalNotes? = nil,
-        uiPlugins: [any SpitiUIPlugin]? = nil
+        modules: [any SpitiModule]? = nil
     ) throws {
         self.pluginHost = SpitiPluginHost(
-            uiPlugins: uiPlugins,
+            modules: modules,
             sidebarAccessoriesEnabled: WorkspaceStore.defaultSidebarAccessoriesEnabled
         )
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true,
@@ -2422,7 +2422,7 @@ final class WorkspaceStore {
         return image(forNormalizedAssetPath: assetPath)
     }
 
-    func pluginNoteIcon(forPath path: String, frontmatterIcon: String? = nil) -> PluginIcon? {
+    func pluginNoteIcon(forPath path: String, frontmatterIcon: String? = nil) -> ExtensionIcon? {
         switch resolvedNoteIcon(forPath: path, frontmatterIcon: frontmatterIcon) {
         case .text(let value):
             return .text(value)
@@ -2435,17 +2435,17 @@ final class WorkspaceStore {
         }
     }
 
-    func linkPresentation(for target: String, from sourcePath: String) -> PluginLinkPresentation? {
+    func linkPresentation(for target: String, from sourcePath: String) -> LinkPresentation? {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
         if !WorkspacePath.isExternalURL(trimmed) {
             guard let entry = linkedNoteSummary(trimmed, from: sourcePath) else { return nil }
             let icon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)
-                ?? entry.documentKind.typeSpecificSystemIcon.map(PluginIcon.systemSymbol)
+                ?? entry.documentKind.typeSpecificSystemIcon.map(ExtensionIcon.systemSymbol)
             let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
             let subtitle = descriptions.short ?? descriptions.long
-            return PluginLinkPresentation(title: entry.title, subtitle: subtitle, icon: icon)
+            return LinkPresentation(title: entry.title, subtitle: subtitle, icon: icon)
         }
 
         guard let url = URL(string: trimmed) else { return nil }
@@ -2456,16 +2456,16 @@ final class WorkspaceStore {
                case .note(let storagePath) = resolveSelection(forDeepLinkPath: deepLink.path),
                let entry = linkMetadataEntry(forPath: storagePath) {
                 let noteIcon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)
-                    ?? entry.documentKind.typeSpecificSystemIcon.map(PluginIcon.systemSymbol)
+                    ?? entry.documentKind.typeSpecificSystemIcon.map(ExtensionIcon.systemSymbol)
                 let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
                 let subtitle = descriptions.short ?? descriptions.long
-                return PluginLinkPresentation(
+                return LinkPresentation(
                     title: entry.title,
                     subtitle: subtitle,
                     icon: noteIcon ?? brandIcon
                 )
             }
-            return PluginLinkPresentation(title: nil, subtitle: nil, icon: brandIcon)
+            return LinkPresentation(title: nil, subtitle: nil, icon: brandIcon)
         }
 
         return pluginHost.linkPresentation(for: url)
@@ -2880,7 +2880,7 @@ final class WorkspaceStore {
     func softDelete(_ rawPaths: [String]) throws {
         var resolved: [(path: String, saved: String)] = []
         var seen = Set<String>()
-        var mountsToRemove: [PluginMountPoint] = []
+        var mountsToRemove: [MountPoint] = []
         var seenMountIDs = Set<String>()
         for rawPath in rawPaths {
             if let path = notePath(rawPath), let saved = markdown[path] {
@@ -2890,7 +2890,7 @@ final class WorkspaceStore {
                 continue
             }
             if let mount = pluginHost.mountPoint(at: rawPath),
-               seenMountIDs.insert(mount.mountID).inserted {
+               seenMountIDs.insert(mount.id).inserted {
                 mountsToRemove.append(mount)
             }
         }
@@ -2899,7 +2899,7 @@ final class WorkspaceStore {
 
         if !mountsToRemove.isEmpty {
             for mount in mountsToRemove {
-                try pluginHost.removeMount(id: mount.mountID)
+                try pluginHost.removeMount(id: mount.id)
                 removedLogicalPaths.append(CanonicalLogicalPath(mount.logicalPath))
             }
         }

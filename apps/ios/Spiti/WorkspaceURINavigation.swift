@@ -1,6 +1,6 @@
 import Foundation
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// URLs owned by the workspace lifecycle, independent of the way they were invoked.
 enum WorkspaceOwnedURI: Equatable, Hashable, Sendable {

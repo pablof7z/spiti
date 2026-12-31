@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 struct BuiltInCommandAvailability: Equatable, Sendable {
     var capability: (KeyPath<CommandMenuCapabilities, Bool> & Sendable)? = nil
@@ -45,7 +45,7 @@ struct BuiltInCommandDefinition: Identifiable, Sendable {
     /// Sole authoritative owner of base `CommandParameter`s for this built-in command.
     var parameters: [CommandParameter] = []
     var discovery: BuiltInCommandDiscovery? = nil
-    var outputFields: [PluginCommandOutputField] = []
+    var outputFields: [CommandOutputField] = []
     var requiresInteractiveUI = false
     var requiresNoteContext = false
     var requiresStandaloneInvocation = false
@@ -765,7 +765,7 @@ enum CommandRegistry {
         host: ShortcutHost,
         binding: HotkeyBinding? = nil,
         availability: BuiltInCommandAvailability = .init(),
-        outputFields: [PluginCommandOutputField] = [],
+        outputFields: [CommandOutputField] = [],
         requiresInteractiveUI: Bool = false,
         requiresNoteContext: Bool = false,
         requiresStandaloneInvocation: Bool = false

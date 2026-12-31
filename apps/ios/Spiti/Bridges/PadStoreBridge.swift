@@ -5,6 +5,48 @@ import SpitiPadPlugin
 
 /// Thin bridge adapting UniFFI `NotesPeer.PadStore` to `SpitiPadPlugin.PadStoreClient`.
 final class PadStoreBridge: PadStoreClient, @unchecked Sendable {
+    #if DEBUG
+    @MainActor static var failNextCommitReview: ((String) -> String?)?
+
+    static func seedQuestion(
+        in peer: LocalNotes,
+        logicalPath: String,
+        prompt: String,
+        options: [String],
+        utf16Start: Int,
+        utf16End: Int,
+        author: String,
+        role: String
+    ) async {
+        struct OptionPayload: Encodable { let wording: String }
+        struct QuestionPayload: Encodable { let options: [OptionPayload] }
+        struct CreatePayload: Encodable {
+            let body: String
+            let question: QuestionPayload
+            let utf16_start: Int
+            let utf16_end: Int
+        }
+        let payload = CreatePayload(
+            body: prompt,
+            question: QuestionPayload(options: options.map { OptionPayload(wording: $0) }),
+            utf16_start: utf16Start,
+            utf16_end: utf16End
+        )
+        guard let data = try? JSONEncoder().encode(payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        _ = try? await BlockingFFIRunner.call {
+            try peer.invokePluginNoteAction(
+                logicalPath: logicalPath,
+                pluginId: PadModule.moduleID,
+                actionId: "create",
+                payloadJson: json,
+                author: author,
+                role: role,
+                invocationContextJson: nil
+            )
+        }
+    }
+    #endif
     private let store: PadStore
     private weak var host: SpitiPluginHost?
 
@@ -83,6 +125,11 @@ final class PadStoreBridge: PadStoreClient, @unchecked Sendable {
         author: String,
         role: String
     ) async throws -> PadCommitReviewResponse {
+        #if DEBUG
+        if let reason = await MainActor.run(body: { Self.failNextCommitReview?(logicalPath) }) {
+            throw PadStoreError.rejected(reason)
+        }
+        #endif
         let ffiRequest = FfiPadCommitReviewRequest(
             binding: Self.toFFI(request.binding),
             incarnation: request.incarnation.uuidString,

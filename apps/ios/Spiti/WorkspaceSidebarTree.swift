@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 enum WorkspaceHierarchyTarget: Hashable {
     case note(path: String)
@@ -363,8 +363,8 @@ enum WorkspaceSidebarTree {
     /// Inserts materialized plugin mount points and any lazily loaded virtual children into the
     /// sidebar tree purely in memory (zero I/O).
     static func insertingPluginMounts(
-        _ mounts: [PluginMountPoint],
-        virtualChildrenByPath: [String: [PluginVirtualNode]] = [:],
+        _ mounts: [MountPoint],
+        virtualChildrenByPath: [String: [VirtualNode]] = [:],
         includeHidden: Bool = true,
         isHiddenPath: ((String) -> Bool)? = nil,
         into nodes: [WorkspaceSidebarNode]
@@ -402,7 +402,7 @@ enum WorkspaceSidebarTree {
 
     private static func buildVirtualSidebarNodes(
         forParentLogicalPath logicalPath: String,
-        virtualChildrenByPath: [String: [PluginVirtualNode]],
+        virtualChildrenByPath: [String: [VirtualNode]],
         includeHidden: Bool,
         isHiddenPath: ((String) -> Bool)?
     ) -> [WorkspaceSidebarNode]? {

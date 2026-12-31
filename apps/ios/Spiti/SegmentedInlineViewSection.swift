@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -105,7 +105,7 @@ struct SegmentedInlineViewSection: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
-    @Environment(\.pluginNavigation) private var pluginNavigation
+    @Environment(\.extensionNavigation) private var pluginNavigation
     @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit

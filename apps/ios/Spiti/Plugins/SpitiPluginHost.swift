@@ -2,22 +2,10 @@ import Combine
 import Foundation
 import NotesPeer
 import Observation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
-/// Fine-grained `@Observable` revision holder so SwiftUI link surfaces re-render when
-/// async plugin link presentations arrive without firing `SpitiPluginHost.objectWillChange`.
-@Observable
-@MainActor
-final class LinkPresentationInvalidator {
-    private(set) var revision: Int = 0
-
-    func invalidate() {
-        revision &+= 1
-    }
-}
-
-/// Identifiable sheet wrapper for plugin-presented native SwiftUI views.
+/// Identifiable sheet wrapper for module-presented native SwiftUI views.
 struct IdentifiedPluginSheet: Identifiable {
     let id = UUID()
     let view: AnyView
@@ -29,11 +17,17 @@ struct IdentifiedPluginSheet: Identifiable {
     }
 }
 
-/// Host-scoped sidebar accessory wrapper ensuring globally unique IDs across plugins.
-struct HostSidebarAccessory: Identifiable {
-    let id: PluginScopedID
-    let pluginID: String
-    let accessory: PluginSidebarAccessory
+/// Scoped per-path note-data change event emitted when sidecar/observation state updates.
+struct NoteDataChange: Equatable, Sendable {
+    let logicalPath: String?
+    let moduleID: String?
+    let revision: Int
+}
+
+/// Navigation target pairing a pane descriptor with its supported open-target dispositions.
+struct ExtensionNavigationTarget: Equatable, Hashable, Sendable {
+    let descriptor: PaneDescriptor
+    let capabilities: OpenTargetCapabilities
 }
 
 /// Per-scene navigation and sheet routing registered by each `WorkspaceRootView`.
@@ -41,7 +35,7 @@ struct HostSidebarAccessory: Identifiable {
 struct ScenePluginRouter {
     let openPath: (_ logicalPath: String, _ disposition: Disposition?) -> Void
     let openURL: (_ url: URL) -> Void
-    let openPluginTarget: (_ target: PluginNavigationTarget, _ disposition: Disposition?, _ revealIfOpen: Bool) -> String?
+    let openPluginTarget: (_ target: ExtensionNavigationTarget, _ disposition: Disposition?, _ revealIfOpen: Bool) -> String?
     let updatePluginPane: (_ paneID: UUID, _ title: String?) -> Void
     var closePluginPane: (_ paneID: UUID) -> Void = { _ in }
     let ownsPane: (_ paneID: UUID) -> Bool
@@ -50,35 +44,44 @@ struct ScenePluginRouter {
     let dismissSheet: () -> Void
 }
 
-/// Central runtime plugin host for one `WorkspaceStore` / group.
+/// Central workspace-scoped runtime host wrapping `SpitiExtensionPoints.ExtensionHost`.
 @MainActor
 final class SpitiPluginHost: ObservableObject {
     @Published private(set) var compiledDescriptors: [FfiPluginDescriptor] = []
-    @Published private(set) var mountPoints: [PluginMountPoint] = []
-    @Published private(set) var mounts: [PluginMountBinding] = []
-    @Published private(set) var virtualChildrenByPath: [String: [PluginVirtualNode]] = [:]
+    @Published private(set) var mountPoints: [MountPoint] = []
+    @Published private(set) var mounts: [MountBinding] = []
+    @Published private(set) var virtualChildrenByPath: [String: [VirtualNode]] = [:]
+
     /// Rare local-config invalidation counter for `PluginBlockShell` (not `@Published`).
     private(set) var blockHostRevision: Int = 0
     let blockHostInvalidatedSubject = PassthroughSubject<Void, Never>()
-    /// Scoped per-path plugin note-data change stream (`logicalPath == nil` for wildcard reset).
-    let noteDataChangeSubject = PassthroughSubject<PluginNoteDataChange, Never>()
+    /// Scoped per-path note-data change stream (`logicalPath == nil` for wildcard reset).
+    let noteDataChangeSubject = PassthroughSubject<NoteDataChange, Never>()
     /// Scoped per-path note content change stream (`nil` for wildcard reset).
     let noteContentChangeSubject = PassthroughSubject<String?, Never>()
-    /// Scoped per-path editor decoration cache & invalidation stream (non-`@Published`).
-    let editorDecorationsCache = ScopedPluginCache<[PluginEditorDecoration]>()
-    /// Scoped per-path anchored virtual inline block cache & invalidation stream (non-`@Published`).
-    let anchoredBlocksCache = ScopedPluginCache<[HostAnchoredBlock]>()
-    let linkPresentationInvalidator = LinkPresentationInvalidator()
-    /// Non-`@Published` publisher so high-frequency accessory updates (e.g. playback progress)
-    /// only re-render the isolated leaf `SidebarAccessoriesHostView`, never `WorkspaceSplitView` or editors.
-    let sidebarAccessoriesSubject = CurrentValueSubject<[HostSidebarAccessory], Never>([])
+
+    var linkPresentationInvalidator: URLRouteRegistry.LinkInvalidator {
+        extensionHost.urls.linkInvalidator
+    }
+
+    var sidebarAccessoriesSubject: CurrentValueSubject<[ScopedSidebarAccessory], Never> {
+        extensionHost.chrome.sidebarAccessoriesSubject
+    }
+
+    var editorDecorationsCache: ScopedExtensionCache<[EditorDecoration]> {
+        extensionHost.editor.decorationsCache
+    }
+
+    var anchoredBlocksCache: ScopedExtensionCache<[ScopedAnchoredBlock]> {
+        extensionHost.editor.anchoredBlocksCache
+    }
 
     enum EditorPaneCommand {
         case scrollToSourceRange(Range<Int>, pulseHighlight: Bool)
-        case focusDecoration(PluginScopedID)
-        case focusAnchoredBlock(PluginScopedID)
-        case presentOverlay(PluginEditorOverlay, onDismiss: (@MainActor () -> Void)?)
-        case setToolbarMode(PluginScopedID?)
+        case focusDecoration(ScopedID)
+        case focusAnchoredBlock(ScopedID)
+        case presentOverlay(EditorOverlay, onDismiss: (@MainActor () -> Void)?)
+        case setToolbarMode(ScopedID?)
         case invalidateToolbar
     }
 
@@ -88,13 +91,13 @@ final class SpitiPluginHost: ObservableObject {
         let logicalPath: String
         let isActivePane: Bool
         var canUseSourceOffsets: () -> Bool = { true }
-        var canFocusDecoration: (PluginScopedID) -> Bool = { _ in true }
-        let selectionProvider: () -> PluginEditorSelection?
-        let toolbarModeProvider: () -> PluginScopedID?
+        var canFocusDecoration: (ScopedID) -> Bool = { _ in true }
+        let selectionProvider: () -> SpitiExtensionPoints.EditorSelection?
+        let toolbarModeProvider: () -> ScopedID?
         let handleCommand: (EditorPaneCommand) -> Bool
     }
 
-    let uiPlugins: [any SpitiUIPlugin]
+    private(set) var extensionHost: ExtensionHost!
     private let sidebarAccessoriesEnabled: Bool
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
@@ -107,7 +110,7 @@ final class SpitiPluginHost: ObservableObject {
 
     private struct CommandContext: Sendable {
         let logicalPath: String?
-        let selection: PluginEditorSelection?
+        let selection: SpitiExtensionPoints.EditorSelection?
     }
 
     @TaskLocal private static var commandContexts: [ObjectIdentifier: CommandContext] = [:]
@@ -117,61 +120,74 @@ final class SpitiPluginHost: ObservableObject {
     private var lastAttachedPeerID: ObjectIdentifier?
     private var localConfigObserver: NSObjectProtocol?
     private let metadataBridge = PluginMetadataBridge()
-    private var activeSidebarAccessoryPluginIDs: Set<String> = []
-    private var sidebarAccessoriesByPlugin: [String: [HostSidebarAccessory]] = [:]
     private var mountedSidebarObserverCount: Int = 0
+    private var sidebarAccessoriesActive: Bool = false
     private var isShutDown: Bool = false
     var isHostShutDown: Bool { isShutDown }
-    var registeredUIPlugins: [any SpitiUIPlugin] { uiPlugins }
-    var extensionHostAdapter: ExtensionHostAdapter { extensionAdapter }
-    private var extensionAdapter: ExtensionHostAdapter!
     var editorPanes: [UUID: EditorPaneBinding] = [:]
     let editorPaneWaiter = AsyncConditionWaiter()
 
-    private lazy var workspaceBridge: SpitiPluginWorkspaceBridge = SpitiPluginWorkspaceBridge(host: self)
-    private lazy var navigationBridge: SpitiPluginSceneNavigationBridge = SpitiPluginSceneNavigationBridge(host: self)
-    private lazy var noteDataBridge: SpitiPluginNoteDataBridge = SpitiPluginNoteDataBridge(host: self)
-    private lazy var editorBridge: SpitiPluginEditorBridge = SpitiPluginEditorBridge(host: self)
+    private(set) lazy var workspaceBridge = SpitiExtensionWorkspaceBridge(host: self)
+    private(set) lazy var editorBridge = SpitiExtensionEditorBridge(host: self)
+    private(set) lazy var storeBridge = SpitiExtensionStoreBridge(host: self)
+    private(set) lazy var noteObservationBridge = NoteObservationBridge(host: self)
 
-    var workspace: any PluginWorkspaceHost { workspaceBridge }
-    var navigation: any PluginNavigationHost { navigationBridge }
-    var noteData: any PluginNoteDataHost { noteDataBridge }
-    var editor: any PluginEditorHost { editorBridge }
+    var workspace: any WorkspaceService { workspaceBridge }
+    var editor: any EditorService { editorBridge }
+    var navigation: any NavigationService { extensionHost.navigation }
+    var localStore: SpitiLocalStore { storeBridge.localStore }
 
     init(
         store: WorkspaceStore? = nil,
-        uiPlugins: [any SpitiUIPlugin]? = nil,
-        sidebarAccessoriesEnabled: Bool = true
+        modules: [any SpitiModule]? = nil,
+        sidebarAccessoriesEnabled: Bool = true,
+        processResources: ModuleProcessResources = SpitiModules.sharedProcessResources
     ) {
         self.store = store
-        self.uiPlugins = uiPlugins ?? GeneratedPluginRegistry.compiledUIPlugins()
         self.sidebarAccessoriesEnabled = sidebarAccessoriesEnabled
-        self.extensionAdapter = ExtensionHostAdapter(
-            pluginHost: self,
-            sidebarAccessoriesEnabled: sidebarAccessoriesEnabled,
-            registerCompiledModules: uiPlugins == nil
+
+        let services = SpitiServices(
+            workspace: self.workspaceBridge,
+            editor: self.editorBridge,
+            store: self.storeBridge
         )
-        self.extensionAdapter.onSidebarAccessoriesChanged = { [weak self] in
-            self?.publishMergedSidebarAccessories()
+        let host = ExtensionHost(
+            services: services,
+            processResources: processResources,
+            sidebarAccessoriesEnabled: sidebarAccessoriesEnabled
+        )
+        self.extensionHost = host
+
+        if let modules {
+            for module in modules {
+                host.register(module)
+            }
+        } else {
+            SpitiModules.registerAll(
+                into: host,
+                padStoreProvider: { [weak self] in
+                    guard let peer = self?.hostStore?.notes else { return nil }
+                    return PadStoreBridge(store: peer.padStore(), host: self)
+                },
+                mosaicoClientProvider: { [weak self] moduleID in
+                    guard let peer = self?.hostStore?.notes else { return nil }
+                    return MosaicoClientBridge(client: peer.mosaicoClient(), host: self, moduleID: moduleID)
+                }
+            )
         }
+
         self.localConfigObserver = NotificationCenter.default.addObserver(
-            forName: Notification.Name("SpitiPluginLocalConfigDidChange"),
+            forName: SpitiLocalStore.didChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.isShutDown, self.store?.notes != nil else { return }
                 self.bumpBlockHostRevision()
-                for plugin in self.uiPlugins {
-                    plugin.onHostAttached(context: self)
-                }
-                self.extensionAdapter.syncCompiledHeadlessActions(from: self.store?.notes)
-                self.extensionAdapter.notifyWorkspaceAttached(groupID: self.activeGroupID ?? "")
-                self.notifyAnchoredBlockHostsAttached()
+                self.syncCompiledHeadlessActions(from: self.store?.notes)
+                self.extensionHost.notifyWorkspaceAttached(WorkspaceAttachment(groupID: self.activeGroupID ?? ""))
                 self.metadataBridge.notifyLocalConfigChanged(
-                    plugins: self.uiPlugins,
-                    extensionProviders: self.extensionAdapter.computedPropertyProviders,
-                    context: self,
+                    providers: self.extensionHost.chrome.computedPropertyProviders,
                     store: self.store
                 )
             }
@@ -184,12 +200,10 @@ final class SpitiPluginHost: ObservableObject {
         }
     }
 
-    /// Explicit `@MainActor` teardown invoked by `WorkspacePool.teardownSession(_:)` when a
-    /// session is evicted, replaced, or left. Guards against late observer or `.task` callbacks.
     func shutdown() {
         guard !isShutDown else { return }
         isShutDown = true
-        noteDataBridge.stopObserving()
+        noteObservationBridge.stopObserving()
         noteIndexCancellable?.cancel()
         noteIndexCancellable = nil
         if let observer = localConfigObserver {
@@ -198,11 +212,9 @@ final class SpitiPluginHost: ObservableObject {
         }
         mountedSidebarObserverCount = 0
         syncSidebarAccessoryLifecycle()
-        extensionAdapter.shutdown()
+        extensionHost.shutdown()
         metadataBridge.shutdown(
-            plugins: uiPlugins,
-            extensionProviders: extensionAdapter.computedPropertyProviders,
-            context: self,
+            providers: extensionHost.chrome.computedPropertyProviders,
             store: store
         )
         lastSyncedPeerID = nil
@@ -220,56 +232,14 @@ final class SpitiPluginHost: ObservableObject {
         syncSidebarAccessoryLifecycle()
     }
 
-    private func makeSidebarAccessorySink(for pluginID: String) -> PluginSidebarAccessorySink {
-        PluginSidebarAccessorySink { [weak self] accessories in
-            guard let self, !self.isShutDown else { return }
-            let scoped = accessories.map { item in
-                HostSidebarAccessory(
-                    id: PluginScopedID(pluginID: pluginID, id: item.id),
-                    pluginID: pluginID,
-                    accessory: item
-                )
-            }
-            if scoped.isEmpty {
-                self.sidebarAccessoriesByPlugin.removeValue(forKey: pluginID)
-            } else {
-                self.sidebarAccessoriesByPlugin[pluginID] = scoped
-            }
-            self.publishMergedSidebarAccessories()
-        }
-    }
-
-    private func publishMergedSidebarAccessories() {
-        var merged: [HostSidebarAccessory] = extensionAdapter.sidebarAccessories
-        for plugin in uiPlugins {
-            if let slice = sidebarAccessoriesByPlugin[plugin.pluginID] {
-                merged.append(contentsOf: slice)
-            }
-        }
-        sidebarAccessoriesSubject.send(merged)
-    }
-
     private func syncSidebarAccessoryLifecycle() {
         let shouldBeActive = sidebarAccessoriesEnabled && !isShutDown && store != nil && mountedSidebarObserverCount > 0
-        extensionAdapter.setSidebarAccessoriesActive(shouldBeActive)
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginSidebarAccessoryProviding else { continue }
-            let pluginID = plugin.pluginID
-            let wasActive = activeSidebarAccessoryPluginIDs.contains(pluginID)
-            let sink = makeSidebarAccessorySink(for: pluginID)
-            if shouldBeActive, !wasActive {
-                activeSidebarAccessoryPluginIDs.insert(pluginID)
-                provider.onSidebarAccessoryLifecycleChanged(active: true, context: self, sink: sink)
-            } else if !shouldBeActive, wasActive {
-                activeSidebarAccessoryPluginIDs.remove(pluginID)
-                provider.onSidebarAccessoryLifecycleChanged(active: false, context: self, sink: sink)
-                sidebarAccessoriesByPlugin.removeValue(forKey: pluginID)
-            }
-        }
+        guard sidebarAccessoriesActive != shouldBeActive else { return }
+        sidebarAccessoriesActive = shouldBeActive
         if shouldBeActive {
-            publishMergedSidebarAccessories()
-        } else if !sidebarAccessoriesSubject.value.isEmpty {
-            sidebarAccessoriesSubject.send([])
+            extensionHost.chrome.acquireSidebarAccessoryObserver()
+        } else {
+            extensionHost.chrome.releaseSidebarAccessoryObserver()
         }
     }
 
@@ -279,16 +249,15 @@ final class SpitiPluginHost: ObservableObject {
         self.noteIndexCancellable = store.noteIndexDidChange.sink { [weak self] in
             guard let self else { return }
             self.metadataBridge.notifyBindingsDidChange(
-                plugins: self.uiPlugins,
-                extensionProviders: self.extensionAdapter.computedPropertyProviders,
-                context: self,
+                providers: self.extensionHost.chrome.computedPropertyProviders,
+                workspace: self.workspaceBridge,
                 store: self.store
             )
         }
         editorDecorationsCache.clearEntries()
         anchoredBlocksCache.clearEntries()
         let peer = store.notes
-        noteDataBridge.observe(peer)
+        noteObservationBridge.observe(peer)
         let peerID = ObjectIdentifier(peer)
         if lastSyncedPeerID != peerID {
             applyHostSnapshot(
@@ -298,20 +267,46 @@ final class SpitiPluginHost: ObservableObject {
             )
         } else if lastAttachedPeerID != peerID {
             lastAttachedPeerID = peerID
-            for plugin in uiPlugins {
-                plugin.onHostAttached(context: self)
-            }
-            notifyAnchoredBlockHostsAttached()
         }
         syncSidebarAccessoryLifecycle()
-        extensionAdapter.syncCompiledHeadlessActions(from: peer)
-        extensionAdapter.notifyWorkspaceAttached(groupID: store.groupID?.uuidString ?? "")
+        syncCompiledHeadlessActions(from: peer)
+        extensionHost.notifyWorkspaceAttached(WorkspaceAttachment(groupID: store.groupID?.uuidString ?? ""))
     }
 
     @discardableResult
     func registerScene(sceneID: String, router: ScenePluginRouter, token: UUID = UUID()) -> UUID {
         let assigned = sceneRegistry.register(sceneID: sceneID, entry: router, token: token)
-        extensionAdapter.registerScene(id: sceneID, router: router, token: assigned)
+        let extRouter = SceneRouter(
+            openPath: { path, disposition in
+                router.openPath(path, disposition ?? ActiveCommandDisposition.current)
+            },
+            openURL: { url in
+                router.openURL(url)
+            },
+            openPane: { descriptor, capabilities, disposition, revealIfOpen in
+                let target = ExtensionNavigationTarget(descriptor: descriptor, capabilities: capabilities)
+                return router.openPluginTarget(target, disposition ?? ActiveCommandDisposition.current, revealIfOpen)
+            },
+            updatePaneTitle: { paneID, title in
+                router.updatePluginPane(paneID, title)
+            },
+            closePane: { paneID in
+                router.closePluginPane(paneID)
+            },
+            ownsPane: { paneID in
+                router.ownsPane(paneID)
+            },
+            selectedLogicalPath: {
+                router.selectedLogicalPath()
+            },
+            presentSheet: { view, onDismiss in
+                router.presentSheet(IdentifiedPluginSheet(view: view, onDismiss: onDismiss))
+            },
+            dismissSheet: {
+                router.dismissSheet()
+            }
+        )
+        extensionHost.registerScene(id: sceneID, router: extRouter, token: assigned)
         return assigned
     }
 
@@ -319,7 +314,7 @@ final class SpitiPluginHost: ObservableObject {
         let effectiveToken = token ?? sceneRegistry.token(for: sceneID)
         sceneRegistry.unregister(sceneID: sceneID, token: token)
         if let effectiveToken {
-            extensionAdapter.unregisterScene(id: sceneID, token: effectiveToken)
+            extensionHost.unregisterScene(id: sceneID, token: effectiveToken)
         }
     }
 
@@ -331,32 +326,32 @@ final class SpitiPluginHost: ObservableObject {
 
     func withActiveScene<T>(_ sceneID: String, perform body: () throws -> T) rethrows -> T {
         try Self.$commandSceneBindings.withValue(bindingCommandScene(sceneID)) {
-            try extensionAdapter.withCommandScene(sceneID, perform: body)
+            try extensionHost.withCommandScene(sceneID, operation: body)
         }
     }
 
     func withActiveScene<T>(_ sceneID: String, perform body: () async throws -> T) async rethrows -> T {
         try await Self.$commandSceneBindings.withValue(bindingCommandScene(sceneID)) {
-            try await extensionAdapter.withCommandScene(sceneID, perform: body)
+            try await extensionHost.withCommandScene(sceneID, operation: body)
         }
     }
 
-    func withCommandContext<T>(path: String?, selection: PluginEditorSelection?, perform body: () -> T) -> T {
+    func withCommandContext<T>(path: String?, selection: SpitiExtensionPoints.EditorSelection?, perform body: () -> T) -> T {
         Self.$commandContexts.withValue(overridingCommandContext(path: path, selection: selection), operation: body)
     }
 
-    func withCommandContext<T>(path: String?, selection: PluginEditorSelection?, perform body: () async -> T) async -> T {
+    func withCommandContext<T>(path: String?, selection: SpitiExtensionPoints.EditorSelection?, perform body: () async -> T) async -> T {
         await Self.$commandContexts.withValue(overridingCommandContext(path: path, selection: selection), operation: body)
     }
 
-    private func overridingCommandContext(path: String?, selection: PluginEditorSelection?) -> [ObjectIdentifier: CommandContext] {
+    private func overridingCommandContext(path: String?, selection: SpitiExtensionPoints.EditorSelection?) -> [ObjectIdentifier: CommandContext] {
         var contexts = Self.commandContexts
         contexts[ObjectIdentifier(self)] = CommandContext(logicalPath: path, selection: selection)
         return contexts
     }
 
     var hasCommandEditorContext: Bool { commandContext != nil }
-    var commandEditorSelection: PluginEditorSelection? { commandContext?.selection }
+    var commandEditorSelection: SpitiExtensionPoints.EditorSelection? { commandContext?.selection }
     var commandEditorSceneID: String? { commandSceneBinding?.id }
 
     private var commandContext: CommandContext? {
@@ -424,7 +419,7 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func editorDecorationRevision(for logicalPath: String) -> Int {
-        editorDecorationsCache.revision(for: logicalPath)
+        editorDecorationsCache.revision(for: CanonicalLogicalPath(logicalPath).rawValue)
     }
 
     func applyHostSnapshot(
@@ -435,7 +430,7 @@ final class SpitiPluginHost: ObservableObject {
         let peerID = ObjectIdentifier(peer)
         let peerChanged = (lastSyncedPeerID != peerID)
         let needsAttach = (store != nil && lastAttachedPeerID != peerID)
-        if store?.notes === peer { noteDataBridge.observe(peer) }
+        if store?.notes === peer { noteObservationBridge.observe(peer) }
         lastSyncedPeerID = peerID
         if compiledDescriptors != snapshot.compiledDescriptors {
             compiledDescriptors = snapshot.compiledDescriptors
@@ -457,33 +452,22 @@ final class SpitiPluginHost: ObservableObject {
         }
         if needsAttach {
             lastAttachedPeerID = peerID
-            for plugin in uiPlugins {
-                plugin.onHostAttached(context: self)
-            }
-            extensionAdapter.syncCompiledHeadlessActions(from: peer)
-            extensionAdapter.notifyWorkspaceAttached(groupID: activeGroupID ?? "")
-            notifyAnchoredBlockHostsAttached()
+            syncCompiledHeadlessActions(from: peer)
+            extensionHost.notifyWorkspaceAttached(WorkspaceAttachment(groupID: activeGroupID ?? ""))
         }
         dismissInvalidEditorToolbarModes(clearAll: peerChanged)
         if mountsChanged || peerChanged {
             store?.bumpSidebarRevisionForPluginUpdate()
         }
-        // Eagerly warm plugin mention caches so the first `@` keystroke has entities ready.
         if !mountPoints.isEmpty {
-            _ = extensionAdapter.mentionEntities(query: "")
-            for plugin in uiPlugins {
-                if let provider = plugin as? any PluginMentionProviding {
-                    _ = provider.mentionEntities(query: "", context: self)
-                }
-            }
+            _ = extensionHost.editor.mentionEntities(query: "")
         }
         if peerChanged || forceInvalidateDecorations {
             emitWildcardNoteDataChange()
         }
         metadataBridge.syncLifecycle(
-            plugins: uiPlugins,
-            extensionProviders: extensionAdapter.computedPropertyProviders,
-            context: self,
+            providers: extensionHost.chrome.computedPropertyProviders,
+            workspace: workspaceBridge,
             store: store
         )
     }
@@ -503,11 +487,10 @@ final class SpitiPluginHost: ObservableObject {
             emitWildcardNoteDataChange()
             dismissInvalidEditorToolbarModes(clearAll: true)
             metadataBridge.syncLifecycle(
-            plugins: uiPlugins,
-            extensionProviders: extensionAdapter.computedPropertyProviders,
-            context: self,
-            store: store
-        )
+                providers: extensionHost.chrome.computedPropertyProviders,
+                workspace: workspaceBridge,
+                store: store
+            )
             return
         }
         applyHostSnapshot(
@@ -521,14 +504,11 @@ final class SpitiPluginHost: ObservableObject {
         virtualChildrenByPath.removeAll()
     }
 
-    var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] {
-        uiPlugins
-            .compactMap { $0 as? any PluginComputedPropertyProviding }
-            .flatMap(\.computedPropertyDescriptors)
-            + extensionAdapter.computedPropertyDescriptors
+    var computedPropertyDescriptors: [ComputedPropertyDescriptor] {
+        extensionHost.chrome.computedPropertyDescriptors
     }
 
-    func computedPropertyDescriptor(forKey rawKey: String) -> PluginComputedPropertyDescriptor? {
+    func computedPropertyDescriptor(forKey rawKey: String) -> ComputedPropertyDescriptor? {
         let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
         guard !canonical.isEmpty else { return nil }
         return computedPropertyDescriptors.first {
@@ -536,29 +516,18 @@ final class SpitiPluginHost: ObservableObject {
         }
     }
 
-    func makeMetadataSink(for pluginID: String) -> PluginMetadataSink {
-        metadataBridge.makeSink(for: pluginID, store: store)
-    }
-
     var registeredFenceLanguages: Set<String> {
-        var langs = extensionAdapter.registeredFenceLanguages
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginBlockProviding else { continue }
-            for lang in provider.registeredFenceLanguages {
-                langs.insert(lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-            }
-        }
-        return langs
+        extensionHost.editor.registeredFenceLanguages
     }
 
-    func appSettingsEntries() -> [PluginAppSettingsEntry] {
-        uiPlugins.compactMap { $0.appSettingsEntry(context: self) } + extensionAdapter.appSettingsEntries()
+    func appSettingsEntries() -> [AppSettingsEntry] {
+        extensionHost.chrome.appSettingsEntries()
     }
 
     func removeMount(id: String) throws {
         guard let peer = store?.notes else { return }
         let removedPrefixes = mountPoints
-            .filter { $0.mountID == id }
+            .filter { $0.id == id }
             .map { $0.logicalPath.lowercased() }
         try peer.removePluginMount(mountId: id)
         if !removedPrefixes.isEmpty {
@@ -572,9 +541,7 @@ final class SpitiPluginHost: ObservableObject {
         refreshFromStore()
     }
 
-    /// Returns the synced mount point whose exact logical path matches `logicalPath`
-    /// (case-insensitive), regardless of whether the plugin is compiled on this device.
-    func mountPoint(at logicalPath: String) -> PluginMountPoint? {
+    func mountPoint(at logicalPath: String) -> MountPoint? {
         guard !mountPoints.isEmpty, logicalPath.hasPrefix("/") else { return nil }
         let normalized = LayeredSettingsResolver.normalizePath(logicalPath).lowercased()
         return mountPoints.first {
@@ -587,7 +554,6 @@ final class SpitiPluginHost: ObservableObject {
         return try? peer.resolvePath(logicalPath: logicalPath)
     }
 
-    /// Pure O(mounts) in-memory check (zero FFI / mutex / Catalog::load on @MainActor).
     func isKnownVirtualOrUnavailablePath(_ path: String) -> Bool {
         guard !mountPoints.isEmpty, path.hasPrefix("/") else { return false }
         let normalizedPath = path.lowercased()
@@ -613,188 +579,92 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func makeResourceView(for resourceKind: String, logicalPath: String) -> AnyView? {
-        if let view = extensionAdapter.makeResourceView(for: resourceKind, logicalPath: logicalPath) {
-            return view
-        }
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginResourceProviding else { continue }
-            if let view = provider.makeResourceView(
-                for: resourceKind,
-                logicalPath: logicalPath,
-                context: self
-            ) {
-                return view
+        extensionHost.virtualMounts.makeResourceView(for: resourceKind, logicalPath: logicalPath)
+    }
+
+    func makePaneView(paneID: UUID, descriptor: PaneDescriptor, isActive: Bool) -> AnyView? {
+        let rawContext = RawPaneContext(
+            paneID: paneID,
+            isActive: isActive,
+            updateTitle: { [weak self] title in
+                self?.updatePluginPane(paneID: paneID, title: title)
+            },
+            close: { [weak self] in
+                self?.closePluginPane(paneID: paneID)
             }
-        }
-        return nil
+        )
+        return extensionHost.panes.makeView(descriptor: descriptor, rawContext: rawContext)
     }
 
-    func makePaneView(paneID: UUID, descriptor: PluginPaneDescriptor, isActive: Bool) -> AnyView? {
-        if let view = extensionAdapter.makePaneView(paneID: paneID, descriptor: descriptor, isActive: isActive) {
-            return view
-        }
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == descriptor.pluginID }),
-              let provider = plugin as? any PluginPaneProviding else {
-            return nil
-        }
-        return provider.makePaneView(paneID: paneID, descriptor: descriptor, isActive: isActive, context: self)
+    func panePresentation(paneID: UUID, descriptor: PaneDescriptor) -> PanePresentation {
+        extensionHost.panes.presentation(paneID: paneID, descriptor: descriptor)
     }
 
-    func panePresentation(paneID: UUID, descriptor: PluginPaneDescriptor) -> PluginPanePresentation {
-        if let presentation = extensionAdapter.panePresentation(paneID: paneID, descriptor: descriptor) {
-            return presentation
-        }
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == descriptor.pluginID }),
-              let provider = plugin as? any PluginPaneProviding else {
-            return PluginPanePresentation(subtitle: nil, icon: .systemSymbol(descriptor.systemImage))
-        }
-        return provider.panePresentation(paneID: paneID, descriptor: descriptor, context: self)
-    }
-
-    func duplicateDescriptorForSplit(sourcePaneID: UUID, descriptor: PluginPaneDescriptor) -> PluginPaneDescriptor? {
-        if let duplicated = extensionAdapter.duplicateDescriptorForSplit(sourcePaneID: sourcePaneID, descriptor: descriptor) {
-            return duplicated
-        }
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == descriptor.pluginID }),
-              let provider = plugin as? any PluginPaneProviding else {
-            return nil
-        }
-        return provider.duplicateDescriptorForSplit(sourcePaneID: sourcePaneID, descriptor: descriptor, context: self)
+    func duplicateDescriptorForSplit(sourcePaneID: UUID, descriptor: PaneDescriptor) -> PaneDescriptor? {
+        extensionHost.panes.duplicateForSplit(sourcePaneID: sourcePaneID, descriptor: descriptor)
     }
 
     func notifyPanesClosed(_ paneIDs: [UUID]) {
         guard !paneIDs.isEmpty else { return }
-        extensionAdapter.notifyPanesClosed(paneIDs)
-        for plugin in uiPlugins {
-            (plugin as? any PluginPaneProviding)?.onPanesClosed(paneIDs)
-        }
+        extensionHost.panes.notifyClosed(paneIDs)
     }
 
-    func resolvePluginURL(_ url: URL) -> PluginURLResolution {
-        let extResolution = extensionAdapter.resolveURL(url)
-        if extResolution != .unhandled { return extResolution }
-        for plugin in uiPlugins {
-            guard let handler = plugin as? any PluginURLHandling else { continue }
-            let resolution = handler.resolveURL(url)
-            if resolution != .unhandled { return resolution }
-        }
-        return .unhandled
+    func resolvePluginURL(_ url: URL) -> URLResolution {
+        extensionHost.urls.resolve(url)
     }
 
-    func linkPresentation(for url: URL) -> PluginLinkPresentation? {
-        if let presentation = extensionAdapter.linkPresentation(for: url) {
-            return presentation
-        }
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginLinkPresentationProviding else { continue }
-            if let presentation = provider.linkPresentation(for: url, context: self) {
-                return presentation
-            }
-        }
-        return nil
+    func linkPresentation(for url: URL) -> LinkPresentation? {
+        extensionHost.urls.linkPresentation(for: url)
     }
 
     func invalidateLinkPresentations() {
-        linkPresentationInvalidator.invalidate()
+        extensionHost.urls.linkInvalidator.invalidate()
     }
 
     func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool {
-        let lower = language.lowercased()
-        if extensionAdapter.acceptsBlockFocus(language: lower, source: source, allowsEditing: allowsEditing) {
-            return true
-        }
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginBlockProviding else { continue }
-            let matches = provider.registeredFenceLanguages.contains {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower
-            }
-            guard matches else { continue }
-            if provider.acceptsBlockFocus(language: lower, source: source, allowsEditing: allowsEditing) {
-                return true
-            }
-        }
-        return false
+        extensionHost.editor.acceptsBlockFocus(language: language.lowercased(), source: source, allowsEditing: allowsEditing)
     }
 
-    func makeBlockView(
-        input: PluginBlockInput,
-        actions: PluginBlockActions
-    ) -> AnyView? {
-        let lower = input.language.lowercased()
-        let normalizedInput = PluginBlockInput(
-            language: lower,
-            source: input.source,
-            noteLogicalPath: input.noteLogicalPath,
-            isSelected: input.isSelected,
-            isFocused: input.isFocused,
-            allowsEditing: input.allowsEditing,
-            focusRequest: input.focusRequest
-        )
-        if let view = extensionAdapter.makeBlockView(input: normalizedInput, actions: actions) {
-            return view
-        }
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginBlockProviding else { continue }
-            let matches = provider.registeredFenceLanguages.contains {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower
-            }
-            guard matches else { continue }
-            if let view = provider.makeBlockView(
-                input: normalizedInput,
-                actions: actions,
-                context: self
-            ) {
-                return view
-            }
-        }
-        return nil
+    func makeBlockView(input: FencedBlockInput, actions: FencedBlockActions) -> AnyView? {
+        extensionHost.editor.makeFencedBlockView(input: input, actions: actions)
     }
 
-    func pathOverflowActions(for resourceKind: String, logicalPath: String) -> [PluginPathOverflowAction] {
-        extensionAdapter.pathOverflowActions(for: resourceKind, logicalPath: logicalPath) + uiPlugins.flatMap { plugin in
-            (plugin as? any PluginPathOverflowActionProviding)?.pathOverflowActions(
-                for: resourceKind,
-                logicalPath: logicalPath,
-                context: self
-            ) ?? []
-        }
+    func pathOverflowActions(for resourceKind: ResourceKind, logicalPath: String) -> [PathOverflowAction] {
+        extensionHost.chrome.pathOverflowActions(for: resourceKind, logicalPath: logicalPath)
     }
 
-    func pathSettingsSections(for resourceKind: String, logicalPath: String) -> [PluginPathSettingsSection] {
-        extensionAdapter.pathSettingsSections(for: resourceKind, logicalPath: logicalPath) + uiPlugins.flatMap { plugin in
-            (plugin as? any PluginPathSettingsSectionProviding)?.pathSettingsSections(
-                for: resourceKind,
-                logicalPath: logicalPath,
-                context: self
-            ) ?? []
-        }
+    func pathSettingsSections(for resourceKind: ResourceKind, logicalPath: String) -> [PathSettingsSection] {
+        extensionHost.chrome.pathSettingsSections(for: resourceKind, logicalPath: logicalPath)
     }
 
     func mentionEntities(query: String) -> [MentionEntity] {
-        extensionAdapter.mentionEntities(query: query) + uiPlugins.flatMap { plugin in
-            (plugin as? any PluginMentionProviding)?.mentionEntities(query: query, context: self) ?? []
-        }
+        extensionHost.editor.mentionEntities(query: query)
     }
 
-    func validatedLauncherCommands() throws -> [PluginLauncherRegistration] {
-        try Self.validatedLauncherCommands(for: uiPlugins, context: self) + extensionAdapter.validatedLauncherRegistrations()
+    func validatedLauncherCommands() throws -> [RegisteredLauncherCommand] {
+        try extensionHost.commands.validatedCommands().map(Self.withHostPrefix)
     }
 
-    static func validatedLauncherCommands(
-        for plugins: [any SpitiUIPlugin],
-        context: any PluginHostContext
-    ) throws -> [PluginLauncherRegistration] {
-        try PluginLauncherRegistration.collect(from: plugins, context: context) { throw $0 }
+    func launcherCommands() -> [RegisteredLauncherCommand] {
+        extensionHost.commands.allCommands().map(Self.withHostPrefix)
     }
 
-    func launcherCommands() -> [PluginLauncherRegistration] {
-        PluginLauncherRegistration.collect(from: uiPlugins, context: self) { error in
-            NSLog("Invalid plugin launcher registration: %@", error.localizedDescription)
-        } + extensionAdapter.launcherRegistrations()
+    private static func withHostPrefix(_ registered: RegisteredLauncherCommand) -> RegisteredLauncherCommand {
+        let hostID = registered.canonicalCommandID.hasPrefix("plugin.")
+            ? registered.canonicalCommandID
+            : "plugin.\(registered.canonicalCommandID)"
+        return RegisteredLauncherCommand(
+            moduleID: registered.moduleID,
+            displayName: registered.displayName,
+            canonicalCommandID: hostID,
+            command: registered.command
+        )
     }
 
-    private func resolveLauncherProvider(canonicalCommandID: String) -> PluginLauncherRegistration? {
-        launcherCommands().first { $0.canonicalCommandID == canonicalCommandID }
+    private static func stripHostPrefix(_ canonicalCommandID: String) -> String {
+        canonicalCommandID.hasPrefix("plugin.")
+            ? String(canonicalCommandID.dropFirst("plugin.".count))
+            : canonicalCommandID
     }
 
     func pluginExecutableCommandDescriptors() -> [ExecutableCommandDescriptor] {
@@ -823,16 +693,12 @@ final class SpitiPluginHost: ObservableObject {
         parameterID: String,
         query: String,
         dependencyValues: [String: CommandValue]
-    ) async -> [PluginCommandCompletion] {
-        guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
-            return []
-        }
-        return await resolved.provider.completeLauncherArgument(
-            commandID: resolved.command.id,
+    ) async -> [CommandCompletion] {
+        await extensionHost.commands.completeArgument(
+            canonicalCommandID: Self.stripHostPrefix(canonicalCommandID),
             parameterID: parameterID,
             query: query,
-            dependencyValues: dependencyValues,
-            context: self
+            dependencyValues: dependencyValues
         )
     }
 
@@ -841,14 +707,10 @@ final class SpitiPluginHost: ObservableObject {
         selectorParameterID: String,
         selectorValue: CommandValue
     ) async -> DynamicParameterGroup {
-        guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
-            return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
-        }
-        return await resolved.provider.dynamicParameters(
-            for: resolved.command.id,
+        await extensionHost.commands.dynamicParameters(
+            for: Self.stripHostPrefix(canonicalCommandID),
             selectorParameterID: selectorParameterID,
-            selectorValue: selectorValue,
-            context: self
+            selectorValue: selectorValue
         )
     }
 
@@ -857,57 +719,35 @@ final class SpitiPluginHost: ObservableObject {
         parameterID: String,
         value: CommandValue
     ) -> String? {
-        guard let resolved = resolveLauncherProvider(canonicalCommandID: canonicalCommandID) else {
-            return nil
-        }
-        return resolved.provider.displayTitle(
-            for: resolved.command.id,
+        extensionHost.commands.displayTitle(
+            for: Self.stripHostPrefix(canonicalCommandID),
             parameterID: parameterID,
-            value: value,
-            context: self
+            value: value
         )
     }
 
     func makeMountEditorView(
-        for pluginID: String,
-        binding: PluginMountBinding?,
+        for moduleID: String,
+        binding: MountBinding?,
         suggestedMountPath: String?,
-        onSave: @escaping @MainActor (PluginMountBinding) throws -> Void,
+        onSave: @escaping @MainActor (MountBinding) throws -> Void,
         onCancel: @escaping @MainActor () -> Void
     ) -> AnyView? {
-        if let view = extensionAdapter.makeMountEditorView(
-            for: pluginID,
+        extensionHost.virtualMounts.makeMountEditor(
+            for: moduleID,
             binding: binding,
             suggestedMountPath: suggestedMountPath,
-            onSave: onSave,
-            onCancel: onCancel
-        ) {
-            return view
-        }
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == pluginID }),
-              let provider = plugin as? any PluginMountEditorProviding else {
-            return nil
-        }
-        return provider.makeMountEditorView(
-            binding: binding,
-            suggestedMountPath: suggestedMountPath,
-            context: self,
             onSave: onSave,
             onCancel: onCancel
         )
     }
 
-    func displayName(for pluginID: String) -> String {
-        if let plugin = uiPlugins.first(where: { $0.pluginID == pluginID }) {
-            return plugin.displayName
-        }
-        if let descriptor = compiledDescriptors.first(where: { $0.id == pluginID }) {
+    func displayName(for moduleID: String) -> String {
+        if let descriptor = compiledDescriptors.first(where: { $0.id == moduleID }) {
             return descriptor.displayName
         }
-        return pluginID.capitalized
+        return moduleID.capitalized
     }
-
-    // MARK: - PluginHostContext
 
     var activeGroupID: String? { store?.groupID?.uuidString }
 
@@ -916,12 +756,12 @@ final class SpitiPluginHost: ObservableObject {
         return activeSceneRouter?.selectedLogicalPath()
     }
 
-    func mountPoints(for pluginID: String) -> [PluginMountPoint] {
-        mountPoints.filter { $0.pluginID == pluginID }
+    func mountPoints(for moduleID: String) -> [MountPoint] {
+        mountPoints.filter { $0.moduleID == moduleID }
     }
 
-    func mountBindings(for pluginID: String) -> [PluginMountBinding] {
-        mounts.filter { $0.pluginID == pluginID }
+    func mountBindings(for moduleID: String) -> [MountBinding] {
+        mounts.filter { $0.moduleID == moduleID }
     }
 
     func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
@@ -969,9 +809,9 @@ final class SpitiPluginHost: ObservableObject {
         router?.closePluginPane(paneID)
     }
 
-    var groupMembers: [PluginGroupMember] {
+    var groupMembers: [GroupMember] {
         (store?.roster?.members ?? []).map {
-            PluginGroupMember(
+            GroupMember(
                 id: $0.id.uuidString.lowercased(),
                 name: $0.name,
                 detail: $0.detail,
@@ -981,14 +821,8 @@ final class SpitiPluginHost: ObservableObject {
         }
     }
 
-    func upsertGroupMember(
-        stableKey: String,
-        name: String,
-        detail: String?
-    ) throws -> PluginGroupMember {
-        guard let store else {
-            throw WorkspaceError.Save
-        }
+    func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> GroupMember {
+        guard let store else { throw WorkspaceError.Save }
         let person = try store.notes.upsertVirtualMember(
             stableKey: stableKey,
             name: name,
@@ -997,7 +831,7 @@ final class SpitiPluginHost: ObservableObject {
         try? store.reload()
         store.notes.nudgeSync()
         objectWillChange.send()
-        return PluginGroupMember(
+        return GroupMember(
             id: person.id.lowercased(),
             name: person.name,
             detail: person.detail,
@@ -1007,96 +841,58 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func removeGroupMember(id: String) throws {
-        guard let store else {
-            throw WorkspaceError.Save
-        }
+        guard let store else { throw WorkspaceError.Save }
         try store.notes.removeMember(personId: id)
         try? store.reload()
         store.notes.nudgeSync()
         objectWillChange.send()
     }
 
-    func editorDecorations(for logicalPath: String) -> [PluginEditorDecoration] {
-        editorDecorationsCache.getOrCompute(
-            for: logicalPath,
-            documentRevision: { self.documentRevision(for: logicalPath) },
-            blockHostRevision: { self.blockHostRevision },
-            storeID: { self.store.map(ObjectIdentifier.init) },
-            compute: {
-                var result: [PluginEditorDecoration] = self.extensionAdapter.editorDecorations(for: logicalPath)
-                for plugin in self.uiPlugins {
-                    guard let provider = plugin as? any PluginEditorDecorationProviding else { continue }
-                    result.append(contentsOf: provider.editorDecorations(for: logicalPath, context: self))
-                }
-                return result
-            }
-        )
+    func editorDecorations(for logicalPath: String) -> [EditorDecoration] {
+        let canonical = CanonicalLogicalPath(logicalPath).rawValue
+        return extensionHost.editor.decorations(for: canonical) {
+            max(self.documentRevision(for: canonical), self.blockHostRevision)
+        }
     }
 
     func handleEditorDecorationTap(
-        pluginID: String, decorationID: String, logicalPath: String, origin: PluginEditorOrigin
+        moduleID: String,
+        decorationID: String,
+        logicalPath: String,
+        origin: EditorOrigin
     ) {
-        extensionAdapter.onEditorDecorationTapped(
-            moduleID: pluginID,
+        extensionHost.editor.onDecorationTapped(
+            moduleID: moduleID,
             decorationID: decorationID,
             logicalPath: logicalPath,
             origin: origin
         )
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == pluginID }),
-              let provider = plugin as? any PluginEditorDecorationProviding else { return }
-        provider.onEditorDecorationTapped(
-            decorationID: decorationID, logicalPath: logicalPath, origin: origin, context: self
-        )
     }
 
-    func editorSelectionActions(for selection: PluginEditorSelection) -> [PluginEditorSelectionAction] {
-        var result: [PluginEditorSelectionAction] = extensionAdapter.editorSelectionActions(for: selection)
-        for plugin in uiPlugins {
-            guard let provider = plugin as? any PluginEditorSelectionActionProviding else { continue }
-            result.append(contentsOf: provider.editorSelectionActions(selection: selection, context: self))
-        }
-        return result
+    func editorSelectionActions(for selection: SpitiExtensionPoints.EditorSelection) -> [EditorSelectionAction] {
+        extensionHost.editor.selectionActions(for: selection)
     }
 
     func editorAnnotationCard(
-        for key: PluginScopedID,
+        for key: ScopedID,
         logicalPath: String,
         isFocused: Bool,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? {
-        if let card = extensionAdapter.editorAnnotationCard(
-            for: key,
+        extensionHost.editor.annotationCard(
+            moduleID: key.moduleID,
+            decorationID: key.id,
             logicalPath: logicalPath,
             isFocused: isFocused,
-            onDismiss: onDismiss
-        ) {
-            return card
-        }
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == key.pluginID }),
-              let provider = plugin as? any PluginEditorDecorationProviding else { return nil }
-        return provider.editorAnnotationCard(
-            for: key.id,
-            logicalPath: logicalPath,
-            isFocused: isFocused,
-            context: self,
             onDismiss: onDismiss
         )
     }
 
     func editorOverlayView(
-        for overlay: PluginEditorOverlay,
+        for overlay: EditorOverlay,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? {
-        if let view = extensionAdapter.editorOverlayView(for: overlay, onDismiss: onDismiss) {
-            return view
-        }
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == overlay.pluginID }),
-              let provider = plugin as? any PluginEditorOverlayProviding else { return nil }
-        return provider.editorOverlayView(
-            for: overlay,
-            context: self,
-            onDismiss: onDismiss
-        )
+        extensionHost.editor.overlayView(for: overlay, onDismiss: onDismiss)
     }
 
     func bumpBlockHostRevision() {
@@ -1107,7 +903,8 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func invalidateEditorDecorations(for logicalPath: String?) {
-        editorDecorationsCache.invalidate(for: logicalPath) { self.allocateRevision() }
+        let canonical = logicalPath.map { CanonicalLogicalPath($0).rawValue }
+        editorDecorationsCache.invalidate(for: canonical)
         if let logicalPath {
             invalidateEditorToolbar(for: CanonicalLogicalPath(logicalPath))
         } else {
@@ -1118,7 +915,7 @@ final class SpitiPluginHost: ObservableObject {
     func notifyScopedNoteDataMutation(logicalPath: String, pluginID: String?) {
         let canonical = CanonicalLogicalPath(logicalPath)
         recordScopedNoteDataChange(logicalPath: canonical.rawValue, pluginID: pluginID)
-        editorDecorationsCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
+        editorDecorationsCache.invalidate(for: canonical.rawValue)
         invalidateEditorToolbar(for: canonical)
     }
 
@@ -1126,9 +923,9 @@ final class SpitiPluginHost: ObservableObject {
         let canonical = CanonicalLogicalPath(logicalPath)
         let dataRev = allocateRevision()
         noteDataRevisionsByLogicalPath[canonical] = dataRev
-        noteDataChangeSubject.send(PluginNoteDataChange(
+        noteDataChangeSubject.send(NoteDataChange(
             logicalPath: canonical.rawValue,
-            pluginID: pluginID,
+            moduleID: pluginID,
             revision: dataRev
         ))
     }
@@ -1137,12 +934,12 @@ final class SpitiPluginHost: ObservableObject {
         let dataRev = allocateRevision()
         noteDataRevisionsByLogicalPath.removeAll()
         wildcardNoteDataRevision = dataRev
-        noteDataChangeSubject.send(PluginNoteDataChange(
+        noteDataChangeSubject.send(NoteDataChange(
             logicalPath: nil,
-            pluginID: pluginID,
+            moduleID: pluginID,
             revision: dataRev
         ))
-        editorDecorationsCache.invalidate(for: nil) { self.allocateRevision() }
+        editorDecorationsCache.invalidate(for: nil)
         invalidateAnchoredBlocks(for: nil)
         invalidateActiveEditorToolbars()
     }
@@ -1155,12 +952,12 @@ final class SpitiPluginHost: ObservableObject {
             noteContentRevisionsByLogicalPath[canonical] = allocateRevision()
             noteContentChangeSubject.send(canonical.rawValue)
             if invalidateEditorPresentations {
-                editorDecorationsCache.invalidate(for: canonical.rawValue) { self.allocateRevision() }
+                editorDecorationsCache.invalidate(for: canonical.rawValue)
                 invalidateAnchoredBlocks(for: canonical.rawValue)
                 invalidateEditorToolbar(for: canonical)
             } else {
-                editorDecorationsCache.clearEntry(for: canonical)
-                anchoredBlocksCache.clearEntry(for: canonical)
+                editorDecorationsCache.clearEntry(for: canonical.rawValue)
+                anchoredBlocksCache.clearEntry(for: canonical.rawValue)
             }
         }
     }
@@ -1170,7 +967,7 @@ final class SpitiPluginHost: ObservableObject {
         wildcardNoteContentRevision = allocateRevision()
         noteContentChangeSubject.send(nil)
         if invalidateEditorPresentations {
-            editorDecorationsCache.invalidate(for: nil) { self.allocateRevision() }
+            editorDecorationsCache.invalidate(for: nil)
             invalidateAnchoredBlocks(for: nil)
             invalidateActiveEditorToolbars()
         } else {

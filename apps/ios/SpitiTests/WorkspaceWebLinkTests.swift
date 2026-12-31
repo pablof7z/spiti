@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import WebKit
@@ -570,13 +570,13 @@ final class WorkspaceWebLinkTests: XCTestCase {
     // MARK: - Cross-Platform Web Session, Pool, and iOS/iPad Browser Tests
 
     func testBrowserCommandsAreCrossPlatformInRegistry() {
-        let openCommand = CommandRegistry.definition(for: .command(id: CommandID.openURI))
+        let openCommand = Spiti.CommandRegistry.definition(for: .command(id: CommandID.openURI))
         XCTAssertEqual(openCommand?.title, "Open")
         XCTAssertEqual(openCommand?.isMacOnly, false)
-        XCTAssertNil(CommandRegistry.builtInsByID["tabs.new-browser"])
-        XCTAssertNil(CommandRegistry.builtInsByID["window.open-in-new"])
+        XCTAssertNil(Spiti.CommandRegistry.builtInsByID["tabs.new-browser"])
+        XCTAssertNil(Spiti.CommandRegistry.builtInsByID["window.open-in-new"])
 
-        let focusBar = CommandRegistry.definition(for: .command(id: CommandID.focusLocationBar))
+        let focusBar = Spiti.CommandRegistry.definition(for: .command(id: CommandID.focusLocationBar))
         XCTAssertEqual(focusBar?.isMacOnly, false)
         XCTAssertNotNil(focusBar?.defaultBinding(isMac: true))
         XCTAssertNotNil(focusBar?.defaultBinding(isMac: false))

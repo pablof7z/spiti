@@ -1,5 +1,5 @@
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest
@@ -241,12 +241,12 @@ final class LauncherDrillDownTests: XCTestCase {
             PipelineUpstreamField(
                 stepIndex: 0,
                 commandTitle: "Mosaico Send",
-                field: PluginCommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true)
+                field: CommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true)
             ),
             PipelineUpstreamField(
                 stepIndex: 0,
                 commandTitle: "New Tab",
-                field: PluginCommandOutputField(id: "pane", label: "Pane", semanticType: .pane, mayBeMissing: false)
+                field: CommandOutputField(id: "pane", label: "Pane", semanticType: .pane, mayBeMissing: false)
             ),
         ]
         let bindings = BuiltInExecutableCommands.openURI.matchingAutoBindings(from: upstream)
@@ -1160,37 +1160,36 @@ final class LauncherDrillDownTests: XCTestCase {
     }
 
     func testEscapeCancelsInFlightDynamicSchemaRefreshInsteadOfDeadlocking() async throws {
-        final class SlowDynamicPlugin: SpitiUIPlugin, PluginLauncherCommandProviding {
-            let pluginID = "slowdyn"
-            let displayName = "SlowDynamic"
-            func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
-                [
-                    PluginLauncherCommand(
-                        id: "run",
-                        title: "Slow Run",
-                        systemImage: "bolt",
-                        parameters: [
-                            CommandParameter(id: "action", placeholder: "action", kind: .entity, definesDynamicParameters: true),
-                        ],
-                        perform: { _ in nil }
-                    ),
-                ]
-            }
-
-            func dynamicParameters(
-                for commandID: String,
-                selectorParameterID: String,
-                selectorValue: CommandValue,
-                context: any PluginHostContext
-            ) async -> DynamicParameterGroup {
-                try? await Task.sleep(for: .seconds(5))
-                return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
+        final class SlowDynamicModule: SpitiModule {
+            let id = "slowdyn"
+            func register(into host: ExtensionHost) {
+                host.commands.register(.init(
+                    moduleID: id,
+                    displayName: "SlowDynamic",
+                    commands: {
+                        [
+                            LauncherCommand(
+                                id: "run",
+                                title: "Slow Run",
+                                systemImage: "bolt",
+                                parameters: [
+                                    CommandParameter(id: "action", placeholder: "action", kind: .entity, definesDynamicParameters: true),
+                                ],
+                                perform: { _ in nil }
+                            ),
+                        ]
+                    },
+                    dynamicParameters: { _, selectorParameterID, _ in
+                        try? await Task.sleep(for: .seconds(5))
+                        return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
+                    }
+                ))
             }
         }
 
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let store = try WorkspaceStore(rootDirectory: dir, uiPlugins: [SlowDynamicPlugin()])
+        let store = try WorkspaceStore(rootDirectory: dir, modules: [SlowDynamicModule()])
         let cmdID = CommandID.plugin(pluginID: "slowdyn", commandID: "run")
         let session = LauncherCommandSession(
             commandID: cmdID,

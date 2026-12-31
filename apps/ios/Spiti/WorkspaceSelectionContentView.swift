@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 enum WorkspaceSelectionSurface: Equatable {
@@ -81,7 +81,7 @@ struct WorkspaceSelectionContentView: View {
     var onOpenNewWebURL: ((URL) -> Void)? = nil
     var onNewBrowserTab: (() -> Void)? = nil
     var macWebPaneView: ((URL) -> AnyView)? = nil
-    var macPluginPaneView: ((PluginPaneDescriptor) -> AnyView)? = nil
+    var macPluginPaneView: ((PaneDescriptor) -> AnyView)? = nil
     let onNavigate: (WorkspaceDestination) -> Void
     let onNavigateBack: () -> Void
     let onJumpToHierarchy: (WorkspaceHierarchyTarget) -> Void
@@ -285,19 +285,19 @@ struct WorkspaceSelectionContentView: View {
     }
 
     @ViewBuilder
-    private func pluginPaneView(descriptor: PluginPaneDescriptor) -> some View {
+    private func pluginPaneView(descriptor: PaneDescriptor) -> some View {
         #if targetEnvironment(macCatalyst)
         if surface != .compactRoot, let macPluginPaneView {
             macPluginPaneView(descriptor)
         } else {
             UnavailablePluginView(
-                pluginID: descriptor.pluginID,
+                pluginID: descriptor.kind,
                 logicalPath: descriptor.title
             )
         }
         #else
         UnavailablePluginView(
-            pluginID: descriptor.pluginID,
+            pluginID: descriptor.kind,
             logicalPath: descriptor.title
         )
         #endif

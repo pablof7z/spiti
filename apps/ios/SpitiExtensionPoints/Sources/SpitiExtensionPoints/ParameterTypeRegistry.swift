@@ -60,9 +60,6 @@ public struct ParameterTypeRegistry: Sendable {
 
     public init() {}
 
-    /// Resolves base parameters and Layer-2 plugin-generated dynamic parameters, deduplicating
-    /// by `id` with strict precedence (`.base` > `.pluginDynamic`) so colliding losers never
-    /// acquire ownership of an existing ID.
     public func resolveSchema(
         base: [CommandParameter],
         pluginDynamic: [DynamicParameterGroup] = []
@@ -93,9 +90,6 @@ public struct ParameterTypeRegistry: Sendable {
         return ResolvedParameterSchema(entries: resolved)
     }
 
-    /// Computes which parameter IDs should be pruned when `parameterID` is mutated, strictly from effective
-    /// ownership in `previousSchema` vs `nextSchema`. A colliding loser never owns that ID, so mutating it
-    /// cannot prune a higher-precedence binding.
     public func prunedParameterIDs(
         afterMutating parameterID: String,
         previousSchema: ResolvedParameterSchema,
@@ -112,8 +106,6 @@ public struct ParameterTypeRegistry: Sendable {
         return pruned
     }
 
-    /// Pure, binding-agnostic mutator applying a binding update and pruning only bindings whose effective
-    /// provenance belonged to `parameterID` and disappeared in `nextSchema`.
     public func mutateBinding<Value>(
         bindings: [String: Value],
         set value: Value?,
@@ -137,8 +129,7 @@ public struct ParameterTypeRegistry: Sendable {
         return updated
     }
 
-    /// Synchronous completions for `.disposition` parameters (returns `nil` for other semantic types).
-    public func completions(for parameter: CommandParameter, query: String) -> [PluginCommandCompletion]? {
+    public func completions(for parameter: CommandParameter, query: String) -> [CommandCompletion]? {
         guard parameter.semanticType == .disposition else { return nil }
         let allowed: [DispositionKind] = (parameter.allowedValues ?? [])
             .compactMap { DispositionKind(wireValue: $0.stringValue) }
@@ -147,13 +138,13 @@ public struct ParameterTypeRegistry: Sendable {
         let supportsExternal = candidates.contains(.externalApp)
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        var results: [PluginCommandCompletion] = []
+        var results: [CommandCompletion] = []
         if !needle.isEmpty,
            let parsed = Disposition(wireValue: needle),
            case .split(_, .some) = parsed,
            candidates.contains(parsed.kind) {
             results.append(
-                PluginCommandCompletion(
+                CommandCompletion(
                     id: parsed.wireValue,
                     title: parsed.defaultShortLabel(supportsExternal: supportsExternal),
                     subtitle: parsed.wireValue,
@@ -170,7 +161,7 @@ public struct ParameterTypeRegistry: Sendable {
                 continue
             }
             results.append(
-                PluginCommandCompletion(
+                CommandCompletion(
                     id: kind.wireValue,
                     title: title,
                     subtitle: nil,
@@ -182,17 +173,16 @@ public struct ParameterTypeRegistry: Sendable {
         return results
     }
 
-    /// Synchronous split-size preset completions (with optional custom size parsing from `query`).
-    public func splitSizeCompletions(query: String) -> [PluginCommandCompletion] {
+    public func splitSizeCompletions(query: String) -> [CommandCompletion] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var results: [PluginCommandCompletion] = []
+        var results: [CommandCompletion] = []
         var seenWire: Set<String> = []
 
         if !needle.isEmpty, let custom = SplitPaneSize.parse(needle) {
             let wire = custom.wireValue
             seenWire.insert(wire)
             results.append(
-                PluginCommandCompletion(
+                CommandCompletion(
                     id: wire,
                     title: "Custom (\(custom.shortLabel))",
                     subtitle: "Use \(wire)",
@@ -211,7 +201,7 @@ public struct ParameterTypeRegistry: Sendable {
             }
             seenWire.insert(wire)
             results.append(
-                PluginCommandCompletion(
+                CommandCompletion(
                     id: wire,
                     title: preset.label,
                     subtitle: nil,
@@ -223,7 +213,6 @@ public struct ParameterTypeRegistry: Sendable {
         return results
     }
 
-    /// Synchronous display title formatter for `.disposition` values.
     public func displayTitle(
         for semanticType: CommandSemanticType,
         value: CommandValue,

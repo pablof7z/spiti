@@ -1,7 +1,7 @@
 import Foundation
 import NotesPeer
 import Observation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -198,7 +198,7 @@ final class SegmentedEditorSession {
 
     struct SessionPluginBlockFocusRequest: Equatable {
         let target: PluginBlockTarget
-        let request: PluginBlockFocusRequest
+        let request: BlockFocusRequest
     }
 
     struct ScrollToBlockRequest: Equatable {
@@ -283,10 +283,10 @@ final class SegmentedEditorSession {
 
     func bumpPluginBlockFocusRequest(target: PluginBlockTarget, edge: BlockEdge) {
         pluginBlockFocusCounter &+= 1
-        let pluginEdge: PluginBlockEdge = (edge == .start) ? .start : .end
+        let direction: BlockVerticalDirection = (edge == .start) ? .down : .up
         pluginBlockFocusRequest = SessionPluginBlockFocusRequest(
             target: target,
-            request: PluginBlockFocusRequest(edge: pluginEdge, token: pluginBlockFocusCounter)
+            request: BlockFocusRequest(direction: direction)
         )
     }
 

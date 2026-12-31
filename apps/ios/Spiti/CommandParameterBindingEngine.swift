@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Thread-safe cooperative cancellation flag shared between `ParameterRefreshCoalescer`
 /// and long-running provider work so timed-out or retired tasks release pool permits immediately.
@@ -266,7 +266,7 @@ struct CommandBindingStep: Equatable, Identifiable, Sendable {
     var baseParameters: [CommandParameter]
     /// Layer-2 plugin dynamic parameter groups keyed by selector parameter ID.
     var pluginDynamicGroupsBySelector: [String: DynamicParameterGroup]
-    let outputFields: [PluginCommandOutputField]
+    let outputFields: [CommandOutputField]
     var arguments: [String: CommandStepArgument]
 
     init(
@@ -278,7 +278,7 @@ struct CommandBindingStep: Equatable, Identifiable, Sendable {
         parameterSummary: String? = nil,
         baseParameters: [CommandParameter],
         pluginDynamicGroups: [DynamicParameterGroup] = [],
-        outputFields: [PluginCommandOutputField] = [],
+        outputFields: [CommandOutputField] = [],
         arguments: [String: CommandStepArgument] = [:]
     ) {
         let normalizedID = CommandID.normalize(commandID)
@@ -470,7 +470,7 @@ final class CommandParameterBindingEngine {
         _ query: String,
         _ dependencyValues: [String: CommandValue],
         _ flag: CancellationFlag
-    ) async -> [PluginCommandCompletion]
+    ) async -> [CommandCompletion]
 
     struct CompletionRequest: Equatable {
         let sessionID: UUID
@@ -496,14 +496,14 @@ final class CommandParameterBindingEngine {
 
     // Single-step standalone mode state (used by PathPinnedCommandsSettingsView and tests).
     private(set) var step: CommandBindingStep?
-    private(set) var completionsByParameterID: [String: [PluginCommandCompletion]] = [:]
+    private(set) var completionsByParameterID: [String: [CommandCompletion]] = [:]
     private(set) var loadingSelectors: Set<String> = []
     private(set) var loadingCompletions: Set<String> = []
     private var loadingSelectorTokens: [String: UUID] = [:]
     private var loadingCompletionTokens: [String: UUID] = [:]
 
     // Request-scoped completion + save state (used by LauncherView).
-    private var completionResult: (request: CompletionRequest, items: [PluginCommandCompletion])?
+    private var completionResult: (request: CompletionRequest, items: [CommandCompletion])?
     private var saveTask: Task<Void, Never>?
     private var saveCancellationFlag: CancellationFlag?
     private var mutation: UInt64 = 0
@@ -724,7 +724,7 @@ final class CommandParameterBindingEngine {
         }
     }
 
-    func completions(for request: CompletionRequest?) -> [PluginCommandCompletion] {
+    func completions(for request: CompletionRequest?) -> [CommandCompletion] {
         guard let request, let completionResult, completionResult.request == request else { return [] }
         return Self.augmentedCompletions(completionResult.items, for: request)
     }
@@ -899,9 +899,9 @@ final class CommandParameterBindingEngine {
     }
 
     private static func augmentedCompletions(
-        _ items: [PluginCommandCompletion],
+        _ items: [CommandCompletion],
         for request: CompletionRequest
-    ) -> [PluginCommandCompletion] {
+    ) -> [CommandCompletion] {
         guard request.allowsFreeformPath else { return items }
         let trimmed = request.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || items.isEmpty else { return items }
@@ -915,7 +915,7 @@ final class CommandParameterBindingEngine {
         if items.contains(where: { $0.id.caseInsensitiveCompare(target) == .orderedSame }) {
             return items
         }
-        let freeform = PluginCommandCompletion(
+        let freeform = CommandCompletion(
             id: target,
             title: "Use \"\(target)\"",
             subtitle: "New or custom path",

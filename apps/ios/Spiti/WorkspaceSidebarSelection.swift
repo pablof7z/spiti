@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 enum WorkspaceSidebarSelection: Hashable {
@@ -7,7 +7,7 @@ enum WorkspaceSidebarSelection: Hashable {
     case note(path: String)
     case newDraft(NewNoteDraft)
     case web(url: String)
-    case pluginPane(PluginPaneDescriptor)
+    case pluginPane(PaneDescriptor)
     case pendingURI(title: String)
 
     var activeNotePath: String? {
@@ -34,7 +34,7 @@ enum WorkspaceSidebarSelection: Hashable {
         return false
     }
 
-    var pluginPaneDescriptor: PluginPaneDescriptor? {
+    var pluginPaneDescriptor: PaneDescriptor? {
         if case .pluginPane(let descriptor) = self { return descriptor }
         return nil
     }

@@ -1,5 +1,5 @@
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 struct PathPinnedCommandsSettingsView: View {

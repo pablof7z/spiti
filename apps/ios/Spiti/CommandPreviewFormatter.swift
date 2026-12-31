@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Lightweight value-type snapshot of the active scene's open panes and tabs,
 /// passed from `WorkspaceRootView` into `LauncherView` so `workspace.open-uri`'s `Target` picker
@@ -48,7 +48,7 @@ struct LauncherLiveTargetsSnapshot: Equatable, Hashable, Sendable {
         entriesByHandle[handle.wireValue]?.systemImage
     }
 
-    func completions(query: String) -> [PluginCommandCompletion] {
+    func completions(query: String) -> [CommandCompletion] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return entries.compactMap { entry in
             let kindWord = entry.kind == .pane ? "pane" : "tab"
@@ -60,7 +60,7 @@ struct LauncherLiveTargetsSnapshot: Equatable, Hashable, Sendable {
                !entry.handle.lowercased().contains(needle) {
                 return nil
             }
-            return PluginCommandCompletion(
+            return CommandCompletion(
                 id: entry.handle,
                 title: label,
                 subtitle: entry.subtitle,

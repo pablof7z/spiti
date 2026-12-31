@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Live-updating single-criterion editor used both inside `FilterBuilderPopover` drill-down
@@ -156,7 +156,7 @@ struct FilterCriterionEditorView: View {
 
     // MARK: - Standard List-Based Criteria
 
-    private var computedPropertyDescriptor: PluginComputedPropertyDescriptor? {
+    private var computedPropertyDescriptor: ComputedPropertyDescriptor? {
         guard case .property(let key) = field else { return nil }
         return store.pluginHost.computedPropertyDescriptor(forKey: key)
     }

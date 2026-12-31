@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -265,7 +265,7 @@ private struct SegmentedChecklistRow: View {
     @Binding var isShowingDuePicker: Bool
     @Binding var duePickerDate: Date
 
-    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
+    let resolveLinkPresentation: (String) -> LinkPresentation?
     let onToggle: () -> Void
     let onTitleChange: (String) -> Void
     let onFocus: () -> Void

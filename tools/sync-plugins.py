@@ -18,14 +18,11 @@ from plugin_manifest import android_ui_plugins, parse_manifest
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "plugins.yaml"
 RUST_REGISTRY = ROOT / "crates/notes-peer/src/plugins/generated_registry.rs"
-SWIFT_REGISTRY = ROOT / "apps/ios/Spiti/Plugins/GeneratedPluginRegistry.swift"
 ANDROID_SETTINGS_PLUGINS = ROOT / "apps/android/generated-plugins.settings.gradle.kts"
 ANDROID_APP_PLUGINS = ROOT / "apps/android/app/generated-plugins.gradle.kts"
 ANDROID_KOTLIN_REGISTRY = (
     ROOT / "apps/android/app/src/main/kotlin/io/f7z/spiti/plugins/GeneratedPluginRegistry.kt"
 )
-BASE_ENTITLEMENTS = ROOT / "apps/ios/SpitiMacCatalyst.base.entitlements"
-OUT_ENTITLEMENTS = ROOT / "apps/ios/SpitiMacCatalyst.entitlements"
 
 
 def rust_cfg_for(platforms: list[str], test_only: bool) -> str | None:
@@ -241,11 +238,9 @@ def main() -> int:
     plugins = parse_manifest(MANIFEST)
     targets: list[tuple[Path, bytes]] = [
         (RUST_REGISTRY, render_rust_registry(plugins).encode("utf-8")),
-        (SWIFT_REGISTRY, render_swift_registry(plugins).encode("utf-8")),
         (ANDROID_SETTINGS_PLUGINS, render_android_settings(plugins).encode("utf-8")),
         (ANDROID_APP_PLUGINS, render_android_app_deps(plugins).encode("utf-8")),
         (ANDROID_KOTLIN_REGISTRY, render_kotlin_registry(plugins).encode("utf-8")),
-        (OUT_ENTITLEMENTS, render_mac_entitlements(plugins)),
     ]
 
     stale: list[str] = []

@@ -1,10 +1,10 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
 enum MarkdownInlineRun {
     case text(AttributedString)
-    case link(icon: PluginIcon?, text: AttributedString, fontPointSize: CGFloat, isStrikethrough: Bool)
+    case link(icon: ExtensionIcon?, text: AttributedString, fontPointSize: CGFloat, isStrikethrough: Bool)
 }
 
 @MainActor
@@ -72,7 +72,7 @@ struct MarkdownInlineTextView: View {
     let sourcePath: String
     let linkMetadataTick: Int
     var linkPresentationRevision: Int = 0
-    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
+    let resolveLinkPresentation: (String) -> LinkPresentation?
     let onOpenLink: (String) -> Void
     var onOpenTag: ((String) -> Void)? = nil
     var onTapNonLink: (() -> Void)? = nil
@@ -181,7 +181,7 @@ struct MarkdownInlineTextView: View {
     }
 
     private func inlineIconText(
-        for icon: PluginIcon?,
+        for icon: ExtensionIcon?,
         fontPointSize: CGFloat,
         isStrikethrough: Bool
     ) -> Text? {
@@ -405,7 +405,7 @@ struct ChecklistRowTextView: View {
     let sourcePath: String
     let linkMetadataTick: Int
     var linkPresentationRevision: Int = 0
-    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
+    let resolveLinkPresentation: (String) -> LinkPresentation?
     let onOpenLink: (String) -> Void
     var onOpenTag: ((String) -> Void)? = nil
     var onTapNonLink: (() -> Void)? = nil

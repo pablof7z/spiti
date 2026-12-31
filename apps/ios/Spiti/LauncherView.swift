@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -53,7 +53,7 @@ struct LauncherView: View {
         )
     }
 
-    private var sessionCompletions: [PluginCommandCompletion] {
+    private var sessionCompletions: [CommandCompletion] {
         bindingEngine.completions(for: completionRequest)
     }
 
@@ -70,7 +70,7 @@ struct LauncherView: View {
         let selectionToken: UUID
         let revision: Int
         let logicalPath: String?
-        let selection: PluginEditorSelection?
+        let selection: SpitiExtensionPoints.EditorSelection?
     }
     @State private var cachedComposableKey: ComposableCacheKey? = nil
     @State private var cachedComposableCommands: [ExecutableCommandDescriptor] = []

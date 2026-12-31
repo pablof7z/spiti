@@ -1,13 +1,13 @@
 import Combine
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Leaf view for a single anchored virtual plugin block.
 /// Subscribes to `session.projectionController.virtualBlockContentDidChange` filtered to its
-/// own `PluginScopedID` so `contentVersion`-only updates re-render ONLY this leaf without
+/// own `ScopedID` so `contentVersion`-only updates re-render ONLY this leaf without
 /// bumping `session.projectionRevision` or waking unrelated editor blocks.
 struct AnchoredVirtualPluginBlockRow: View {
-    let initialBlock: HostAnchoredBlock
+    let initialBlock: ScopedAnchoredBlock
     let logicalNotePath: String
     let allowsEditing: Bool
     let hostRevision: Int
@@ -17,10 +17,10 @@ struct AnchoredVirtualPluginBlockRow: View {
     let onFocusChange: (Bool) -> Void
     let reveal: (UnitPoint) -> Void
 
-    @State private var currentBlock: HostAnchoredBlock
+    @State private var currentBlock: ScopedAnchoredBlock
 
     init(
-        initialBlock: HostAnchoredBlock,
+        initialBlock: ScopedAnchoredBlock,
         logicalNotePath: String,
         allowsEditing: Bool,
         hostRevision: Int,
@@ -70,7 +70,7 @@ struct AnchoredVirtualPluginBlockRow: View {
             box.onUndo = { session.undo() }
             box.onRedo = { session.redo() }
         }()
-        let anchoredInput = PluginAnchoredBlockInput(
+        let anchoredInput = AnchoredBlockInput(
             blockID: hostBlock.block.id,
             noteLogicalPath: logicalNotePath,
             utf16SourceRange: hostBlock.block.utf16SourceRange,
@@ -81,7 +81,7 @@ struct AnchoredVirtualPluginBlockRow: View {
             focusRequest: session.pluginBlockFocusRequest(for: target)
         )
         PluginBlockShell(
-            input: .anchored(pluginID: hostBlock.pluginID, input: anchoredInput),
+            input: .anchored(pluginID: hostBlock.moduleID, input: anchoredInput),
             hostRevision: hostRevision,
             callbackBox: box,
             pluginHost: pluginHost

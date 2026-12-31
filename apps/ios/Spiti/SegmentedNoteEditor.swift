@@ -1,5 +1,5 @@
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -127,7 +127,7 @@ struct SegmentedNoteEditor: View {
     @State private var tileWidths: [UUID: CGFloat] = [:]
     @State private var audioCoordinator = AudioPlaybackCoordinator()
     @State private var observedPluginDecorationsRevision: Int = 0
-    @State private var cachedEditorDecorations: [PluginEditorDecoration] = []
+    @State private var cachedEditorDecorations: [EditorDecoration] = []
     @State private var cachedDecorationsPath: String? = nil
     @State private var observedBlockHostRevision: Int = 0
     @State private var observedPluginFenceLanguages: Set<String>? = nil
@@ -169,7 +169,7 @@ struct SegmentedNoteEditor: View {
         let fullStart = bodySourceOffsetUTF16 + span.location + sliceSpan.location + loc
         pluginSelectionBox.selectedSource = session.persistedBody
         pluginSelectionBox.selectedBodyOffset = bodySourceOffsetUTF16
-        pluginSelectionBox.latest = PluginEditorSelection(
+        pluginSelectionBox.latest = SpitiExtensionPoints.EditorSelection(
             logicalPath: logicalNotePath,
             utf16SourceRange: fullStart..<(fullStart + len),
             selectedText: selectedText,
@@ -208,7 +208,7 @@ struct SegmentedNoteEditor: View {
         let len = max(0, min(selection.count, ns.length - loc))
         let selectedText = len > 0 ? ns.substring(with: NSRange(location: loc, length: len)) : ""
         let fullStart = bodySourceOffsetUTF16 + span.location + sliceSpan.location + loc
-        let settled = PluginEditorSelection(
+        let settled = SpitiExtensionPoints.EditorSelection(
             logicalPath: logicalNotePath,
             utf16SourceRange: fullStart..<(fullStart + len),
             selectedText: selectedText,
@@ -227,11 +227,11 @@ struct SegmentedNoteEditor: View {
         logicalNotePath: String,
         blockRange: NSRange,
         selectedText: String
-    ) -> [PluginEditorSelectionAction] {
+    ) -> [EditorSelectionAction] {
         guard !isDraft, let span = session.sourceRange(for: sliceID.blockID) else { return [] }
         let sliceSpan = session.proseSliceRange(for: sliceID)
         let fullStart = bodySourceOffsetUTF16 + span.location + sliceSpan.location + blockRange.location
-        let selection = PluginEditorSelection(
+        let selection = SpitiExtensionPoints.EditorSelection(
             logicalPath: logicalNotePath,
             utf16SourceRange: fullStart..<(fullStart + blockRange.length),
             selectedText: selectedText,
@@ -359,7 +359,7 @@ struct SegmentedNoteEditor: View {
 
     @ViewBuilder
     private func virtualPluginBlockView(
-        hostBlock: HostAnchoredBlock,
+        hostBlock: ScopedAnchoredBlock,
         logicalNotePath: String,
         proxy: ScrollViewProxy
     ) -> some View {
@@ -383,8 +383,8 @@ struct SegmentedNoteEditor: View {
     private func proseSliceView(
         slice: ProseSliceItem,
         logicalNotePath: String,
-        noteDecorations: [PluginEditorDecoration],
-        activeOverlay: PluginEditorOverlay?,
+        noteDecorations: [EditorDecoration],
+        activeOverlay: EditorOverlay?,
         galleryEndIndices: Set<Int>
     ) -> some View {
         let blockID = slice.blockID
@@ -399,7 +399,7 @@ struct SegmentedNoteEditor: View {
         let sliceSpan = session.proseSliceRange(for: sliceID)
         let sliceStartFull = blockSpan.map { bodySourceOffsetUTF16 + $0.location + sliceSpan.location }
         let sliceEndFull = sliceStartFull.map { $0 + sliceSpan.length }
-        let sliceDecorations: [PluginEditorDecoration] = {
+        let sliceDecorations: [EditorDecoration] = {
             guard !noteDecorations.isEmpty, let sliceStartFull, let sliceEndFull else { return [] }
             return noteDecorations.compactMap { deco in
                 let r = deco.utf16SourceRange
@@ -407,9 +407,9 @@ struct SegmentedNoteEditor: View {
                 case .caretMarker:
                     guard r.lowerBound >= sliceStartFull && r.lowerBound <= sliceEndFull else { return nil }
                     let localPos = r.lowerBound - sliceStartFull
-                    return PluginEditorDecoration(
+                    return EditorDecoration(
                         id: deco.id,
-                        pluginID: deco.pluginID,
+                        moduleID: deco.moduleID,
                         utf16SourceRange: localPos..<localPos,
                         style: deco.style,
                         accessibilityLabel: deco.accessibilityLabel
@@ -418,9 +418,9 @@ struct SegmentedNoteEditor: View {
                     let clampedLower = max(r.lowerBound, sliceStartFull)
                     let clampedUpper = min(r.upperBound, sliceEndFull)
                     guard clampedLower < clampedUpper else { return nil }
-                    return PluginEditorDecoration(
+                    return EditorDecoration(
                         id: deco.id,
-                        pluginID: deco.pluginID,
+                        moduleID: deco.moduleID,
                         utf16SourceRange: (clampedLower - sliceStartFull)..<(clampedUpper - sliceStartFull),
                         style: deco.style,
                         accessibilityLabel: deco.accessibilityLabel
@@ -431,7 +431,7 @@ struct SegmentedNoteEditor: View {
         let sliceAnchorRanges: [EditorAnchorKey: Range<Int>] = {
             var ranges: [EditorAnchorKey: Range<Int>] = [:]
             for deco in sliceDecorations {
-                let key = EditorAnchorKey.decoration(PluginScopedID(pluginID: deco.pluginID, id: deco.id))
+                let key = EditorAnchorKey.decoration(ScopedID(moduleID: deco.moduleID, id: deco.id))
                 ranges[key] = deco.utf16SourceRange
             }
             if let overlay = activeOverlay, let sliceStartFull, let sliceEndFull {
@@ -573,9 +573,9 @@ struct SegmentedNoteEditor: View {
                 SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: resolvedStoragePath)
             },
             pluginDecorations: sliceDecorations,
-            onTapPluginDecoration: { pluginID, decorationID in
+            onTapPluginDecoration: { moduleID, decorationID in
                 store.pluginHost.handleEditorDecorationTap(
-                    pluginID: pluginID, decorationID: decorationID,
+                    moduleID: moduleID, decorationID: decorationID,
                     logicalPath: logicalNotePath, origin: pluginSelectionBox.origin
                 )
             },
@@ -900,10 +900,10 @@ struct SegmentedNoteEditor: View {
             pluginSelectionBox.bodyOffset = bodySourceOffsetUTF16
             pluginSelectionBox.logicalPath = logicalNotePath
         }()
-        let noteDecorations: [PluginEditorDecoration] = (isDraft || cachedDecorationsPath != logicalNotePath)
+        let noteDecorations: [EditorDecoration] = (isDraft || cachedDecorationsPath != logicalNotePath)
             ? []
             : certifiedPlacements(cachedEditorDecorations, basis: \.sourceBasis)
-        let activeOverlay: PluginEditorOverlay? = {
+        let activeOverlay: EditorOverlay? = {
             guard !isDraft,
                   let overlay = annotationFocus.activeOverlay,
                   overlay.logicalPath == logicalNotePath else { return nil }
@@ -1280,14 +1280,13 @@ struct SegmentedNoteEditor: View {
                                         session.redo()
                                     }
                                 }()
-                                let blockInput = PluginBlockInput(
+                                let blockInput = FencedBlockInput(
                                     language: language,
                                     source: rawCode,
                                     noteLogicalPath: logical,
                                     isSelected: session.selectedBlockID == blockID,
                                     isFocused: session.focusedPluginBlockTarget == target,
-                                    allowsEditing: allowsEditing,
-                                    focusRequest: session.pluginBlockFocusRequest(for: target)
+                                    allowsEditing: allowsEditing
                                 )
                                 PluginBlockShell(
                                     input: .fenced(blockInput),
@@ -1849,7 +1848,7 @@ struct SegmentedNoteEditor: View {
                 .onReceive(store.pluginHost.blockHostInvalidatedSubject) { _ in
                     if observedBlockHostRevision != store.pluginHost.blockHostRevision { observedBlockHostRevision = store.pluginHost.blockHostRevision }
                 }
-                .onChange(of: noteDecorations.map { PluginScopedID(pluginID: $0.pluginID, id: $0.id) }) { oldIDs, newIDs in
+                .onChange(of: noteDecorations.map { ScopedID(moduleID: $0.moduleID, id: $0.id) }) { oldIDs, newIDs in
                     if case .decoration(let focusedID) = annotationFocus,
                        oldIDs.contains(focusedID),
                        !newIDs.contains(focusedID) {
@@ -2075,7 +2074,7 @@ struct SegmentedNoteEditor: View {
 @MainActor
 @Observable
 final class EditorToolbarModeState {
-    var activeMode: PluginScopedID? = nil
+    var activeMode: ScopedID? = nil
     var hasSelection: Bool = false
     var revision: Int = 0
 }
@@ -2086,7 +2085,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
     let session: SegmentedEditorSession
     let pluginHost: SpitiPluginHost?
     let toolbarModeState: EditorToolbarModeState?
-    let origin: PluginEditorOrigin?
+    let origin: EditorOrigin?
     let logicalNotePath: String
     let onDismissPluginToolbarMode: () -> Void
     let onEscapePluginToolbarMode: () -> Void
@@ -2101,7 +2100,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
         session: SegmentedEditorSession,
         pluginHost: SpitiPluginHost? = nil,
         toolbarModeState: EditorToolbarModeState? = nil,
-        origin: PluginEditorOrigin? = nil,
+        origin: EditorOrigin? = nil,
         logicalNotePath: String = "",
         onDismissPluginToolbarMode: @escaping () -> Void = {},
         onEscapePluginToolbarMode: (() -> Void)? = nil,
@@ -2123,7 +2122,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
         session: SegmentedEditorSession,
         pluginHost: SpitiPluginHost? = nil,
         toolbarModeState: EditorToolbarModeState? = nil,
-        origin: PluginEditorOrigin? = nil,
+        origin: EditorOrigin? = nil,
         logicalNotePath: String = "",
         onDismissPluginToolbarMode: @escaping () -> Void = {},
         onEscapePluginToolbarMode: (() -> Void)? = nil
@@ -2143,7 +2142,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
         let activePluginMode = toolbarModeState?.activeMode
         let pluginHasSelection = toolbarModeState?.hasSelection ?? false
         let _ = toolbarModeState?.revision ?? 0
-        let activeDescriptor: PluginEditorToolbarDescriptor? = {
+        let activeDescriptor: EditorToolbarDescriptor? = {
             guard let mode = activePluginMode, let pluginHost, let origin else { return nil }
             return pluginHost.editorToolbarDescriptor(
                 for: mode,
@@ -2237,7 +2236,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
     }
 
     @ViewBuilder
-    private func pluginToolbarItemButtons(descriptor: PluginEditorToolbarDescriptor) -> some View {
+    private func pluginToolbarItemButtons(descriptor: EditorToolbarDescriptor) -> some View {
         ForEach(descriptor.items) { item in
             switch item.kind {
             case .action(let perform):
@@ -2271,7 +2270,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
         }
     }
 
-    private func pluginToolbarCloseButton(descriptor: PluginEditorToolbarDescriptor) -> some View {
+    private func pluginToolbarCloseButton(descriptor: EditorToolbarDescriptor) -> some View {
         Button {
             presentedPopoverItemID = nil
             onDismissPluginToolbarMode()
@@ -2294,7 +2293,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
     }
 
     @ViewBuilder
-    private func pluginToolbarItemLabel(_ item: PluginEditorToolbarItem) -> some View {
+    private func pluginToolbarItemLabel(_ item: EditorToolbarItem) -> some View {
         HStack(spacing: 4) {
             Image(systemName: item.systemImage)
                 .symbolVariant(item.isSelected ? .fill : .none)
@@ -2312,7 +2311,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
     }
 
     #if targetEnvironment(macCatalyst)
-    private func pluginFloatingLeftRail(descriptor: PluginEditorToolbarDescriptor) -> some View {
+    private func pluginFloatingLeftRail(descriptor: EditorToolbarDescriptor) -> some View {
         VStack(spacing: 4) {
             ForEach(descriptor.items) { item in
                 switch item.kind {

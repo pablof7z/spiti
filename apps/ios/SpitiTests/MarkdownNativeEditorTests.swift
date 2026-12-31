@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest
@@ -74,7 +74,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
     }
 
     func testPluginComposerSettlesOnlyAcceptedMarkdown() throws {
-        let session = PluginMarkdownComposerSession()
+        let session = MarkdownComposerSession()
         let original = "- [Plan](plan.md) uses `code` "
         try withEditor(markdown: original, composerSession: session) { editor, document in
             editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
@@ -90,7 +90,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
     }
 
     func testMarkedComposerRetirementRecoversTextBeforeNewMount() throws {
-        let session = PluginMarkdownComposerSession()
+        let session = MarkdownComposerSession()
         let original = "- [Plan](plan.md) "
         try withEditor(markdown: original, composerSession: session) { editor, document in
             editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
@@ -797,7 +797,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
         markdown: String,
         onSpawnChecklist: @escaping (String, String, String) -> Void = { _, _, _ in },
         onActiveStateChanged: @escaping (SegmentedProseActiveState) -> Void = { _ in },
-        composerSession: PluginMarkdownComposerSession? = nil,
+        composerSession: MarkdownComposerSession? = nil,
         _ test: (UITextView, Document) throws -> Void
     ) throws {
         let document = Document(markdown: markdown)
@@ -1805,7 +1805,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
         var onSpawnChecklist: (String, String, String) -> Void = { _, _, _ in }
         var onActiveStateChanged: (SegmentedProseActiveState) -> Void = { _ in }
 
-        var composerSession: PluginMarkdownComposerSession?
+        var composerSession: MarkdownComposerSession?
 
         var body: some View {
             SegmentedProseTextView(

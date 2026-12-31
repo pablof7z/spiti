@@ -1,5 +1,5 @@
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -8,13 +8,13 @@ struct PluginMarkdownComposerView: View {
     let storagePath: String
     @Binding var text: String
     let placeholder: String
-    let session: PluginMarkdownComposerSession
+    let session: MarkdownComposerSession
     let autoFocus: Bool
     let showsFormattingToolbar: Bool
     let onFocusChanged: (Bool) -> Void
 
     @Environment(\.openURL) private var openURL
-    @Environment(\.pluginNavigation) private var pluginNavigation
+    @Environment(\.extensionNavigation) private var pluginNavigation
     @State private var action: SegmentedProseAction = .none
 
     var body: some View {
@@ -57,7 +57,9 @@ struct PluginMarkdownComposerView: View {
     }
 
     private func openLink(_ target: String) {
-        let navigation = pluginNavigation ?? store.pluginHost.navigation
+        let navigation: any NavigationService = (pluginNavigation is NoopNavigationService)
+            ? store.pluginHost.navigation
+            : pluginNavigation
         WorkspaceNavigator.openWorkspaceLink(
             target,
             from: storagePath,
@@ -81,7 +83,7 @@ extension SegmentedProseTextView {
         liveMarkers: [LiveCollaboratorMarker] = [],
         liveHighlights: [AuthoredRange] = [],
         roster: HouseholdRoster? = nil,
-        resolveLinkPresentation: @escaping (String) -> PluginLinkPresentation? = { _ in nil },
+        resolveLinkPresentation: @escaping (String) -> LinkPresentation? = { _ in nil },
         onOpenLink: @escaping (String) -> Void = { _ in },
         onOpenTag: @escaping (String) -> Void = { _ in }
     ) {

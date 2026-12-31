@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest

@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Stable reference bridge registered on `WorkspaceCommandRouter.shared` and `SpitiPluginHost` per scene.
@@ -14,7 +14,7 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
     var pluginToken: UUID = UUID()
     var onOpenPluginPath: ((String, Disposition?) -> Void)?
     var onOpenPluginURL: ((URL) -> Void)?
-    var onOpenPluginTarget: ((PluginNavigationTarget, Disposition?, Bool) -> String?)?
+    var onOpenPluginTarget: ((ExtensionNavigationTarget, Disposition?, Bool) -> String?)?
     var onOpenResolvedURI: ((String, Disposition, Bool) async -> CommandDispatchResult)?
     var onOpenResolvedFolder: ((SpitiFolderDeepLink, Bool) async -> CommandDispatchResult)?
     var onUpdatePluginPane: ((UUID, String?) -> Void)?

@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest
@@ -312,7 +312,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testSettingsCatalogPlatformSharingPluginsAndScopes() {
-        let plugin = PluginAppSettingsEntry(
+        let plugin = AppSettingsEntry(
             id: "mosaico",
             title: "Mosaico",
             systemImage: "sparkles",

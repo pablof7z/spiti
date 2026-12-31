@@ -1,5 +1,5 @@
 import SQLite3
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest
@@ -1456,13 +1456,12 @@ final class LauncherTests: XCTestCase {
         )
         XCTAssertEqual(externalItems.first?.displayTitle, "Open with System")
 
-        let pane = PluginURLPane(
-            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", title: "Item", systemImage: "link"),
-            actionTitle: "Open Item Tab",
-            capabilities: .allPaneTargets(default: .newTab)
-        )
+        let paneDesc = PaneDescriptor(kind: "test.item", title: "Item", systemImage: "link", payloadJSON: "{}")
+        let paneCaps = OpenTargetCapabilities.allPaneTargets(default: .newTab)
         let input = LauncherRanker.resolveInput("test://update") { address, inferred in
-            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(pane) }
+            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in
+                .pane(descriptor: paneDesc, actionTitle: "Open Item Tab", capabilities: paneCaps)
+            }
         }
         let pluginItems = LauncherRanker.rank(tab: .recent, input: input, entries: [])
         XCTAssertEqual(
@@ -1475,13 +1474,11 @@ final class LauncherTests: XCTestCase {
         )
         XCTAssertEqual(pluginItems.first?.displayTitle, "Open Item Tab")
 
-        let updatedPane = PluginURLPane(
-            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", title: "Resolved title", systemImage: "link"),
-            actionTitle: pane.actionTitle,
-            capabilities: pane.capabilities
-        )
+        let updatedDesc = PaneDescriptor(kind: "test.item", title: "Resolved title", systemImage: "link", payloadJSON: "{}")
         let updated = LauncherRanker.resolveInput("test://update") { address, inferred in
-            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(updatedPane) }
+            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in
+                .pane(descriptor: updatedDesc, actionTitle: "Open Item Tab", capabilities: paneCaps)
+            }
         }
         let updatedTarget = try XCTUnwrap(updated.urlTarget)
         let initialItem = try XCTUnwrap(pluginItems.first)
@@ -1997,26 +1994,31 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(BuiltInExecutableCommands.newView.launcherTextParameterID, NewNoteCommandArgs.title)
         XCTAssertNil(BuiltInExecutableCommands.openURI.launcherTextParameterID)
 
-        final class TextParamPlugin: SpitiUIPlugin, PluginLauncherCommandProviding {
-            let pluginID = "textparam"
-            let displayName = "TextParam"
-            func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
-                [
-                    PluginLauncherCommand(
-                        id: "draft",
-                        title: "Draft Item",
-                        systemImage: "doc.badge.plus",
-                        parameters: [
-                            CommandParameter(id: "folder", placeholder: "folder", kind: .path, isOptional: true, acceptsFreeformPath: true),
-                            CommandParameter(id: "headline", placeholder: "headline", kind: .text, isOptional: true, reuse: .perInvocation, acceptsLauncherText: true),
-                        ],
-                        perform: { _ in nil }
-                    ),
-                ]
+        final class TextParamModule: SpitiModule {
+            let id = "textparam"
+            func register(into host: ExtensionHost) {
+                host.commands.register(.init(
+                    moduleID: id,
+                    displayName: "TextParam",
+                    commands: {
+                        [
+                            LauncherCommand(
+                                id: "draft",
+                                title: "Draft Item",
+                                systemImage: "doc.badge.plus",
+                                parameters: [
+                                    CommandParameter(id: "folder", placeholder: "folder", kind: .path, isOptional: true, acceptsFreeformPath: true),
+                                    CommandParameter(id: "headline", placeholder: "headline", kind: .text, isOptional: true, reuse: .perInvocation, acceptsLauncherText: true),
+                                ],
+                                perform: { _ in nil }
+                            ),
+                        ]
+                    }
+                ))
             }
         }
 
-        let pluginHost = SpitiPluginHost(store: store, uiPlugins: [TextParamPlugin()])
+        let pluginHost = SpitiPluginHost(store: store, modules: [TextParamModule()])
         let pluginCommandID = CommandID.plugin(pluginID: "textparam", commandID: "draft")
         let descriptor = try XCTUnwrap(ParameterizedCommandCatalog.descriptor(id: pluginCommandID, pluginHost: pluginHost))
         XCTAssertEqual(descriptor.launcherTextParameterID, "headline")
@@ -2149,7 +2151,7 @@ final class LauncherTests: XCTestCase {
             mode: .parameterValue(parameterID: "ask_0", executeWhenReady: true),
             snapshot: .init(
                 logicalPath: "/projects/locks",
-                selection: PluginEditorSelection(
+                selection: SpitiExtensionPoints.EditorSelection(
                     logicalPath: "/projects/locks",
                     utf16SourceRange: 15..<26,
                     selectedText: "Hello world"

@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Non-`@Published` bidirectional opaque handle table keyed by stable domain identifiers.
 /// Keeps transient command handles out of SwiftUI view state while ensuring handles are
@@ -86,54 +86,54 @@ struct CreatedNoteResult: Equatable, Sendable {
 
 /// Canonical typed output field schemas and payload builders shared by built-in commands.
 enum CommandOutputSchemas {
-    static let workspaceObject: [PluginCommandOutputField] = [
-        PluginCommandOutputField(id: "path", label: "Path", semanticType: .path, mayBeMissing: true),
-        PluginCommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
-        PluginCommandOutputField(id: "pane", label: "Pane", semanticType: .pane, mayBeMissing: true),
+    static let workspaceObject: [CommandOutputField] = [
+        CommandOutputField(id: "path", label: "Path", semanticType: .path, mayBeMissing: true),
+        CommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
+        CommandOutputField(id: "pane", label: "Pane", semanticType: .pane, mayBeMissing: true),
     ]
 
-    static let pane: [PluginCommandOutputField] = [
-        PluginCommandOutputField(id: "pane", label: "Pane", semanticType: .pane),
-        PluginCommandOutputField(id: "path", label: "Path", semanticType: .path, mayBeMissing: true),
-        PluginCommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
+    static let pane: [CommandOutputField] = [
+        CommandOutputField(id: "pane", label: "Pane", semanticType: .pane),
+        CommandOutputField(id: "path", label: "Path", semanticType: .path, mayBeMissing: true),
+        CommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
     ]
 
-    static let newTab: [PluginCommandOutputField] = [
-        PluginCommandOutputField(id: "tab", label: "Tab", semanticType: .tab, mayBeMissing: true),
-        PluginCommandOutputField(id: "pane", label: "Pane", semanticType: .pane, mayBeMissing: true),
+    static let newTab: [CommandOutputField] = [
+        CommandOutputField(id: "tab", label: "Tab", semanticType: .tab, mayBeMissing: true),
+        CommandOutputField(id: "pane", label: "Pane", semanticType: .pane, mayBeMissing: true),
     ]
 
-    static let tab: [PluginCommandOutputField] = [
-        PluginCommandOutputField(id: "tab", label: "Tab", semanticType: .tab, mayBeMissing: true),
-        PluginCommandOutputField(id: "pane", label: "Pane", semanticType: .pane, mayBeMissing: true),
-        PluginCommandOutputField(id: "path", label: "Path", semanticType: .path, mayBeMissing: true),
-        PluginCommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
+    static let tab: [CommandOutputField] = [
+        CommandOutputField(id: "tab", label: "Tab", semanticType: .tab, mayBeMissing: true),
+        CommandOutputField(id: "pane", label: "Pane", semanticType: .pane, mayBeMissing: true),
+        CommandOutputField(id: "path", label: "Path", semanticType: .path, mayBeMissing: true),
+        CommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
     ]
 
-    static let window: [PluginCommandOutputField] = [
-        PluginCommandOutputField(id: "window", label: "Window", semanticType: .window, mayBeMissing: true),
+    static let window: [CommandOutputField] = [
+        CommandOutputField(id: "window", label: "Window", semanticType: .window, mayBeMissing: true),
     ]
 
-    static let folderWindow: [PluginCommandOutputField] = [
-        PluginCommandOutputField(id: "window", label: "Window", semanticType: .window, mayBeMissing: true),
-        PluginCommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
-        PluginCommandOutputField(id: "folder", label: "Folder", semanticType: .string, mayBeMissing: true),
+    static let folderWindow: [CommandOutputField] = [
+        CommandOutputField(id: "window", label: "Window", semanticType: .window, mayBeMissing: true),
+        CommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
+        CommandOutputField(id: "folder", label: "Folder", semanticType: .string, mayBeMissing: true),
     ]
 
-    static let layout: [PluginCommandOutputField] = [
-        PluginCommandOutputField(id: "layout", label: "Layout", semanticType: .layout),
-        PluginCommandOutputField(id: "name", label: "Name", semanticType: .string, mayBeMissing: true),
+    static let layout: [CommandOutputField] = [
+        CommandOutputField(id: "layout", label: "Layout", semanticType: .layout),
+        CommandOutputField(id: "name", label: "Name", semanticType: .string, mayBeMissing: true),
     ]
 
-    static let attachment: [PluginCommandOutputField] = [
-        PluginCommandOutputField(id: "attachment", label: "Attachment", semanticType: .attachment),
-        PluginCommandOutputField(id: "attachments", label: "Attachments", semanticType: .attachmentList, mayBeMissing: true),
-        PluginCommandOutputField(id: "path", label: "Path", semanticType: .path),
-        PluginCommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
+    static let attachment: [CommandOutputField] = [
+        CommandOutputField(id: "attachment", label: "Attachment", semanticType: .attachment),
+        CommandOutputField(id: "attachments", label: "Attachments", semanticType: .attachmentList, mayBeMissing: true),
+        CommandOutputField(id: "path", label: "Path", semanticType: .path),
+        CommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
     ]
 
-    static let pairingURI: [PluginCommandOutputField] = [
-        PluginCommandOutputField(id: "uri", label: "Pairing URI", semanticType: .uri, mayBeMissing: true),
+    static let pairingURI: [CommandOutputField] = [
+        CommandOutputField(id: "uri", label: "Pairing URI", semanticType: .uri, mayBeMissing: true),
     ]
 
     static func workspaceObjectValue(path: String?, uri: String?, pane: String?) -> CommandValue {

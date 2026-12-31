@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -161,7 +161,7 @@ struct AppCommandDescriptor: Codable, Equatable, Sendable {
     let executionMode: String
     let inputSchema: [String: CommandValue]
     let producesOutput: Bool
-    let outputFields: [PluginCommandOutputField]
+    let outputFields: [CommandOutputField]
     let available: Bool
     let unavailableReason: String?
     let source: String
@@ -188,7 +188,7 @@ struct AppCommandDescriptor: Codable, Equatable, Sendable {
         executionMode: String,
         inputSchema: [String: CommandValue] = [:],
         producesOutput: Bool = false,
-        outputFields: [PluginCommandOutputField] = [],
+        outputFields: [CommandOutputField] = [],
         available: Bool = true,
         unavailableReason: String? = nil,
         source: String = "mac_app"
@@ -215,7 +215,7 @@ struct AppCommandDescriptor: Codable, Equatable, Sendable {
         executionMode = try c.decodeIfPresent(String.self, forKey: .executionMode) ?? "headless"
         inputSchema = try c.decodeIfPresent([String: CommandValue].self, forKey: .inputSchema) ?? [:]
         producesOutput = try c.decodeIfPresent(Bool.self, forKey: .producesOutput) ?? false
-        outputFields = try c.decodeIfPresent([PluginCommandOutputField].self, forKey: .outputFields) ?? []
+        outputFields = try c.decodeIfPresent([CommandOutputField].self, forKey: .outputFields) ?? []
         available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? true
         unavailableReason = try c.decodeIfPresent(String.self, forKey: .unavailableReason)
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? "daemon"

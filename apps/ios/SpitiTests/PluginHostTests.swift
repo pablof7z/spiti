@@ -3,7 +3,7 @@ import NotesPeer
 import SpitiExtensionPoints
 import SpitiMosaicoPlugin
 import SpitiPadPlugin
-@_spi(SpitiHostTransport) import SpitiPluginKit
+@_spi(SpitiHostTransport) import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest
@@ -101,15 +101,15 @@ final class PluginHostTests: XCTestCase {
             XCTAssertTrue(hasList, "Plugin '\(entry.id)' App Settings view must mount a native UICollectionView/UITableView")
         }
 
-        // Verify a minimal plugin with no custom appSettingsEntry override does not clutter Settings.
-        final class MinimalStubUIPlugin: SpitiUIPlugin {
-            let pluginID = "minimal-stub"
-            let displayName = "Minimal Stub"
+        // Verify a minimal module with no appSettings registration does not clutter Settings.
+        struct MinimalStubModule: SpitiModule {
+            let id = "minimal-stub"
+            func register(into host: ExtensionHost) {}
         }
-        let stubHost = SpitiPluginHost(store: store, uiPlugins: [MinimalStubUIPlugin()])
+        let stubHost = SpitiPluginHost(store: store, modules: [MinimalStubModule()])
         XCTAssertTrue(
             stubHost.appSettingsEntries().isEmpty,
-            "SpitiUIPlugin default appSettingsEntry must return nil for zero-config plugins"
+            "A zero-config module must not register an App Settings entry"
         )
     }
 
@@ -122,20 +122,6 @@ final class PluginHostTests: XCTestCase {
         defer { window.isHidden = true }
         XCTAssertGreaterThan(controller.view.bounds.width, 0)
         XCTAssertFalse(collectSubviews(in: controller.view).isEmpty)
-    }
-
-    func testPluginFallbackPreviewMountsNativeScrollView() {
-        let host = SpitiPluginHost(store: nil, uiPlugins: [])
-        let view = PluginPlainTextFallbackView(
-            logicalPath: "/virtual/echo/item-1",
-            host: host,
-            initialText: "hello fallback"
-        )
-        let (window, controller) = hostInWindow(view)
-        defer { window.isHidden = true }
-        let allViews = collectSubviews(in: controller.view)
-        let hasScrollView = allViews.contains { $0 is UIScrollView }
-        XCTAssertTrue(hasScrollView, "PluginPlainTextFallbackView must mount a native UIScrollView")
     }
 
     func testPluginGroupConfigRoundTripThroughLocalNotes() throws {
@@ -215,81 +201,64 @@ final class PluginHostTests: XCTestCase {
     }
 
     func testEditorDecorationsCacheAvoidsRepeatedPluginCallsUntilRevisionChanges() {
-        final class CountingDecorationPlugin:
-            SpitiUIPlugin,
-            PluginBlockProviding,
-            PluginEditorDecorationProviding
-        {
-            let pluginID = "counting-deco"
-            let displayName = "Counting"
-            let registeredFenceLanguages: Set<String> = ["CountingLang"]
+        final class CountingDecorationModule: SpitiModule, EditorExtension {
+            let id = "counting-deco"
+            var moduleID: String { id }
             var callCount = 0
             var decorationCount = 1
             var bumpOnCall = false
+            weak var attachedHost: ExtensionHost?
 
-            func makeBlockView(
-                input: PluginBlockInput,
-                actions: PluginBlockActions,
-                context: any PluginHostContext
-            ) -> AnyView? {
-                AnyView(Text(input.source))
+            func register(into host: ExtensionHost) {
+                attachedHost = host
+                host.editor.registerFencedBlock(languages: ["CountingLang"]) { input, _ in
+                    AnyView(Text(input.source))
+                }
+                host.editor.registerExtension(self)
             }
 
-            func editorDecorations(
-                for logicalPath: String,
-                context: any PluginHostContext
-            ) -> [PluginEditorDecoration] {
+            func decorations(for logicalPath: String) -> [EditorDecoration] {
                 callCount += 1
                 if bumpOnCall {
                     bumpOnCall = false
-                    context.editor.invalidateDecorations(for: logicalPath)
+                    attachedHost?.services.editor.invalidateDecorations(for: logicalPath)
                 }
                 return (0..<decorationCount).map { idx in
-                    PluginEditorDecoration(
+                    EditorDecoration(
                         id: "d-\(idx)",
-                        pluginID: pluginID,
+                        moduleID: moduleID,
                         utf16SourceRange: 0..<4,
-                        style: .highlight(.orange),
+                        style: .highlight(.yellow),
                         accessibilityLabel: "d-\(idx)"
                     )
                 }
             }
         }
 
-        let plugin = CountingDecorationPlugin()
-        let host = SpitiPluginHost(uiPlugins: [plugin])
+        let plugin = CountingDecorationModule()
+        let host = SpitiPluginHost(modules: [plugin])
 
         XCTAssertEqual(host.registeredFenceLanguages, ["countinglang"])
-        let noopActions = PluginBlockActions(
-            updateSource: { _, _ in },
-            focus: PluginBlockFocusActions(
-                claimFocus: {},
-                releaseFocus: {},
-                exitFocus: { _ in },
-                requestBlockSelection: {}
-            )
-        )
+        let noopActions = FencedBlockActions()
         XCTAssertNotNil(host.makeBlockView(
-            input: PluginBlockInput(
+            input: FencedBlockInput(
                 language: "CountingLang",
                 source: "x",
                 noteLogicalPath: "/note",
                 isSelected: false,
                 isFocused: false,
-                allowsEditing: true,
-                focusRequest: nil
+                allowsEditing: true
             ),
             actions: noopActions
         ))
         XCTAssertNil(host.makeBlockView(
-            input: PluginBlockInput(
+            input: FencedBlockInput(
                 language: "unknown",
                 source: "x",
                 noteLogicalPath: "/note",
                 isSelected: false,
                 isFocused: false,
-                allowsEditing: true,
-                focusRequest: nil
+                allowsEditing: true
             ),
             actions: noopActions
         ))
@@ -328,28 +297,26 @@ final class PluginHostTests: XCTestCase {
     }
 
     func testSidebarTreeInsertsMountAndNestedVirtualChildren() {
-        let mount = PluginMountPoint(
-            mountID: "spiti-mosaico",
+        let mount = MountPoint(
+            id: "spiti-mosaico",
+            moduleID: "mosaico",
             logicalPath: "/projects/spiti/mosaico",
             parentLogicalPath: "/projects/spiti",
             title: "mosaico",
-            pluginID: "mosaico",
             available: true
         )
-        let virtualChildren: [String: [PluginVirtualNode]] = [
+        let virtualChildren: [String: [VirtualNode]] = [
             "/projects/spiti/mosaico": [
-                PluginVirtualNode(
+                VirtualNode(
                     logicalPath: "/projects/spiti/mosaico/channels",
-                    relPath: "channels",
                     title: "Channels",
                     resourceKind: "mosaico.channels_index",
                     isContainer: true
                 ),
             ],
             "/projects/spiti/mosaico/channels": [
-                PluginVirtualNode(
+                VirtualNode(
                     logicalPath: "/projects/spiti/mosaico/channels/household",
-                    relPath: "channels/household",
                     title: "#household",
                     resourceKind: "mosaico.channel",
                     isContainer: false
@@ -381,10 +348,10 @@ final class PluginHostTests: XCTestCase {
         )
 
         let commands = store.pluginHost.launcherCommands()
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Mount Mosaico View" && $0.command.parameters.first(where: { $0.id == "path" })?.acceptsFreeformPath == true })
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.displayTitle == "Mosaico: Refresh Roster" })
-        XCTAssertFalse(commands.contains { $0.pluginID == "mosaico" && ($0.command.id == "open-channels" || $0.command.id == "open-sessions") })
+        XCTAssertTrue(commands.contains { $0.moduleID == "mosaico" && $0.displayTitle == "Mosaico: Mount Mosaico View" && $0.command.parameters.first(where: { $0.id == "path" })?.acceptsFreeformPath == true })
+        XCTAssertTrue(commands.contains { $0.moduleID == "mosaico" && $0.displayTitle == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
+        XCTAssertTrue(commands.contains { $0.moduleID == "mosaico" && $0.displayTitle == "Mosaico: Refresh Roster" })
+        XCTAssertFalse(commands.contains { $0.moduleID == "mosaico" && ($0.command.id == "open-channels" || $0.command.id == "open-sessions") })
         let dispatch = try XCTUnwrap(store.pluginHost.pluginExecutableCommandDescriptors().first {
             $0.id == "plugin.mosaico.send-action"
         })
@@ -446,7 +413,7 @@ final class PluginHostTests: XCTestCase {
         }
         XCTAssertEqual(store.pluginHost.noteData.dataRevision(for: logicalPath), revBeforeList, "Read-only list action must not bump dataRevision")
         XCTAssertEqual(decorations.count, 1)
-        XCTAssertEqual(decorations[0].pluginID, "pad")
+        XCTAssertEqual(decorations[0].moduleID, "pad")
         XCTAssertEqual(decorations[0].utf16SourceRange, targetRange.location..<NSMaxRange(targetRange))
         if case .highlight = decorations[0].style {
             // expected
@@ -458,8 +425,8 @@ final class PluginHostTests: XCTestCase {
         let inactivePaneID = UUID()
         let activePaneID = UUID()
         var inactiveCommands: [String] = []
-        var focusedDecoration: PluginScopedID?
-        var presentedOverlay: PluginEditorOverlay?
+        var focusedDecoration: ScopedID?
+        var presentedOverlay: EditorOverlay?
         store.pluginHost.editorPanes[inactivePaneID] = SpitiPluginHost.EditorPaneBinding(
             sceneID: "default",
             logicalPath: logicalPath,
@@ -476,11 +443,11 @@ final class PluginHostTests: XCTestCase {
             logicalPath: logicalPath,
             isActivePane: true,
             selectionProvider: {
-                PluginEditorSelection(
+                SpitiExtensionPoints.EditorSelection(
                     logicalPath: logicalPath,
                     utf16SourceRange: targetRange.location..<NSMaxRange(targetRange),
                     selectedText: "Launch plan",
-                    origin: PluginEditorOrigin(registrationID: activePaneID)
+                    origin: EditorOrigin(registrationID: activePaneID)
                 )
             },
             toolbarModeProvider: { nil },
@@ -498,28 +465,28 @@ final class PluginHostTests: XCTestCase {
         )
 
         store.pluginHost.handleEditorDecorationTap(
-            pluginID: decorations[0].pluginID,
+            moduleID: decorations[0].moduleID,
             decorationID: decorations[0].id,
             logicalPath: logicalPath,
-            origin: PluginEditorOrigin(registrationID: activePaneID)
+            origin: EditorOrigin(registrationID: activePaneID)
         )
         XCTAssertTrue(inactiveCommands.isEmpty, "Commands must route to the active pane when present")
-        XCTAssertEqual(focusedDecoration, PluginScopedID(pluginID: "pad", id: decorations[0].id))
+        XCTAssertEqual(focusedDecoration, ScopedID(moduleID: "pad", id: decorations[0].id))
 
         // Selection actions contribute "Comment on Selection" and "Comment Here" and present an anchored overlay
         let rangeActions = store.pluginHost.editorSelectionActions(
-            for: PluginEditorSelection(
+            for: SpitiExtensionPoints.EditorSelection(
                 logicalPath: logicalPath,
                 utf16SourceRange: targetRange.location..<NSMaxRange(targetRange),
                 selectedText: "Launch plan",
-                origin: PluginEditorOrigin(registrationID: activePaneID)
+                origin: EditorOrigin(registrationID: activePaneID)
             )
         )
         let commentSelectionAction = try XCTUnwrap(rangeActions.first { $0.title == "Comment on Selection" })
         commentSelectionAction.perform()
         let overlay = try XCTUnwrap(presentedOverlay)
         XCTAssertEqual(overlay.id, "pad.new")
-        XCTAssertEqual(overlay.pluginID, "pad")
+        XCTAssertEqual(overlay.moduleID, "pad")
         XCTAssertEqual(overlay.logicalPath, logicalPath)
         XCTAssertEqual(overlay.anchorRange, targetRange.location..<NSMaxRange(targetRange))
 
@@ -549,7 +516,7 @@ final class PluginHostTests: XCTestCase {
         store.pluginHost.registerEditorPane(id: activePaneID, binding: firstBinding)
 
         let caretActions = store.pluginHost.editorSelectionActions(
-            for: PluginEditorSelection(
+            for: SpitiExtensionPoints.EditorSelection(
                 logicalPath: logicalPath,
                 utf16SourceRange: targetRange.location..<targetRange.location,
                 selectedText: ""
@@ -560,7 +527,7 @@ final class PluginHostTests: XCTestCase {
 
         let highlightAction = try XCTUnwrap(rangeActions.first { $0.title == "Highlight" })
         highlightAction.perform()
-        var highlight: PluginEditorDecoration?
+        var highlight: EditorDecoration?
         for _ in 0..<100 {
             highlight = store.pluginHost.editorDecorations(for: logicalPath)
                 .first(where: { $0.accessibilityLabel == "Pad highlight" })
@@ -579,7 +546,7 @@ final class PluginHostTests: XCTestCase {
             author: "Review agent",
             role: "agent"
         )
-        var discussion: PluginEditorDecoration?
+        var discussion: EditorDecoration?
         for _ in 0..<100 {
             discussion = store.pluginHost.editorDecorations(for: logicalPath)
                 .first(where: { $0.id == mark.id && $0.showsPreview })
@@ -605,13 +572,13 @@ final class PluginHostTests: XCTestCase {
         defer { store.pluginHost.unregisterScene(sceneID: "test-pad-scene", token: sceneToken) }
 
         let overflowActions = store.pluginHost.pathOverflowActions(
-            for: PluginResourceKind.note,
+            for: ResourceKind.note,
             logicalPath: logicalPath
         )
         let annotationsAction = try XCTUnwrap(overflowActions.first { $0.id == "pad.comments" && $0.title == "Annotations" })
         store.pluginHost.editorPanes.removeValue(forKey: inactivePaneID)
         store.pluginHost.editorPanes.removeValue(forKey: activePaneID)
-        var activeToolbarMode: PluginScopedID?
+        var activeToolbarMode: ScopedID?
         let toolbarPaneID = UUID()
         store.pluginHost.editorPanes[toolbarPaneID] = SpitiPluginHost.EditorPaneBinding(
             sceneID: "default",
@@ -636,7 +603,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertNil(activeToolbarMode)
         annotationsAction.perform()
         XCTAssertNil(presentedSheet, "Annotations must toggle the modeless toolbar instead of presenting a modal sheet")
-        XCTAssertEqual(activeToolbarMode, PluginScopedID(pluginID: "pad", id: "annotate"))
+        XCTAssertEqual(activeToolbarMode, ScopedID(moduleID: "pad", id: "annotate"))
 
         // Toolbar descriptor exposes Highlight, Comment, and Annotations List popover
         let descriptor = try XCTUnwrap(
@@ -644,7 +611,7 @@ final class PluginHostTests: XCTestCase {
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
                 hasSelection: false,
-                origin: PluginEditorOrigin(registrationID: toolbarPaneID)
+                origin: EditorOrigin(registrationID: toolbarPaneID)
             )
         )
         XCTAssertEqual(descriptor.items.map(\.id), [
@@ -664,7 +631,7 @@ final class PluginHostTests: XCTestCase {
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
                 hasSelection: false,
-                origin: PluginEditorOrigin(registrationID: toolbarPaneID)
+                origin: EditorOrigin(registrationID: toolbarPaneID)
             )
         )
         XCTAssertTrue(lockedDescriptor.items[0].isSelected, "Tapping Highlight without a selection locks sticky highlight mode")
@@ -676,7 +643,7 @@ final class PluginHostTests: XCTestCase {
             logicalPath: logicalPath,
             isActivePane: true,
             selectionProvider: {
-                PluginEditorSelection(
+                SpitiExtensionPoints.EditorSelection(
                     logicalPath: logicalPath,
                     utf16SourceRange: targetRange.location..<NSMaxRange(targetRange),
                     selectedText: "Launch plan"
@@ -695,7 +662,7 @@ final class PluginHostTests: XCTestCase {
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
                 hasSelection: true,
-                origin: PluginEditorOrigin(registrationID: selectionPaneID)
+                origin: EditorOrigin(registrationID: selectionPaneID)
             )
         )
         XCTAssertFalse(unlockedDescriptor.items[0].isSelected, "Clicking locked Highlight with text selected must unlock it")
@@ -704,7 +671,7 @@ final class PluginHostTests: XCTestCase {
 
         // Multi-pane isolation: toggling Annotations on an inactive pane (noteB) while active pane (logicalPath)
         // already has the toolbar open must activate noteB's toolbar rather than reading the active pane's mode.
-        var noteBToolbarMode: PluginScopedID?
+        var noteBToolbarMode: ScopedID?
         let noteBPath = "/note-b"
         let noteBPaneID = UUID()
         store.pluginHost.editorPanes[noteBPaneID] = SpitiPluginHost.EditorPaneBinding(
@@ -721,10 +688,10 @@ final class PluginHostTests: XCTestCase {
             }
         )
         defer { store.pluginHost.editorPanes.removeValue(forKey: noteBPaneID) }
-        let noteBOverflow = store.pluginHost.pathOverflowActions(for: PluginResourceKind.note, logicalPath: noteBPath)
+        let noteBOverflow = store.pluginHost.pathOverflowActions(for: ResourceKind.note, logicalPath: noteBPath)
         let noteBAnnotations = try XCTUnwrap(noteBOverflow.first { $0.id == "pad.comments" })
         noteBAnnotations.perform()
-        XCTAssertEqual(noteBToolbarMode, PluginScopedID(pluginID: "pad", id: "annotate"))
+        XCTAssertEqual(noteBToolbarMode, ScopedID(moduleID: "pad", id: "annotate"))
         store.pluginHost.editorPanes.removeValue(forKey: noteBPaneID)
 
         // Toggling Annotations again exits toolbar mode and resets sticky lock
@@ -736,7 +703,7 @@ final class PluginHostTests: XCTestCase {
                 for: try XCTUnwrap(activeToolbarMode),
                 logicalPath: logicalPath,
                 hasSelection: false,
-                origin: PluginEditorOrigin(registrationID: toolbarPaneID)
+                origin: EditorOrigin(registrationID: toolbarPaneID)
             )
         )
         XCTAssertFalse(reopenedDescriptor.items[0].isSelected, "Dismissing toolbar mode must reset sticky highlight lock")
@@ -746,7 +713,7 @@ final class PluginHostTests: XCTestCase {
         // Anchored card and overlay composer views resolve cleanly
         XCTAssertNotNil(
             store.pluginHost.editorAnnotationCard(
-                for: PluginScopedID(pluginID: "pad", id: decorations[0].id),
+                for: ScopedID(moduleID: "pad", id: decorations[0].id),
                 logicalPath: logicalPath,
                 isFocused: true,
                 onDismiss: {}
@@ -756,8 +723,8 @@ final class PluginHostTests: XCTestCase {
 
         // Launcher commands expose Comment Here and Annotations
         let commands = store.pluginHost.launcherCommands()
-        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.displayTitle == "Pad: Comment Here" })
-        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.displayTitle == "Pad: Annotations" })
+        XCTAssertTrue(commands.contains { $0.moduleID == "pad" && $0.displayTitle == "Pad: Comment Here" })
+        XCTAssertTrue(commands.contains { $0.moduleID == "pad" && $0.displayTitle == "Pad: Annotations" })
         XCTAssertNil(
             store.pluginHost.appSettingsEntries().first(where: { $0.id == "pad" }),
             "Zero-config Pad plugin must not expose a Settings entry"
@@ -780,15 +747,15 @@ final class PluginHostTests: XCTestCase {
         try store.notes.saveNote(path: storagePath, markdown: markdown)
         try store.reload()
 
-        func action(_ id: String, _ payload: SpitiPluginKit.CommandValue = .null) async throws -> SpitiPluginKit.CommandValue {
+        func action(_ id: String, _ payload: SpitiExtensionPoints.CommandValue = .null) async throws -> SpitiExtensionPoints.CommandValue {
             try await store.pluginHost.noteData.invokeNoteAction(
                 for: logicalPath, pluginID: "pad", actionID: id, payload: payload,
-                author: "Reviewer", role: "human", returning: SpitiPluginKit.CommandValue.self
+                author: "Reviewer", role: "human", returning: SpitiExtensionPoints.CommandValue.self
             )
         }
 
         let original = (markdown as NSString).range(of: "Launch plan")
-        let selection: SpitiPluginKit.CommandValue = .object([
+        let selection: SpitiExtensionPoints.CommandValue = .object([
             "utf16_start": .int(Int64(original.location)),
             "utf16_end": .int(Int64(NSMaxRange(original))),
             "body_offset": .int(Int64(heading.utf16.count)),
@@ -804,7 +771,7 @@ final class PluginHostTests: XCTestCase {
         do {
             _ = try await action("capture-comment", selection)
             XCTFail("An outdated selection cannot capture against different Markdown")
-        } catch is PluginNoteActionRejection {
+        } catch FfiPluginError.InvalidAction {
         }
 
         let result = try await action("send-review", .object([
@@ -868,9 +835,9 @@ final class PluginHostTests: XCTestCase {
     }
 
     func testEditorMarginLayoutGreedyStackingAndFocusPinning() {
-        let k1 = EditorAnchorKey.decoration(PluginScopedID(pluginID: "pad", id: "t1"))
-        let k2 = EditorAnchorKey.decoration(PluginScopedID(pluginID: "pad", id: "t2"))
-        let k3 = EditorAnchorKey.decoration(PluginScopedID(pluginID: "pad", id: "t3"))
+        let k1 = EditorAnchorKey.decoration(ScopedID(moduleID: "pad", id: "t1"))
+        let k2 = EditorAnchorKey.decoration(ScopedID(moduleID: "pad", id: "t2"))
+        let k3 = EditorAnchorKey.decoration(ScopedID(moduleID: "pad", id: "t3"))
 
         let items = [
             MarginAnchorItem(key: k2, anchorY: 120, cardHeight: 80),
@@ -903,7 +870,7 @@ final class PluginHostTests: XCTestCase {
     }
 
     func testEditorMarginLayoutResolvedAnchorRectFallback() {
-        let key = EditorAnchorKey.overlay(PluginScopedID(pluginID: "pad", id: "pad.new"))
+        let key = EditorAnchorKey.overlay(ScopedID(moduleID: "pad", id: "pad.new"))
         let measured = CGRect(x: 42, y: 128, width: 90, height: 22)
         XCTAssertEqual(
             EditorMarginLayout.resolvedAnchorRect(for: key, measuredRects: [key: measured], contentWidth: 760),
@@ -1291,9 +1258,9 @@ final class PluginHostTests: XCTestCase {
     }
 
     func testWithActiveSceneRoutesOpenPluginPaneToInvokingScene() {
-        let host = SpitiPluginHost(uiPlugins: [])
-        var sceneAOpened: [PluginPaneDescriptor] = []
-        var sceneBOpened: [PluginPaneDescriptor] = []
+        let host = SpitiPluginHost(modules: [])
+        var sceneAOpened: [PaneDescriptor] = []
+        var sceneBOpened: [PaneDescriptor] = []
 
         let tokenA = host.registerScene(
             sceneID: "scene-a",
@@ -1326,15 +1293,16 @@ final class PluginHostTests: XCTestCase {
             host.unregisterScene(sceneID: "scene-b", token: tokenB)
         }
 
-        let descriptor = PluginPaneDescriptor(
-            pluginID: "terminal",
-            paneKind: "terminal",
+        let descriptor = PaneDescriptor(
+            kind: "terminal",
             title: "Terminal",
-            systemImage: "terminal"
+            systemImage: "terminal",
+            payloadJSON: "{}"
         )
         host.withActiveScene("scene-b") {
-            host.navigation.openPluginTarget(
-                PluginNavigationTarget(descriptor: descriptor, capabilities: .allPaneTargets(default: .newTab)),
+            host.navigation.openPane(
+                descriptor,
+                capabilities: .allPaneTargets(default: .newTab),
                 disposition: .newTab,
                 revealIfOpen: false
             )
@@ -1346,8 +1314,9 @@ final class PluginHostTests: XCTestCase {
         host.withActiveScene("scene-b") {
             host.unregisterScene(sceneID: "scene-b", token: tokenB)
             XCTAssertFalse(host.isCommandSceneAvailable)
-            host.navigation.openPluginTarget(
-                PluginNavigationTarget(descriptor: descriptor, capabilities: .allPaneTargets(default: .newTab)),
+            host.navigation.openPane(
+                descriptor,
+                capabilities: .allPaneTargets(default: .newTab),
                 disposition: .newTab,
                 revealIfOpen: false
             )
@@ -1356,41 +1325,33 @@ final class PluginHostTests: XCTestCase {
     }
 
     func testRegistryContractRejectsAlreadyQualifiedLocalActionID() throws {
-        final class BadActionFixturePlugin: SpitiUIPlugin, PluginLauncherCommandProviding {
-            let pluginID = "fixture"
-            let displayName = "Fixture"
-            let systemImage = "hammer"
+        struct BadActionFixtureModule: SpitiModule {
+            let id = "fixture"
 
-            func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
-                [
-                    PluginLauncherCommand(
-                        id: "fixture.already-qualified",
-                        title: "Bad Action",
-                        subtitle: nil,
-                        systemImage: "hammer",
-                        perform: { _ in nil }
-                    )
-                ]
+            func register(into host: ExtensionHost) {
+                host.commands.register(.init(
+                    moduleID: id,
+                    displayName: "Fixture",
+                    commands: {
+                        [
+                            LauncherCommand(
+                                id: "fixture.already-qualified",
+                                title: "Bad Action",
+                                subtitle: nil,
+                                systemImage: "hammer",
+                                perform: { _ in nil }
+                            )
+                        ]
+                    }
+                ))
             }
         }
 
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("spiti-plugin-bad-id-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = try WorkspaceStore(rootDirectory: dir)
-        store.pluginHost.attach(store: store)
-
-        XCTAssertThrowsError(
-            try SpitiPluginHost.validatedLauncherCommands(
-                for: [BadActionFixturePlugin()],
-                context: store.pluginHost
-            )
-        ) { error in
+        let host = SpitiPluginHost(modules: [BadActionFixtureModule()])
+        XCTAssertThrowsError(try host.validatedLauncherCommands()) { error in
             XCTAssertEqual(
-                error as? CommandID.PluginCommandValidationError,
-                .invalidLocalActionID(pluginID: "fixture", actionID: "fixture.already-qualified")
+                error as? CommandValidationError,
+                .invalidActionID("fixture.already-qualified")
             )
         }
     }
@@ -1523,13 +1484,13 @@ final class PluginHostTests: XCTestCase {
         let mosaico = MosaicoLocalSettingsStore()
 
         let hexKey = String(repeating: "a", count: 64)
-        XCTAssertTrue(SpitiPluginKit.SpitiLocalStore.isValidNsec(hexKey))
-        XCTAssertTrue(SpitiPluginKit.SpitiLocalStore.isValidNsec(""))
-        XCTAssertFalse(SpitiPluginKit.SpitiLocalStore.isValidNsec("not-a-valid-key"))
-        XCTAssertTrue(SpitiPluginKit.SpitiLocalStore.isValidRelayURL("wss://nip29.f7z.io"))
-        XCTAssertTrue(SpitiPluginKit.SpitiLocalStore.isValidRelayURL("ws://localhost:7777"))
-        XCTAssertTrue(SpitiPluginKit.SpitiLocalStore.isValidRelayURL(""))
-        XCTAssertFalse(SpitiPluginKit.SpitiLocalStore.isValidRelayURL("https://example.com"))
+        XCTAssertTrue(SpitiExtensionPoints.SpitiLocalStore.isValidNsec(hexKey))
+        XCTAssertTrue(SpitiExtensionPoints.SpitiLocalStore.isValidNsec(""))
+        XCTAssertFalse(SpitiExtensionPoints.SpitiLocalStore.isValidNsec("not-a-valid-key"))
+        XCTAssertTrue(SpitiExtensionPoints.SpitiLocalStore.isValidRelayURL("wss://nip29.f7z.io"))
+        XCTAssertTrue(SpitiExtensionPoints.SpitiLocalStore.isValidRelayURL("ws://localhost:7777"))
+        XCTAssertTrue(SpitiExtensionPoints.SpitiLocalStore.isValidRelayURL(""))
+        XCTAssertFalse(SpitiExtensionPoints.SpitiLocalStore.isValidRelayURL("https://example.com"))
 
         var notifications = 0
         let observer = NotificationCenter.default.addObserver(
@@ -1560,7 +1521,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertNil(recordingClient.lastNsec)
 
         // NostrSettingsView mounts as a native grouped Form.
-        let legacyStore = SpitiPluginKit.SpitiLocalStore(defaults: defaults, secrets: SpitiPluginKit.InMemorySecretStorage())
+        let legacyStore = SpitiExtensionPoints.SpitiLocalStore(defaults: defaults, secrets: SpitiExtensionPoints.InMemorySecretStorage())
         let (window, controller) = hostInWindow(NavigationStack { NostrSettingsView(localStore: legacyStore) })
         defer { window.isHidden = true }
         var stack: [UIView] = [controller.view]
@@ -1642,7 +1603,7 @@ final class PluginHostTests: XCTestCase {
             role: "human"
         )
 
-        let question: SpitiPluginKit.CommandValue = .object([
+        let question: SpitiExtensionPoints.CommandValue = .object([
             "body": .string("When should we start the rollout?"),
             "question": .object(["options": .array([
                 .object(["wording": .string("Start Tuesday")]),
@@ -1731,8 +1692,8 @@ final class PluginHostTests: XCTestCase {
             $0.value.logicalPath == logicalPath
         }?.key)
         store.pluginHost.editor.focusEditorDecoration(
-            PluginScopedID(pluginID: "pad", id: first.id),
-            in: PluginEditorOrigin(registrationID: firstOrigin),
+            ScopedID(moduleID: "pad", id: first.id),
+            in: EditorOrigin(registrationID: firstOrigin),
             logicalPath: logicalPath
         )
         for _ in 0..<15 {
@@ -1767,7 +1728,7 @@ final class PluginHostTests: XCTestCase {
         capture(wideWindow, named: "Pad open question and margin dark")
 
         let initialBlock = try XCTUnwrap(store.pluginHost.anchoredBlocks(for: logicalPath).first)
-        let answer: SpitiPluginKit.CommandValue = .object(["entries": .array([.object([
+        let answer: SpitiExtensionPoints.CommandValue = .object(["entries": .array([.object([
             "thread_id": .string(initialBlock.block.id),
             "body": .string("Start Tuesday\n\n- **Checklist** is ready."),
             "answer": .object(["wording": .string("Start Tuesday")]),
@@ -1831,8 +1792,8 @@ final class PluginHostTests: XCTestCase {
             $0.value.logicalPath == logicalPath
         }?.key)
         store.pluginHost.editor.focusEditorDecoration(
-            PluginScopedID(pluginID: "pad", id: highlight.id),
-            in: PluginEditorOrigin(registrationID: highlightOrigin),
+            ScopedID(moduleID: "pad", id: highlight.id),
+            in: EditorOrigin(registrationID: highlightOrigin),
             logicalPath: logicalPath
         )
         for _ in 0..<20 {
@@ -2157,8 +2118,8 @@ final class PluginHostTests: XCTestCase {
         _ = store.pluginHost.editorDecorations(for: "/sample")
         _ = store.pluginHost.mentionEntities(query: "agent")
         _ = store.pluginHost.launcherCommands()
-        _ = store.pluginHost.pathOverflowActions(for: "note", logicalPath: "/sample")
-        _ = store.pluginHost.pathSettingsSections(for: "note", logicalPath: "/sample")
+        _ = store.pluginHost.pathOverflowActions(for: .note, logicalPath: "/sample")
+        _ = store.pluginHost.pathSettingsSections(for: .note, logicalPath: "/sample")
         let elapsed = ContinuousClock.now - start
 
         XCTAssertLessThan(
@@ -2169,61 +2130,52 @@ final class PluginHostTests: XCTestCase {
     }
 
     func testCapabilityProtocolHostDispatchAndLifecycle() throws {
-        // 1. Identity-only plugin exposes Settings and contributes nothing to optional capabilities.
-        final class IdentityOnlyPlugin: SpitiUIPlugin {
-            let pluginID = "identity-only"
-            let displayName = "Identity Only"
+        // 1. Identity-only module contributes nothing to optional extension points.
+        struct IdentityOnlyModule: SpitiModule {
+            let id = "identity-only"
+            func register(into host: ExtensionHost) {}
         }
 
         let identityHost = SpitiPluginHost(
-            uiPlugins: [IdentityOnlyPlugin()]
+            modules: [IdentityOnlyModule()]
         )
         XCTAssertTrue(identityHost.appSettingsEntries().isEmpty)
         XCTAssertNil(identityHost.makeResourceView(for: "any.kind", logicalPath: "/any"))
         XCTAssertNil(identityHost.makeMountEditorView(for: "identity-only", binding: nil, suggestedMountPath: "/m", onSave: { _ in }, onCancel: {}))
         XCTAssertEqual(identityHost.registeredFenceLanguages, [])
-        let noopBlockActions = PluginBlockActions(
-            updateSource: { _, _ in },
-            focus: PluginBlockFocusActions(
-                claimFocus: {},
-                releaseFocus: {},
-                exitFocus: { _ in },
-                requestBlockSelection: {}
-            )
-        )
+        let noopBlockActions = FencedBlockActions()
         XCTAssertNil(identityHost.makeBlockView(
-            input: PluginBlockInput(
+            input: FencedBlockInput(
                 language: "mosaico",
                 source: "",
                 noteLogicalPath: "/note",
                 isSelected: false,
                 isFocused: false,
-                allowsEditing: true,
-                focusRequest: nil
+                allowsEditing: true
             ),
             actions: noopBlockActions
         ))
         XCTAssertTrue(identityHost.mentionEntities(query: "").isEmpty)
         XCTAssertTrue(identityHost.launcherCommands().isEmpty)
-        XCTAssertTrue(identityHost.pathOverflowActions(for: PluginResourceKind.note, logicalPath: "/note").isEmpty)
-        XCTAssertTrue(identityHost.pathSettingsSections(for: PluginResourceKind.note, logicalPath: "/note").isEmpty)
+        XCTAssertTrue(identityHost.pathOverflowActions(for: .note, logicalPath: "/note").isEmpty)
+        XCTAssertTrue(identityHost.pathSettingsSections(for: .note, logicalPath: "/note").isEmpty)
         XCTAssertTrue(identityHost.editorDecorations(for: "/note").isEmpty)
         XCTAssertTrue(identityHost.editorSelectionActions(
-            for: PluginEditorSelection(logicalPath: "/note", utf16SourceRange: 0..<0, selectedText: "")
+            for: SpitiExtensionPoints.EditorSelection(logicalPath: "/note", utf16SourceRange: 0..<0, selectedText: "")
         ).isEmpty)
         XCTAssertNil(identityHost.editorAnnotationCard(
-            for: PluginScopedID(pluginID: "identity-only", id: "d1"),
+            for: ScopedID(moduleID: "identity-only", id: "d1"),
             logicalPath: "/note",
             isFocused: true,
             onDismiss: {}
         ))
         XCTAssertNil(identityHost.editorOverlayView(
-            for: PluginEditorOverlay(id: "o1", pluginID: "identity-only", logicalPath: "/note", anchorRange: 0..<0),
+            for: EditorOverlay(id: "o1", moduleID: "identity-only", logicalPath: "/note", anchorRange: 0..<0),
             onDismiss: {}
         ))
         XCTAssertTrue(identityHost.computedPropertyDescriptors.isEmpty)
 
-        // 2. Compiled plugins: mount editors resolve while disabled; enabled capabilities dispatch cleanly.
+        // 2. Compiled modules: mount editors and fenced blocks dispatch cleanly.
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-capability-dispatch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -2252,64 +2204,61 @@ final class PluginHostTests: XCTestCase {
                 onSave: { _ in },
                 onCancel: {}
             ),
-            "Pad does not conform to PluginMountEditorProviding"
+            "Pad does not register a mount editor"
         )
 
         XCTAssertNotNil(store.pluginHost.makeResourceView(for: "mosaico.channel", logicalPath: "/mosaico/channels/general"))
         XCTAssertEqual(store.pluginHost.registeredFenceLanguages, ["mosaico"])
         XCTAssertNotNil(store.pluginHost.makeBlockView(
-            input: PluginBlockInput(
+            input: FencedBlockInput(
                 language: "mosaico",
                 source: "",
                 noteLogicalPath: "/alpha",
                 isSelected: false,
                 isFocused: false,
-                allowsEditing: true,
-                focusRequest: nil
+                allowsEditing: true
             ),
             actions: noopBlockActions
         ))
 
-        // 3. Computed-property lifecycle invokes activation & cleanup callbacks and clears stored metadata on disable and detach.
-        final class LifecycleSpyPlugin: SpitiUIPlugin, PluginComputedPropertyProviding, PluginMentionProviding {
-            let pluginID = "mosaico"
-            let displayName = "Spy"
+        // 3. Computed-property lifecycle invokes activation & cleanup callbacks and clears stored metadata on detach.
+        final class LifecycleSpyModule: SpitiModule {
+            let id = "mosaico"
             var lifecycleEvents: [Bool] = []
             var mentionQueries: [String] = []
 
-            var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] {
-                [PluginComputedPropertyDescriptor(key: "spy:flag", label: "Spy Flag", kind: .boolean)]
-            }
-
-            func onComputedMetadataEvent(
-                _ event: PluginComputedMetadataEvent,
-                context: any PluginHostContext,
-                sink: PluginMetadataSink
-            ) {
-                switch event {
-                case .activated:
-                    lifecycleEvents.append(true)
-                    sink.patchMetadata(upserts: [
-                        "/alpha": [PluginNoteMetadataField(key: "spy:flag", label: "Spy Flag", value: "true")]
-                    ])
-                case .deactivated:
-                    lifecycleEvents.append(false)
-                case .bindingsChanged, .localConfigChanged:
-                    break
+            func register(into host: ExtensionHost) {
+                host.chrome.registerComputedProperties(
+                    moduleID: id,
+                    descriptors: [ComputedPropertyDescriptor(key: "spy:flag", label: "Spy Flag", kind: .boolean)],
+                    observedKeys: []
+                ) { [weak self] event, sink in
+                    guard let self else { return }
+                    switch event {
+                    case .activated:
+                        self.lifecycleEvents.append(true)
+                        sink.patchMetadata(upserts: [
+                            "/alpha": [NoteMetadataField(key: "spy:flag", label: "Spy Flag", value: "true")]
+                        ], removals: [])
+                    case .deactivated:
+                        self.lifecycleEvents.append(false)
+                    case .bindingsChanged, .localConfigChanged:
+                        break
+                    }
                 }
-            }
-
-            func mentionEntities(query: String, context: any PluginHostContext) -> [SpitiPluginKit.MentionEntity] {
-                mentionQueries.append(query)
-                return [
-                    SpitiPluginKit.MentionEntity(
-                        pluginID: pluginID,
-                        entityID: "e1",
-                        handle: "alpha-agent",
-                        displayName: "@alpha-agent",
-                        section: .permanent
-                    )
-                ]
+                host.editor.registerMentions { [weak self] query in
+                    guard let self else { return [] }
+                    self.mentionQueries.append(query)
+                    return [
+                        MentionEntity(
+                            moduleID: self.id,
+                            entityID: "e1",
+                            handle: "alpha-agent",
+                            displayName: "@alpha-agent",
+                            section: .permanent
+                        )
+                    ]
+                }
             }
         }
 
@@ -2322,8 +2271,8 @@ final class PluginHostTests: XCTestCase {
         try spyStore.notes.saveNote(path: "alpha.md", markdown: "# Alpha\n")
         try spyStore.reload()
 
-        let spy = LifecycleSpyPlugin()
-        let spyHost = SpitiPluginHost(store: spyStore, uiPlugins: [spy])
+        let spy = LifecycleSpyModule()
+        let spyHost = SpitiPluginHost(store: spyStore, modules: [spy])
         spyHost.attach(store: spyStore)
 
         XCTAssertEqual(spy.lifecycleEvents, [true])
@@ -2351,8 +2300,8 @@ final class PluginHostTests: XCTestCase {
         try FileManager.default.createDirectory(at: detachDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: detachDir) }
         var ephemeralStore: WorkspaceStore? = try WorkspaceStore(rootDirectory: detachDir)
-        let detachSpy = LifecycleSpyPlugin()
-        let detachHost = SpitiPluginHost(store: ephemeralStore, uiPlugins: [detachSpy])
+        let detachSpy = LifecycleSpyModule()
+        let detachHost = SpitiPluginHost(store: ephemeralStore, modules: [detachSpy])
         detachHost.attach(store: ephemeralStore!)
         XCTAssertEqual(detachSpy.lifecycleEvents, [true])
         ephemeralStore = nil
@@ -2537,17 +2486,19 @@ final class PluginHostTests: XCTestCase {
 
         // Duplicate create throws .noteAlreadyExists
         XCTAssertThrowsError(try ws.createNote(at: "/projects/alpha", content: "# Dup\n")) { error in
-            XCTAssertEqual(error as? PluginWorkspaceError, .noteAlreadyExists("/projects/alpha"))
+            XCTAssertEqual(error as? WorkspaceWriteError, .noteAlreadyExists("/projects/alpha"))
         }
 
         // Property set / remove + read-only system key rejection
         try ws.setNoteProperty(for: "/projects/alpha", key: "short-description", value: "First launch")
         XCTAssertEqual(ws.noteSummary(for: "/projects/alpha")?.properties["short-description"], "First launch")
         XCTAssertThrowsError(try ws.setNoteProperty(for: "/projects/alpha", key: "archived", value: "true")) { error in
-            if case .readOnlyPropertyKey = error as? PluginWorkspaceError {
+            if case .reservedKey = error as? NoteDocument.EditError {
+                // expected
+            } else if case .readOnlyPropertyKey = error as? WorkspaceWriteError {
                 // expected
             } else {
-                XCTFail("Expected readOnlyPropertyKey, got \(error)")
+                XCTFail("Expected readOnlyPropertyKey/reservedKey, got \(error)")
             }
         }
         try ws.removeNoteProperty(for: "/projects/alpha", key: "short-description")
@@ -2564,11 +2515,11 @@ final class PluginHostTests: XCTestCase {
         // Root has no backing note and cannot be archived; non-root can
         XCTAssertFalse(ws.canArchive("/"))
         XCTAssertThrowsError(try ws.setArchived(true, for: "/")) { error in
-            XCTAssertEqual(error as? PluginWorkspaceError, .noteNotFound("/"))
+            XCTAssertEqual(error as? WorkspaceWriteError, .noteNotFound("/"))
         }
         XCTAssertTrue(ws.canArchive("/projects/alpha"))
         try ws.setArchived(true, for: "/projects/alpha")
-        XCTAssertEqual(ws.noteSummary(for: "/projects/alpha")?.isArchived, true)
+        XCTAssertTrue(store.isArchived(path: "projects/alpha.md"))
 
         // Workspace mutations must not fire PluginHostContext.objectWillChange
         XCTAssertEqual(hostObjectWillChangeCount, 0)
@@ -2607,21 +2558,19 @@ final class PluginHostTests: XCTestCase {
     }
 
     func testPluginBlockProvidingDirectionalFocusFallbackAndUndo() throws {
-        final class InteractiveBlockPlugin: SpitiUIPlugin, PluginBlockProviding {
-            let pluginID = "interactive-test"
-            let displayName = "Interactive Test"
-            let registeredFenceLanguages: Set<String> = ["interactive"]
+        struct InteractiveBlockModule: SpitiModule {
+            let id = "interactive-test"
 
-            func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool {
-                allowsEditing && language == "interactive"
-            }
-
-            func makeBlockView(
-                input: PluginBlockInput,
-                actions: PluginBlockActions,
-                context: any PluginHostContext
-            ) -> AnyView? {
-                AnyView(Text(input.source))
+            func register(into host: ExtensionHost) {
+                host.editor.registerFencedBlock(
+                    languages: ["interactive"],
+                    acceptsFocus: { language, _, allowsEditing in
+                        allowsEditing && language == "interactive"
+                    },
+                    makeView: { input, _ in
+                        AnyView(Text(input.source))
+                    }
+                )
             }
         }
 
@@ -2631,7 +2580,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        let host = SpitiPluginHost(uiPlugins: [InteractiveBlockPlugin()])
+        let host = SpitiPluginHost(modules: [InteractiveBlockModule()])
 
         let markdown = "# Doc\n\nAbove\n\n```mosaico\nitem-1\n```\n\nBelow\n"
         store.edit("doc.md", text: markdown)
@@ -2676,7 +2625,7 @@ final class PluginHostTests: XCTestCase {
         session.focusPluginBlock(target: .fenced(blockID), edge: .start)
         XCTAssertEqual(session.selection, EditorSelection.pluginBlockFocus(.fenced(blockID)))
         XCTAssertFalse(session.pluginClaimedFocus)
-        XCTAssertEqual(session.pluginBlockFocusRequest(for: .fenced(blockID))?.edge, PluginBlockEdge.start)
+        XCTAssertEqual(session.pluginBlockFocusRequest(for: .fenced(blockID))?.direction, .down)
         XCTAssertFalse(session.handleResponderMove(direction: .right, extendingSelection: false))
         session.handleResponderEscape()
         XCTAssertEqual(session.selection, EditorSelection.atomicBlock(blockID: blockID))
@@ -2724,17 +2673,23 @@ final class PluginHostTests: XCTestCase {
         )
         try store.reload()
 
-        final class StubLinkPlugin: SpitiUIPlugin, PluginLinkPresentationProviding {
-            let pluginID = "stub-link"
+        final class StubLinkModule: SpitiModule {
+            let id = "stub-link"
             var resolvedTitle: String? = "Morning Brief"
-            func linkPresentation(for url: URL, context: any PluginHostContext) -> PluginLinkPresentation? {
-                guard url.scheme?.lowercased() == "tts29" else { return nil }
-                return PluginLinkPresentation(title: resolvedTitle, icon: .systemSymbol("waveform"))
+            func register(into host: ExtensionHost) {
+                host.urls.register(
+                    schemes: ["tts29"],
+                    resolve: { _ in .unhandled },
+                    linkPresentation: { [weak self] url in
+                        guard url.scheme?.lowercased() == "tts29" else { return nil }
+                        return LinkPresentation(title: self?.resolvedTitle, icon: .systemSymbol("waveform"))
+                    }
+                )
             }
         }
 
-        let plugin = StubLinkPlugin()
-        let customHost = SpitiPluginHost(store: store, uiPlugins: [plugin])
+        let plugin = StubLinkModule()
+        let customHost = SpitiPluginHost(store: store, modules: [plugin])
         store.pluginHost.attach(store: store)
 
         // Internal note with explicit emoji icon
@@ -2795,7 +2750,7 @@ final class PluginHostTests: XCTestCase {
             accentUIColor: .systemBlue,
             requestFocusToken: 0,
             workspaceRevisionTick: 0,
-            resolveLinkPresentation: { _ in PluginLinkPresentation(title: "Books", icon: .text("📚")) },
+            resolveLinkPresentation: { _ in LinkPresentation(title: "Books", icon: .text("📚")) },
             onFocusChanged: { _ in },
             onActiveStateChanged: { _ in },
             onOpenLink: { _ in },
@@ -2839,7 +2794,7 @@ final class PluginHostTests: XCTestCase {
             return XCTFail("Expected link node")
         }
         let resolved = LinkPresentationTitle.resolve(
-            presentation: PluginLinkPresentation(title: "Morning Brief", icon: .systemSymbol("waveform")),
+            presentation: LinkPresentation(title: "Morning Brief", icon: .systemSymbol("waveform")),
             usesWikilink: usesWikilink,
             alias: alias,
             label: label,
@@ -3069,31 +3024,30 @@ final class PluginHostTests: XCTestCase {
 
     func testSidebarAccessoryLifecycleAndHostScopingAndShutdown() throws {
         @MainActor
-        final class FakeAccessoryPlugin: SpitiUIPlugin, PluginSidebarAccessoryProviding {
-            let pluginID = "fake-audio"
-            let displayName = "Fake Audio"
+        final class FakeAccessoryModule: SpitiModule {
+            let id = "fake-audio"
             var activeHistory: [Bool] = []
-            var currentSink: PluginSidebarAccessorySink?
+            var currentSink: SidebarAccessorySink?
 
-            func onSidebarAccessoryLifecycleChanged(
-                active: Bool,
-                context: any PluginHostContext,
-                sink: PluginSidebarAccessorySink
-            ) {
-                activeHistory.append(active)
-                currentSink = active ? sink : nil
-                if active {
-                    sink.replaceAccessories([
-                        PluginSidebarAccessory(
-                            id: "miniplayer",
-                            title: "Now Playing",
-                            subtitle: "Episode 1",
-                            icon: .systemSymbol("waveform"),
-                            progress: 0.5
-                        ),
-                    ])
-                } else {
-                    sink.replaceAccessories([])
+            func register(into host: ExtensionHost) {
+                guard host.sidebarAccessoriesEnabled else { return }
+                host.chrome.registerSidebarAccessory(moduleID: id) { [weak self] active, sink in
+                    guard let self else { return }
+                    self.activeHistory.append(active)
+                    self.currentSink = active ? sink : nil
+                    if active {
+                        sink.replaceAccessories([
+                            SidebarAccessory(
+                                id: "miniplayer",
+                                title: "Now Playing",
+                                subtitle: "Episode 1",
+                                icon: .systemSymbol("waveform"),
+                                progress: 0.5
+                            ),
+                        ])
+                    } else {
+                        sink.replaceAccessories([])
+                    }
                 }
             }
         }
@@ -3103,22 +3057,22 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
 
-        // Disabled host never activates plugin lifecycle even when an observer mounts.
-        let disabledPlugin = FakeAccessoryPlugin()
+        // Disabled host never activates module lifecycle even when an observer mounts.
+        let disabledPlugin = FakeAccessoryModule()
         let disabledHost = SpitiPluginHost(
             store: store,
-            uiPlugins: [disabledPlugin],
+            modules: [disabledPlugin],
             sidebarAccessoriesEnabled: false
         )
         disabledHost.acquireSidebarAccessoryObserver()
         XCTAssertTrue(disabledPlugin.activeHistory.isEmpty)
         XCTAssertTrue(disabledHost.sidebarAccessoriesSubject.value.isEmpty)
 
-        // Enabled host activates on first observer mount, scopes IDs by pluginID, and tears down on shutdown.
-        let plugin = FakeAccessoryPlugin()
+        // Enabled host activates on first observer mount, scopes IDs by moduleID, and tears down on shutdown.
+        let plugin = FakeAccessoryModule()
         let host = SpitiPluginHost(
             store: store,
-            uiPlugins: [plugin],
+            modules: [plugin],
             sidebarAccessoriesEnabled: true
         )
         XCTAssertTrue(plugin.activeHistory.isEmpty)
@@ -3127,7 +3081,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(host.sidebarAccessoriesSubject.value.count, 1)
         XCTAssertEqual(
             host.sidebarAccessoriesSubject.value.first?.id,
-            PluginScopedID(pluginID: "fake-audio", id: "miniplayer")
+            ScopedID(moduleID: "fake-audio", id: "miniplayer")
         )
 
         host.shutdown()
@@ -3151,9 +3105,9 @@ final class PluginHostTests: XCTestCase {
         try store.reload()
 
         var hostObjectWillChangeCount = 0
-        var alphaMosaicoChanges: [PluginNoteDataChange] = []
-        var alphaPadChanges: [PluginNoteDataChange] = []
-        var betaAnyChanges: [PluginNoteDataChange] = []
+        var alphaMosaicoChanges: [NoteDataChange] = []
+        var alphaPadChanges: [NoteDataChange] = []
+        var betaAnyChanges: [NoteDataChange] = []
         var alphaDocRevs: [Int] = []
         var betaDocRevs: [Int] = []
         var invalidatedDecoPaths: [String?] = []
@@ -3203,7 +3157,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(hostObjectWillChangeCount, 0, "invokeNoteAction must never fire SpitiPluginHost.objectWillChange")
         XCTAssertEqual(alphaMosaicoChanges.count, 1)
         XCTAssertEqual(alphaMosaicoChanges[0].logicalPath, "/alpha")
-        XCTAssertEqual(alphaMosaicoChanges[0].pluginID, "mosaico")
+        XCTAssertEqual(alphaMosaicoChanges[0].moduleID, "mosaico")
         XCTAssertTrue(alphaPadChanges.isEmpty, "Mosaico mutation must not notify pad-filtered subscriber")
         XCTAssertTrue(betaAnyChanges.isEmpty, "/alpha mutation must not notify /beta subscriber")
         XCTAssertEqual(alphaDocRevs.count, 1)
@@ -3331,7 +3285,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(store.pluginHost.noteData.dataRevision(for: "/beta"), betaDataRev0)
         XCTAssertEqual(decorations.count, 1)
         let decoration = try XCTUnwrap(decorations.first)
-        XCTAssertEqual(decoration.pluginID, "pad")
+        XCTAssertEqual(decoration.moduleID, "pad")
         XCTAssertEqual(decoration.utf16SourceRange, range.location..<NSMaxRange(range))
     }
 
@@ -3426,4 +3380,120 @@ final class PluginHostTests: XCTestCase {
         }
         XCTAssertNil(weakNotes, "Cancelling all push subscriptions must release LocalNotes without leaking Arc")
     }
+}
+
+@MainActor
+private struct TestNoteDataAdapter {
+    let host: SpitiPluginHost
+
+    func observeReview(for logicalPath: String) -> NoteReviewObservation {
+        host.extensionHost.services.store.observeNoteReview(for: logicalPath)
+    }
+
+    func dataRevision(for logicalPath: String) -> Int {
+        host.noteDataRevision(for: logicalPath)
+    }
+
+    func documentRevision(for logicalPath: String) -> Int {
+        host.documentRevision(for: logicalPath)
+    }
+
+    func changes(for logicalPath: String, pluginID: String? = nil) -> AnyPublisher<NoteDataChange, Never> {
+        let target = CanonicalLogicalPath(logicalPath).rawValue
+        let normalized = pluginID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return host.noteDataChangeSubject
+            .filter { change in
+                guard change.logicalPath == nil || change.logicalPath == target else { return false }
+                if let filter = normalized, !filter.isEmpty {
+                    return change.moduleID == nil || change.moduleID == filter
+                }
+                return true
+            }
+            .eraseToAnyPublisher()
+    }
+
+    func documentChanges(for logicalPath: String) -> AnyPublisher<Int, Never> {
+        let target = CanonicalLogicalPath(logicalPath).rawValue
+        let dataEvents = host.noteDataChangeSubject
+            .filter { $0.logicalPath == nil || $0.logicalPath == target }
+            .map { _ in () }
+        let contentEvents = host.noteContentChangeSubject
+            .filter { $0 == nil || $0 == target }
+            .map { _ in () }
+        return Publishers.Merge(dataEvents, contentEvents)
+            .compactMap { [weak host] _ in host?.documentRevision(for: target) }
+            .eraseToAnyPublisher()
+    }
+
+    @discardableResult
+    func invokeNoteAction<Payload: Encodable, ResultType: Decodable & Sendable>(
+        for logicalPath: String,
+        pluginID: String,
+        actionID: String,
+        payload: Payload,
+        author: String,
+        role: String,
+        invocationContext: CommandValue? = nil,
+        returning: ResultType.Type
+    ) async throws -> ResultType {
+        let json = try await invokeNoteAction(
+            for: logicalPath,
+            pluginID: pluginID,
+            actionID: actionID,
+            payload: payload,
+            author: author,
+            role: role,
+            invocationContext: invocationContext
+        )
+        return try JSONDecoder().decode(ResultType.self, from: Data(json.utf8))
+    }
+
+    @discardableResult
+    func invokeNoteAction<Payload: Encodable>(
+        for logicalPath: String,
+        pluginID: String,
+        actionID: String,
+        payload: Payload,
+        author: String,
+        role: String,
+        invocationContext: CommandValue? = nil
+    ) async throws -> String {
+        guard let peer = host.hostStore?.notes else {
+            throw WorkspaceWriteError.saveFailed("Workspace unavailable")
+        }
+        let payloadData = try JSONEncoder().encode(payload)
+        let payloadJSON = String(decoding: payloadData, as: UTF8.self)
+        let contextJSON: String? = try invocationContext.map {
+            String(decoding: try JSONEncoder().encode($0), as: UTF8.self)
+        }
+        let res = try await BlockingFFIRunner.call {
+            try peer.invokePluginNoteAction(
+                logicalPath: logicalPath,
+                pluginId: pluginID,
+                actionId: actionID,
+                payloadJson: payloadJSON,
+                author: author,
+                role: role,
+                invocationContextJson: contextJSON
+            )
+        }
+        if res.didMutate, !res.journaled, let store = host.hostStore, store.notes === peer {
+            var targetStoragePaths = Set(res.updatedProperties.map(\.storagePath))
+            if let resolved = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) {
+                targetStoragePaths.insert(resolved)
+            }
+            if !targetStoragePaths.isEmpty {
+                store.applyPersistedPluginPropertyDelta(
+                    storagePaths: targetStoragePaths,
+                    updatedProperties: res.updatedProperties
+                )
+            }
+            host.notifyScopedNoteDataMutation(logicalPath: logicalPath, pluginID: pluginID)
+        }
+        return res.payloadJson
+    }
+}
+
+private extension SpitiPluginHost {
+    var noteData: TestNoteDataAdapter { TestNoteDataAdapter(host: self) }
 }

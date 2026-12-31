@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest
@@ -171,10 +171,10 @@ final class MarkdownBlockRendererTests: XCTestCase {
                 accentColor: .orange,
                 resolveLinkPresentation: { target in
                     guard let entry = entries[target] else { return nil }
-                    return PluginLinkPresentation(
+                    return LinkPresentation(
                         title: entry.title,
                         subtitle: entry.shortDescription,
-                        icon: entry.icon.map(PluginIcon.text)
+                        icon: entry.icon.map(ExtensionIcon.text)
                     )
                 },
                 onOpenLink: { _, _ in }

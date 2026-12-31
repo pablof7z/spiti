@@ -1,6 +1,6 @@
 import Foundation
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import XCTest
 @testable import Spiti
 

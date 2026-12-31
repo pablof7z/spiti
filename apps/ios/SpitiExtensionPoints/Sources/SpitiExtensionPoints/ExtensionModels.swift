@@ -20,20 +20,33 @@ public struct ScopedID: Hashable, Codable, Sendable {
 /// Icon contributed by a module for panes, links, sidebar accessories, or commands.
 public enum ExtensionIcon: Equatable, Hashable, Sendable {
     case systemSymbol(String)
+    case text(String)
     #if canImport(UIKit)
     case image(cacheKey: String, image: UIImage)
     #endif
+
+    public var cacheKey: String {
+        switch self {
+        case .systemSymbol(let name): return "sf:\(name)"
+        case .text(let value): return "txt:\(value)"
+        #if canImport(UIKit)
+        case .image(let key, _): return "img:\(key)"
+        #endif
+        }
+    }
 
     public static func == (lhs: ExtensionIcon, rhs: ExtensionIcon) -> Bool {
         switch (lhs, rhs) {
         case (.systemSymbol(let a), .systemSymbol(let b)):
             return a == b
+        case (.text(let a), .text(let b)):
+            return a == b
         #if canImport(UIKit)
         case (.image(let a, _), .image(let b, _)):
             return a == b
+        #endif
         default:
             return false
-        #endif
         }
     }
 
@@ -42,9 +55,12 @@ public enum ExtensionIcon: Equatable, Hashable, Sendable {
         case .systemSymbol(let name):
             hasher.combine(0)
             hasher.combine(name)
+        case .text(let value):
+            hasher.combine(1)
+            hasher.combine(value)
         #if canImport(UIKit)
         case .image(let key, _):
-            hasher.combine(1)
+            hasher.combine(2)
             hasher.combine(key)
         #endif
         }
@@ -84,6 +100,7 @@ public struct MountPoint: Identifiable, Equatable, Hashable, Sendable {
     public let moduleID: String
     public let logicalPath: String
     public let parentLogicalPath: String
+    public let title: String
     public let available: Bool
 
     public init(
@@ -91,20 +108,26 @@ public struct MountPoint: Identifiable, Equatable, Hashable, Sendable {
         moduleID: String,
         logicalPath: String,
         parentLogicalPath: String? = nil,
+        title: String? = nil,
         available: Bool = true
     ) {
         self.id = id
         self.moduleID = moduleID
         self.logicalPath = logicalPath
+        let trimmed = logicalPath.hasSuffix("/") ? String(logicalPath.dropLast()) : logicalPath
         if let parentLogicalPath {
             self.parentLogicalPath = parentLogicalPath
         } else {
-            let trimmed = logicalPath.hasSuffix("/") ? String(logicalPath.dropLast()) : logicalPath
             if let slash = trimmed.lastIndex(of: "/"), slash != trimmed.startIndex {
                 self.parentLogicalPath = String(trimmed[..<slash])
             } else {
                 self.parentLogicalPath = "/"
             }
+        }
+        if let title, !title.isEmpty {
+            self.title = title
+        } else {
+            self.title = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
         }
         self.available = available
     }
@@ -245,6 +268,14 @@ public enum EditorDecorationTone: String, Equatable, Hashable, Codable, Sendable
     case yellow
     case secondary
     case accent
+
+    public var color: Color {
+        switch self {
+        case .yellow: return .yellow
+        case .secondary: return .secondary
+        case .accent: return .accentColor
+        }
+    }
 }
 
 public enum EditorDecorationStyle: Equatable, Hashable, Sendable {
@@ -523,6 +554,13 @@ public struct FencedBlockActions {
 public enum MentionSection: String, Equatable, Hashable, Codable, Sendable {
     case activeEphemeral
     case permanent
+
+    public var title: String {
+        switch self {
+        case .activeEphemeral: return "Active Agents"
+        case .permanent: return "Permanent Agents"
+        }
+    }
 }
 
 public struct MentionEntity: Identifiable, Equatable, Hashable, Sendable {
@@ -534,6 +572,10 @@ public struct MentionEntity: Identifiable, Equatable, Hashable, Sendable {
     public let section: MentionSection
     public let statusText: String?
     public let statusTone: VirtualStatusTone
+
+    public var referenceURI: String {
+        "spiti-entity:\(moduleID):\(entityID)"
+    }
 
     public init(
         moduleID: String,

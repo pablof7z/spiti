@@ -1,11 +1,11 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 @MainActor
 @Observable
 final class MountedPluginEditor {
     private(set) var registrationID = UUID()
-    var origin: PluginEditorOrigin { PluginEditorOrigin(registrationID: registrationID) }
+    var origin: EditorOrigin { EditorOrigin(registrationID: registrationID) }
     func retire() {
         registrationID = UUID()
         latest = nil
@@ -13,7 +13,7 @@ final class MountedPluginEditor {
         selectedBodyOffset = nil
     }
     let overlayDismiss = EditorOverlayDismissTracker()
-    @ObservationIgnored var latest: PluginEditorSelection?
+    @ObservationIgnored var latest: SpitiExtensionPoints.EditorSelection?
     @ObservationIgnored var selectedSource: String?
     @ObservationIgnored var selectedBodyOffset: Int?
     @ObservationIgnored var bodyOffset: Int = 0
@@ -22,7 +22,7 @@ final class MountedPluginEditor {
 
 
 extension SegmentedNoteEditor {
-    func setPluginToolbarMode(_ nextMode: PluginScopedID?, logicalNotePath: String) {
+    func setPluginToolbarMode(_ nextMode: ScopedID?, logicalNotePath: String) {
         let effectiveNext = isDraft ? nil : nextMode
         let previous = toolbarModeState.activeMode
         if previous == effectiveNext {
@@ -46,10 +46,10 @@ extension SegmentedNoteEditor {
 
     func certifiedPlacements<Item>(
         _ items: [Item],
-        basis: KeyPath<Item, PluginEditorSourceBasis?>
+        basis: KeyPath<Item, EditorSourceBasis?>
     ) -> [Item] {
         let displayed = session.canUsePluginSelectionOffsets ? path.flatMap { store.markdown[$0] } : nil
-        var results: [PluginEditorSourceBasis: Bool] = [:]
+        var results: [EditorSourceBasis: Bool] = [:]
         return items.filter { item in
             guard let source = item[keyPath: basis] else { return true }
             if let matches = results[source] { return matches }
@@ -83,7 +83,7 @@ extension SegmentedNoteEditor {
                 canFocusDecoration: { key in
                     let decorations = store.pluginHost.editorDecorations(for: logicalNotePath)
                     return certifiedPlacements(decorations, basis: \.sourceBasis).contains {
-                        $0.pluginID == key.pluginID && $0.id == key.id
+                        $0.moduleID == key.moduleID && $0.id == key.id
                     }
                 },
                 selectionProvider: {

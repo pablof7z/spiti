@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import XCTest
 @testable import Spiti
@@ -49,14 +49,16 @@ final class WorkspaceNavigatorTests: XCTestCase {
 
     func testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen() throws {
         let url = try XCTUnwrap(URL(string: "app-item://synthetic-updates/one"))
-        let pane = PluginURLPane(
-            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "update", title: "Update", systemImage: "link"),
+        let pane = ResolvedPluginURLPane(
+            descriptor: PaneDescriptor(kind: "test.update", title: "Update", systemImage: "link", payloadJSON: "{}"),
             actionTitle: "Open Update",
             capabilities: .allPaneTargets(default: .newTab)
         )
-        let resolved = try XCTUnwrap(WorkspaceNavigator.resolveURL(url.absoluteString) { _ in .pane(pane) })
+        let resolved = try XCTUnwrap(WorkspaceNavigator.resolveURL(url.absoluteString) { _ in
+            .pane(descriptor: pane.descriptor, actionTitle: pane.actionTitle, capabilities: pane.capabilities)
+        })
         var dispatched: [URL] = []
-        var opened: [PluginURLPane] = []
+        var opened: [ResolvedPluginURLPane] = []
         let system = OpenURLAction { dispatched.append($0); return .handled }
 
         WorkspaceNavigator.openResolvedURL(resolved, openURL: system, openPluginPane: { opened.append($0) })
@@ -481,13 +483,12 @@ final class WorkspaceNavigatorTests: XCTestCase {
         MacKeyModifiers.hardwareModifierProvider = { [] }
         MacKeyModifiers.clear()
 
-        struct FixturePayload: Codable, Sendable {
+        struct FixturePayload: PanePayload {
+            static let paneKind = "fixture.player"
             let itemID: String
         }
-        let pane = PluginURLPane(
-            descriptor: PluginPaneDescriptor(
-                pluginID: "fixture",
-                paneKind: "player",
+        let pane = ResolvedPluginURLPane(
+            descriptor: try PaneDescriptor(
                 payload: FixturePayload(itemID: "abc"),
                 title: "Fixture Item",
                 systemImage: "waveform"

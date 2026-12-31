@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 struct WorkspaceSplitView: View {
@@ -511,7 +511,7 @@ struct WorkspaceSplitView: View {
                     }
             }
         }
-        .environment(\.pluginNavigation, paneNavBox)
+        .environment(\.extensionNavigation, paneNavBox)
         .environment(\.workspaceRunPinnedCommand, onRunPinnedCommand.map { handler in
             { resolved, notePath in handler(resolved, notePath, nil) }
         })

@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest
@@ -1944,7 +1944,7 @@ final class KanbanTests: XCTestCase {
     }
 
     func testInsertKanbanColumnCommandIsRegistered() {
-        let def = CommandRegistry.definition(for: .command(id: CommandID.insertKanbanColumn))
+        let def = Spiti.CommandRegistry.definition(for: .command(id: CommandID.insertKanbanColumn))
         XCTAssertNotNil(def)
         XCTAssertEqual(def?.title, "Insert Kanban Column")
     }

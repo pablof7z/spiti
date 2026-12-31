@@ -1,5 +1,5 @@
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Immutable snapshot captured when opening Path Settings on a virtual plugin path
@@ -48,7 +48,7 @@ struct WorkspacePluginContentView: View {
         )
         let capabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
         let pluginActions = state.available
-            ? pluginHost.pathOverflowActions(for: state.resourceKind, logicalPath: state.resolvedPath)
+            ? pluginHost.pathOverflowActions(for: .virtual(state.resourceKind), logicalPath: state.resolvedPath)
             : []
         let focusNode = WorkspaceSidebarTree.node(forLogicalPath: state.resolvedPath, in: store.sidebarTree)
         let headerTitle = focusNode?.title ?? state.displayTitle
@@ -101,7 +101,7 @@ struct WorkspacePluginContentView: View {
                     displayTitle: item.displayTitle
                 )
                 let pluginSections = item.available
-                    ? pluginHost.pathSettingsSections(for: item.resourceKind, logicalPath: item.resolvedPath)
+                    ? pluginHost.pathSettingsSections(for: .virtual(item.resourceKind), logicalPath: item.resolvedPath)
                         .map { PathSettingsSectionItem(pluginSection: $0) }
                     : []
                 PathSettingsSheet(
@@ -123,7 +123,11 @@ struct WorkspacePluginContentView: View {
             if let view = pluginHost.makeResourceView(for: resourceKind, logicalPath: resolvedPath) {
                 view
             } else {
-                PluginPlainTextFallbackView(logicalPath: resolvedPath, host: pluginHost)
+                ContentUnavailableView(
+                    "Unsupported Resource",
+                    systemImage: "doc.questionmark",
+                    description: Text("No view is registered for `\(resourceKind)` at `\(resolvedPath)`.")
+                )
             }
         case .unavailablePlugin(let pluginID, _, let resolvedPath):
             UnavailablePluginView(

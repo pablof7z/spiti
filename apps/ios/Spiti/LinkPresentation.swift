@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -6,7 +6,7 @@ import UIKit
 
 enum LinkPresentationTitle {
     static func resolve(
-        presentation: PluginLinkPresentation?,
+        presentation: LinkPresentation?,
         usesWikilink: Bool,
         alias: String?,
         label: String,
@@ -43,7 +43,7 @@ enum LinkPresentationTitle {
 // MARK: - Shared Spiti Brand Icon
 
 enum SpitiBrandIcon {
-    static var linkIcon: PluginIcon? {
+    static var linkIcon: ExtensionIcon? {
         guard let image = UIImage(named: "AppLogo") else { return nil }
         return .image(cacheKey: "spiti-app-logo", image: image)
     }
@@ -285,7 +285,7 @@ struct InlinePillSurface: Equatable {
 // MARK: - Inline Link Icon Attachment (UIKit Prose Editor)
 
 final class InlineLinkIconAttachment: NSTextAttachment {
-    let icon: PluginIcon
+    let icon: ExtensionIcon
     let metrics: InlinePillMetrics
     let tintColor: UIColor
     let interfaceStyle: UIUserInterfaceStyle
@@ -296,7 +296,7 @@ final class InlineLinkIconAttachment: NSTextAttachment {
     private let resolvedTintRGBA: (CGFloat, CGFloat, CGFloat, CGFloat)
 
     init(
-        icon: PluginIcon,
+        icon: ExtensionIcon,
         font: UIFont,
         tintColor: UIColor,
         traitCollection: UITraitCollection = .current
@@ -370,7 +370,7 @@ final class InlineLinkIconAttachment: NSTextAttachment {
     }
 
     private static func renderImage(
-        icon: PluginIcon,
+        icon: ExtensionIcon,
         metrics: InlinePillMetrics,
         tintColor: UIColor,
         traitCollection: UITraitCollection
@@ -440,7 +440,7 @@ final class InlineLinkIconAttachment: NSTextAttachment {
 
 // MARK: - SwiftUI Icon Rendering Helper
 
-extension PluginIcon {
+extension ExtensionIcon {
     @ViewBuilder
     func swiftUIIconView(size: CGFloat, cornerRadius: CGFloat = 4) -> some View {
         switch self {

@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 #if targetEnvironment(macCatalyst)
@@ -187,8 +187,8 @@ struct SidebarAccessoriesHostView: View {
     let pluginHost: SpitiPluginHost
     let onHeightChange: (CGFloat) -> Void
 
-    @Environment(\.pluginNavigation) private var pluginNavigation
-    @State private var accessories: [HostSidebarAccessory] = []
+    @Environment(\.extensionNavigation) private var extensionNavigation
+    @State private var accessories: [ScopedSidebarAccessory] = []
 
     var body: some View {
         Group {
@@ -198,8 +198,13 @@ struct SidebarAccessoriesHostView: View {
                         SidebarAccessoryCardView(
                             accessory: item.accessory,
                             onPrimaryTap: {
-                                if let target = item.accessory.primaryTarget {
-                                    pluginNavigation.openPluginTarget(target, disposition: nil, revealIfOpen: true)
+                                if let descriptor = item.accessory.primaryDescriptor {
+                                    extensionNavigation.openPane(
+                                        descriptor,
+                                        capabilities: item.accessory.primaryCapabilities,
+                                        disposition: nil,
+                                        revealIfOpen: true
+                                    )
                                 }
                             }
                         )
@@ -231,9 +236,9 @@ struct SidebarAccessoriesHostView: View {
 }
 
 struct SidebarAccessoryCardView: View {
-    let accessory: PluginSidebarAccessory
+    let accessory: SidebarAccessory
     let onPrimaryTap: () -> Void
-    @Environment(\.pluginNavigation) private var pluginNavigation
+    @Environment(\.extensionNavigation) private var extensionNavigation
 
     var body: some View {
         let primaryButton = Button(action: onPrimaryTap) {
@@ -256,17 +261,17 @@ struct SidebarAccessoryCardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(accessory.primaryTarget == nil)
+        .disabled(accessory.primaryDescriptor == nil)
 
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                if let target = accessory.primaryTarget {
+                if let descriptor = accessory.primaryDescriptor {
                     primaryButton
                         .navigationHoverTarget(
                             NavigationHoverTarget.pluginTarget(
                                 id: "sidebar-accessory-\(accessory.id)",
                                 title: accessory.title,
-                                capabilities: target.capabilities,
+                                capabilities: accessory.primaryCapabilities,
                                 surface: .sidebar,
                                 visibility: .modifiersOnly
                             )
@@ -275,10 +280,11 @@ struct SidebarAccessoryCardView: View {
                             OpenDispositionContextMenuButtons(
                                 dispositions: [.splitRight, .splitDown, .newTab, .newWindow],
                                 surface: .sidebar,
-                                capabilities: target.capabilities
+                                capabilities: accessory.primaryCapabilities
                             ) { disposition in
-                                pluginNavigation.openPluginTarget(
-                                    target,
+                                extensionNavigation.openPane(
+                                    descriptor,
+                                    capabilities: accessory.primaryCapabilities,
                                     disposition: disposition,
                                     revealIfOpen: false
                                 )

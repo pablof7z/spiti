@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -6,7 +6,7 @@ import UIKit
 struct MarkdownBlockRenderContext {
     let appearance: AppearanceSettings
     let accentColor: Color
-    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
+    let resolveLinkPresentation: (String) -> LinkPresentation?
     var resolveHoverTarget: ((String, String) -> NavigationHoverTarget)? = nil
     let onOpenLink: (String, Disposition?) -> Void
 }
@@ -778,7 +778,7 @@ private struct ResolvedMarkdownCard {
     let target: String
     let title: String
     let subtitle: String?
-    let icon: PluginIcon?
+    let icon: ExtensionIcon?
     let isExternal: Bool
     let accentColor: CardColorSpec?
 }

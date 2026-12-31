@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Stable identity for one displayed slice of a `.prose` `SegmentedBlock`.
 /// Unsplit prose always uses `sliceIndex == 0` so SwiftUI identity stays stable
@@ -73,7 +73,7 @@ struct ProseSliceItem: Identifiable, Equatable, Hashable {
 
 /// Body-relative anchored virtual block prepared for `EditorDisplayProjection`.
 struct BodyAnchoredBlock: Equatable, Hashable, Sendable {
-    let hostBlock: HostAnchoredBlock
+    let hostBlock: ScopedAnchoredBlock
     /// Clamped body-relative UTF-16 lookup offset (already adjusted by `bodySourceOffsetUTF16`
     /// and `upperBound - 1` for non-empty ranges).
     let bodyLookupOffsetUTF16: Int
@@ -209,8 +209,8 @@ enum EditorDisplayProjection {
             if lhs.hostBlock.block.sortOrder != rhs.hostBlock.block.sortOrder {
                 return lhs.hostBlock.block.sortOrder < rhs.hostBlock.block.sortOrder
             }
-            if lhs.hostBlock.id.pluginID != rhs.hostBlock.id.pluginID {
-                return lhs.hostBlock.id.pluginID < rhs.hostBlock.id.pluginID
+            if lhs.hostBlock.id.moduleID != rhs.hostBlock.id.moduleID {
+                return lhs.hostBlock.id.moduleID < rhs.hostBlock.id.moduleID
             }
             return lhs.hostBlock.id.id < rhs.hostBlock.id.id
         }
@@ -219,8 +219,8 @@ enum EditorDisplayProjection {
         // Index block source ranges ONCE in O(B) and resolve each anchor in O(log B).
         // Parse top-level CommonMark ranges at most ONCE per prose block that actually has anchors
         // (and skip parsing completely when the prose block's slice geometry is frozen).
-        var anchoredAfterBlock: [Int: [HostAnchoredBlock]] = [:]
-        var proseBoundariesByBlockIndex: [Int: [Int: [HostAnchoredBlock]]] = [:]
+        var anchoredAfterBlock: [Int: [ScopedAnchoredBlock]] = [:]
+        var proseBoundariesByBlockIndex: [Int: [Int: [ScopedAnchoredBlock]]] = [:]
         var cachedTopRangesByBlockID: [UUID: [NSRange]] = [:]
 
         if !blocks.isEmpty && !sortedAnchored.isEmpty {
@@ -289,7 +289,7 @@ enum EditorDisplayProjection {
                 resolvedSliceLayouts[blockID] = layout
 
                 // Attach each anchored block in this prose block to the slice whose end is >= its boundary (O(N+M) two-pointer).
-                var anchoredAfterSlice: [Int: [HostAnchoredBlock]] = [:]
+                var anchoredAfterSlice: [Int: [ScopedAnchoredBlock]] = [:]
                 var scanSliceIdx = 0
                 for (boundary, hostBlocks) in boundaryMap.sorted(by: { $0.key < $1.key }) {
                     while scanSliceIdx + 1 < layout.slices.count

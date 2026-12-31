@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Step 1 of the Properties filter flow: lets the user search existing frontmatter property keys

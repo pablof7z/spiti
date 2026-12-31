@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Unified dispatch request emitted by `LauncherView.onDispatch`.
 enum LauncherDispatchRequest: Sendable {

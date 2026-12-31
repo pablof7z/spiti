@@ -1,7 +1,7 @@
 #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
 import Foundation
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SpitiPadPlugin
 import UIKit
 
@@ -61,13 +61,17 @@ enum PadReviewFixture {
             ("Sed ut perspiciatis", "This is a comment on paragraph three.", "Pablo", "human"),
             ("Below the fold highlighted target", "Scrolled comment below the fold.", "Pablo", "human"),
         ]
+        let padStore = PadStoreBridge(store: store.notes.padStore(), host: store.pluginHost)
         for (needle, body, author, role) in padSeeds {
             let range = ns.range(of: needle)
             guard range.location != NSNotFound else { continue }
-            let payload = PadCreateSeedPayload(body: body, utf16_start: range.location, utf16_end: NSMaxRange(range))
-            try? await store.pluginHost.noteData.invokeNoteAction(
-                for: "/tests/pad-tests/test-1", pluginID: padID, actionID: "create",
-                payload: payload, author: author, role: role, invocationContext: nil
+            _ = try? await padStore.createThread(
+                logicalPath: "/tests/pad-tests/test-1",
+                utf16Start: UInt32(range.location),
+                utf16End: UInt32(NSMaxRange(range)),
+                body: body,
+                author: author,
+                role: role
             )
         }
         store.pluginHost.notifyScopedNoteDataMutation(logicalPath: "/tests/pad-tests/test-1", pluginID: padID)
@@ -100,20 +104,19 @@ enum PadReviewFixture {
         }
         let reviewText = reviewMarkdown as NSString
         let commentPassage = reviewText.range(of: "everyone on the team")
-        try? await store.pluginHost.noteData.invokeNoteAction(
-            for: reviewPath, pluginID: padID, actionID: "create",
-            payload: PadCreateSeedPayload(
-                body: "Please include the handoff details.",
-                utf16_start: commentPassage.location, utf16_end: NSMaxRange(commentPassage)
-            ),
-            author: "Reviewer", role: "human"
+        _ = try? await padStore.createThread(
+            logicalPath: reviewPath,
+            utf16Start: UInt32(commentPassage.location),
+            utf16End: UInt32(NSMaxRange(commentPassage)),
+            body: "Please include the handoff details.",
+            author: "Reviewer",
+            role: "human"
         )
-        if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_FAIL_FIRST_SEND"] == "1",
-           let bridge = store.pluginHost.noteData as? SpitiPluginNoteDataBridge {
-            bridge.beforeAction = { [weak bridge] path, pluginID, actionID in
-                guard path == reviewPath, pluginID == padID, actionID == "commit-review" else { return }
-                bridge?.beforeAction = nil
-                throw PluginNoteActionRejection(detail: "The workspace couldn’t save replies. Try again.")
+        if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_FAIL_FIRST_SEND"] == "1" {
+            PadStoreBridge.failNextCommitReview = { path in
+                guard path == reviewPath else { return nil }
+                PadStoreBridge.failNextCommitReview = nil
+                return "The workspace couldn’t save replies. Try again."
             }
         }
     }
@@ -139,17 +142,16 @@ enum PadReviewFixture {
         try? store.notes.saveNote(path: storagePath, markdown: markdown)
         try? store.reload()
         let range = (markdown as NSString).range(of: passage)
-        let optionValues: [CommandValue] = options.map { .object(["wording": .string($0)]) }
-        let question: CommandValue = .object([
-            "body": .string(prompt),
-            "question": .object(["options": .array(optionValues)]),
-            "utf16_start": .int(Int64(range.location)),
-            "utf16_end": .int(Int64(NSMaxRange(range))),
-        ])
-        try? await store.pluginHost.noteData.invokeNoteAction(
-            for: store.pathCatalog.logicalPath(forStorage: storagePath),
-            pluginID: PadModule.moduleID, actionID: "create",
-            payload: question, author: "Reviewer", role: "agent"
+        let logicalPath = store.pathCatalog.logicalPath(forStorage: storagePath)
+        await PadStoreBridge.seedQuestion(
+            in: store.notes,
+            logicalPath: logicalPath,
+            prompt: prompt,
+            options: options,
+            utf16Start: range.location,
+            utf16End: NSMaxRange(range),
+            author: "Reviewer",
+            role: "agent"
         )
     }
 }

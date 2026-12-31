@@ -1,5 +1,5 @@
 import Combine
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -385,7 +385,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let requestFocusToken: Int
     let workspaceRevisionTick: Int
     var linkPresentationRevision: Int = 0
-    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
+    let resolveLinkPresentation: (String) -> LinkPresentation?
     let onFocusChanged: (Bool) -> Void
     let onActiveStateChanged: (SegmentedProseActiveState) -> Void
     let onOpenLink: (String) -> Void
@@ -411,9 +411,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var roster: HouseholdRoster? = nil
     var onSourceSelection: (Range<Int>?) -> Void = { _ in }
     var autocompleteItems: (SegmentedAutocompleteTrigger) -> [SegmentedAutocompleteItem] = { _ in [] }
-    var pluginDecorations: [PluginEditorDecoration] = []
+    var pluginDecorations: [EditorDecoration] = []
     var onTapPluginDecoration: ((_ pluginID: String, _ decorationID: String) -> Void)? = nil
-    var pluginSelectionActions: ((_ blockSourceRange: NSRange, _ selectedText: String) -> [PluginEditorSelectionAction])? = nil
+    var pluginSelectionActions: ((_ blockSourceRange: NSRange, _ selectedText: String) -> [EditorSelectionAction])? = nil
     var anchorMeasurementRanges: [EditorAnchorKey: Range<Int>] = [:]
     var onAnchorRectsChanged: (([EditorAnchorKey: CGRect]) -> Void)? = nil
     var toolbarSuppressionSession: SegmentedEditorSession? = nil
@@ -422,7 +422,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var sliceContextProvider: (() -> MarkdownProseSliceContext?)? = nil
     var referenceContextBlockID: UUID? = nil
     var referenceContextPublisher: PassthroughSubject<(blockID: UUID, changedKeys: Set<Data>), Never>? = nil
-    var composerSession: PluginMarkdownComposerSession? = nil
+    var composerSession: MarkdownComposerSession? = nil
     var composerAccessibilityLabel: String? = nil
     var showsNativeFormattingToolbar = true
     #if targetEnvironment(macCatalyst)
@@ -639,7 +639,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         var parent: SegmentedProseTextView
         private let composerRegistrationID = UUID()
 
-        func bindPluginComposer(_ session: PluginMarkdownComposerSession?) {
+        func bindPluginComposer(_ session: MarkdownComposerSession?) {
             session?.attach(id: composerRegistrationID, capture: { [weak self] in
                 self?.provisionalComposerInput()
             }) { [weak self] in
@@ -673,7 +673,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
         private var styledLinks: [MarkdownProseStyler.StyledLinkRange] = []
-        private var lastPluginDecorations: [PluginEditorDecoration] = []
+        private var lastPluginDecorations: [EditorDecoration] = []
         private var lastReportedAnchorRects: [EditorAnchorKey: CGRect] = [:]
         private var lastMeasuredAnchorRanges: [EditorAnchorKey: Range<Int>] = [:]
         private var lastAnchorLayoutGeneration: Int = -1
@@ -783,7 +783,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             self.parent = parent
         }
 
-        private func provisionalComposerInput() -> PluginMarkdownComposerSession.Recovery? {
+        private func provisionalComposerInput() -> MarkdownComposerSession.Recovery? {
             guard let textView, textView.isComposing else { return nil }
             let provisional = projection.provisionalEdit(
                 display: textView.text ?? "", selection: textView.selectedRange
@@ -1175,14 +1175,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 )
                 let style: SideTableDecorationStyle
                 switch deco.style {
-                case .highlight(let color):
-                    style = .highlight(UIColor(color))
-                case .caretMarker(let color):
-                    style = .caretMarker(UIColor(color))
+                case .highlight(let tone):
+                    style = .highlight(UIColor(tone.color))
+                case .caretMarker(let tone):
+                    style = .caretMarker(UIColor(tone.color))
                 }
                 return SideTableDecoration(
                     id: deco.id,
-                    pluginID: deco.pluginID,
+                    pluginID: deco.moduleID,
                     displayRange: displayRange,
                     style: style
                 )

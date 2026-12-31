@@ -1,7 +1,7 @@
 #if targetEnvironment(macCatalyst)
 import Foundation
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import UIKit
 
 extension WorkspacePool {

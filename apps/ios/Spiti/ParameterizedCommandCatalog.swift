@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 struct PipelineSchemaSnapshot {
     enum Schema {
@@ -39,7 +39,7 @@ struct PipelineSchemaSnapshot {
 @MainActor
 final class ParameterizedCommandCatalog {
     struct ResolvedPickerOption: Equatable, Sendable {
-        let completion: PluginCommandCompletion
+        let completion: CommandCompletion
         let pathItem: LauncherItem?
     }
 
@@ -63,7 +63,7 @@ final class ParameterizedCommandCatalog {
     }
 
     func pickerTitle(for command: ExecutableCommandDescriptor) -> String {
-        if let name = store?.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == command.id })?.pluginDisplayName {
+        if let name = store?.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == command.id })?.displayName {
             return "\(name): \(command.title)"
         }
         return command.title
@@ -118,7 +118,7 @@ final class ParameterizedCommandCatalog {
         query: String,
         boundArguments: [String: CommandValue],
         store: WorkspaceStore? = nil
-    ) async -> [PluginCommandCompletion] {
+    ) async -> [CommandCompletion] {
         // 1. Built-in `.disposition` completions via ParameterTypeRegistry — zero plugin calls.
         if let typeCompletions = ParameterTypeRegistry.shared.completions(
             for: parameter,
@@ -180,7 +180,7 @@ final class ParameterizedCommandCatalog {
         scopePath: CanonicalLogicalPath? = nil,
         activeFolder: String? = nil,
         liveTargets: LauncherLiveTargetsSnapshot = .empty,
-        asyncCompletions: [PluginCommandCompletion] = []
+        asyncCompletions: [CommandCompletion] = []
     ) -> [ResolvedPickerOption] {
         let normalizedID = CommandID.normalize(commandID)
         if let typeCompletions = ParameterTypeRegistry.shared.completions(for: parameter, query: query) {
@@ -309,7 +309,7 @@ final class ParameterizedCommandCatalog {
                   let hostCmd = store?.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == normalized }) else {
                 return nil
             }
-            return hostCmd.pluginDisplayName
+            return hostCmd.displayName
         }()
         return CommandPreviewFormatter.format(
             fallbackTitle: resolvedTitle,
@@ -532,7 +532,7 @@ final class ParameterizedCommandCatalog {
         parameter: CommandParameter,
         query: String,
         boundArguments: [String: CommandValue]
-    ) async -> [PluginCommandCompletion] {
+    ) async -> [CommandCompletion] {
         let normalized = CommandID.normalize(canonicalCommandID)
         guard let pluginHost = store?.pluginHost else { return [] }
         return await Self.completeCommandArgument(

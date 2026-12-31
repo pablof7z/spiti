@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Parameter IDs for `workspace.switch-group`.
 enum SwitchGroupCommandArgs {
@@ -23,7 +23,7 @@ struct ExecutableCommandDescriptor: Identifiable, Equatable, Hashable, Sendable 
     let systemImage: String
     let parameterSummary: String?
     let parameters: [CommandParameter]
-    let outputFields: [PluginCommandOutputField]
+    let outputFields: [CommandOutputField]
     let scope: String
     let executionMode: String
     let source: String
@@ -151,7 +151,7 @@ enum BuiltInExecutableCommands {
         let launcherFooterVerb: String
         let showsCreationLocation: Bool
         var isDestructive: Bool = false
-        let complete: @MainActor @Sendable (String, String, WorkspaceStore?) -> [PluginCommandCompletion]
+        let complete: @MainActor @Sendable (String, String, WorkspaceStore?) -> [CommandCompletion]
         let display: @MainActor @Sendable (String, CommandValue, WorkspaceStore?) -> String?
         let dispatch: @MainActor @Sendable (WorkspaceSceneCommandDispatcher, CommandInvocationInput, Bool) async -> CommandDispatchResult
     }
@@ -488,7 +488,7 @@ enum BuiltInExecutableCommands {
 
 @MainActor
 private extension SwitchGroupCommandArgs {
-    static func completions(parameterID: String, query: String) -> [PluginCommandCompletion] {
+    static func completions(parameterID: String, query: String) -> [CommandCompletion] {
         guard parameterID == SwitchGroupCommandArgs.group else { return [] }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return GroupRegistry.activeGroups.compactMap { entry in
@@ -498,7 +498,7 @@ private extension SwitchGroupCommandArgs {
                !addressString.lowercased().contains(q) {
                 return nil
             }
-            return PluginCommandCompletion(
+            return CommandCompletion(
                 id: addressString,
                 title: entry.name,
                 subtitle: entry.isLocalOnly ? "Local" : "Shared group",
@@ -548,12 +548,12 @@ enum WorkspacePathCompletionRanker {
         return ranked.filter { $0.notePath != nil || $0.isFolder }
     }
 
-    static func completion(for item: LauncherItem) -> PluginCommandCompletion? {
+    static func completion(for item: LauncherItem) -> CommandCompletion? {
         guard let logical = item.target?.openLogicalPath else { return nil }
         let subtitle = item.breadcrumbs.isEmpty
             ? nil
             : item.breadcrumbs.map(\.title).joined(separator: " › ")
-        return PluginCommandCompletion(
+        return CommandCompletion(
             id: logical.authoredPath,
             title: item.displayTitle,
             subtitle: subtitle,
@@ -583,7 +583,7 @@ enum WorkspacePathCompletionRanker {
                     let displayTitle = resolved.isRoot
                         ? "Root"
                         : (resolved.leaf.map { WorkspacePath.displayName(forDirectory: $0) } ?? target)
-                    let freeform = PluginCommandCompletion(
+                    let freeform = CommandCompletion(
                         id: target,
                         title: "Use “\(displayTitle)”",
                         subtitle: target,
@@ -601,7 +601,7 @@ enum WorkspacePathCompletionRanker {
         store: WorkspaceStore?,
         activeFolder: String? = nil,
         limit: Int = 50
-    ) -> [PluginCommandCompletion] {
+    ) -> [CommandCompletion] {
         guard let store else { return [] }
         return rankItems(query: query, store: store, activeFolder: activeFolder, limit: limit)
             .compactMap(completion(for:))
@@ -637,11 +637,11 @@ extension OpenURIArguments {
     static func typedURICompletion(
         for query: String,
         store: WorkspaceStore
-    ) -> PluginCommandCompletion? {
+    ) -> CommandCompletion? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if case .workspace = WorkspaceURIAddress(trimmed).destination {
-            return PluginCommandCompletion(
+            return CommandCompletion(
                 id: trimmed,
                 title: trimmed,
                 subtitle: String(localized: "Open Spiti+ link"),
@@ -663,21 +663,21 @@ extension OpenURIArguments {
             let path = resolved.url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let querySuffix = resolved.url.query.map { "?\($0)" } ?? ""
             let display = (path.isEmpty && querySuffix.isEmpty) ? host : "\(host)/\(path)\(querySuffix)"
-            return PluginCommandCompletion(
+            return CommandCompletion(
                 id: urlString,
                 title: display,
                 subtitle: urlString,
                 systemImage: "globe"
             )
         case .plugin(let pane):
-            return PluginCommandCompletion(
+            return CommandCompletion(
                 id: urlString,
                 title: trimmed,
                 subtitle: pane.actionTitle,
                 systemImage: pane.descriptor.systemImage
             )
         case .system:
-            return PluginCommandCompletion(
+            return CommandCompletion(
                 id: urlString,
                 title: trimmed,
                 subtitle: String(localized: "Open with System"),
@@ -714,7 +714,7 @@ extension OpenURIArguments {
         parameterID: String,
         query: String,
         store: WorkspaceStore?
-    ) -> [PluginCommandCompletion] {
+    ) -> [CommandCompletion] {
         guard parameterID == Parameter.uri.rawValue, let store else { return [] }
         return resolvedOptions(query: query, store: store).map(\.completion)
     }
@@ -724,7 +724,7 @@ extension OpenURIArguments {
 private extension PathActionCommandArgs {
     static func completions(
         parameterID: String, query: String, store: WorkspaceStore?
-    ) -> [PluginCommandCompletion] {
+    ) -> [CommandCompletion] {
         guard parameterID == PathActionCommandArgs.path else { return [] }
         return WorkspacePathCompletionRanker.completions(query: query, store: store)
     }
@@ -743,7 +743,7 @@ private extension PathActionCommandArgs {
 private extension NewNoteCommandArgs {
     static func completions(
         parameterID: String, query: String, store: WorkspaceStore?
-    ) -> [PluginCommandCompletion] {
+    ) -> [CommandCompletion] {
         guard let store else { return [] }
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
@@ -760,7 +760,7 @@ private extension NewNoteCommandArgs {
                 let subtitle = item.flatMap {
                     $0.breadcrumbs.isEmpty ? nil : $0.breadcrumbs.map(\.title).joined(separator: " › ")
                 }
-                return PluginCommandCompletion(
+                return CommandCompletion(
                     id: choice.logicalPath.rawValue,
                     title: choice.label,
                     subtitle: subtitle,
@@ -800,7 +800,7 @@ private extension NewNoteCommandArgs {
 private extension LayoutSwitchArgs {
     static func completions(
         parameterID: String, query: String, store: WorkspaceStore?
-    ) -> [PluginCommandCompletion] {
+    ) -> [CommandCompletion] {
         guard parameterID == LayoutSwitchArgs.layout, let store else { return [] }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return store.layouts.compactMap { layout in
@@ -815,7 +815,7 @@ private extension LayoutSwitchArgs {
                     .lowercased()
                 guard haystack.contains(q) else { return nil }
             }
-            return PluginCommandCompletion(
+            return CommandCompletion(
                 id: layout.id.rawValue,
                 title: label,
                 subtitle: rootTitle ?? "Full workspace",
@@ -837,7 +837,7 @@ private extension LayoutSwitchArgs {
 private extension LauncherCommandArgs {
     static func completions(
         parameterID: String, query: String, store: WorkspaceStore?
-    ) -> [PluginCommandCompletion] {
+    ) -> [CommandCompletion] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch parameterID {
         case LauncherCommandArgs.tab:
@@ -847,7 +847,7 @@ private extension LauncherCommandArgs {
                    !tab.wireValue.lowercased().contains(q) {
                     return nil
                 }
-                return PluginCommandCompletion(
+                return CommandCompletion(
                     id: tab.wireValue,
                     title: tab.title,
                     subtitle: nil,

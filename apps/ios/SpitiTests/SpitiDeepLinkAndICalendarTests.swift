@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import XCTest
 @testable import Spiti
 
@@ -313,7 +313,7 @@ final class SpitiDeepLinkAndICalendarTests: XCTestCase {
         let roundTripped = try JSONDecoder().decode(MacAppCommandResponse.self, from: encoded)
         XCTAssertEqual(roundTripped, .success(result: "spiti://pair/abc"))
 
-        XCTAssertTrue(CommandRegistry.builtIns.contains(where: { $0.id == CommandID.addDevice }))
+        XCTAssertTrue(Spiti.CommandRegistry.builtIns.contains(where: { $0.id == CommandID.addDevice }))
     }
     #endif
 

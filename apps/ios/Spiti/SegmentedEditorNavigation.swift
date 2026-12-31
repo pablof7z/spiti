@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Stable UUID-anchored boundary position for an ephemeral `GapCursor`.
 /// Anchoring to the following block's UUID (or `.trailing` for EOF) prevents
@@ -101,7 +101,7 @@ enum EditorSelection: Equatable {
     /// Whole-block `NodeSelection` on any `SegmentedBlock.isAtomicBlock`.
     case atomicBlock(blockID: UUID)
     /// Whole-block non-deletable selection on a virtual anchored plugin block.
-    case virtualPluginBlock(PluginScopedID)
+    case virtualPluginBlock(ScopedID)
     /// Plugin-managed interactive focus inside a fenced or virtual plugin block.
     case pluginBlockFocus(PluginBlockTarget)
     /// Ephemeral boundary caret between/before/after non-prose blocks (never persisted to Markdown).
@@ -143,14 +143,14 @@ enum EditorDisplayItemID: Hashable, Equatable {
     case block(UUID)
     case proseSlice(ProseSliceID)
     case imageGallery(UUID)
-    case virtualPluginBlock(PluginScopedID)
+    case virtualPluginBlock(ScopedID)
 }
 
 enum EditorDisplayItem: Identifiable, Equatable {
     case proseSlice(ProseSliceItem)
     case block(index: Int, block: SegmentedBlock)
     case imageGallery(id: UUID, items: [ImageGalleryEntry])
-    case virtualPluginBlock(HostAnchoredBlock)
+    case virtualPluginBlock(ScopedAnchoredBlock)
 
     var id: EditorDisplayItemID {
         switch self {
@@ -197,7 +197,7 @@ enum NavigationDestination: Equatable {
     case linkListEdit(blockID: UUID, itemID: UUID)
     case linkListRow(blockID: UUID, itemID: UUID)
     case atomicBlock(blockID: UUID)
-    case virtualPluginBlock(PluginScopedID)
+    case virtualPluginBlock(ScopedID)
     case pluginBlockFocus(PluginBlockTarget, edge: BlockEdge)
     case gapCursor(GapAnchor)
 }

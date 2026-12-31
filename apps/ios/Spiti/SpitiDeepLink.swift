@@ -1,6 +1,6 @@
 import Foundation
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Canonical workspace host address decoded from a `spiti://<slug>/<logical-path>` deep link.
 enum SpitiWorkspaceAddress: Equatable, Hashable, Sendable {

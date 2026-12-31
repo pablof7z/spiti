@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -24,7 +24,7 @@ struct TodosView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @Environment(\.openURL) private var openURL
-    @Environment(\.pluginNavigation) private var pluginNavigation
+    @Environment(\.extensionNavigation) private var pluginNavigation
     @Environment(\.activeWorkspaceLayoutScope) private var layoutScope
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenWebLink) private var openWebLink
@@ -953,7 +953,7 @@ private struct TodoUnfocusedTextBody: View {
     let accessibilityValue: String
     let accessibilityHint: String
     let accessibilityID: String
-    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
+    let resolveLinkPresentation: (String) -> LinkPresentation?
     let onOpenInlineLink: (String) -> Void
     let onTapNonLink: () -> Void
 

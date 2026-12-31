@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest
@@ -33,7 +33,7 @@ final class KeymapStoreTests: XCTestCase {
             defer { defaults.removePersistentDomain(forName: suite) }
 
             let store = KeymapStore(defaults: defaults, isMac: isMac)
-            for def in CommandRegistry.builtIns where isMac || !def.isMacOnly {
+            for def in Spiti.CommandRegistry.builtIns where isMac || !def.isMacOnly {
                 guard let binding = store.binding(for: def.target) else { continue }
                 let conflict = store.conflict(for: binding, assigningTo: def.target)
                 XCTAssertNil(conflict, "Default binding \(binding.displayString) for \(def.id) conflicted on isMac=\(isMac)")
@@ -50,8 +50,8 @@ final class KeymapStoreTests: XCTestCase {
             let store = KeymapStore(defaults: defaults, isMac: isMac)
             XCTAssertEqual(store.binding(forCommandID: CommandID.searchWorkspace), expected)
         }
-        XCTAssertNil(CommandRegistry.definition(for: .command(id: "navigation.search")))
-        XCTAssertNil(CommandRegistry.definition(for: .command(id: "workspace.find-all")))
+        XCTAssertNil(Spiti.CommandRegistry.definition(for: .command(id: "navigation.search")))
+        XCTAssertNil(Spiti.CommandRegistry.definition(for: .command(id: "workspace.find-all")))
     }
 
     func testCustomTargetBindingPersistenceAndCustomShortcutEntries() {
@@ -367,7 +367,7 @@ final class KeymapStoreTests: XCTestCase {
     }
 
     func testResetAllHotkeysCommandRegisteredInCommandRegistry() {
-        let def = CommandRegistry.definition(for: .command(id: CommandID.resetAllHotkeys))
+        let def = Spiti.CommandRegistry.definition(for: .command(id: CommandID.resetAllHotkeys))
         XCTAssertNotNil(def)
         XCTAssertEqual(def?.title, "Reset All Hotkeys")
         XCTAssertEqual(def?.scope, .global)
@@ -479,7 +479,7 @@ final class KeymapStoreTests: XCTestCase {
         // (and attach .hotkeyShortcut in SpitiCommands) so they never duplicate in Shortcuts.
         let menuHostedIDs = [CommandID.newContact, CommandID.newView, CommandID.newTemplate]
         for (idx, id) in menuHostedIDs.enumerated() {
-            XCTAssertEqual(CommandRegistry.host(for: .command(id: id)), .menuBar, "\(id) should be menuBar-hosted")
+            XCTAssertEqual(Spiti.CommandRegistry.host(for: .command(id: id)), .menuBar, "\(id) should be menuBar-hosted")
             let binding = HotkeyBinding(key: .character("\(idx + 1)"), modifiers: [.control, .option])
             store.setBinding(binding, for: .command(id: id))
             XCTAssertFalse(
@@ -492,7 +492,7 @@ final class KeymapStoreTests: XCTestCase {
         // .dynamicShortcutsMenu so user-recorded hotkeys register in CommandMenu("Shortcuts").
         let dynamicIDs = [CommandID.addDevice, CommandID.insertInlineView, CommandID.insertKanbanColumn]
         for (idx, id) in dynamicIDs.enumerated() {
-            XCTAssertEqual(CommandRegistry.host(for: .command(id: id)), .dynamicShortcutsMenu, "\(id) should route through Shortcuts menu")
+            XCTAssertEqual(Spiti.CommandRegistry.host(for: .command(id: id)), .dynamicShortcutsMenu, "\(id) should route through Shortcuts menu")
             let binding = HotkeyBinding(key: .character("\(idx + 4)"), modifiers: [.control, .option])
             store.setBinding(binding, for: .command(id: id))
             XCTAssertTrue(
@@ -502,7 +502,7 @@ final class KeymapStoreTests: XCTestCase {
         }
 
         // Only commands with an actual view-local .hotkeyShortcut(...) registration may claim .viewLocal.
-        let viewLocalIDs = CommandRegistry.builtIns.filter { $0.host == .viewLocal }.map(\.id)
+        let viewLocalIDs = Spiti.CommandRegistry.builtIns.filter { $0.host == .viewLocal }.map(\.id)
         XCTAssertEqual(viewLocalIDs, [CommandID.calendarToday])
     }
 }

@@ -370,9 +370,9 @@ class GuardrailsTests(unittest.TestCase):
                 (root / "apps" / "ios" / "Spiti" / "Bad4.swift", "let x = LauncherItem.Kind.urlAction\n", "LauncherItem.Kind.urlAction"),
                 (root / "apps" / "ios" / "Spiti" / "Bad5.swift", "let x = LauncherItem.Kind.create\n", "LauncherItem.Kind.create"),
                 (root / "apps" / "ios" / "Spiti" / "Bad6.swift", "let x = CommandTarget.launcherPreset\n", "CommandTarget.launcherPreset"),
-                (root / "apps" / "ios" / "SpitiPluginKit" / "Sources" / "Bad7.swift", "let x = CommandParameterID.splitSize\n", "CommandParameterID.splitSize"),
-                (root / "apps" / "ios" / "SpitiPluginKit" / "Sources" / "Bad8.swift", "let x = CommandSemanticType.splitSize\n", "CommandSemanticType.splitSize"),
-                (root / "apps" / "ios" / "SpitiPluginKit" / "Sources" / "Bad9.swift", "let x = ParameterProvenance.typeDynamic\n", "ParameterProvenance.typeDynamic"),
+                (root / "apps" / "ios" / "SpitiExtensionPoints" / "Sources" / "Bad7.swift", "let x = CommandParameterID.splitSize\n", "CommandParameterID.splitSize"),
+                (root / "apps" / "ios" / "SpitiExtensionPoints" / "Sources" / "Bad8.swift", "let x = CommandSemanticType.splitSize\n", "CommandSemanticType.splitSize"),
+                (root / "apps" / "ios" / "SpitiExtensionPoints" / "Sources" / "Bad9.swift", "let x = ParameterProvenance.typeDynamic\n", "ParameterProvenance.typeDynamic"),
                 (root / "apps" / "ios" / "Spiti" / "Bad10.swift", "let x = CommandStepArgument.ask\n", "CommandStepArgument.ask"),
                 (root / "apps" / "ios" / "Spiti" / "Bad11.swift", "func run(askParameters: [String]) {}\n", "askParameters"),
                 (root / "apps" / "ios" / "Spiti" / "Bad12.swift", "func tryFocusOtherWindowOwningLayout() {}\n", "tryFocusOtherWindowOwningLayout"),
@@ -399,7 +399,7 @@ class GuardrailsTests(unittest.TestCase):
                 "import Foundation\n"
                 "import NotesPeer\n"
                 "import SpitiHost\n"
-                "@_spi(SpitiHostTransport) import SpitiPluginKit\n"
+                "@_spi(SpitiHostTransport) import SpitiExtensionPoints\n"
                 "func f(n: LocalNotes) throws { _ = try n.pathSettings(); _ = JSONDecoder() }\n",
                 encoding="utf-8",
             )
@@ -427,14 +427,14 @@ class GuardrailsTests(unittest.TestCase):
             bad_plugin.write_text("import Foundation\nlet d = JSONDecoder()\n", encoding="utf-8")
 
             bad_transport = root / "plugins" / "demo" / "ios" / "Sources" / "DemoPlugin" / "Transports" / "BadTransport.swift"
-            bad_transport.write_text("import SpitiPluginKit\n", encoding="utf-8")
+            bad_transport.write_text("import SpitiExtensionPoints\n", encoding="utf-8")
 
             bad_host_import = root / "apps" / "ios" / "Spiti" / "BadHost.swift"
             bad_host_import.write_text("import SpitiHost\n", encoding="utf-8")
 
             bad_spi = root / "plugins" / "demo" / "ios" / "Tests" / "BadTests.swift"
             bad_spi.parent.mkdir(parents=True)
-            bad_spi.write_text("@_spi(SpitiHostTransport) import SpitiPluginKit\n", encoding="utf-8")
+            bad_spi.write_text("@_spi(SpitiHostTransport) import SpitiExtensionPoints\n", encoding="utf-8")
 
             bad_notes_peer = root / "apps" / "ios" / "Spiti" / "BadNotesPeer.swift"
             bad_notes_peer.write_text("import NotesPeer\nfunc f(n: LocalNotes) throws { _ = try n.pathSettings() }\n", encoding="utf-8")

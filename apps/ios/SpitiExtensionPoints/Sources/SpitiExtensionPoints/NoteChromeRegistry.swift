@@ -22,6 +22,7 @@ public struct PathOverflowAction: Identifiable {
     public let id: String
     public let title: String
     public let systemImage: String
+    public let isSelected: Bool
     public let role: ButtonRole?
     public let perform: @MainActor () -> Void
 
@@ -29,12 +30,14 @@ public struct PathOverflowAction: Identifiable {
         id: String,
         title: String,
         systemImage: String,
+        isSelected: Bool = false,
         role: ButtonRole? = nil,
         perform: @escaping @MainActor () -> Void
     ) {
         self.id = id
         self.title = title
         self.systemImage = systemImage
+        self.isSelected = isSelected
         self.role = role
         self.perform = perform
     }
@@ -44,12 +47,20 @@ public struct PathSettingsSection: Identifiable {
     public let id: String
     public let title: String
     public let systemImage: String?
+    public let badgeText: String?
     public let content: AnyView
 
-    public init(id: String, title: String, systemImage: String? = nil, content: AnyView) {
+    public init(
+        id: String,
+        title: String,
+        systemImage: String? = nil,
+        badgeText: String? = nil,
+        content: AnyView
+    ) {
         self.id = id
         self.title = title
         self.systemImage = systemImage
+        self.badgeText = badgeText
         self.content = content
     }
 }

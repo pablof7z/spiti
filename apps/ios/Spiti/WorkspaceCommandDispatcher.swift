@@ -1,6 +1,6 @@
 import Foundation
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 #if canImport(UIKit)
 import UIKit

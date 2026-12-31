@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import Combine
 import SwiftUI
 import UIKit

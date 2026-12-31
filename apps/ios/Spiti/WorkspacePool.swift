@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import UIKit
 
 @MainActor

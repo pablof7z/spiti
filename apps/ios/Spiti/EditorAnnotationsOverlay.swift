@@ -1,11 +1,11 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Pane-local focus state for document-anchored plugin annotations and ephemeral overlays.
 enum EditorAnnotationFocus: Equatable {
     case none
-    case decoration(PluginScopedID)
-    case overlay(PluginEditorOverlay)
+    case decoration(ScopedID)
+    case overlay(EditorOverlay)
 
     var anchorKey: EditorAnchorKey? {
         switch self {
@@ -18,12 +18,12 @@ enum EditorAnnotationFocus: Equatable {
         }
     }
 
-    var focusedDecorationKey: PluginScopedID? {
+    var focusedDecorationKey: ScopedID? {
         if case .decoration(let key) = self { return key }
         return nil
     }
 
-    var activeOverlay: PluginEditorOverlay? {
+    var activeOverlay: EditorOverlay? {
         if case .overlay(let overlay) = self { return overlay }
         return nil
     }
@@ -37,7 +37,7 @@ struct EditorAnnotationCardSlotView: View, Equatable {
     let logicalPath: String
     let isFocused: Bool
     let decorationsRevision: Int
-    let overlay: PluginEditorOverlay?
+    let overlay: EditorOverlay?
     let pluginHost: SpitiPluginHost
     let onDismiss: @MainActor () -> Void
 
@@ -79,13 +79,13 @@ struct EditorMarginRailView: View {
     let logicalPath: String
     let railWidth: CGFloat
     var contentWidth: CGFloat = EditorMarginLayout.defaultContentMaxWidth
-    let decorations: [PluginEditorDecoration]
-    let activeOverlay: PluginEditorOverlay?
+    let decorations: [EditorDecoration]
+    let activeOverlay: EditorOverlay?
     let annotationFocus: EditorAnnotationFocus
     let anchorRects: [EditorAnchorKey: CGRect]
     let decorationsRevision: Int
     let pluginHost: SpitiPluginHost
-    let onFocusDecoration: (PluginScopedID) -> Void
+    let onFocusDecoration: (ScopedID) -> Void
     let onDismissAnnotation: @MainActor () -> Void
 
     @State private var cardHeights: [EditorAnchorKey: CGFloat] = [:]
@@ -98,7 +98,7 @@ struct EditorMarginRailView: View {
         var seen: Set<EditorAnchorKey> = []
 
         for deco in decorations {
-            let key = EditorAnchorKey.decoration(PluginScopedID(pluginID: deco.pluginID, id: deco.id))
+            let key = EditorAnchorKey.decoration(ScopedID(moduleID: deco.moduleID, id: deco.id))
             guard deco.showsPreview || annotationFocus.anchorKey == key else { continue }
             guard seen.insert(key).inserted else { continue }
             guard let measured = anchorRects[key] else { continue }
@@ -138,7 +138,7 @@ struct EditorMarginRailView: View {
             ForEach(items, id: \.key) { item in
                 let isFocused = (focusedKey == item.key)
                 let cardY = positions[item.key] ?? item.anchorY
-                let itemOverlay: PluginEditorOverlay? = {
+                let itemOverlay: EditorOverlay? = {
                     if case .overlay = item.key { return activeOverlay }
                     return nil
                 }()
@@ -193,7 +193,7 @@ struct EditorMarginRailView: View {
 /// a native SwiftUI `.popover` (which adapts to a sheet automatically on compact iPhone).
 struct EditorAnchoredPopoverHostView: View {
     let logicalPath: String
-    let origin: PluginEditorOrigin
+    let origin: EditorOrigin
     let contentWidth: CGFloat
     let annotationFocus: EditorAnnotationFocus
     let anchorRects: [EditorAnchorKey: CGRect]
@@ -203,7 +203,7 @@ struct EditorAnchoredPopoverHostView: View {
 
     private struct PopoverItem: Identifiable, Equatable {
         let key: EditorAnchorKey
-        let overlay: PluginEditorOverlay?
+        let overlay: EditorOverlay?
         var id: EditorAnchorKey { key }
     }
 

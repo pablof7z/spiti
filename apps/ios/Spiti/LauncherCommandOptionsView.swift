@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Unified live spec-driven command preview bar with clickable primary Run/Open affordance.

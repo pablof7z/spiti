@@ -1,17 +1,17 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
 extension UIColor {
-    /// Spiti+'s Hearth Terracotta brand accent, backed by `SpitiPluginTheme.primaryActionUIColor`
+    /// Spiti+'s Hearth Terracotta brand accent, backed by `ExtensionTheme.primaryActionUIColor`
     /// so app chrome and compiled plugins share one WCAG AA adaptive source of truth.
     static var spitiAccent: UIColor {
-        SpitiPluginTheme.primaryActionUIColor
+        ExtensionTheme.primaryActionUIColor
     }
 }
 
 extension Color {
     static var spitiAccent: Color {
-        SpitiPluginTheme.primaryActionTint
+        ExtensionTheme.primaryActionTint
     }
 }

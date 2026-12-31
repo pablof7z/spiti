@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest
@@ -141,7 +141,7 @@ final class SegmentedEditorTests: XCTestCase {
     private func makeProseHarness(
         initialMarkdown: String,
         isEditable: Bool = true,
-        resolveLinkPresentation: @escaping (String) -> PluginLinkPresentation? = { _ in nil },
+        resolveLinkPresentation: @escaping (String) -> LinkPresentation? = { _ in nil },
         onOpenLink: @escaping (String) -> Void = { _ in },
         onOpenTag: @escaping (String) -> Void = { _ in },
         onSpawnChecklist: @escaping (String, String, String) -> Void = { _, _, _ in }
@@ -512,7 +512,7 @@ final class SegmentedEditorTests: XCTestCase {
         let (tv, coord, getMD) = makeProseHarness(
             initialMarkdown: original,
             resolveLinkPresentation: { target in
-                index.entry(forPath: target).map { PluginLinkPresentation(title: $0.title) }
+                index.entry(forPath: target).map { LinkPresentation(title: $0.title) }
             }
         )
         XCTAssertEqual(tv.attributedText.string, "• " + WorkspacePath.displayName(for: "projects/spiti.md"))

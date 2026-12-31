@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import XCTest
 @testable import Spiti
@@ -132,63 +132,51 @@ final class PathShellTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         var actionFired = false
 
-        final class SyntheticPlugin:
-            SpitiUIPlugin,
-            PluginPathOverflowActionProviding,
-            PluginPathSettingsSectionProviding
-        {
-            let pluginID = "synthetic"
-            let displayName = "Synthetic"
+        final class SyntheticModule: SpitiModule {
+            let id = "synthetic"
             let onFire: @MainActor () -> Void
 
             init(onFire: @escaping @MainActor () -> Void) {
                 self.onFire = onFire
             }
 
-            func pathOverflowActions(
-                for resourceKind: String,
-                logicalPath: String,
-                context: any PluginHostContext
-            ) -> [PluginPathOverflowAction] {
-                guard resourceKind == "synthetic.board" else { return [] }
-                return [
-                    PluginPathOverflowAction(
-                        id: "toggle-compact",
-                        title: "Compact Rows",
-                        systemImage: "list.bullet",
-                        isSelected: true,
-                        perform: onFire
-                    )
-                ]
-            }
-
-            func pathSettingsSections(
-                for resourceKind: String,
-                logicalPath: String,
-                context: any PluginHostContext
-            ) -> [PluginPathSettingsSection] {
-                guard resourceKind == "synthetic.board" else { return [] }
-                return [
-                    PluginPathSettingsSection(
-                        id: "sync-options",
-                        title: "Synthetic Sync",
-                        systemImage: "arrow.triangle.2.circlepath",
-                        badgeText: "Live",
-                        content: AnyView(Text("Sync Options"))
-                    )
-                ]
+            func register(into host: ExtensionHost) {
+                host.chrome.registerPathOverflow { resourceKind, _ in
+                    guard resourceKind == .virtual("synthetic.board") else { return [] }
+                    return [
+                        PathOverflowAction(
+                            id: "toggle-compact",
+                            title: "Compact Rows",
+                            systemImage: "list.bullet",
+                            isSelected: true,
+                            perform: self.onFire
+                        )
+                    ]
+                }
+                host.chrome.registerPathSettings { resourceKind, _ in
+                    guard resourceKind == .virtual("synthetic.board") else { return [] }
+                    return [
+                        PathSettingsSection(
+                            id: "sync-options",
+                            title: "Synthetic Sync",
+                            systemImage: "arrow.triangle.2.circlepath",
+                            badgeText: "Live",
+                            content: AnyView(Text("Sync Options"))
+                        )
+                    ]
+                }
             }
         }
 
-        let plugin = SyntheticPlugin { actionFired = true }
-        let host = SpitiPluginHost(store: store, uiPlugins: [plugin])
+        let module = SyntheticModule { actionFired = true }
+        let host = SpitiPluginHost(store: store, modules: [module])
 
-        let actions = host.pathOverflowActions(for: "synthetic.board", logicalPath: "/synthetic/board")
+        let actions = host.pathOverflowActions(for: .virtual("synthetic.board"), logicalPath: "/synthetic/board")
         XCTAssertEqual(actions.map(\.id), ["toggle-compact"])
         actions.first?.perform()
         XCTAssertTrue(actionFired)
 
-        let sections = host.pathSettingsSections(for: "synthetic.board", logicalPath: "/synthetic/board")
+        let sections = host.pathSettingsSections(for: .virtual("synthetic.board"), logicalPath: "/synthetic/board")
         XCTAssertEqual(sections.map(\.id), ["sync-options"])
         let wrapped = sections.map { PathSettingsSectionItem(pluginSection: $0) }
         XCTAssertEqual(wrapped.first?.id, "plugin:sync-options")
@@ -255,12 +243,12 @@ final class PathShellTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
 
-        let mount = PluginMountPoint(
-            mountID: "m1",
+        let mount = MountPoint(
+            id: "m1",
+            moduleID: "mosaico",
             logicalPath: "/projects/spiti/mosaico",
             parentLogicalPath: "/projects/spiti",
             title: "mosaico",
-            pluginID: "mosaico",
             available: true
         )
         let settingsTarget = SettingsPathTarget(

@@ -1,6 +1,6 @@
 import Combine
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest
@@ -528,8 +528,8 @@ final class CommandPipelineTests: XCTestCase {
                 CommandParameter(id: "agent", placeholder: "agent", kind: .entity),
             ],
             outputFields: [
-                PluginCommandOutputField(id: "uri", label: "Channel URI", semanticType: .uri),
-                PluginCommandOutputField(id: "agent", label: "Agent", semanticType: .string),
+                CommandOutputField(id: "uri", label: "Channel URI", semanticType: .uri),
+                CommandOutputField(id: "agent", label: "Agent", semanticType: .string),
             ],
             scope: "path",
             executionMode: "ui",
@@ -670,37 +670,38 @@ final class CommandPipelineTests: XCTestCase {
     }
 
     func testLiveCommandDiscoveryDoesNotInspectSavedStepSchemas() async throws {
-        final class SchemaCountingPlugin: SpitiUIPlugin, PluginLauncherCommandProviding {
-            let pluginID = "schema-counter"
-            let displayName = "Schema Counter"
+        final class SchemaCountingModule: SpitiModule {
+            let id = "schema-counter"
             var inspections = 0
 
-            func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
-                [PluginLauncherCommand(
-                    id: "run", title: "Count", systemImage: "command",
-                    parameters: [CommandParameter(
-                        id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true
-                    )],
-                    perform: { _ in nil }
-                )]
-            }
-
-            func dynamicParameters(
-                for commandID: String, selectorParameterID: String, selectorValue: CommandValue,
-                context: any PluginHostContext
-            ) async -> DynamicParameterGroup {
-                inspections += 1
-                return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [
-                    CommandParameter(id: "message", placeholder: "Message", kind: .text),
-                ])
+            func register(into host: ExtensionHost) {
+                host.commands.register(.init(
+                    moduleID: id,
+                    displayName: "Schema Counter",
+                    commands: {
+                        [LauncherCommand(
+                            id: "run", title: "Count", systemImage: "command",
+                            parameters: [CommandParameter(
+                                id: "action", placeholder: "Action", kind: .entity, definesDynamicParameters: true
+                            )],
+                            perform: { _ in nil }
+                        )]
+                    },
+                    dynamicParameters: { [weak self] _, selectorParameterID, _ in
+                        self?.inspections += 1
+                        return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [
+                            CommandParameter(id: "message", placeholder: "Message", kind: .text),
+                        ])
+                    }
+                ))
             }
         }
 
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let plugin = SchemaCountingPlugin()
-        let store = try WorkspaceStore(rootDirectory: directory, uiPlugins: [plugin])
+        let plugin = SchemaCountingModule()
+        let store = try WorkspaceStore(rootDirectory: directory, modules: [plugin])
         let bridge = WorkspaceSceneCommandBridge()
         bridge.commandPluginHost = store.pluginHost
         let router = WorkspaceCommandRouter()
@@ -711,7 +712,7 @@ final class CommandPipelineTests: XCTestCase {
         )
         defer { router.unregister(sceneID: scene, token: token) }
 
-        let id = CommandID.plugin(pluginID: plugin.pluginID, commandID: "run")
+        let id = CommandID.plugin(pluginID: plugin.id, commandID: "run")
         let inspectionsBeforeDiscovery = plugin.inspections
         let listed = router.listCommandDescriptors()
         XCTAssertTrue(listed.contains { $0.id == id })
@@ -1013,7 +1014,7 @@ final class CommandPipelineTests: XCTestCase {
             openSettings: {}
         )
         let path = "/notes/private"
-        let selection = PluginEditorSelection(logicalPath: path, utf16SourceRange: 0..<7, selectedText: "private")
+        let selection = SpitiExtensionPoints.EditorSelection(logicalPath: path, utf16SourceRange: 0..<7, selectedText: "private")
         store.pluginHost.editorPanes[UUID()] = SpitiPluginHost.EditorPaneBinding(
             sceneID: "default", paneID: workspace.layoutController.activePaneID,
             logicalPath: path, isActivePane: true, selectionProvider: { selection },

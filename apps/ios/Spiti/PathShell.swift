@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Capability flags for universal path-level actions owned by the host Path Shell.
@@ -162,10 +162,10 @@ struct PathSettingsSectionItem: Identifiable {
         )
     }
 
-    init(pluginSection: PluginPathSettingsSection) {
+    init(pluginSection: PathSettingsSection) {
         self.id = "plugin:\(pluginSection.id)"
         self.title = pluginSection.title
-        self.systemImage = pluginSection.systemImage
+        self.systemImage = pluginSection.systemImage ?? "slider.horizontal.3"
         self.iconColor = .teal
         self.badgeText = pluginSection.badgeText
         self.accessibilityIdentifier = "path-settings-plugin-\(pluginSection.id)-row"
@@ -184,7 +184,7 @@ struct PathOverflowMenu<ViewContributions: View>: View {
     let archivedAncestorPath: String?
     let usesInspectorSidebar: Bool
     let hasViewContributions: Bool
-    let pluginActions: [PluginPathOverflowAction]
+    let pluginActions: [PathOverflowAction]
     let onToggleProperties: (() -> Void)?
     let onSetArchived: ((String, Bool) -> Void)?
     let onOpenArchivedParent: ((String) -> Void)?
@@ -199,7 +199,7 @@ struct PathOverflowMenu<ViewContributions: View>: View {
         archivedAncestorPath: String? = nil,
         usesInspectorSidebar: Bool = false,
         hasViewContributions: Bool = false,
-        pluginActions: [PluginPathOverflowAction] = [],
+        pluginActions: [PathOverflowAction] = [],
         onToggleProperties: (() -> Void)? = nil,
         onSetArchived: ((String, Bool) -> Void)? = nil,
         onOpenArchivedParent: ((String) -> Void)? = nil,

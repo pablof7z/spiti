@@ -523,7 +523,7 @@ final class MosaicoClientBridge: MosaicoBackendClient, @unchecked Sendable {
                 guard change.logicalPath == nil || change.logicalPath == target else {
                     return false
                 }
-                return change.pluginID == nil || change.pluginID == self.moduleID
+                return change.moduleID == nil || change.moduleID == self.moduleID
             }
             .map { MosaicoSidecarChange(logicalPath: $0.logicalPath, revision: $0.revision) }
             .eraseToAnyPublisher()

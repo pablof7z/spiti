@@ -1,6 +1,6 @@
 import Foundation
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Note-level link-list display options shared by `SegmentedEditorSession` and `SegmentedLinkListSection`.
 struct LinkListDisplayOptions: Equatable {
@@ -94,7 +94,7 @@ struct LinkListActivitySnapshot {
 /// keyboard navigation, multi-row selection, off-screen `LazyVStack` blocks,
 /// headless tests, and `SegmentedLinkListSection` always observe identical row order.
 enum LinkListDisplayProjection {
-    static func displayTitle(for item: SegmentedLinkListItem, presentation: PluginLinkPresentation?) -> String {
+    static func displayTitle(for item: SegmentedLinkListItem, presentation: LinkPresentation?) -> String {
         LinkPresentationTitle.resolve(
             presentation: presentation,
             usesWikilink: item.usesWikilink,
@@ -105,7 +105,7 @@ enum LinkListDisplayProjection {
     }
 
     static func displayTitle(for item: SegmentedLinkListItem, resolved: WorkspaceEntrySummary?) -> String {
-        let presentation = resolved.map { PluginLinkPresentation(title: $0.title) }
+        let presentation = resolved.map { LinkPresentation(title: $0.title) }
         return displayTitle(for: item, presentation: presentation)
     }
 

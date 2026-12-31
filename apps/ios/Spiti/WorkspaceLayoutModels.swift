@@ -21,7 +21,7 @@ extension EnvironmentValues {
         set { self[ActiveWorkspaceLayoutScopeKey.self] = newValue }
     }
 }
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 extension WorkspaceSidebarSelection: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
@@ -73,7 +73,7 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
                 self = .empty
             }
         case "pluginPane":
-            let descriptor = try container.decode(PluginPaneDescriptor.self, forKey: .pluginPane)
+            let descriptor = try container.decode(PaneDescriptor.self, forKey: .pluginPane)
             self = .pluginPane(descriptor)
         default:
             self = .empty
@@ -285,7 +285,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
             return urlString
         case .pluginPane(let descriptor):
             let trimmed = descriptor.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? descriptor.pluginID.capitalized : trimmed
+            return trimmed.isEmpty ? descriptor.kind.capitalized : trimmed
         case .pendingURI(let title):
             return title.isEmpty ? "Loading…" : title
         case .empty:

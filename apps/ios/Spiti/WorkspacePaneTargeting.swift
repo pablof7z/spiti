@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Live pane/tab handle lookup, nested split sizing (width/height), and pending-pane rollback
 /// for `Disposition.split(_, _)` and `workspace.open-uri`.

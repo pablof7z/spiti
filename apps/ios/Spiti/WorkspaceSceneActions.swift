@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 extension WorkspaceRootView {
@@ -150,7 +150,7 @@ extension WorkspaceRootView {
 
     #if !targetEnvironment(macCatalyst)
     func openURISelection(
-        _ selection: WorkspaceSidebarSelection, pluginTarget: PluginNavigationTarget?, disposition: Disposition
+        _ selection: WorkspaceSidebarSelection, pluginTarget: ExtensionNavigationTarget?, disposition: Disposition
     ) -> Bool {
         switch selection {
         case .note, .empty, .search:
@@ -292,7 +292,7 @@ extension WorkspaceRootView {
 
     @discardableResult
     func openPluginTarget(
-        _ target: PluginNavigationTarget,
+        _ target: ExtensionNavigationTarget,
         disposition: Disposition?,
         revealIfOpen: Bool
     ) -> String? {

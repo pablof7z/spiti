@@ -1,13 +1,13 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 extension SpitiPluginHost {
-    var currentEditorSelection: PluginEditorSelection? {
+    var currentEditorSelection: SpitiExtensionPoints.EditorSelection? {
         if hasCommandEditorContext { return commandEditorSelection }
         return liveEditorSelection
     }
 
-    var liveEditorSelection: PluginEditorSelection? {
+    var liveEditorSelection: SpitiExtensionPoints.EditorSelection? {
         if let activePath = activeSceneRouter?.selectedLogicalPath(),
            let binding = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == activePath }) {
             return binding.selectionProvider()
@@ -18,16 +18,16 @@ extension SpitiPluginHost {
         return nil
     }
 
-    func editorBinding(in origin: PluginEditorOrigin, logicalPath: String) -> EditorPaneBinding? {
+    func editorBinding(in origin: EditorOrigin, logicalPath: String) -> EditorPaneBinding? {
         guard let binding = editorPanes.first(where: {
-            PluginEditorOrigin(registrationID: $0.key) == origin
+            EditorOrigin(registrationID: $0.key) == origin
         })?.value, CanonicalLogicalPath(binding.logicalPath) == CanonicalLogicalPath(logicalPath) else {
             return nil
         }
         return binding
     }
 
-    func editorSelection(sceneID: String, paneID: UUID?) -> PluginEditorSelection? {
+    func editorSelection(sceneID: String, paneID: UUID?) -> SpitiExtensionPoints.EditorSelection? {
         let bindings = editorPanes.values.filter { binding in
             guard binding.sceneID == sceneID else { return false }
             return paneID.map { binding.paneID == $0 } ?? binding.isActivePane
@@ -36,7 +36,7 @@ extension SpitiPluginHost {
         return bindings.first?.selectionProvider()
     }
 
-    func editorToolbarMode(for logicalPath: String) -> PluginScopedID? {
+    func editorToolbarMode(for logicalPath: String) -> ScopedID? {
         var fallback: EditorPaneBinding?
         for binding in editorPanes.values where binding.logicalPath == logicalPath {
             if binding.isActivePane { return binding.toolbarModeProvider() }
@@ -46,52 +46,25 @@ extension SpitiPluginHost {
     }
 
     func editorToolbarDescriptor(
-        for mode: PluginScopedID,
+        for mode: ScopedID,
         logicalPath: String,
         hasSelection: Bool,
-        origin: PluginEditorOrigin
-    ) -> PluginEditorToolbarDescriptor? {
-        if let desc = extensionHostAdapter.editorToolbarDescriptor(
+        origin: EditorOrigin
+    ) -> EditorToolbarDescriptor? {
+        extensionHost.editor.editorToolbar(
             for: mode,
             logicalPath: logicalPath,
             hasSelection: hasSelection,
             origin: origin
-        ) {
-            return desc
-        }
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
-              let provider = plugin as? any PluginEditorToolbarProviding else { return nil }
-        return provider.editorToolbar(
-            for: mode.id,
-            logicalPath: logicalPath,
-            hasSelection: hasSelection,
-            origin: origin,
-            context: self
         )
     }
 
-    func notifyEditorSelectionSettled(
-        _ selection: PluginEditorSelection,
-        mode: PluginScopedID
-    ) {
-        extensionHostAdapter.notifyEditorSelectionSettled(selection, mode: mode)
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
-              let provider = plugin as? any PluginEditorToolbarProviding else { return }
-        provider.onEditorSelectionSettled(selection, modeID: mode.id, context: self)
+    func notifyEditorSelectionSettled(_ selection: SpitiExtensionPoints.EditorSelection, mode: ScopedID) {
+        extensionHost.editor.onSelectionSettled(selection, mode: mode)
     }
 
-    func notifyEditorToolbarModeDismissed(
-        _ mode: PluginScopedID,
-        logicalPath: String
-    ) {
-        extensionHostAdapter.notifyEditorToolbarModeDismissed(mode, logicalPath: logicalPath)
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
-              let provider = plugin as? any PluginEditorToolbarProviding else { return }
-        provider.onEditorToolbarModeDismissed(
-            modeID: mode.id,
-            logicalPath: logicalPath,
-            context: self
-        )
+    func notifyEditorToolbarModeDismissed(_ mode: ScopedID, logicalPath: String) {
+        extensionHost.editor.onToolbarDismissed(mode: mode, logicalPath: logicalPath)
     }
 
     func invalidateActiveEditorToolbars() {

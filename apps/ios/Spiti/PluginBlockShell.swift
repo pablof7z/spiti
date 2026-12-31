@@ -1,15 +1,15 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Unified identity for interactive plugin blocks (Markdown-backed fenced blocks and
 /// non-destructive UTF-16 anchored virtual blocks).
 enum PluginBlockTarget: Equatable, Hashable {
     case fenced(UUID)
-    case virtual(PluginScopedID)
+    case virtual(ScopedID)
 }
 
-/// Stable per-block callback box so `PluginBlockActions` / `PluginBlockFocusActions`
+/// Stable per-block callback box so `FencedBlockActions` / `BlockFocusActions`
 /// never change identity across prose keystrokes.
 @MainActor
 final class PluginBlockCallbackBox {
@@ -17,12 +17,12 @@ final class PluginBlockCallbackBox {
     var onClaimFocus: (() -> Void)?
     var onReleaseFocus: (() -> Void)?
     var onReveal: ((UnitPoint) -> Void)?
-    var onExitFocus: ((PluginBlockVerticalDirection) -> Void)?
+    var onExitFocus: ((BlockVerticalDirection) -> Void)?
     var onRequestBlockSelection: (() -> Void)?
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
 
-    lazy var focusActions: PluginBlockFocusActions = PluginBlockFocusActions(
+    lazy var focusActions: BlockFocusActions = BlockFocusActions(
         claimFocus: { [weak self] in
             self?.onClaimFocus?()
         },
@@ -40,11 +40,16 @@ final class PluginBlockCallbackBox {
         }
     )
 
-    lazy var fencedActions: PluginBlockActions = PluginBlockActions(
-        updateSource: { [weak self] newSource, undoActionName in
-            self?.onUpdateSource?(newSource, undoActionName)
+    lazy var fencedActions: FencedBlockActions = FencedBlockActions(
+        updateSource: { [weak self] newSource in
+            self?.onUpdateSource?(newSource, nil)
         },
-        focus: focusActions
+        requestFocus: { [weak self] in
+            self?.onClaimFocus?()
+        },
+        exitFocus: { [weak self] in
+            self?.onReleaseFocus?()
+        }
     )
 }
 
@@ -67,8 +72,8 @@ final class PluginBlockBoxRegistry {
 }
 
 enum PluginBlockShellInput: Equatable {
-    case fenced(PluginBlockInput)
-    case anchored(pluginID: String, input: PluginAnchoredBlockInput)
+    case fenced(FencedBlockInput)
+    case anchored(pluginID: String, input: AnchoredBlockInput)
 
     var isSelected: Bool {
         switch self {
@@ -104,9 +109,9 @@ struct PluginBlockShell: View, Equatable {
         switch input {
         case .fenced(let blockInput):
             return pluginHost.makeBlockView(input: blockInput, actions: callbackBox.fencedActions)
-        case .anchored(let pluginID, let anchoredInput):
+        case .anchored(let moduleID, let anchoredInput):
             return pluginHost.makeAnchoredBlockView(
-                pluginID: pluginID,
+                moduleID: moduleID,
                 input: anchoredInput,
                 actions: callbackBox.focusActions
             )

@@ -1,5 +1,5 @@
 import Observation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -1639,7 +1639,7 @@ private struct SegmentedLinkListEditCellView: View {
     }
 
     private func inlineEditRow(
-        icon: PluginIcon?,
+        icon: ExtensionIcon?,
         statusBadge: String?,
         isExternal: Bool
     ) -> some View {
@@ -1867,7 +1867,7 @@ private struct SegmentedLinkListEditCellView: View {
     }
 
     @ViewBuilder
-    private func iconSlot(icon: PluginIcon?, isExternal: Bool, pointSize: CGFloat) -> some View {
+    private func iconSlot(icon: ExtensionIcon?, isExternal: Bool, pointSize: CGFloat) -> some View {
         ZStack {
             if let icon {
                 icon.swiftUIIconView(size: pointSize, cornerRadius: 6)

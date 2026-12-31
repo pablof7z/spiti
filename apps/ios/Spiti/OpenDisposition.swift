@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Shared pure presentation metadata for a `DispositionKind` / `Disposition`.
 /// Single source of truth for hover previews, Launcher/switcher feedforward, and context menus.

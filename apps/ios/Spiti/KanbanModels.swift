@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 enum KanbanColumnColor: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case blue

@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 @MainActor
 final class CommandPipelineExecution: Equatable {
@@ -47,7 +47,7 @@ enum CommandPipelineRunner {
     struct SnapshotContext: Equatable, Sendable {
         let mode: CommandInvocationMode
         let logicalPath: String?
-        let selection: PluginEditorSelection?
+        let selection: SpitiExtensionPoints.EditorSelection?
         let invocationContext: CommandValue?
         let sourcePaneID: UUID?
         let creationDirectory: String?
@@ -55,7 +55,7 @@ enum CommandPipelineRunner {
         init(
             mode: CommandInvocationMode = .interactive,
             logicalPath: String? = nil,
-            selection: PluginEditorSelection? = nil,
+            selection: SpitiExtensionPoints.EditorSelection? = nil,
             invocationContext: CommandValue? = nil,
             sourcePaneID: UUID? = nil,
             creationDirectory: String? = nil

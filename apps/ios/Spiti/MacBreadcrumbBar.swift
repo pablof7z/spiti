@@ -1,5 +1,5 @@
 #if targetEnvironment(macCatalyst)
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -321,7 +321,7 @@ enum MacBreadcrumbBar {
 struct MacPaneTitleRow: View {
     let title: String
     let subtitle: String?
-    let icon: PluginIcon
+    let icon: ExtensionIcon
     var maxWidth: CGFloat? = nil
 
     var body: some View {

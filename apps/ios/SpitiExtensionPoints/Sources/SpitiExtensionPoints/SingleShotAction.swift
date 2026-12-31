@@ -80,3 +80,49 @@ public final class SingleShotAction<Value: Sendable>: @unchecked Sendable {
         }
     }
 }
+
+/// Shared bounded `@MainActor` condition waiter supporting timeout and task cancellation.
+@MainActor
+public final class AsyncConditionWaiter {
+    private var waiters: [UUID: (ready: () -> Bool, continuation: CheckedContinuation<Bool, Never>)] = [:]
+
+    public init() {}
+
+    public func waitUntil(timeout: Duration, ready: @escaping () -> Bool) async -> Bool {
+        await wait(timeout: timeout, ready: ready)
+    }
+
+    public func wait(timeout: Duration, ready: @escaping () -> Bool) async -> Bool {
+        if ready() { return true }
+        let token = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if ready() {
+                    continuation.resume(returning: true)
+                    return
+                }
+                waiters[token] = (ready, continuation)
+                Task { @MainActor [weak self] in
+                    // timer-allow: timeout
+                    try? await Task.sleep(for: timeout)
+                    guard let pending = self?.waiters.removeValue(forKey: token) else { return }
+                    pending.continuation.resume(returning: pending.ready())
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let pending = self?.waiters.removeValue(forKey: token) else { return }
+                pending.continuation.resume(returning: false)
+            }
+        }
+    }
+
+    public func notify() {
+        let readyTokens = waiters.filter { $0.value.ready() }.map(\.key)
+        for token in readyTokens {
+            if let waiter = waiters.removeValue(forKey: token) {
+                waiter.continuation.resume(returning: true)
+            }
+        }
+    }
+}

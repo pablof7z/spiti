@@ -1,5 +1,5 @@
 #if targetEnvironment(macCatalyst)
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 @MainActor
@@ -216,7 +216,7 @@ enum MacSplitPaneNavigation {
     static func pluginPaneContent(
         store: WorkspaceStore,
         paneID: UUID,
-        descriptor: PluginPaneDescriptor,
+        descriptor: PaneDescriptor,
         isActive: Bool
     ) -> some View {
         if let view = store.pluginHost.makePaneView(
@@ -227,7 +227,7 @@ enum MacSplitPaneNavigation {
             view
         } else {
             UnavailablePluginView(
-                pluginID: descriptor.pluginID,
+                pluginID: descriptor.kind,
                 logicalPath: descriptor.title
             )
         }
@@ -437,7 +437,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                             },
                             onOpenPluginSettings: onShowSettings
                         )
-                        .environment(\.pluginNavigation, paneNavBox)
+                        .environment(\.extensionNavigation, paneNavBox)
                         .modifier(
                             MacDetailLeadingToolbarModifier(
                                 canGoBack: false,
@@ -502,7 +502,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         macSplitLeafRootContent(pane: pane, isMultiPane: false, isActive: isActive)
             .environment(\.isActiveWorkspacePane, isActive)
             .environment(\.workspacePaneID, pane.id)
-            .environment(\.pluginNavigation, paneNavBox)
+            .environment(\.extensionNavigation, paneNavBox)
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
             .environment(\.workspaceOpenResolvedNote) { target, disposition in
                 openResolvedNote(target, disposition: disposition, sourcePaneID: pane.id)
@@ -575,7 +575,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         }
         .environment(\.isActiveWorkspacePane, isActive)
         .environment(\.workspacePaneID, pane.id)
-        .environment(\.pluginNavigation, configuredNavigationBox(for: pane.id))
+        .environment(\.extensionNavigation, configuredNavigationBox(for: pane.id))
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
         .environment(\.workspaceOpenResolvedNote) { target, disposition in
             openResolvedNote(target, disposition: disposition, sourcePaneID: pane.id)
@@ -824,7 +824,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         if let descriptor = pane.selection.pluginPaneDescriptor {
             let presentation = store.pluginHost.panePresentation(paneID: pane.id, descriptor: descriptor)
             let subtitleKey = presentation.subtitle ?? ""
-            let identity = "pluginPane|\(pane.id.uuidString)|\(descriptor.pluginID)|\(descriptor.title)|\(subtitleKey)|\(presentation.icon.cacheKey)|w=\(Int(maxWidth))"
+            let identity = "pluginPane|\(pane.id.uuidString)|\(descriptor.kind)|\(descriptor.title)|\(subtitleKey)|\(presentation.icon.cacheKey)|w=\(Int(maxWidth))"
             return EquatableToolbarContent(
                 identity: identity,
                 view: AnyView(

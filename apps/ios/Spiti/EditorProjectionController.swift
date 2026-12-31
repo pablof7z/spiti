@@ -1,6 +1,6 @@
 import Combine
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Non-`@Observable` controller held via `@ObservationIgnored` on `SegmentedEditorSession`.
 /// Owns anchored-block sync, frontmatter offset translation, live in-place prose slice ranges,
@@ -15,7 +15,7 @@ final class EditorProjectionController {
     }
 
     private struct PlacementKey: Equatable {
-        let id: PluginScopedID
+        let id: ScopedID
         let utf16SourceRange: Range<Int>
         let sortOrder: Int
         let acceptsFocus: Bool
@@ -28,7 +28,7 @@ final class EditorProjectionController {
 
     enum AnchoredSyncResult {
         case unchanged
-        case contentOnly([PluginScopedID: HostAnchoredBlock])
+        case contentOnly([ScopedID: ScopedAnchoredBlock])
         case structural
     }
 
@@ -39,9 +39,9 @@ final class EditorProjectionController {
 
     /// Scoped signal emitted when a virtual plugin block updates its `contentVersion` or
     /// `acceptsFocus` without changing placement, waking ONLY that block's leaf view.
-    let virtualBlockContentDidChange = PassthroughSubject<HostAnchoredBlock, Never>()
+    let virtualBlockContentDidChange = PassthroughSubject<ScopedAnchoredBlock, Never>()
 
-    private(set) var anchoredBlocks: [HostAnchoredBlock] = []
+    private(set) var anchoredBlocks: [ScopedAnchoredBlock] = []
     private(set) var bodySourceOffsetUTF16: Int = 0
     private var bodyAnchoredBlocks: [BodyAnchoredBlock] = []
     private struct CachedSliceReferenceDefs {
@@ -116,7 +116,7 @@ final class EditorProjectionController {
     private var sliceReferenceDefsByBlockID: [UUID: CachedSliceReferenceDefs] = [:]
     /// Independent per-block content storage so `contentVersion`-only updates
     /// mutate in O(changed) without touching `cachedLayout.items` (zero Swift Array CoW copy).
-    private(set) var liveAnchoredBlocksByID: [PluginScopedID: HostAnchoredBlock] = [:]
+    private(set) var liveAnchoredBlocksByID: [ScopedID: ScopedAnchoredBlock] = [:]
     private var frozenFocusedProseBlockID: UUID? = nil
     private var hasDeferredFrozenAnchorUpdate: Bool = false
     private var cachedKey: CacheKey? = nil
@@ -136,7 +136,7 @@ final class EditorProjectionController {
         cachedKey = nil
     }
 
-    func liveAnchoredBlock(for id: PluginScopedID) -> HostAnchoredBlock? {
+    func liveAnchoredBlock(for id: ScopedID) -> ScopedAnchoredBlock? {
         liveAnchoredBlocksByID[id]
     }
 
@@ -200,7 +200,7 @@ final class EditorProjectionController {
         cachedKey = nil
     }
 
-    private static func placementKeys(for blocks: [HostAnchoredBlock]) -> [PlacementKey] {
+    private static func placementKeys(for blocks: [ScopedAnchoredBlock]) -> [PlacementKey] {
         blocks.map {
             PlacementKey(
                 id: $0.id,
@@ -218,7 +218,7 @@ final class EditorProjectionController {
     ///   editor-wide `reconcileSelection`.
     @discardableResult
     func syncAnchoredBlocks(
-        _ blocks: [HostAnchoredBlock],
+        _ blocks: [ScopedAnchoredBlock],
         bodySourceOffsetUTF16: Int,
         focusedProseBlockID: UUID?
     ) -> AnchoredSyncResult {
@@ -245,7 +245,7 @@ final class EditorProjectionController {
         if placementUnchanged, cachedKey != nil {
             // Content-only update: update ONLY `liveAnchoredBlocksByID` in O(changed) without
             // mutating `cachedLayout.items` (zero Array CoW) or bumping `projectionRevision`.
-            var changedByID: [PluginScopedID: HostAnchoredBlock] = [:]
+            var changedByID: [ScopedID: ScopedAnchoredBlock] = [:]
             for (oldBlock, newBlock) in zip(previousBlocks, blocks) where oldBlock != newBlock {
                 changedByID[newBlock.id] = newBlock
                 liveAnchoredBlocksByID[newBlock.id] = newBlock

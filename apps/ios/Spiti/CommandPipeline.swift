@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// How one parameter slot of a step inside a `CommandPipeline` receives its value.
 /// An unbound parameter is simply omitted (`nil`) from `CommandPipelineStep.arguments`.
@@ -375,11 +375,11 @@ struct PipelineUpstreamField: Identifiable, Hashable, Sendable {
     var id: String { "\(stepIndex).\(field.id)" }
     let stepIndex: Int
     let commandTitle: String
-    let field: PluginCommandOutputField
+    let field: CommandOutputField
 
     static func preceding(
         _ index: Int, stepCount: Int,
-        outputAt: (Int) -> (title: String, fields: [PluginCommandOutputField])?
+        outputAt: (Int) -> (title: String, fields: [CommandOutputField])?
     ) -> [PipelineUpstreamField] {
         (0..<max(0, min(index, stepCount))).flatMap { stepIndex -> [PipelineUpstreamField] in
             guard let output = outputAt(stepIndex) else { return [] }

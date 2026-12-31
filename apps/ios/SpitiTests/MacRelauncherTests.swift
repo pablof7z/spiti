@@ -1,6 +1,6 @@
 #if targetEnvironment(macCatalyst) || os(macOS)
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import XCTest
 @testable import Spiti
 

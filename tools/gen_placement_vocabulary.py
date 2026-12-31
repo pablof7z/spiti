@@ -6,7 +6,7 @@ Reads:
   - schema/kanban_open_targets.json  (Kanban-owned allowed open targets)
 
 Emits:
-  - apps/ios/SpitiPluginKit/Sources/SpitiPluginKit/PlacementVocabulary.generated.swift
+  - apps/ios/SpitiExtensionPoints/Sources/SpitiExtensionPoints/PlacementVocabulary.generated.swift
   - crates/notes-peer/src/placement_vocabulary.generated.rs
   - apps/android/core-domain/src/main/kotlin/io/f7z/spiti/domain/views/PlacementVocabulary.generated.kt
   - apps/ios/Spiti/KanbanOpenTargets.generated.swift
@@ -705,7 +705,7 @@ def render_swift_kanban(placement: dict, kanban: dict) -> str:
 // Source: schema/kanban_open_targets.json
 // Generator: tools/gen_placement_vocabulary.py
 
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Kanban-owned allowed open targets (subset of generic `DispositionKind`).
 enum KanbanOpenTargets {{
@@ -745,7 +745,7 @@ object KanbanOpenTargets {{
 def expected_outputs(root: pathlib.Path) -> dict[pathlib.Path, str]:
     placement, kanban = load_schemas(root)
     return {
-        root / "apps/ios/SpitiPluginKit/Sources/SpitiPluginKit/PlacementVocabulary.generated.swift": render_swift_placement(placement),
+        root / "apps/ios/SpitiExtensionPoints/Sources/SpitiExtensionPoints/PlacementVocabulary.generated.swift": render_swift_placement(placement),
         root / "crates/notes-peer/src/placement_vocabulary.generated.rs": render_rust_placement(placement),
         root / "apps/android/core-domain/src/main/kotlin/io/f7z/spiti/domain/views/PlacementVocabulary.generated.kt": render_kotlin_placement(placement),
         root / "apps/ios/Spiti/KanbanOpenTargets.generated.swift": render_swift_kanban(placement, kanban),

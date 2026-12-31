@@ -1,5 +1,5 @@
 import Combine
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 import XCTest
@@ -8,30 +8,30 @@ import XCTest
 @MainActor
 final class AnchoredPluginBlocksTests: XCTestCase {
 
-    private final class MockAnchoredPlugin: SpitiUIPlugin, PluginAnchoredBlockProviding {
-        let pluginID: String
-        var displayName: String { pluginID.capitalized }
-        var blocksByPath: [String: [PluginAnchoredBlock]] = [:]
-        var attachedHost: PluginAnchoredBlockHost?
-        var renderedInputs: [PluginAnchoredBlockInput] = []
+    private final class MockAnchoredModule: SpitiModule, EditorExtension {
+        let id: String
+        var moduleID: String { id }
+        var blocksByPath: [String: [AnchoredBlock]] = [:]
+        weak var attachedHost: ExtensionHost?
+        var renderedInputs: [AnchoredBlockInput] = []
         var buttonTapCount: Int = 0
 
         init(pluginID: String) {
-            self.pluginID = pluginID
+            self.id = pluginID
         }
 
-        func onAnchoredBlockHostAttached(_ host: PluginAnchoredBlockHost, context: any PluginHostContext) {
+        func register(into host: ExtensionHost) {
             attachedHost = host
+            host.editor.registerExtension(self)
         }
 
-        func anchoredBlocks(for logicalPath: String, context: any PluginHostContext) -> [PluginAnchoredBlock] {
+        func anchoredBlocks(for logicalPath: String) -> [AnchoredBlock] {
             blocksByPath[logicalPath] ?? []
         }
 
         func makeAnchoredBlockView(
-            input: PluginAnchoredBlockInput,
-            actions: PluginBlockFocusActions,
-            context: any PluginHostContext
+            input: AnchoredBlockInput,
+            actions: BlockFocusActions
         ) -> AnyView? {
             renderedInputs.append(input)
             return AnyView(
@@ -101,9 +101,9 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         session.loadFromBody(initialBody)
 
         let blockID = session.parsed.blocks[0].id
-        let hostBlock = HostAnchoredBlock(
-            id: PluginScopedID(pluginID: "pad", id: "q1"),
-            block: PluginAnchoredBlock(id: "q1", utf16SourceRange: 0..<10, sortOrder: 0, contentVersion: "v1")
+        let hostBlock = ScopedAnchoredBlock(
+            moduleID: "pad",
+            block: AnchoredBlock(id: "q1", utf16SourceRange: 0..<10, sortOrder: 0, contentVersion: "v1")
         )
         session.syncAnchoredBlocks([hostBlock], bodySourceOffsetUTF16: 0)
 
@@ -146,8 +146,8 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let plugin = MockAnchoredPlugin(pluginID: "pad")
-        let store = try WorkspaceStore(rootDirectory: dir, uiPlugins: [plugin])
+        let plugin = MockAnchoredModule(pluginID: "pad")
+        let store = try WorkspaceStore(rootDirectory: dir, modules: [plugin])
         let originalMarkdown = "---\nstatus: planning\n---\n# Title\n\nParagraph one with [ref link][r].\n\nParagraph two.\n\n[r]: https://example.com/doc\n"
         try store.notes.saveNote(path: "doc.md", markdown: originalMarkdown)
         try store.reload()
@@ -155,7 +155,7 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         let doc = NoteDocument(store.text(for: "doc.md"))
         let anchorLoc = (originalMarkdown as NSString).range(of: "Paragraph one").location
         plugin.blocksByPath["/doc"] = [
-            PluginAnchoredBlock(
+            AnchoredBlock(
                 id: "q-inline",
                 utf16SourceRange: anchorLoc..<(anchorLoc + 13),
                 sortOrder: 0,
@@ -237,9 +237,9 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         session.loadFromBody(savedBody)
 
         let proseBlockID = session.parsed.blocks[0].id
-        let qInteractive = HostAnchoredBlock(
-            id: PluginScopedID(pluginID: "pad", id: "q1"),
-            block: PluginAnchoredBlock(id: "q1", utf16SourceRange: 0..<9, sortOrder: 0, contentVersion: "1", acceptsFocus: true)
+        let qInteractive = ScopedAnchoredBlock(
+            moduleID: "pad",
+            block: AnchoredBlock(id: "q1", utf16SourceRange: 0..<9, sortOrder: 0, contentVersion: "1", acceptsFocus: true)
         )
         session.syncAnchoredBlocks([qInteractive], bodySourceOffsetUTF16: 0)
 
@@ -250,7 +250,7 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         session.setSelection(.prose(slice0))
         XCTAssertTrue(session.moveFocusAcrossDisplayItems(fromProseSlice: slice0, delta: 1))
         XCTAssertEqual(session.selection, .pluginBlockFocus(.virtual(qInteractive.id)))
-        XCTAssertEqual(session.pluginBlockFocusRequest(for: .virtual(qInteractive.id))?.edge, .start)
+        XCTAssertEqual(session.pluginBlockFocusRequest(for: .virtual(qInteractive.id))?.direction, .down)
         XCTAssertTrue(session.selectionRequiresCommandResponder)
 
         // Claim focus disarms fallback responder; Escape steps back to non-deletable .virtualPluginBlock.
@@ -290,9 +290,9 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let pluginA = MockAnchoredPlugin(pluginID: "alpha")
-        let pluginB = MockAnchoredPlugin(pluginID: "beta")
-        let store = try WorkspaceStore(rootDirectory: dir, uiPlugins: [pluginA, pluginB])
+        let pluginA = MockAnchoredModule(pluginID: "alpha")
+        let pluginB = MockAnchoredModule(pluginID: "beta")
+        let store = try WorkspaceStore(rootDirectory: dir, modules: [pluginA, pluginB])
         let host = store.pluginHost
 
         let hostA = try XCTUnwrap(pluginA.attachedHost)
@@ -310,12 +310,12 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         XCTAssertTrue(decoWakeups.isEmpty)
 
         // Explicit plugin invalidation wakes ONLY anchoredBlocksCache for "/notes/a" (not decorations).
-        hostA.invalidate(logicalPath: "/notes/a")
+        hostA.services.editor.invalidateAnchoredBlocks(for: "/notes/a")
         XCTAssertEqual(anchoredWakeups, ["/notes/a"])
         XCTAssertTrue(decoWakeups.isEmpty)
 
-        // Host-bound focus always scopes to the calling plugin's pluginID.
-        var receivedCommands: [PluginScopedID] = []
+        // Host-bound focus always scopes to the calling module's ScopedID.
+        var receivedCommands: [ScopedID] = []
         let paneID = UUID()
         host.registerEditorPane(
             id: paneID,
@@ -334,15 +334,15 @@ final class AnchoredPluginBlocksTests: XCTestCase {
                 }
             )
         )
-        let origin = PluginEditorOrigin(registrationID: paneID)
-        XCTAssertTrue(hostA.focus(blockID: "q1", in: origin, logicalPath: "/notes/a"))
-        XCTAssertTrue(hostB.focus(blockID: "q1", in: origin, logicalPath: "/notes/a"))
+        let origin = EditorOrigin(registrationID: paneID)
+        XCTAssertTrue(hostA.services.editor.focusAnchoredBlock(ScopedID(moduleID: "alpha", id: "q1"), in: origin, logicalPath: "/notes/a"))
+        XCTAssertTrue(hostB.services.editor.focusAnchoredBlock(ScopedID(moduleID: "beta", id: "q1"), in: origin, logicalPath: "/notes/a"))
         XCTAssertEqual(receivedCommands, [
-            PluginScopedID(pluginID: "alpha", id: "q1"),
-            PluginScopedID(pluginID: "beta", id: "q1"),
+            ScopedID(moduleID: "alpha", id: "q1"),
+            ScopedID(moduleID: "beta", id: "q1"),
         ])
         host.unregisterEditorPane(id: paneID)
-        XCTAssertFalse(hostA.focus(blockID: "q1", in: origin, logicalPath: "/notes/a"))
+        XCTAssertFalse(hostA.services.editor.focusAnchoredBlock(ScopedID(moduleID: "alpha", id: "q1"), in: origin, logicalPath: "/notes/a"))
         XCTAssertEqual(receivedCommands.count, 2)
     }
 
@@ -355,9 +355,9 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         session.loadFromBody("Paragraph one.\n\nParagraph two.\n\n- [ ] Task")
 
         let proseBlockID = session.parsed.blocks[0].id
-        let v1 = HostAnchoredBlock(
-            id: PluginScopedID(pluginID: "pad", id: "q1"),
-            block: PluginAnchoredBlock(id: "q1", utf16SourceRange: 0..<9, sortOrder: 0, contentVersion: "v1", acceptsFocus: true)
+        let v1 = ScopedAnchoredBlock(
+            moduleID: "pad",
+            block: AnchoredBlock(id: "q1", utf16SourceRange: 0..<9, sortOrder: 0, contentVersion: "v1", acceptsFocus: true)
         )
         session.syncAnchoredBlocks([v1], bodySourceOffsetUTF16: 0)
 
@@ -369,9 +369,9 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         // bump and ZERO `cachedLayout.items` copy while keeping slice spans intact.
         let sliceLayoutsBefore = session.displayLayout.proseSliceLayouts
         let projRevBefore = session.projectionRevision
-        let v2 = HostAnchoredBlock(
-            id: PluginScopedID(pluginID: "pad", id: "q1"),
-            block: PluginAnchoredBlock(id: "q1", utf16SourceRange: 0..<9, sortOrder: 0, contentVersion: "v2", acceptsFocus: true)
+        let v2 = ScopedAnchoredBlock(
+            moduleID: "pad",
+            block: AnchoredBlock(id: "q1", utf16SourceRange: 0..<9, sortOrder: 0, contentVersion: "v2", acceptsFocus: true)
         )
         session.syncAnchoredBlocks([v2], bodySourceOffsetUTF16: 0)
         XCTAssertEqual(session.projectionRevision, projRevBefore)
@@ -388,9 +388,9 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         session.loadFromBody("Read [the spec][s] now.\n\n[s]: https://example.com/v1")
 
         let blockID = session.parsed.blocks[0].id
-        let hostBlock = HostAnchoredBlock(
-            id: PluginScopedID(pluginID: "pad", id: "q1"),
-            block: PluginAnchoredBlock(id: "q1", utf16SourceRange: 0..<10, sortOrder: 0, contentVersion: "v1")
+        let hostBlock = ScopedAnchoredBlock(
+            moduleID: "pad",
+            block: AnchoredBlock(id: "q1", utf16SourceRange: 0..<10, sortOrder: 0, contentVersion: "v1")
         )
         session.syncAnchoredBlocks([hostBlock], bodySourceOffsetUTF16: 0)
 
@@ -435,9 +435,9 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         precSession.loadFromBody("> [a]: /a\n> \"first\n> second\"\n> [b]: https://example.com/first\n> Quoted text.\n\nRead [guide][b].\n\n[b]: https://example.com/second")
         let precBlockID = precSession.parsed.blocks[0].id
         precSession.syncAnchoredBlocks([
-            HostAnchoredBlock(
-                id: PluginScopedID(pluginID: "pad", id: "q-prec"),
-                block: PluginAnchoredBlock(id: "q-prec", utf16SourceRange: 0..<10, sortOrder: 0, contentVersion: "1")
+            ScopedAnchoredBlock(
+                moduleID: "pad",
+                block: AnchoredBlock(id: "q-prec", utf16SourceRange: 0..<10, sortOrder: 0, contentVersion: "1")
             )
         ], bodySourceOffsetUTF16: 0)
         let precSlice1 = ProseSliceID(blockID: precBlockID, sliceIndex: 1)
@@ -456,9 +456,9 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         edgeSession.loadFromBody("[a\\]b]: https://example.com/?q=&amp;copy;\n\nParagraph one.\n\nRead [guide][a\\]b].")
         let edgeBlockID = edgeSession.parsed.blocks[0].id
         edgeSession.syncAnchoredBlocks([
-            HostAnchoredBlock(
-                id: PluginScopedID(pluginID: "pad", id: "q-edge"),
-                block: PluginAnchoredBlock(id: "q-edge", utf16SourceRange: 0..<50, sortOrder: 0, contentVersion: "1")
+            ScopedAnchoredBlock(
+                moduleID: "pad",
+                block: AnchoredBlock(id: "q-edge", utf16SourceRange: 0..<50, sortOrder: 0, contentVersion: "1")
             )
         ], bodySourceOffsetUTF16: 0)
         let edgeSlice1 = ProseSliceID(blockID: edgeBlockID, sliceIndex: 1)
@@ -503,9 +503,9 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         }
         let introLoc = (proseText as NSString).range(of: "Intro paragraph.").location
         session.syncAnchoredBlocks([
-            HostAnchoredBlock(
-                id: PluginScopedID(pluginID: "pad", id: "q-utf8"),
-                block: PluginAnchoredBlock(id: "q-utf8", utf16SourceRange: introLoc..<(introLoc + 5), sortOrder: 0, contentVersion: "1")
+            ScopedAnchoredBlock(
+                moduleID: "pad",
+                block: AnchoredBlock(id: "q-utf8", utf16SourceRange: introLoc..<(introLoc + 5), sortOrder: 0, contentVersion: "1")
             )
         ], bodySourceOffsetUTF16: 0)
 
@@ -550,21 +550,21 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         let betaLoc = bodyNS.range(of: "Read [beta]").location
         let plainLoc = bodyNS.range(of: "Plain prose.").location
         session.syncAnchoredBlocks([
-            HostAnchoredBlock(
-                id: PluginScopedID(pluginID: "pad", id: "q-0"),
-                block: PluginAnchoredBlock(id: "q-0", utf16SourceRange: headerLoc..<(headerLoc + 4), sortOrder: 0, contentVersion: "1")
+            ScopedAnchoredBlock(
+                moduleID: "pad",
+                block: AnchoredBlock(id: "q-0", utf16SourceRange: headerLoc..<(headerLoc + 4), sortOrder: 0, contentVersion: "1")
             ),
-            HostAnchoredBlock(
-                id: PluginScopedID(pluginID: "pad", id: "q-1"),
-                block: PluginAnchoredBlock(id: "q-1", utf16SourceRange: alphaLoc..<(alphaLoc + 4), sortOrder: 0, contentVersion: "1")
+            ScopedAnchoredBlock(
+                moduleID: "pad",
+                block: AnchoredBlock(id: "q-1", utf16SourceRange: alphaLoc..<(alphaLoc + 4), sortOrder: 0, contentVersion: "1")
             ),
-            HostAnchoredBlock(
-                id: PluginScopedID(pluginID: "pad", id: "q-2"),
-                block: PluginAnchoredBlock(id: "q-2", utf16SourceRange: betaLoc..<(betaLoc + 4), sortOrder: 0, contentVersion: "1")
+            ScopedAnchoredBlock(
+                moduleID: "pad",
+                block: AnchoredBlock(id: "q-2", utf16SourceRange: betaLoc..<(betaLoc + 4), sortOrder: 0, contentVersion: "1")
             ),
-            HostAnchoredBlock(
-                id: PluginScopedID(pluginID: "pad", id: "q-3"),
-                block: PluginAnchoredBlock(id: "q-3", utf16SourceRange: plainLoc..<(plainLoc + 4), sortOrder: 0, contentVersion: "1")
+            ScopedAnchoredBlock(
+                moduleID: "pad",
+                block: AnchoredBlock(id: "q-3", utf16SourceRange: plainLoc..<(plainLoc + 4), sortOrder: 0, contentVersion: "1")
             ),
         ], bodySourceOffsetUTF16: 0)
 

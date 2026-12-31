@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -14,7 +14,7 @@ struct SegmentedTableSection: View {
     let allowsEditing: Bool
     var sourcePath: String = ""
     var documentUndoManager: UndoManager? = nil
-    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
+    let resolveLinkPresentation: (String) -> LinkPresentation?
     let onOpenLink: (String) -> Void
     let onOpenTag: (String) -> Void
 

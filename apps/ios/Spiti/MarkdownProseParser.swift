@@ -1,6 +1,6 @@
 import Foundation
 import Markdown
-import SpitiPluginKit
+import SpitiExtensionPoints
 import UIKit
 
 // MARK: - Inline Traits
@@ -1180,7 +1180,7 @@ enum MarkdownProseStyler {
         appearance: AppearanceSettings = .default,
         activeSourceSelection: NSRange? = nil,
         roster: HouseholdRoster? = nil,
-        resolveLinkPresentation: (String) -> PluginLinkPresentation? = { _ in nil },
+        resolveLinkPresentation: (String) -> LinkPresentation? = { _ in nil },
         traitCollection: UITraitCollection = .current,
         sliceContext: MarkdownProseSliceContext? = nil
     ) -> StyledResult {
@@ -1211,7 +1211,7 @@ enum MarkdownProseStyler {
         var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
         var links: [(range: NSRange, label: String, target: String, usesWikilink: Bool, leadingAttachmentCount: Int)] = []
-        var linkIconsBySourceRange: [NSRange: PluginIcon] = [:]
+        var linkIconsBySourceRange: [NSRange: ExtensionIcon] = [:]
         var mentionSourceRanges: [NSRange] = []
         var excludedForHashtags: [NSRange] = []
         var styledFencedBlockIndices = Set<Int>()

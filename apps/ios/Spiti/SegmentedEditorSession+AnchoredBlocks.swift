@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 extension SegmentedEditorSession {
     // MARK: - Anchored Virtual Block Synchronization & Live Prose Slicing
@@ -41,7 +41,7 @@ extension SegmentedEditorSession {
         applyNavigationDestination(destination)
     }
 
-    func syncAnchoredBlocks(_ blocks: [HostAnchoredBlock], bodySourceOffsetUTF16: Int) {
+    func syncAnchoredBlocks(_ blocks: [ScopedAnchoredBlock], bodySourceOffsetUTF16: Int) {
         switch projectionController.syncAnchoredBlocks(
             blocks,
             bodySourceOffsetUTF16: bodySourceOffsetUTF16,
@@ -275,7 +275,7 @@ extension SegmentedEditorSession {
 
     // MARK: - Unified Plugin Block Focus, Selection & Source Updates
 
-    var selectedVirtualPluginBlockID: PluginScopedID? {
+    var selectedVirtualPluginBlockID: ScopedID? {
         if case .virtualPluginBlock(let id) = selection { return id }
         return nil
     }
@@ -285,12 +285,12 @@ extension SegmentedEditorSession {
         return nil
     }
 
-    func pluginBlockFocusRequest(for target: PluginBlockTarget) -> PluginBlockFocusRequest? {
+    func pluginBlockFocusRequest(for target: PluginBlockTarget) -> BlockFocusRequest? {
         guard let req = pluginBlockFocusRequest, req.target == target else { return nil }
         return req.request
     }
 
-    func selectVirtualPluginBlock(_ scopedID: PluginScopedID) {
+    func selectVirtualPluginBlock(_ scopedID: ScopedID) {
         guard projectionController.anchoredBlocks.contains(where: { $0.id == scopedID }) else { return }
         flushPendingPersist()
         commitQuickNoteIfNeeded()
@@ -331,7 +331,7 @@ extension SegmentedEditorSession {
         }
     }
 
-    func exitPluginBlockFocus(target: PluginBlockTarget, direction: PluginBlockVerticalDirection) {
+    func exitPluginBlockFocus(target: PluginBlockTarget, direction: BlockVerticalDirection) {
         guard allowsEditing else { return }
         let layout = displayLayout
         guard let itemIndex = SegmentedEditorNavigation.displayItemIndex(
@@ -379,7 +379,7 @@ extension SegmentedEditorSession {
 
     /// Programmatically scrolls to and focuses/selects an anchored virtual block.
     @discardableResult
-    func focusAnchoredBlock(_ scopedID: PluginScopedID) -> Bool {
+    func focusAnchoredBlock(_ scopedID: ScopedID) -> Bool {
         guard let hostBlock = projectionController.anchoredBlocks.first(where: { $0.id == scopedID }) else {
             return false
         }

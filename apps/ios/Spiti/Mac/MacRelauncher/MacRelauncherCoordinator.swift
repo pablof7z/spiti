@@ -1,7 +1,7 @@
 #if targetEnvironment(macCatalyst) || os(macOS)
 import Combine
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 enum MacRelauncherBannerState: Equatable, Sendable {
     case idle

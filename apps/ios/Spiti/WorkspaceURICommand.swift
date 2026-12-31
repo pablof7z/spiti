@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Validates the wire values for `workspace.open-uri` once at ingress.
@@ -123,7 +123,7 @@ extension WorkspaceRootView {
         guard !arguments.hasPaneOptions else {
             return .unavailable(reason: "Pane targeting and split sizing are available on Mac.")
         }
-        var resolvedPluginTarget: PluginNavigationTarget?
+        var resolvedPluginTarget: ExtensionNavigationTarget?
         #endif
         if let requestedDisposition,
            requestedDisposition != .externalApp,

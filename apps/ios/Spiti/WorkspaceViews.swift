@@ -1,6 +1,6 @@
 import Combine
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 struct NewNoteDraft: Codable, Hashable, Sendable {
@@ -235,7 +235,7 @@ struct WorkspaceDocumentScreen: View {
     @Environment(\.workspaceConsumeAutoFocus) private var consumeAutoFocus
 
     @Environment(\.openURL) private var openURL
-    @Environment(\.pluginNavigation) private var pluginNavigation
+    @Environment(\.extensionNavigation) private var pluginNavigation
     @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
     @Environment(\.activeWorkspaceLayoutScope) private var activeLayoutScope
     @Environment(\.workspaceWindowSceneID) private var windowSceneID
@@ -901,11 +901,11 @@ struct WorkspaceDocumentScreen: View {
         let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
         let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath ?? effectivePath).effective
 
-        let resolvedPluginOverflowActions: [PluginPathOverflowAction] = {
+        let resolvedPluginOverflowActions: [PathOverflowAction] = {
             guard isActivePane, let path = activePath else { return [] }
             let logicalPath = store.pathCatalog.logicalPath(forStorage: path)
             return store.pluginHost.pathOverflowActions(
-                for: PluginResourceKind.note,
+                for: ResourceKind.note,
                 logicalPath: logicalPath
             )
         }()
@@ -1865,7 +1865,7 @@ private struct DocumentToolbarModifier: ViewModifier {
                     }
                     if let target = state.overflowTarget {
                         let pluginMenuActions = state.pluginOverflowActions.map { descriptor in
-                            PluginPathOverflowAction(
+                            PathOverflowAction(
                                 id: descriptor.id,
                                 title: descriptor.title,
                                 systemImage: descriptor.systemImage,

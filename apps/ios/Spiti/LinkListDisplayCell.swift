@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 import UIKit
 
@@ -234,7 +234,7 @@ struct LinkListDisplayRow: Equatable {
 
     let title: String
     let subtitle: String?
-    let icon: PluginIcon?
+    let icon: ExtensionIcon?
     var fallbackSystemSymbol: String? = nil
     let statusBadge: String?
     let isExternal: Bool
@@ -268,7 +268,7 @@ struct LinkListDisplayRow: Equatable {
 
     @MainActor
     static func forPresentation(
-        _ presentation: PluginLinkPresentation?,
+        _ presentation: LinkPresentation?,
         entry: WorkspaceEntrySummary?,
         title: String,
         isExternal: Bool,
@@ -308,14 +308,14 @@ struct LinkListDisplayRow: Equatable {
         missingIconBehavior: MissingIconBehavior = .systemSymbol,
         accessibilityIdentifier: String
     ) -> LinkListDisplayRow {
-        let icon: PluginIcon? = {
+        let icon: ExtensionIcon? = {
             if let iconImage {
                 return .image(cacheKey: entry?.path ?? title, image: iconImage)
             }
             if let emoji = emojiIcon(from: entry?.icon) {
                 return .text(emoji)
             }
-            return entry?.documentKind.typeSpecificSystemIcon.map(PluginIcon.systemSymbol)
+            return entry?.documentKind.typeSpecificSystemIcon.map(ExtensionIcon.systemSymbol)
         }()
         let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
         let subtitle = descriptions.short ?? descriptions.long

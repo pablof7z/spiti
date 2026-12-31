@@ -1,18 +1,18 @@
 import CoreGraphics
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Unified key identifying either a persisted inline decoration or an ephemeral anchored overlay.
 enum EditorAnchorKey: Hashable, Sendable {
-    case decoration(PluginScopedID)
-    case overlay(PluginScopedID)
+    case decoration(ScopedID)
+    case overlay(ScopedID)
 
     var sortTuple: (Int, String, String) {
         switch self {
         case .decoration(let scoped):
-            return (0, scoped.pluginID, scoped.id)
+            return (0, scoped.moduleID, scoped.id)
         case .overlay(let scoped):
-            return (1, scoped.pluginID, scoped.id)
+            return (1, scoped.moduleID, scoped.id)
         }
     }
 }

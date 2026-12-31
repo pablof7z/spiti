@@ -1,5 +1,5 @@
 import Combine
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 struct WorkspaceRootView: View {
@@ -209,7 +209,7 @@ struct WorkspaceRootView: View {
             let sceneOpenURL: (URL) -> Void = { url in
                 openPluginExternalURL(url)
             }
-            let sceneOpenPluginTarget: (PluginNavigationTarget, Disposition?, Bool) -> String? = { target, disposition, revealIfOpen in
+            let sceneOpenPluginTarget: (ExtensionNavigationTarget, Disposition?, Bool) -> String? = { target, disposition, revealIfOpen in
                 openPluginTarget(target, disposition: disposition, revealIfOpen: revealIfOpen)
             }
             commandBridge.onOpenPluginPath = sceneOpenPath
@@ -533,14 +533,14 @@ struct WorkspaceRootView: View {
         .onChange(of: capabilities) { _, newCapabilities in
             syncSceneRegistrations(sceneID: resolvedSceneID, capabilities: newCapabilities)
         }
-        .environment(\.pluginNavigation, sceneNavigationBox)
+        .environment(\.extensionNavigation, sceneNavigationBox)
         .sheet(item: $presentedPluginSheet, onDismiss: {
             let dismiss = pendingPluginSheetDismiss
             pendingPluginSheetDismiss = nil
             dismiss?()
         }) { sheet in
             sheet.view
-                .environment(\.pluginNavigation, sceneNavigationBox)
+                .environment(\.extensionNavigation, sceneNavigationBox)
         }
         #if targetEnvironment(macCatalyst)
         .onChange(of: store.revisionTick) { _, _ in
@@ -711,7 +711,7 @@ struct WorkspaceRootView: View {
                 displayTitle: title
             )
             let pluginSections = available
-                ? store.pluginHost.pathSettingsSections(for: resourceKind, logicalPath: resolvedPath)
+                ? store.pluginHost.pathSettingsSections(for: .virtual(resourceKind), logicalPath: resolvedPath)
                     .map { PathSettingsSectionItem(pluginSection: $0) }
                 : []
             return PathSettingsSheet(
@@ -909,7 +909,7 @@ struct WorkspaceRootView: View {
             compactSidebarFocusPath = focusPath
             showingTreeSheet = true
         }
-        .environment(\.pluginNavigation, compactNavigationBox)
+        .environment(\.extensionNavigation, compactNavigationBox)
     }
 
     @ViewBuilder

@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 extension Notification.Name {
     static let spitiFlushBeforeRestart = Notification.Name("app.pfer.spiti.flushBeforeRestart")

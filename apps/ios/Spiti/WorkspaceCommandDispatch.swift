@@ -1,6 +1,6 @@
 import Foundation
 import NotesPeer
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Pure result of executing a parameterized plugin command without touching `launcherSession`.
@@ -31,10 +31,10 @@ extension WorkspaceSceneCommandDispatcher {
     /// Resolves `Disposition` from `CommandParameter`s and propagates it into plugin navigation
     /// via `@TaskLocal ActiveCommandDisposition.current`.
     func executePluginLauncherCommand(
-        _ hostCmd: PluginLauncherRegistration,
+        _ hostCmd: RegisteredLauncherCommand,
         input: CommandInvocationInput,
         invocationPath: String?,
-        contextSelection: PluginEditorSelection?,
+        contextSelection: SpitiExtensionPoints.EditorSelection?,
         canProceed: () -> Bool,
         beforePerform: () async -> Void
     ) async -> PluginCommandExecutionOutcome {
@@ -71,7 +71,7 @@ extension WorkspaceSceneCommandDispatcher {
         }
 
         let disposition = allParams.resolveDisposition(from: resolvedArgs)
-        let invocation = PluginCommandInvocation(
+        let invocation = CommandInvocation(
             logicalPath: invocationPath,
             selection: contextSelection,
             invocationContext: input.invocationContext,

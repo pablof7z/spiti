@@ -1,7 +1,7 @@
 #if targetEnvironment(macCatalyst)
 import Foundation
 import SpitiHost
-import SpitiPluginKit
+import SpitiExtensionPoints
 import UIKit
 
 struct MacAppRunCommand: Equatable, Sendable {

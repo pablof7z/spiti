@@ -1,7 +1,7 @@
 import Combine
 import CoreGraphics
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 @MainActor
 final class WorkspaceLayoutController: ObservableObject {
@@ -23,7 +23,7 @@ final class WorkspaceLayoutController: ObservableObject {
     private var lastPersistedSnapshot: WorkspaceLayoutSnapshot?
     var ratioSaveDebounceNanoseconds: UInt64 = 250_000_000
     var onPanesClosed: (([UUID]) -> Void)?
-    var onDuplicatePluginPaneForSplit: ((UUID, PluginPaneDescriptor) -> PluginPaneDescriptor?)?
+    var onDuplicatePluginPaneForSplit: ((UUID, PaneDescriptor) -> PaneDescriptor?)?
 
     init(
         layoutStore: WorkspaceLayoutStore? = nil,

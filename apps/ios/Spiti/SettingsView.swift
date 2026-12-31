@@ -1,6 +1,6 @@
 import NotesPeer
 import SpitiCaptureKit
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 enum SettingsDestinationScope: Equatable {
@@ -65,7 +65,7 @@ enum SettingsCatalog {
         displayName: String,
         avatarData: Data?,
         activeGroupName: String,
-        pluginEntries: [PluginAppSettingsEntry]
+        pluginEntries: [AppSettingsEntry]
     ) -> [SettingsSectionDescriptor] {
         let profileSection = SettingsSectionDescriptor(
             id: "profile",
@@ -159,7 +159,7 @@ enum SettingsCatalog {
                     accessibilityIdentifier: "settings-plugin-\(entry.id)-row",
                     presentation: .icon(
                         systemImage: entry.systemImage,
-                        color: entry.badgeTint,
+                        color: entry.badgeTint ?? .secondary,
                         title: entry.title
                     )
                 )
@@ -244,7 +244,7 @@ struct SettingsView: View {
 
     private func splitBody(
         sections: [SettingsSectionDescriptor],
-        pluginEntriesByID: [String: PluginAppSettingsEntry]
+        pluginEntriesByID: [String: AppSettingsEntry]
     ) -> some View {
         NavigationSplitView {
             List(selection: $selection) {
@@ -297,7 +297,7 @@ struct SettingsView: View {
 
     private func compactBody(
         sections: [SettingsSectionDescriptor],
-        pluginEntriesByID: [String: PluginAppSettingsEntry]
+        pluginEntriesByID: [String: AppSettingsEntry]
     ) -> some View {
         NavigationStack {
             List {
@@ -428,7 +428,7 @@ struct SettingsView: View {
     @ViewBuilder
     private func destinationView(
         _ destination: SettingsDestination,
-        pluginEntriesByID: [String: PluginAppSettingsEntry]
+        pluginEntriesByID: [String: AppSettingsEntry]
     ) -> some View {
         switch destination.scope {
         case .app:
@@ -445,7 +445,7 @@ struct SettingsView: View {
     @ViewBuilder
     private func rawDestinationView(
         _ destination: SettingsDestination,
-        pluginEntriesByID: [String: PluginAppSettingsEntry]
+        pluginEntriesByID: [String: AppSettingsEntry]
     ) -> some View {
         switch destination {
         case .profile:

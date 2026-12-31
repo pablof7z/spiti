@@ -41,10 +41,10 @@ Enforces architectural and UX invariants learned from repeated corrections:
   37. no-unconditional-note-sort-section: scope the Path Settings sidebar Sort section to folders via `PathSettingsSectionItem.folderSidebarSortSection(store:sync:target:)` (never resurrect `noteSortSection(` or instantiate `PathSortContentView(` outside `PathAppearanceSheet.swift`).
   38. no-per-group-plugin-enablement: compiled plugins are active app-wide (55eab5cd); never re-introduce per-group "Enable ... in this Group" toggles, `enabledInGroup`, `enabledPluginIDs`, `enabledUIPlugins`, `PluginGroupConfig`, `FfiUnavailableReason`, `PluginDefaultSettingsView`, or `PadSettingsView`.
   39. no-duplicate-nostr-plugin-settings: Nostr relay and signing key settings live exclusively in Settings → Nostr (`apps/ios/Spiti/AppSettingsSubpages.swift`); never duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.
-  40. no-hardcoded-plugin-ids-in-core: core path, link, and shell files must not hardcode specific plugin IDs or URL schemes; route through SpitiPluginKit protocols and generic `is_external_url`.
+  40. no-hardcoded-plugin-ids-in-core: core path, link, and shell files must not hardcode specific plugin IDs or URL schemes; route through SpitiExtensionPoints registries and generic `is_external_url`.
   41. no-published-high-freq-plugin-host: do not mark sidebar accessories, link presentations, noteData*, or editorDecorations* `@Published` on `SpitiPluginHost`.
   42. no-plugin-env-isolation-leak: do not read test/benchmark environment flags inside `SpitiPluginHost` or `plugins/`.
-  43. swift-file-line-ceiling: Swift files under `apps/ios/Spiti/`, `apps/ios/SpitiPluginKit/`, and `plugins/*/ios/Sources/` are capped at 1,000 non-comment code lines; existing monoliths have a per-file ceiling ratchet that blocks further growth so new work extracts cohesive single-owner files.
+  43. swift-file-line-ceiling: Swift files under `apps/ios/Spiti/`, `apps/ios/SpitiExtensionPoints/`, and `plugins/*/ios/Sources/` are capped at 1,000 non-comment code lines; existing monoliths have a per-file ceiling ratchet that blocks further growth so new work extracts cohesive single-owner files.
   44. no-nonstatic-heavy-formatter-or-regex: do not allocate `DateFormatter()`, `ISO8601DateFormatter()`, `NumberFormatter()`, `ByteCountFormatter()`, `DateComponentsFormatter()`, `RelativeDateTimeFormatter()`, `DateIntervalFormatter()`, or `NSRegularExpression(...)` outside `static let`/`static var` initializers (per-file ratchet for remaining cold sites).
   45. no-expensive-work-in-sort-comparator: do not call FFI/path-parsing/date-parsing/formatter/regex work (`parseLogicalPathIdentity`, `logicalPathComparisonKey`, `pathTarget`, `pathCatalog.*`, `WorkspacePath.*`, `parseISODate`, `parseFlexibleDate`, `DateFormatter`, `ISO8601DateFormatter`, `NSRegularExpression`) inside `.sorted {` / `.sort {` comparators; precompute sort keys in O(N) before sorting (Schwartzian transform).
   46. no-nested-linear-scan-in-loop: do not add `.first(where:)`, `.firstIndex(where:)`, or `.contains(where:)` inside `for`/`while`/`.map`/`.compactMap`/`.flatMap`/`.filter`/`.forEach` loops (per-file ratchet for existing sites); index into a `Dictionary` or `Set` before the loop.
@@ -98,7 +98,6 @@ def iter_ios_swift_files(root: pathlib.Path) -> list[pathlib.Path]:
     skip_dirs = {"build", ".build", ".swiftpm", "target", "DerivedData"}
     roots: list[pathlib.Path] = [
         root / "apps" / "ios" / "Spiti",
-        root / "apps" / "ios" / "SpitiPluginKit",
         root / "apps" / "ios" / "SpitiExtensionPoints",
     ]
     plugins_dir = root / "plugins"
@@ -667,7 +666,7 @@ def _check_extract_linked_paths_in_plugin_views(root: pathlib.Path, today: datet
         rel = swift_file.relative_to(root)
         rel_str = rel.as_posix()
         is_plugin_file = (
-            rel_str.startswith(("apps/ios/Spiti/Plugins/", "apps/ios/SpitiPluginKit/", "plugins/"))
+            rel_str.startswith(("apps/ios/Spiti/Plugins/", "apps/ios/SpitiExtensionPoints/", "plugins/"))
             or "Plugin" in swift_file.name
         )
         raw_lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -762,7 +761,7 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
 
     theme_files = [
         root / "apps" / "ios" / "Spiti" / "SpitiTheme.swift",
-        root / "apps" / "ios" / "SpitiPluginKit" / "Sources" / "SpitiPluginKit" / "SpitiPlugin.swift",
+        root / "apps" / "ios" / "SpitiExtensionPoints" / "Sources" / "SpitiExtensionPoints" / "ExtensionTheme.swift",
     ]
     for theme_file in theme_files:
         if not theme_file.is_file():
@@ -849,9 +848,9 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
                         break
                     chain_lines.append(code_lines[fwd])
                 window = "\n".join(chain_lines)
-                is_plugin = str(rel).startswith(("plugins/", "apps/ios/SpitiPluginKit/"))
+                is_plugin = str(rel).startswith(("plugins/", "apps/ios/SpitiExtensionPoints/"))
                 tint_hint = (
-                    ".tint(SpitiPluginTheme.primaryActionTint) (SpitiPluginKit/Sources/SpitiPluginKit/SpitiPlugin.swift)"
+                    ".tint(ExtensionTheme.primaryActionTint) (SpitiExtensionPoints/Sources/SpitiExtensionPoints/ExtensionTheme.swift)"
                     if is_plugin
                     else ".tint(Color.spitiAccent) (apps/ios/Spiti/SpitiTheme.swift)"
                 )
@@ -961,7 +960,7 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     skip_dirs = {"build", ".build", "target", ".gradle", ".swiftpm", "node_modules", ".git"}
     source_exts = {".swift", ".rs", ".c", ".h", ".m", ".mm"}
     seen_files: set[str] = set()
-    for rel_root in ("apps/ios/Spiti", "apps/ios/SpitiPluginKit", "apps/ios/SpitiExtensionPoints", "crates", "apps/backend", "plugins"):
+    for rel_root in ("apps/ios/Spiti", "apps/ios/SpitiExtensionPoints", "crates", "apps/backend", "plugins"):
         scan_root = root / rel_root
         if not scan_root.is_dir():
             continue
@@ -1039,7 +1038,7 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
             if body_depth <= 0:
                 in_body = False
 
-    # Rule 26: toolbar-buttons-use-label across apps/ios/Spiti, SpitiPluginKit, and plugins/*/ios/Sources
+    # Rule 26: toolbar-buttons-use-label across apps/ios/Spiti, SpitiExtensionPoints, and plugins/*/ios/Sources
     # SwiftUI toolbar buttons/menus with bare Image(systemName:) leave NSToolbarItem.label empty,
     # rendering blank rows in Mac Catalyst's `>>` toolbar overflow menu.
     for path in iter_ios_swift_files(root):
@@ -1531,7 +1530,7 @@ def check_no_hardcoded_plugin_ids_in_core(root: pathlib.Path) -> list[str]:
     plugin_literal_re = re.compile(r'"(?:tts29|mosaico|terminal|pad)(?::(?:///?)?)?"', re.IGNORECASE)
     guidance = (
         "Do not hardcode plugin IDs or URL schemes in core path, navigation, or shell files; "
-        "route through SpitiPluginKit protocols (`PluginURLHandling`, `PluginPaneProviding`, "
+        "route through SpitiExtensionPoints registries (`URLRouteRegistry`, `PaneRegistry`, "
         "`PluginSidebarAccessoryProviding`) and generic `notes_peer::logical_path::is_external_url`."
     )
     for path in targets:
@@ -1636,14 +1635,12 @@ SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/Spiti/WorkspacePool.swift": 1620,
     "apps/ios/Spiti/WorkspaceWebPaneView.swift": 1585,
     "apps/ios/Spiti/TodosView.swift": 1485,
-    "apps/ios/Spiti/Plugins/SpitiPluginHost.swift": 1460,
     "apps/ios/Spiti/MermaidFlowchart.swift": 1434,
     "apps/ios/Spiti/LayeredSettings.swift": 1424,
     "apps/ios/Spiti/WorkspaceSidebarTree.swift": 1407,
     "apps/ios/Spiti/SegmentedDocumentCodec.swift": 1319,
     "apps/ios/Spiti/SegmentedChecklistSection.swift": 1287,
     "apps/ios/Spiti/SpitiReviewFixtures.swift": 1236,
-    "apps/ios/SpitiPluginKit/Sources/SpitiPluginKit/SpitiPlugin.swift": 1234,
     "apps/ios/Spiti/KanbanBoardView.swift": 1078,
     "apps/ios/Spiti/WorkspaceNavigator.swift": 1066,
     "plugins/pad/SpitiPadPlugin/Sources/SpitiPadPlugin/PadUIPlugin.swift": 1063,
@@ -2299,7 +2296,6 @@ TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/WorkspaceViews.swift": 2,
     "apps/ios/Spiti/WorkspaceWebPaneView.swift": 1,
     "apps/ios/Spiti/WorkspaceWindowRegistry.swift": 1,
-    "apps/ios/SpitiPluginKit/Sources/SpitiPluginKit/SingleShotAction.swift": 2,
     "crates/notes-peer/src/group_mobile.rs": 7,
     "crates/notes-peer/src/presence.rs": 4,
     "crates/spiti-host/src/daemon.rs": 1,
@@ -2579,7 +2575,6 @@ def check_no_unannotated_timers_or_sleeps(root: pathlib.Path) -> list[str]:
     """Forbid new unannotated timer/sleep calls across production Swift, Rust, and Python code."""
     scan_roots = [
         ("apps/ios/Spiti", ".swift"),
-        ("apps/ios/SpitiPluginKit/Sources", ".swift"),
         ("apps/ios/SpitiExtensionPoints/Sources", ".swift"),
         ("apps/ios/SpitiCaptureKit", ".swift"),
         ("apps/ios/SpitiMacBridge", ".swift"),
@@ -2666,7 +2661,6 @@ def check_no_composite_command_ui_jargon(root: pathlib.Path) -> list[str]:
     ]
     roots = [
         root / "apps" / "ios" / "Spiti",
-        root / "apps" / "ios" / "SpitiPluginKit",
         root / "apps" / "ios" / "SpitiExtensionPoints",
         root / "plugins",
     ]
@@ -2800,7 +2794,6 @@ def check_no_manual_spiti_uri_codec(root: pathlib.Path) -> list[str]:
     }
     scan_roots = [
         root / "apps/ios/Spiti",
-        root / "apps/ios/SpitiPluginKit/Sources",
         root / "apps/ios/SpitiExtensionPoints/Sources",
         root / "crates",
         root / "apps/backend/src",
@@ -2877,7 +2870,6 @@ def check_no_deleted_omnibar_placement_abstractions(root: pathlib.Path) -> list[
 
     scan_roots: list[pathlib.Path] = [
         root / "apps" / "ios" / "Spiti",
-        root / "apps" / "ios" / "SpitiPluginKit",
         root / "apps" / "ios" / "SpitiExtensionPoints",
         root / "apps" / "ios" / "SpitiTests",
         root / "apps" / "ios" / "SpitiUIReviewTests",
@@ -2924,7 +2916,7 @@ def check_json_decoding_boundaries(root: pathlib.Path) -> list[str]:
 
     json_codec_re = re.compile(r"\b(?:JSONDecoder|JSONEncoder|JSONSerialization)\b")
     import_swiftui_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+SwiftUI\b")
-    import_plugin_kit_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+(?:SpitiPluginKit|SpitiExtensionPoints)\b")
+    import_plugin_kit_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+SpitiExtensionPoints\b")
     import_spiti_host_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+SpitiHost\b")
     import_notes_peer_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+NotesPeer\b")
     spi_host_transport_re = re.compile(r"@_spi\(\s*SpitiHostTransport\s*\)\s+import\b")
@@ -2997,7 +2989,7 @@ def check_json_decoding_boundaries(root: pathlib.Path) -> list[str]:
                             errors.append(f"{rel}:{lineno}: [no-json-codec-outside-plugin-transports] {allow_err}")
                         elif not allowed:
                             errors.append(
-                                f"{rel}:{lineno}: [no-json-codec-outside-plugin-transports] Plugin transport files under Sources/*/Transports/ must not import SwiftUI or SpitiPluginKit."
+                                f"{rel}:{lineno}: [no-json-codec-outside-plugin-transports] Plugin transport files under Sources/*/Transports/ must not import SwiftUI or SpitiExtensionPoints."
                             )
                 elif json_codec_re.search(code):
                     allowed, allow_err = is_allowed(raw_line, "no-json-codec-outside-plugin-transports", today)
@@ -3005,7 +2997,7 @@ def check_json_decoding_boundaries(root: pathlib.Path) -> list[str]:
                         errors.append(f"{rel}:{lineno}: [no-json-codec-outside-plugin-transports] {allow_err}")
                     elif not allowed:
                         errors.append(
-                            f"{rel}:{lineno}: [no-json-codec-outside-plugin-transports] Do not use JSONDecoder/JSONEncoder/JSONSerialization in plugin sources outside Sources/*/Transports/; use SpitiPluginKit typed APIs."
+                            f"{rel}:{lineno}: [no-json-codec-outside-plugin-transports] Do not use JSONDecoder/JSONEncoder/JSONSerialization in plugin sources outside Sources/*/Transports/; use SpitiExtensionPoints typed APIs."
                         )
 
             if not in_bridges and import_spiti_host_re.match(code):
@@ -3032,7 +3024,7 @@ def check_json_decoding_boundaries(root: pathlib.Path) -> list[str]:
                     errors.append(f"{rel}:{lineno}: [no-raw-notes-peer-json-outside-bridges] {allow_err}")
                 elif not allowed:
                     errors.append(
-                        f"{rel}:{lineno}: [no-raw-notes-peer-json-outside-bridges] Do not touch raw NotesPeer JSON FFI methods or wire types outside apps/ios/Spiti/Bridges/; route through PathSettingsBridge, SpitiPluginHostTransport, or SpitiPluginNoteDataBridge."
+                        f"{rel}:{lineno}: [no-raw-notes-peer-json-outside-bridges] Do not touch raw NotesPeer JSON FFI methods or wire types outside apps/ios/Spiti/Bridges/; route through PathSettingsBridge, VirtualMountsBridge, or NoteObservationBridge."
                     )
 
     # Also enforce no @_spi(SpitiHostTransport) import in plugins/**/Tests/.
@@ -3057,7 +3049,7 @@ def check_json_decoding_boundaries(root: pathlib.Path) -> list[str]:
                             errors.append(f"{rel}:{lineno}: [no-spi-host-transport-outside-bridges] {allow_err}")
                         elif not allowed:
                             errors.append(
-                                f"{rel}:{lineno}: [no-spi-host-transport-outside-bridges] Do not import @_spi(SpitiHostTransport) in plugin tests; use SpitiPluginKit public typed APIs."
+                                f"{rel}:{lineno}: [no-spi-host-transport-outside-bridges] Do not import @_spi(SpitiHostTransport) in plugin tests; use SpitiExtensionPoints public typed APIs."
                             )
 
     return errors

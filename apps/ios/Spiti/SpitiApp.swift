@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import NotesPeer
 import OSLog
 import SwiftUI

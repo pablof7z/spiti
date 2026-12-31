@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 enum LauncherDrillMode: Equatable, Sendable {
     case tab
@@ -207,7 +207,7 @@ struct LauncherCommandSession: Equatable, Sendable {
         baseTarget: CommandTarget? = nil,
         parameters: [CommandParameter],
         pluginDynamicGroups: [DynamicParameterGroup] = [],
-        outputFields: [PluginCommandOutputField] = [],
+        outputFields: [CommandOutputField] = [],
         boundArguments: [String: CommandValue] = [:],
         mode: Mode = .parameterList,
         parentLauncherItemID: LauncherItem.ID? = nil,
@@ -555,7 +555,7 @@ struct LauncherCommandSession: Equatable, Sendable {
     func rows(
         query: String,
         catalog: ParameterizedCommandCatalog,
-        completions: [PluginCommandCompletion],
+        completions: [CommandCompletion],
         liveTargets: LauncherLiveTargetsSnapshot = .empty,
         scopePath: CanonicalLogicalPath? = nil,
         activeFolder: String? = nil

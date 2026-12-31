@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Security
 
@@ -128,7 +129,8 @@ public final class InMemorySecretStorage: SpitiSecretStorage {
 
 /// Local device-only store for non-synced module settings and Keychain secrets.
 @MainActor
-public final class SpitiLocalStore {
+public final class SpitiLocalStore: ObservableObject {
+    public static let shared = SpitiLocalStore()
     public static let didChangeNotification = Notification.Name("SpitiPluginLocalConfigDidChange")
 
     public enum Keys {
@@ -139,6 +141,8 @@ public final class SpitiLocalStore {
     public let secrets: any SpitiSecretStorage
     private let defaults: UserDefaults
     private let keyPrefix: String
+
+    @Published public private(set) var revision: Int = 0
 
     public init(
         secrets: (any SpitiSecretStorage)? = nil,
@@ -159,7 +163,12 @@ public final class SpitiLocalStore {
     }
 
     public func string(forKey key: String) -> String? {
-        defaults.string(forKey: keyPrefix + key)
+        guard let value = defaults.string(forKey: keyPrefix + key)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else {
+            return nil
+        }
+        return value
     }
 
     public func set(_ value: String?, forKey key: String) {
@@ -167,24 +176,67 @@ public final class SpitiLocalStore {
     }
 
     public func setString(_ value: String?, forKey key: String) {
-        if let value {
-            defaults.set(value, forKey: keyPrefix + key)
-        } else {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
             defaults.removeObject(forKey: keyPrefix + key)
+        } else {
+            defaults.set(trimmed, forKey: keyPrefix + key)
         }
-        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        broadcastChange()
     }
 
     public func secret(forKey key: String) -> String? {
         secrets.load(forKey: key)
     }
 
-    public func setSecret(_ value: String?, forKey key: String) {
-        if let value, !value.isEmpty {
-            try? secrets.save(value, forKey: key)
+    public func hasSecret(forKey key: String) -> Bool {
+        secret(forKey: key) != nil
+    }
+
+    public func setSecret(_ value: String?, forKey key: String) throws {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            try secrets.delete(forKey: key)
         } else {
-            try? secrets.delete(forKey: key)
+            try secrets.save(trimmed, forKey: key)
         }
+        broadcastChange()
+    }
+
+    /// Validates that a non-empty relay URL uses `ws://` or `wss://` with a non-empty host.
+    public static func isValidRelayURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        guard let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "wss" || scheme == "ws",
+              let host = components.host,
+              !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    /// Validates that a non-empty signing key is either a bech32 `nsec1…` string (63 chars)
+    /// or a 64-character hexadecimal private key.
+    public static func isValidNsec(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if trimmed.hasPrefix("nsec1") {
+            let body = trimmed.dropFirst(5)
+            guard body.count == 58 else { return false }
+            let bech32Chars = CharacterSet(charactersIn: "qpzry9x8gf2tvdw0s3jn54khce6mua7l")
+            return body.unicodeScalars.allSatisfy { bech32Chars.contains($0) }
+        }
+        if trimmed.count == 64 {
+            let hexChars = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
+            return trimmed.unicodeScalars.allSatisfy { hexChars.contains($0) }
+        }
+        return false
+    }
+
+    private func broadcastChange() {
+        revision &+= 1
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 }

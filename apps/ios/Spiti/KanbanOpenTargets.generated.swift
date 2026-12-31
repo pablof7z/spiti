@@ -2,7 +2,7 @@
 // Source: schema/kanban_open_targets.json
 // Generator: tools/gen_placement_vocabulary.py
 
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Kanban-owned allowed open targets (subset of generic `DispositionKind`).
 enum KanbanOpenTargets {

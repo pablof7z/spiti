@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Renders the active `defaultTarget` pill in Row 1 (e.g. `⌘T` -> New Tab).
