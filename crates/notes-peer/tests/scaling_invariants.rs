@@ -837,5 +837,36 @@ fn workspace_snapshots_avoid_loro_decodes_and_match_direct_loro_metadata() -> Re
         assert_eq!(note.updated_at_ms, expected.updated_at_ms);
         assert_eq!(note.properties, expected.resolved_properties);
     }
+
+    // 4. Canonical Rust ViewEngine (evaluate_view & evaluate_search_request) must perform zero LoroDoc decodes.
+    perf_counters::reset_note_room_loads();
+    let eval_result =
+        local.evaluate_search_request(notes_peer::view_engine::SearchEvaluateRequest {
+            view_json: Some(serde_json::json!({"viewAs": "notes"})),
+            ..Default::default()
+        })?;
+    assert_eq!(
+        perf_counters::note_room_loads(),
+        0,
+        "evaluate_search_request() must perform zero note LoroDoc decodes"
+    );
+    assert_eq!(eval_result.evaluation.entries.len(), 2);
+
+    perf_counters::reset_note_room_loads();
+    let ffi_view =
+        notes_peer::view_engine::parse_inline_view_block(r#"{"viewAs":"notes"}"#.to_owned(), true)?;
+    let ffi_eval = local.evaluate_view(
+        ffi_view,
+        notes_peer::view_engine::FfiViewEvalOptions {
+            uses_sort: true,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        perf_counters::note_room_loads(),
+        0,
+        "evaluate_view() must perform zero note LoroDoc decodes"
+    );
+    assert_eq!(ffi_eval.entries.len(), 2);
     Ok(())
 }

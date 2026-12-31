@@ -1,5 +1,5 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_static_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 LIB_SRCS = glob(
     ["src/**/*.rs"],
@@ -8,26 +8,6 @@ LIB_SRCS = glob(
 
 rust_library(
     name = "lib",
-    srcs = LIB_SRCS,
-    aliases = aliases(),
-    crate_features = ["bundled-plugins"],
-    crate_name = "notes_peer",
-    compile_data = ["Cargo.toml"],
-    edition = crate_edition(),
-    proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = [
-        "//crates/spiti-extension-core:lib",
-        "//plugins/mosaico/rust:lib",
-        "//plugins/pad/rust:lib",
-    ] + all_crate_deps(normal = True),
-    visibility = ["//visibility:public"],
-)
-
-# The host Swift search evaluator consumes a static UniFFI library. Mobile
-# static libraries remain owned by apps/ios/scripts/build-notes-peer.sh until
-# the later cross-compilation phase of the Bazel migration.
-rust_static_library(
-    name = "staticlib",
     srcs = LIB_SRCS,
     aliases = aliases(),
     crate_features = ["bundled-plugins"],
@@ -63,6 +43,17 @@ rust_test(
     deps = all_crate_deps(normal_dev = True),
 )
 
+VIEW_FIXTURES = [
+    "//tests/fixtures/views:attached-views.md",
+    "//tests/fixtures/views:calendar-ics-cases.json",
+    "//tests/fixtures/views:contacts-cases.json",
+    "//tests/fixtures/views:file-backed-kanban.md",
+    "//tests/fixtures/views:invites-links-cases.json",
+    "//tests/fixtures/views:seen-changes-cases.json",
+    "//tests/fixtures/views:todos-views-cases.json",
+    "//tests/fixtures/views:workspace-path-and-tree-cases.json",
+]
+
 [
     rust_test(
         name = name,
@@ -70,10 +61,14 @@ rust_test(
         aliases = aliases(normal = True, normal_dev = True, proc_macro = True, proc_macro_dev = True),
         crate_name = "notes_peer_" + name,
         crate_root = "tests/" + name + ".rs",
-        compile_data = [
-            "//tests/fixtures/views:invites-links-cases.json",
-            "//tests/fixtures/views:workspace-path-and-tree-cases.json",
-        ] if name == "logical_path" else [],
+        compile_data = (
+            [
+                "//tests/fixtures/views:invites-links-cases.json",
+                "//tests/fixtures/views:workspace-path-and-tree-cases.json",
+            ]
+            if name == "logical_path"
+            else (VIEW_FIXTURES if name == "view_engine" else [])
+        ),
         edition = crate_edition(),
         proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
         deps = [":lib"] + all_crate_deps(normal = True, normal_dev = True),
@@ -90,6 +85,7 @@ rust_test(
         "scaling_invariants",
         "settings",
         "unseen_metadata",
+        "view_engine",
         "workspace",
     ]
 ]

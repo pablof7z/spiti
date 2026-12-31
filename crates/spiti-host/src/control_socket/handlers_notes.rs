@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint},
     daemon::GroupManager,
-    search_engine::{SearchRoster, engine_presence},
+    search_engine::SearchEvaluateResponse,
     workspace_peer::ReadNoteOutcome,
 };
 
@@ -19,61 +19,52 @@ pub(super) async fn handle_notes(
     manager: &Arc<GroupManager>,
 ) -> ControlResponse {
     match request {
-        ControlRequest::SearchSnapshot { group, view_path } => {
+        ControlRequest::SearchEvaluate { group, request } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
                 Err(err) => return group_resolve_error_response(err),
             };
-            let group_id_str = entry.group_id.to_string();
             let group_label = manager.group_label(&entry).await;
             let peer = entry.peer.clone();
+            let workspace = entry.workspace.clone();
             let result = tokio::task::spawn_blocking(move || {
-                peer.notes_for_search_request(view_path.as_deref())
+                let evaluated = peer.evaluate_search_request(request)?;
+                let resolver = workspace
+                    .with_checkpoint(|store, _| {
+                        let catalog = store.file_catalog()?;
+                        let mappings = catalog
+                            .active_paths()
+                            .map(|path| {
+                                notes_peer::LogicalPathMapping::from_path(catalog.resolver(), path)
+                            })
+                            .map(notes_peer::LogicalPathMapping::into_path_info)
+                            .collect::<anyhow::Result<Vec<_>>>()?;
+                        Ok(notes_peer::logical_path::PathResolver::from_resolved_paths(
+                            mappings,
+                        ))
+                    })
+                    .map_err(|e| {
+                        notes_peer::view_engine::ViewEngineError::storage(format!("{e:#}"))
+                    })?;
+                Ok::<_, notes_peer::view_engine::ViewEngineError>(
+                    SearchEvaluateResponse::from_engine(group_label, evaluated, &resolver),
+                )
             })
             .await;
             match result {
-                Ok(Ok(search_notes)) => {
-                    let roster =
-                        SearchRoster::from_parts(search_notes.roster, search_notes.property_types);
-                    let presence_json: Vec<serde_json::Value> = search_notes
-                        .presence
-                        .into_iter()
-                        .map(engine_presence)
-                        .collect();
-                    let body = serde_json::json!(crate::search_engine::SearchSnapshotPayload {
-                        group: group_label,
-                        group_id: group_id_str,
-                        member_id: roster.current_member_id,
-                        members: roster.members,
-                        presence: Some(presence_json),
-                        property_types: roster.property_types,
-                        unavailable_property_keys: search_notes.unavailable_property_keys,
-                        match_only: None,
-                        match_path: None,
-                        notes: search_notes.notes.into_iter().map(Into::into).collect(),
-                        view_path: search_notes
-                            .view_definitions
-                            .first()
-                            .map(|view| view.path.clone()),
-                        catalog_mappings: search_notes.catalog_mappings,
-                        view_definitions: search_notes.view_definitions,
-                        view: None,
-                        extra_text: None,
-                        time_zone: None,
-                        note_query: None,
-                        now_ms: crate::change_attribution::now_epoch_ms(),
-                    });
-                    ControlResponse::Ok { ok: true, body }
-                }
+                Ok(Ok(response)) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::json!(response),
+                },
                 Ok(Err(error)) => ControlResponse::Error {
                     ok: false,
-                    error: "read_failed".into(),
-                    message: format!("{error:#}"),
+                    error: "search_failed".into(),
+                    message: format!("spiti search: {error}"),
                 },
-                _ => ControlResponse::Error {
+                Err(_) => ControlResponse::Error {
                     ok: false,
-                    error: "read_failed".into(),
-                    message: "could not load the group's search snapshot".into(),
+                    error: "search_failed".into(),
+                    message: "could not evaluate search query".into(),
                 },
             }
         }

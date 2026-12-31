@@ -162,10 +162,10 @@ pub struct PeerNoteEditSnapshot {
 }
 
 pub struct PropertyReadContext {
-    local_npub: Option<String>,
-    presence: HashMap<String, crate::presence::NotePresenceSummary>,
-    people: Option<People>,
-    property_types: HashMap<String, String>,
+    pub(crate) local_npub: Option<String>,
+    pub(crate) presence: HashMap<String, crate::presence::NotePresenceSummary>,
+    pub(crate) people: Option<People>,
+    pub(crate) property_types: HashMap<String, String>,
     preloaded_plugin_props:
         Option<HashMap<String, Vec<crate::search_index::IndexedPluginProperty>>>,
 }
@@ -347,7 +347,7 @@ static NEXT_LOCAL_NOTES_ORIGIN_ID: std::sync::atomic::AtomicU64 =
 
 #[derive(uniffi::Object)]
 pub struct LocalNotes {
-    store: Arc<Mutex<CheckpointStore>>,
+    pub(crate) store: Arc<Mutex<CheckpointStore>>,
     commit_rx: tokio::sync::watch::Receiver<crate::checkpoint::StoreMeta>,
     reconcile_lock: Mutex<()>,
     pub(crate) peer: Arc<GroupMobile>,
@@ -2720,7 +2720,7 @@ impl LocalNotes {
             .map(|entry| format!("note/{}", entry.document)))
     }
 
-    fn active_presence(
+    pub(crate) fn active_presence(
         catalog: &crate::checkpoint::FileCatalog,
         summaries: Vec<crate::presence::NotePresenceSummary>,
     ) -> Vec<PeerNotePresence> {
@@ -2975,7 +2975,7 @@ impl LocalNotes {
         ))
     }
 
-    fn roster_from_people(
+    pub(crate) fn roster_from_people(
         &self,
         roster: Option<&People>,
         local_npub: Option<&str>,
@@ -3140,7 +3140,7 @@ impl LocalNotes {
         Ok((properties, history))
     }
 
-    fn project_indexed_note_properties(
+    pub(crate) fn project_indexed_note_properties(
         &self,
         store: &impl crate::checkpoint::CheckpointRead,
         context: &PropertyReadContext,

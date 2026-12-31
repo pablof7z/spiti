@@ -1,6 +1,12 @@
 exports_files(
     [
+        "attached-views.md",
+        "calendar-ics-cases.json",
+        "contacts-cases.json",
+        "file-backed-kanban.md",
         "invites-links-cases.json",
+        "seen-changes-cases.json",
+        "todos-views-cases.json",
         "workspace-path-and-tree-cases.json",
     ],
     visibility = ["//visibility:public"],

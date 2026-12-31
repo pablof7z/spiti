@@ -4,12 +4,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use notes_peer::view_engine::{NoteQueryOverlay, SearchEvaluateRequest};
 use serde_json::{Value, json};
 use spiti_host::{
     control_socket::ControlRequest,
-    search_engine::{
-        EvaluatedSearch, QueryRead, SearchEnginePolicy, SearchSnapshotPayload, StderrMode,
-    },
+    search_engine::{QueryRead, SearchEvaluateResponse},
 };
 
 use super::{MAX_STDIN_BYTES, print_json, read_text, rpc_typed};
@@ -31,6 +30,7 @@ pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchAr
             member_id: args.as_member,
             time_zone: args.time_zone,
             overlay: None,
+            include_note_payload: false,
         },
     )
     .await?;
@@ -43,14 +43,15 @@ struct Query {
     text: Option<String>,
     member_id: Option<String>,
     time_zone: Option<String>,
-    overlay: Option<Value>,
+    overlay: Option<NoteQueryOverlay>,
+    include_note_payload: bool,
 }
 
 impl Query {
     fn notes(args: NoteQueryArgs, prefix: Option<&str>, include_view_notes: bool) -> Result<Self> {
         let mut rules = Vec::new();
         if let Some(prefix) = prefix {
-            rules.push(json!(["path", "under", prefix]));
+            rules.push(json!(["path", "in", [prefix]]));
         }
         if let Some(member) = args.created_by {
             ensure!(!member.trim().is_empty(), "--created-by requires a member");
@@ -62,18 +63,23 @@ impl Query {
             rules.push(rule);
         }
         let view = args.query_file.as_deref().map(read_view).transpose()?;
+        let limit = args
+            .limit
+            .map(|l| u32::try_from(l).context("Sort limit must be greater than 0."))
+            .transpose()?;
         Ok(Self {
             view,
             view_path: args.view,
             text: None,
             member_id: args.as_member,
             time_zone: args.time_zone,
-            overlay: Some(json!({
-                "filter": {"all": rules},
-                "sort": args.sort,
-                "limit": args.limit,
-                "includeViewNotes": include_view_notes,
-            })),
+            overlay: Some(NoteQueryOverlay {
+                include_view_notes,
+                filter: json!({"all": rules}),
+                sort: args.sort,
+                limit,
+            }),
+            include_note_payload: true,
         })
     }
 }
@@ -85,7 +91,7 @@ pub(crate) async fn list_query(socket: &Path, group: Option<&str>, args: ListArg
         Query::notes(args.query, args.prefix.as_deref(), true)?,
     )
     .await?;
-    let notes = evaluated.list()?;
+    let notes = evaluated.list();
     if args.json {
         print_json(&json!({"version": 1, "group": evaluated.group, "notes": notes}))?;
     } else {
@@ -109,7 +115,11 @@ pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArg
     Ok(())
 }
 
-async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<EvaluatedSearch> {
+async fn evaluate(
+    socket: &Path,
+    group: Option<&str>,
+    query: Query,
+) -> Result<SearchEvaluateResponse> {
     ensure!(
         query.view.is_some()
             || query.view_path.is_some()
@@ -118,20 +128,7 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
         "supply --view FILE_OR_PATH or non-empty --text TEXT"
     );
 
-    let engine = spiti_host::search_engine::resolve_search_engine_path()?;
-    let mut snapshot: SearchSnapshotPayload = rpc_typed(
-        socket,
-        &ControlRequest::SearchSnapshot {
-            group: group.map(str::to_owned),
-            view_path: query.view_path.clone(),
-        },
-    )
-    .await?;
-    snapshot.view = query.view;
-    snapshot.extra_text = query.text;
-    snapshot.time_zone = query.time_zone;
-    snapshot.note_query = query.overlay;
-    let member_id = match query.member_id {
+    let member_id_override = match query.member_id {
         Some(id) => Some(id),
         None => match std::env::var("AGENT_NSEC") {
             Ok(raw) if !raw.trim().is_empty() => {
@@ -142,20 +139,24 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
             _ => None,
         },
     };
-    if let Some(id) = member_id {
-        snapshot.member_id = Some(id);
-    }
 
-    let result = spiti_host::search_engine::evaluate(
-        &engine,
-        &snapshot,
-        SearchEnginePolicy {
-            timeout: None,
-            max_stdout_bytes: None,
-            stderr_mode: StderrMode::Inherit,
+    rpc_typed(
+        socket,
+        &ControlRequest::SearchEvaluate {
+            group: group.map(str::to_owned),
+            request: SearchEvaluateRequest {
+                view_json: query.view,
+                view_path: query.view_path,
+                extra_text: query.text,
+                member_id_override,
+                time_zone: query.time_zone,
+                note_query: query.overlay,
+                include_note_payload: query.include_note_payload,
+                now_ms: None,
+            },
         },
-    )?;
-    EvaluatedSearch::from_snapshot(snapshot, result)
+    )
+    .await
 }
 
 fn read_view(path: &str) -> Result<Value> {

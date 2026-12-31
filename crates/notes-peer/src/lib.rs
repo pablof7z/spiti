@@ -55,6 +55,7 @@ pub use subscription::{RevisionObserver, StreamCloseReason, StreamSubscription};
 pub mod transport;
 uniffi::setup_scaffolding!();
 pub mod view_definition;
+pub mod view_engine;
 pub mod workspace;
 pub mod workspace_ops;
 pub mod workspace_path;

@@ -24,11 +24,10 @@ pub enum ControlRequest {
     RemoveGroup {
         group_id: String,
     },
-    SearchSnapshot {
+    SearchEvaluate {
         #[serde(default)]
         group: Option<String>,
-        #[serde(default)]
-        view_path: Option<String>,
+        request: notes_peer::view_engine::SearchEvaluateRequest,
     },
     VerifyPeer {
         endpoint_id: String,

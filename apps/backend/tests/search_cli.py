@@ -20,19 +20,18 @@ def run(argv, *, data=None, check=True):
     return result
 
 
-def exercise(cli, engine):
+def exercise(cli):
     with tempfile.TemporaryDirectory(prefix="spiti-query-", dir="/tmp") as temp:
         root = Path(temp)
         local_cli = root / "spiti"
         shutil.copy2(cli, local_cli)
-        shutil.copy2(engine, root / "spiti-search-engine")
         state = root / "state"
         socket = root / "peer.sock"
         config = root / "config.json"
         hook = {"command": ["/usr/bin/true"], "ignore_local": False, "ignore_agent_edits": False}
         config.write_text(json.dumps({"hooks": [
             {**hook, "id": "marked-path", "where": {"all": [
-                ["path", "under", "/nest/index"], ["tags", "in", ["#marked"]],
+                ["path", "under", "/nest"], ["tags", "in", ["#marked"]],
             ]}},
             {**hook, "id": "marked-view", "view_path": "views/marked-index.md"},
             {**hook, "id": "typed-hook", "frontmatter": {"created_by": "me", "Estimate": "5.0"}},
@@ -285,7 +284,8 @@ def exercise_search(cli, socket, group, daemon_flags):
     assert overview_hits["matchingNotePaths"] == ["/home", f"/{prefix}"], overview_hits
     assert sorted(entry["path"] for entry in overview_hits["entries"]) == ["/home", f"/{prefix}"], overview_hits
     folder_view_hits = search(["--view", "/views/move-overview"])
-    assert f"/{prefix}" in folder_view_hits["matchingNotePaths"], folder_view_hits
+    assert f"/{prefix}/movers" in folder_view_hits["matchingNotePaths"], folder_view_hits
+    assert f"/{prefix}" not in folder_view_hits["matchingNotePaths"], folder_view_hits
     wrong_group = run([cli, "search", "--text", "Utilities", "--socket", socket,
                        "--group", "95f1e05a-c2ec-4d4e-9df5-6d3b8f5a25e5"], check=False)
     assert wrong_group.returncode != 0 and not wrong_group.stdout, wrong_group
@@ -295,6 +295,5 @@ def exercise_search(cli, socket, group, daemon_flags):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spiti", type=lambda p: Path(p).resolve())
-    parser.add_argument("engine", type=lambda p: Path(p).resolve())
     options = parser.parse_args()
-    exercise(options.spiti, options.engine)
+    exercise(options.spiti)

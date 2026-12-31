@@ -375,6 +375,22 @@ pub fn set_boolean_property(markdown: &str, key: &str, value: bool) -> String {
         .unwrap_or_else(|_| markdown.to_owned())
 }
 
+/// Sets one string scalar in the shared Markdown property document.
+pub fn set_scalar_property(markdown: &str, key: &str, value: &str) -> String {
+    let patch = BTreeMap::from([(key.to_owned(), Value::String(value.to_owned()))]);
+    Frontmatter::parse(markdown)
+        .and_then(|document| document.apply_patches(&patch))
+        .unwrap_or_else(|_| markdown.to_owned())
+}
+
+/// Removes one property key from the shared Markdown property document.
+pub fn remove_property(markdown: &str, key: &str) -> String {
+    let patch = BTreeMap::from([(key.to_owned(), Value::Null)]);
+    Frontmatter::parse(markdown)
+        .and_then(|document| document.apply_patches(&patch))
+        .unwrap_or_else(|_| markdown.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

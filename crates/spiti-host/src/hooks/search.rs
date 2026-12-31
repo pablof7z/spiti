@@ -1,12 +1,12 @@
-use std::{path::Path, time::Duration};
-
 use anyhow::{Context, Result, bail};
 use iroh::EndpointId;
 use notes_peer::{
     checkpoint::CheckpointStore,
     frontmatter::normalized_key,
     logical_path::LogicalPath,
+    property_schema::query_member_uuid,
     view_definition::{ViewDefinition, capture_view_definitions},
+    view_engine::{EvalNoteInput, RosterMember, SnapshotMatchInput, evaluate_snapshot_match},
     workspace::CatalogEntry,
     workspace_path::WorkspacePath,
 };
@@ -17,21 +17,13 @@ use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint},
     config::{HookConfig, HookEvent, validate_hooks},
     daemon::GroupManager,
-    search_engine::{
-        SearchEngineNote, SearchEngineRequest, SearchRoster, engine_presence,
-        resolve_search_engine_path,
-    },
+    search_engine::SearchRoster,
 };
 
 use super::{
     context::{build_note_context_from_store, note_attachment_kinds},
-    journal::MAX_ERROR_SNIPPET_BYTES,
     matcher::{EditOrigin, HOOK_LOOPBACK_SESSION_ID, HookPayload, NoteEventContext, evaluate_hook},
 };
-
-const SEARCH_ENGINE_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_SEARCH_STDOUT_BYTES: usize = 4 * 1024 * 1024;
-const MAX_SEARCH_STDERR_BYTES: usize = 8 * 1024;
 
 pub struct HookSearchScope {
     pub(super) catalog_mappings: Vec<notes_peer::LogicalPathMapping>,
@@ -174,12 +166,12 @@ fn hook_query(hook: &HookConfig) -> Option<Value> {
     }))
 }
 
-fn build_search_engine_payload<'a>(
-    hook: &'a HookConfig,
-    ctx: &'a NoteEventContext,
+fn build_snapshot_match_input(
+    hook: &HookConfig,
+    ctx: &NoteEventContext,
     roster: &SearchRoster,
-    scope: &'a HookSearchScope,
-) -> SearchEngineRequest<'a> {
+    scope: HookSearchScope,
+) -> SnapshotMatchInput {
     let member_id = hook
         .as_member
         .as_deref()
@@ -187,63 +179,73 @@ fn build_search_engine_payload<'a>(
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| roster.current_member_id.clone());
-    let note = SearchEngineNote {
-        path: ctx.path.clone(),
+
+    let primary_note = EvalNoteInput {
+        storage_path: ctx.path.clone(),
         markdown: ctx.body.clone().unwrap_or_default(),
-        created_at_ms: ctx.note_metadata.created_at_ms,
+        created_at_ms: (ctx.note_metadata.created_at_ms > 0)
+            .then_some(ctx.note_metadata.created_at_ms),
         updated_at_ms: ctx.note_metadata.updated_at_ms,
-        properties: ctx.properties.clone(),
+        resolved_properties: ctx.properties.clone(),
+        is_archived: false,
     };
-    SearchEngineRequest {
-        group_id: ctx.group_id.to_string(),
-        member_id,
-        members: roster.members.clone(),
-        presence: ctx.presence.clone().map(|note| vec![engine_presence(note)]),
-        property_types: roster.property_types.clone(),
-        unavailable_property_keys: ctx.unavailable_property_keys.clone(),
-        match_only: Some(true),
-        match_path: Some(ctx.path.clone()),
-        notes: std::iter::once(note)
-            .chain(
-                ctx.related_notes
-                    .iter()
-                    .cloned()
-                    .map(SearchEngineNote::from),
-            )
-            .filter(|note| {
-                !scope
-                    .view_definitions
-                    .iter()
-                    .any(|definition| definition.path == note.path)
+
+    let notes = std::iter::once(primary_note)
+        .chain(ctx.related_notes.iter().map(|related| EvalNoteInput {
+            storage_path: related.path.clone(),
+            markdown: related.markdown.clone(),
+            created_at_ms: (related.created_at_ms > 0).then_some(related.created_at_ms),
+            updated_at_ms: related.updated_at_ms,
+            resolved_properties: related.properties.clone(),
+            is_archived: false,
+        }))
+        .filter(|note| {
+            !scope
+                .view_definitions
+                .iter()
+                .any(|definition| definition.path == note.storage_path)
+        })
+        .collect();
+
+    let roster_members: Vec<RosterMember> = roster
+        .members
+        .iter()
+        .filter_map(|m| {
+            let uuid = query_member_uuid(m.id.clone())?;
+            Some(RosterMember {
+                id: m.id.clone(),
+                canonical_uuid: uuid,
+                name: m.name.clone(),
+                detail: m.detail.clone(),
+                active: m.active,
+                hidden: m.hidden,
             })
-            .collect(),
+        })
+        .collect();
+
+    SnapshotMatchInput {
+        notes,
         catalog_mappings: ctx
             .catalog_mappings_at_deletion
-            .as_deref()
-            .unwrap_or(&scope.catalog_mappings),
-        view_definitions: &scope.view_definitions,
-        view: hook_query(hook),
-        view_path: scope.view_path.clone(),
-        time_zone: hook.time_zone.as_deref(),
+            .clone()
+            .unwrap_or(scope.catalog_mappings),
+        view_definitions: scope.view_definitions,
+        view_json: hook_query(hook),
+        view_path: scope.view_path,
+        member_id,
+        roster: roster_members,
+        presence: ctx.presence.clone().into_iter().collect(),
+        property_types: roster.property_types.clone(),
+        unavailable_property_keys: ctx.unavailable_property_keys.clone(),
+        match_path: ctx.path.clone(),
+        time_zone: hook.time_zone.clone(),
         now_ms: ctx.timestamp_ms,
     }
 }
 
-/// Evaluates a hook's `where` / `view_path` query against `ctx` by invoking
-/// `spiti-search-engine` with threaded stdin, chunked stdout/stderr draining,
-/// and a hard 10-second timeout.
+/// Evaluates a hook's `where` / `view_path` query against `ctx` directly in-process
+/// via `notes_peer::view_engine::evaluate_snapshot_match` (`uses_sort: false`).
 pub async fn evaluate_search_query(
-    hook: &HookConfig,
-    ctx: &NoteEventContext,
-    roster: &SearchRoster,
-    scope: HookSearchScope,
-) -> Result<bool> {
-    let engine = resolve_search_engine_path()?;
-    evaluate_search_query_with_engine(&engine, hook, ctx, roster, scope).await
-}
-
-pub async fn evaluate_search_query_with_engine(
-    engine_path: &Path,
     hook: &HookConfig,
     ctx: &NoteEventContext,
     roster: &SearchRoster,
@@ -252,32 +254,11 @@ pub async fn evaluate_search_query_with_engine(
     if scope.target_archived {
         return Ok(false);
     }
-    let payload = build_search_engine_payload(hook, ctx, roster, &scope);
-    let input_bytes =
-        serde_json::to_vec(&payload).context("serialize spiti-search-engine payload")?;
-    let engine = engine_path.to_path_buf();
-    let target_path = ctx.path.clone();
-
-    let result = tokio::task::spawn_blocking(move || {
-        crate::search_engine::evaluate_bytes(
-            &engine,
-            input_bytes,
-            crate::search_engine::SearchEnginePolicy {
-                timeout: Some(SEARCH_ENGINE_TIMEOUT),
-                max_stdout_bytes: Some(MAX_SEARCH_STDOUT_BYTES),
-                stderr_mode: crate::search_engine::StderrMode::Capture {
-                    max_bytes: MAX_SEARCH_STDERR_BYTES,
-                    snippet_bytes: MAX_ERROR_SNIPPET_BYTES,
-                },
-            },
-        )
-    })
-    .await
-    .context("spiti-search-engine worker task failed")??;
-    Ok(result
-        .matching_note_paths
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case(&target_path)))
+    let input = build_snapshot_match_input(hook, ctx, roster, scope);
+    tokio::task::spawn_blocking(move || evaluate_snapshot_match(input))
+        .await
+        .context("view_engine hook match worker failed")?
+        .map_err(|err| anyhow::anyhow!("spiti search: {err}"))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

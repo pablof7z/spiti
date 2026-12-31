@@ -29,7 +29,7 @@ pub(super) async fn dispatch(
         | ControlRequest::ReloadGroup { .. }
         | ControlRequest::RemoveGroup { .. }
         | ControlRequest::VerifyPeer { .. } => handle_admin(request, manager).await,
-        ControlRequest::SearchSnapshot { .. }
+        ControlRequest::SearchEvaluate { .. }
         | ControlRequest::List { .. }
         | ControlRequest::Read { .. }
         | ControlRequest::Attachments { .. }

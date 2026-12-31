@@ -289,9 +289,9 @@ async fn group_resolution_errors_use_uniform_wire_code_across_all_rpcs() -> Resu
         ControlRequest::Health {
             group: missing.clone(),
         },
-        ControlRequest::SearchSnapshot {
+        ControlRequest::SearchEvaluate {
             group: missing.clone(),
-            view_path: None,
+            request: notes_peer::view_engine::SearchEvaluateRequest::default(),
         },
         ControlRequest::VerifyPeer {
             endpoint_id: "0000".into(),

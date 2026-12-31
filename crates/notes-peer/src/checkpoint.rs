@@ -1087,6 +1087,10 @@ impl CheckpointStore {
         self.commit_tx.subscribe()
     }
 
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.db
+    }
+
     pub fn commit_seq(&self) -> u64 {
         self.commit_tx.borrow().commit_seq
     }

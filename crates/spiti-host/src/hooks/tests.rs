@@ -359,7 +359,7 @@ async fn watcher_fires_attachment_kinds_hook_when_linked_asset_arrives_in_assets
         hooks: vec![hook],
         sources: HashMap::new(),
     }));
-    let handle = spawn_group_hook_watcher_with_engine(
+    let handle = spawn_group_hook_watcher_inner(
         Uuid::nil(),
         Arc::new(RwLock::new(Some("Personal".into()))),
         md_dir.clone(),
@@ -371,7 +371,6 @@ async fn watcher_fires_attachment_kinds_hook_when_linked_asset_arrives_in_assets
         Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
         new_ui_command_bridge_slot(),
         stop_rx,
-        None,
     );
 
     tokio::task::yield_now().await;
@@ -896,17 +895,6 @@ async fn wait_for_test_lines(path: &Path, count: usize) -> Result<String> {
 
 #[tokio::test]
 async fn evaluate_search_query_where_match_and_non_match() -> Result<()> {
-    let dir = tempdir()?;
-    let captured_path = dir.path().join("engine_input.json");
-    let mock_engine = dir.path().join("mock-search-engine.sh");
-    write_executable(
-        &mock_engine,
-        &format!(
-            "#!/bin/sh\ncat > '{}'\nprintf '{{\"matchingNotePaths\":[\"PROJECTS/SPITI/IDEAS/HOOKS/INDEX.MD\"]}}'\n",
-            captured_path.display()
-        ),
-    )?;
-
     let mut hook = sample_hook("where-hook", vec!["/usr/bin/true".into()]);
     hook.where_clause = Some(serde_json::json!({
         "all": [
@@ -921,6 +909,15 @@ async fn evaluate_search_query_where_match_and_non_match() -> Result<()> {
     let mut ctx = sample_ctx(false, None);
     ctx.path = "projects/spiti/ideas/hooks/index.md".into();
     ctx.logical_path = Some("/projects/spiti/ideas/hooks/index".into());
+    ctx.body = Some("---\nmosaico: true\n---\n# Hooks\n- [ ] Wire search\n".into());
+    ctx.properties.insert(
+        "mosaico".into(),
+        notes_peer::property_schema::PropertyObservation {
+            raw: "true".into(),
+            property_type: notes_peer::property_schema::FfiPropertyType::Boolean,
+            provider: notes_peer::property_schema::PropertyProvider::Authored,
+        },
+    );
     let scope = || HookSearchScope {
         catalog_mappings: {
             let paths = [
@@ -937,62 +934,21 @@ async fn evaluate_search_query_where_match_and_non_match() -> Result<()> {
         view_definitions: Vec::new(),
         target_archived: false,
     };
-    let matched = evaluate_search_query_with_engine(
-        &mock_engine,
-        &hook,
-        &ctx,
-        &SearchRoster::default(),
-        scope(),
-    )
-    .await?;
-    assert!(matched, "case-insensitive matchingNotePaths must match");
+    let matched = evaluate_search_query(&hook, &ctx, &SearchRoster::default(), scope()).await?;
+    assert!(matched, "matching note must match in-process view_engine");
 
-    let sent: Value = serde_json::from_str(&fs::read_to_string(&captured_path)?)?;
-    assert_eq!(sent["group_id"], ctx.group_id.to_string());
-    assert_eq!(sent["memberId"], "11111111-2222-3333-4444-555555555555");
-    assert_eq!(sent["view"]["viewAs"], "todos");
-    assert_eq!(sent["view"]["where"]["all"][0][0], "path");
-    assert!(sent["viewPath"].is_null());
-    assert!(sent["extraText"].is_null());
-    assert_eq!(sent["timeZone"], "Europe/Athens");
-    assert_eq!(sent["notes"].as_array().unwrap().len(), 1);
-    assert_eq!(sent["notes"][0]["path"], ctx.path);
-    assert_eq!(
-        sent["catalogMappings"][1]["storagePath"],
-        "projects/spiti/ideas/hooks.md"
-    );
-
-    // Non-match case.
-    let mock_no_match = dir.path().join("mock-no-match.sh");
-    write_executable(
-        &mock_no_match,
-        "#!/bin/sh\ncat >/dev/null\nprintf '{\"matchingNotePaths\":[]}'\n",
-    )?;
-    let not_matched = evaluate_search_query_with_engine(
-        &mock_no_match,
-        &hook,
-        &ctx,
-        &SearchRoster::default(),
-        scope(),
-    )
-    .await?;
+    // Non-match case: remove the required property.
+    let mut non_matching_ctx = ctx.clone();
+    non_matching_ctx.properties.remove("mosaico");
+    non_matching_ctx.body = Some("# Hooks\n- [ ] Wire search\n".into());
+    let not_matched =
+        evaluate_search_query(&hook, &non_matching_ctx, &SearchRoster::default(), scope()).await?;
     assert!(!not_matched);
     Ok(())
 }
 
 #[tokio::test]
 async fn evaluate_search_query_keeps_view_definition_out_of_notes() -> Result<()> {
-    let dir = tempdir()?;
-    let captured_path = dir.path().join("view_input.json");
-    let mock_engine = dir.path().join("mock-view-engine.sh");
-    write_executable(
-        &mock_engine,
-        &format!(
-            "#!/bin/sh\ncat > '{}'\nprintf '{{\"matchingNotePaths\":[\"projects/spiti/ideas/hooks.md\"]}}'\n",
-            captured_path.display()
-        ),
-    )?;
-
     let mut hook = sample_hook("view-path-hook", vec!["/usr/bin/true".into()]);
     hook.view_path = Some(" /views/work-board ".into());
 
@@ -1000,32 +956,24 @@ async fn evaluate_search_query_keeps_view_definition_out_of_notes() -> Result<()
         path: "views/work-board.md".into(),
         requested_path: "/views/work-board".into(),
         directory: "/views".into(),
-        text: "```spiti-view\n{}\n```\n".into(),
+        text: "---\ntype: view\n---\n# Work Board\n\n```spiti-view\n{}\n```\n".into(),
     };
     let ctx = sample_ctx(false, None);
     let scope = HookSearchScope {
-        catalog_mappings: vec![],
+        catalog_mappings: {
+            let paths = [WorkspacePath::parse(&ctx.path).unwrap()];
+            let resolver = notes_peer::logical_path::PathResolver::new(&paths);
+            paths
+                .iter()
+                .map(|path| notes_peer::LogicalPathMapping::from_path(&resolver, path))
+                .collect()
+        },
         view_path: Some(view_note.path.clone()),
         view_definitions: vec![view_note],
         target_archived: false,
     };
-    let matched = evaluate_search_query_with_engine(
-        &mock_engine,
-        &hook,
-        &ctx,
-        &SearchRoster::default(),
-        scope,
-    )
-    .await?;
+    let matched = evaluate_search_query(&hook, &ctx, &SearchRoster::default(), scope).await?;
     assert!(matched);
-
-    let sent: Value = serde_json::from_str(&fs::read_to_string(&captured_path)?)?;
-    assert!(sent["view"].is_null());
-    assert_eq!(sent["viewPath"], "views/work-board.md");
-    let notes = sent["notes"].as_array().unwrap();
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0]["path"], "projects/spiti/ideas/hooks.md");
-    assert_eq!(sent["viewDefinitions"][0]["path"], "views/work-board.md");
     Ok(())
 }
 
@@ -1166,23 +1114,6 @@ async fn watcher_where_query_fires_skips_and_logs_search_error_without_body() ->
         Ok(())
     })?;
 
-    let mock_engine = dir.path().join("mock-engine.sh");
-    let nonmatch_file = dir.path().join("nonmatch.txt");
-    write_executable(
-        &mock_engine,
-        &format!(
-            r#"#!/bin/sh
-input="$(cat)"
-case "$input" in
-    *FORCE_FAIL*) echo 'engine boom' >&2; exit 1 ;;
-    *NOTE_TRIGGER_TOKEN*) printf '%s' '{{"matchingNotePaths":["projects/spiti/query.md"]}}' ;;
-    *) printf '%s' '{{"matchingNotePaths":[]}}'; echo evaluated >> '{}' ;;
-esac
-"#,
-            nonmatch_file.display()
-        ),
-    )?;
-
     let fires_file = dir.path().join("fires.txt");
     let hook_script = dir.path().join("on_hook.sh");
     write_executable(
@@ -1194,18 +1125,18 @@ esac
     hook.paths.clear();
     hook.frontmatter.clear();
     hook.debounce_secs = 0;
-    hook.where_clause = Some(serde_json::json!(["property:mosaico", "exists"]));
+    hook.where_clause = Some(serde_json::json!(["property:stage", "exists"]));
 
     let log_file = dir.path().join("hooks.log.jsonl");
     let error_store = Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_file)));
     let (stop_tx, stop_rx) = watch::channel(false);
-    let (_active_tx, active_rx) = watch::channel(Arc::new(ActiveHookSnapshot {
+    let (active_tx, active_rx) = watch::channel(Arc::new(ActiveHookSnapshot {
         revision: String::new(),
         hooks_enabled: true,
-        hooks: vec![hook],
+        hooks: vec![hook.clone()],
         sources: HashMap::new(),
     }));
-    let handle = spawn_group_hook_watcher_with_engine(
+    let handle = spawn_group_hook_watcher_inner(
         group_id,
         Arc::new(RwLock::new(Some("Personal".into()))),
         md_dir.clone(),
@@ -1217,14 +1148,13 @@ esac
         Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
         new_ui_command_bridge_slot(),
         stop_rx,
-        Some(mock_engine),
     );
 
     // The watcher establishes its change cursor before its first await.
     tokio::task::yield_now().await;
     let remote_peer = iroh::SecretKey::generate().public();
 
-    // 1. Non-matching edit: must NOT fire.
+    // 1. Non-matching edit (no `mosaico` property): must NOT fire.
     ws.with_checkpoint(|store, _| {
         let cp = store.load(&format!("note/{note_uuid}"))?;
         cp.document.set_peer_id(999)?;
@@ -1236,17 +1166,25 @@ esac
         store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
         Ok(())
     })?;
-    wait_for_test_lines(&nonmatch_file, 1).await?;
+    tokio::time::sleep(Duration::from_millis(80)).await;
     assert!(!fires_file.exists(), "non-matching where must not fire");
 
-    // 2. Failing engine: must log `search_error` without note body and must NOT fire.
+    // 2. Failing query (unknown timeZone): must log `search_error` without note body and must NOT fire.
+    let mut bad_hook = hook.clone();
+    bad_hook.time_zone = Some("Invalid/Zone".into());
+    let _ = active_tx.send(Arc::new(ActiveHookSnapshot {
+        revision: "bad".into(),
+        hooks_enabled: true,
+        hooks: vec![bad_hook],
+        sources: HashMap::new(),
+    }));
     ws.with_checkpoint(|store, _| {
         let cp = store.load(&format!("note/{note_uuid}"))?;
         cp.document.set_peer_id(999)?;
         let len = cp.document.get_text("content").len_unicode();
         cp.document
             .get_text("content")
-            .insert(len, "FORCE_FAIL SECRET_BODY_TEXT\n")?;
+            .insert(len, "SECRET_BODY_TEXT\n")?;
         cp.document.commit();
         store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
         Ok(())
@@ -1258,7 +1196,13 @@ esac
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].status, "search_error");
 
-    // 3. Matching edit (remove FORCE_FAIL, add NOTE_TRIGGER_TOKEN): must fire once.
+    // 3. Matching edit (restore valid hook + set `mosaico: true`): must fire once.
+    let _ = active_tx.send(Arc::new(ActiveHookSnapshot {
+        revision: "good".into(),
+        hooks_enabled: true,
+        hooks: vec![hook],
+        sources: HashMap::new(),
+    }));
     ws.with_checkpoint(|store, _| {
         let cp = store.load(&format!("note/{note_uuid}"))?;
         cp.document.set_peer_id(999)?;
@@ -1267,7 +1211,7 @@ esac
         text.delete(0, len)?;
         text.insert(
             0,
-            "---\nworkflow: \"@tango-agy\"\n---\nNOTE_TRIGGER_TOKEN\n",
+            "---\nworkflow: \"@tango-agy\"\nstage: ready\n---\nNOTE_TRIGGER_TOKEN\n",
         )?;
         cp.document.commit();
         store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
@@ -2905,7 +2849,6 @@ async fn non_property_plugin_writes_skip_hooks_and_preserve_agent_suppression() 
         Arc::new(Semaphore::new(4)),
         new_ui_command_bridge_slot(),
         stop_rx,
-        None,
     );
     tokio::task::yield_now().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -3020,7 +2963,6 @@ async fn plugin_property_writes_fire_with_same_batch_catalog_change() -> Result<
         Arc::new(Semaphore::new(4)),
         new_ui_command_bridge_slot(),
         stop_rx,
-        None,
     );
     tokio::task::yield_now().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -3126,7 +3068,6 @@ async fn active_reload_preserves_surviving_hooks() -> Result<()> {
         Arc::new(Semaphore::new(4)),
         new_ui_command_bridge_slot(),
         stop_rx,
-        None,
     );
     tokio::task::yield_now().await;
     tokio::time::sleep(Duration::from_millis(50)).await;

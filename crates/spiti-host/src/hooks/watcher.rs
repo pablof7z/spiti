@@ -33,7 +33,7 @@ use super::{
     },
     matcher::{HookPayload, evaluate_hook},
     runner::execute_hook,
-    search::{HookSearchCatalog, evaluate_search_query, evaluate_search_query_with_engine},
+    search::{HookSearchCatalog, evaluate_search_query},
     state_diff::{
         KnownNoteState, PendingNote, diff_known_plugin_props_for_uuid, last_saved_advanced,
         process_ready_note, schedule_attachment_diff, schedule_catalog_diff, snapshot_known_notes,
@@ -91,7 +91,7 @@ pub fn spawn_group_hook_watcher_with_error_store(
         hooks,
         sources: HashMap::new(),
     }));
-    spawn_group_hook_watcher_with_engine(
+    spawn_group_hook_watcher_inner(
         group_id,
         group_name,
         markdown_dir,
@@ -103,7 +103,6 @@ pub fn spawn_group_hook_watcher_with_error_store(
         semaphore,
         new_ui_command_bridge_slot(),
         stop_rx,
-        None,
     )
 }
 
@@ -121,37 +120,6 @@ pub fn spawn_group_hook_watcher_live(
     ui_command_bridge: UiCommandBridgeSlot,
     stop_rx: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
-    spawn_group_hook_watcher_with_engine(
-        group_id,
-        group_name,
-        markdown_dir,
-        workspace,
-        peer,
-        active_rx,
-        hooks_log_path,
-        error_store,
-        semaphore,
-        ui_command_bridge,
-        stop_rx,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn spawn_group_hook_watcher_with_engine(
-    group_id: Uuid,
-    group_name: Arc<RwLock<Option<String>>>,
-    markdown_dir: PathBuf,
-    workspace: Arc<FolderWorkspace>,
-    peer: Arc<LocalNotes>,
-    active_rx: watch::Receiver<Arc<ActiveHookSnapshot>>,
-    hooks_log_path: PathBuf,
-    error_store: Arc<HookErrorStore>,
-    semaphore: Arc<Semaphore>,
-    ui_command_bridge: UiCommandBridgeSlot,
-    stop_rx: watch::Receiver<bool>,
-    engine_override: Option<PathBuf>,
-) -> JoinHandle<()> {
     spawn_group_hook_watcher_inner(
         group_id,
         group_name,
@@ -164,7 +132,6 @@ pub(super) fn spawn_group_hook_watcher_with_engine(
         semaphore,
         ui_command_bridge,
         stop_rx,
-        engine_override,
     )
 }
 
@@ -218,7 +185,6 @@ pub(super) fn spawn_group_hook_watcher_inner(
     semaphore: Arc<Semaphore>,
     ui_command_bridge: UiCommandBridgeSlot,
     mut stop_rx: watch::Receiver<bool>,
-    engine_override: Option<PathBuf>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let local_endpoint: EndpointId = match peer.endpoint_id().parse() {
@@ -702,7 +668,6 @@ pub(super) fn spawn_group_hook_watcher_inner(
                                     continue;
                                 }
                             };
-                            let engine_override_clone = engine_override.clone();
                             tokio::spawn(async move {
                                 if !gate_rx.borrow().is_hook_effectively_enabled(&hook_clone.id) {
                                     return;
@@ -714,27 +679,8 @@ pub(super) fn spawn_group_hook_watcher_inner(
                                     return;
                                 }
                                 let started = Instant::now();
-                                let search_result = match engine_override_clone {
-                                    Some(ref engine_path) => {
-                                        evaluate_search_query_with_engine(
-                                            engine_path,
-                                            &hook_clone,
-                                            &ctx,
-                                            &roster,
-                                            scope,
-                                        )
-                                        .await
-                                    }
-                                    None => {
-                                        evaluate_search_query(
-                                            &hook_clone,
-                                            &ctx,
-                                            &roster,
-                                            scope,
-                                        )
-                                        .await
-                                    }
-                                };
+                                let search_result =
+                                    evaluate_search_query(&hook_clone, &ctx, &roster, scope).await;
                                 match search_result {
                                     Ok(true) => {
                                         if !gate_rx

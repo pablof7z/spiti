@@ -1106,7 +1106,6 @@ def check_no_saved_view_terminology(root: pathlib.Path) -> list[str]:
     candidates: list[pathlib.Path] = []
     for single in (
         root / "apps" / "ios" / "DESIGN.md",
-        root / "apps" / "backend" / "scripts" / "build-search-engine.sh",
     ):
         if single.is_file():
             candidates.append(single)
@@ -1114,7 +1113,6 @@ def check_no_saved_view_terminology(root: pathlib.Path) -> list[str]:
         ("apps/ios/SpitiUIReviewTests", "*.swift"),
         ("apps/backend/src", "*.rs"),
         ("crates/spiti-host/src", "*.rs"),
-        ("apps/backend/search-engine", "*.swift"),
         (".agents/skills", "*.md"),
     ):
         base = root / rel_dir

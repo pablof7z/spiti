@@ -23,7 +23,7 @@ pub use matcher::{
 pub use runner::{HookExecutionResult, MAX_CONCURRENT_HOOKS, execute_hook};
 pub use search::{
     HookSearchCatalog, HookSearchScope, HookTestMatchOutcome, evaluate_search_query,
-    evaluate_search_query_with_engine, test_hook_match,
+    test_hook_match,
 };
 pub use watcher::{
     spawn_group_hook_watcher, spawn_group_hook_watcher_live,

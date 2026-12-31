@@ -730,7 +730,7 @@ fn encode_key(key: &str) -> Result<String> {
     Ok(serde_json::to_string(key)?)
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum DocumentKind {
     #[default]
     Note,
@@ -757,7 +757,7 @@ impl DocumentKind {
         Self::from_token(&value.trim().to_ascii_lowercase()).unwrap_or_default()
     }
 
-    pub(crate) fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         DOCUMENT_KINDS
             .iter()
             .find_map(|&(kind, token)| (kind == *self).then_some(token))
