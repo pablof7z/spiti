@@ -153,8 +153,32 @@ struct SegmentedInlineViewSection: View {
         let spec = InlineViewBlockParser.parse(rawCode)
         let prepared: PreparedState
         do {
-            let resolution = try spec?.prepare(in: store, hostPath: parentPath, directory: directory)
-            prepared = PreparedState(spec: spec, resolution: resolution, pathError: nil)
+            let resolved = try store.evaluateInlineView(
+                hostPath: parentPath,
+                blockJSON: rawCode,
+                candidatePath: "__resolve_only__"
+            )
+            prepared = PreparedState(
+                spec: spec,
+                resolution: .resolved(
+                    view: resolved.resolvedView,
+                    baseViewPath: resolved.baseViewPath,
+                    hasInlineOverrides: resolved.hasInlineOverrides
+                ),
+                pathError: nil
+            )
+        } catch ViewQueryError.missingBase(_, let missingPath) {
+            prepared = PreparedState(
+                spec: spec,
+                resolution: .unresolvedBase(missingPath: missingPath),
+                pathError: nil
+            )
+        } catch ViewQueryError.chainedBase(_, let basePath) {
+            prepared = PreparedState(
+                spec: spec,
+                resolution: .chainedExtensionNotAllowed(basePath: basePath),
+                pathError: nil
+            )
         } catch {
             prepared = PreparedState(spec: spec, resolution: nil, pathError: error.localizedDescription)
         }
@@ -166,7 +190,23 @@ struct SegmentedInlineViewSection: View {
     private func evaluated(_ view: WorkspaceView) -> ViewEvaluationResult {
         let key = store.viewEvaluationKey(for: view, liveSignalRevision: liveSignalRevision)
         if cache.key == key, let evaluation = cache.evaluation { return evaluation }
-        let evaluation = store.evaluateView(view, excludingHostPath: parentPath)
+        let evaluation: ViewEvaluationResult
+        do {
+            evaluation = try store.evaluateInlineView(
+                hostPath: parentPath,
+                blockJSON: rawCode
+            ).result
+        } catch {
+            evaluation = ViewEvaluationResult(
+                entries: [],
+                todoGroups: [],
+                calendarItems: [],
+                matchingNotePaths: [],
+                matchingCount: 0,
+                hasUnread: false,
+                executionError: error.localizedDescription
+            )
+        }
         cache.key = key
         cache.evaluation = evaluation
         cache.outline = nil

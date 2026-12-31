@@ -1155,7 +1155,12 @@ impl LocalNotes {
             .map_err(|_| ViewEngineError::storage("failed to lock checkpoint store"))?;
 
         let live_keys = collect_live_property_keys(&options);
-        let candidate_rooms = if doc.view_as == schema::ViewPresentation::Notes
+        let candidate_rooms = if options.candidate_path.is_some() {
+            let catalog = store
+                .file_catalog()
+                .map_err(|e| ViewEngineError::storage(format!("{e:#}")))?;
+            candidate_rooms_for_path(&catalog, options.candidate_path.as_deref())
+        } else if doc.view_as == schema::ViewPresentation::Notes
             && options.extra_search_text.trim().is_empty()
             && options.sticky_retention.is_none()
         {
@@ -1220,7 +1225,9 @@ impl LocalNotes {
         let (resolved_view, base_view_path) =
             schema::resolve_execution_view(&root_source, &lookup)?;
 
-        let (workspace, _) = self.load_workspace_for_view_eval(&mut store, &options, None)?;
+        let candidate_rooms = candidate_rooms_for_path(&catalog, options.candidate_path.as_deref());
+        let (workspace, _) =
+            self.load_workspace_for_view_eval(&mut store, &options, candidate_rooms.as_ref())?;
         let res = workspace.evaluate(
             &resolved_view,
             &options.extra_search_text,
@@ -1289,7 +1296,9 @@ impl LocalNotes {
             options.excluding_host_path = Some(host_path);
         }
 
-        let (workspace, _) = self.load_workspace_for_view_eval(&mut store, &options, None)?;
+        let candidate_rooms = candidate_rooms_for_path(&catalog, options.candidate_path.as_deref());
+        let (workspace, _) =
+            self.load_workspace_for_view_eval(&mut store, &options, candidate_rooms.as_ref())?;
         let res = workspace.evaluate(
             &resolved_view,
             &options.extra_search_text,
@@ -1345,6 +1354,21 @@ impl LocalNotes {
         let views = self.list_view_documents_locked(&mut store)?;
         Ok(views.iter().map(view_doc_to_ffi).collect())
     }
+}
+
+fn candidate_rooms_for_path(
+    catalog: &crate::checkpoint::FileCatalog,
+    candidate_path: Option<&str>,
+) -> Option<HashSet<String>> {
+    let target = candidate_path?;
+    let mut rooms = HashSet::new();
+    if let Some(entry) = catalog
+        .active()
+        .find(|e| e.path.as_str().eq_ignore_ascii_case(target))
+    {
+        rooms.insert(entry.room.clone());
+    }
+    Some(rooms)
 }
 
 fn collect_live_property_keys(options: &FfiViewEvalOptions) -> HashSet<String> {

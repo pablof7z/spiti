@@ -167,12 +167,12 @@ struct InlineViewBlockEditorSheet: View {
     }
 
     private var previewView: WorkspaceView? {
-        let spec = rawJSONModified ? InlineViewBlockParser.parse(rawJSONText) : buildSpecFromForm()
-        let directory = store.pathCatalog.containingDirectory(forStorage: parentPath)
-        guard let spec, case .resolved(let view, _, _) = try? spec.prepare(
-            in: store, hostPath: parentPath, directory: directory
-        ) else { return nil }
-        return view
+        let json = rawJSONModified ? rawJSONText : InlineViewBlockParser.serialize(buildSpecFromForm())
+        return try? store.evaluateInlineView(
+            hostPath: parentPath,
+            blockJSON: json,
+            candidatePath: "__resolve_only__"
+        ).resolvedView
     }
 
     private var previewQueryKey: WorkspaceStore.ViewEvaluationKey? {

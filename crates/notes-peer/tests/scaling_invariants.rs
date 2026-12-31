@@ -868,5 +868,30 @@ fn workspace_snapshots_avoid_loro_decodes_and_match_direct_loro_metadata() -> Re
         "evaluate_view() must perform zero note LoroDoc decodes"
     );
     assert_eq!(ffi_eval.entries.len(), 2);
+
+    // 5. evaluate_view_at_path() with candidate_path = "__resolve_only__" resolves the view
+    //    without loading any vault notes (0 LoroDoc decodes, empty results).
+    local.save_note(
+        "views/all.md".to_owned(),
+        "---\ntype: view\n---\n# All Notes\n\n```spiti-view\n{\"viewAs\":\"notes\"}\n```\n"
+            .to_owned(),
+    )?;
+    perf_counters::reset_note_room_loads();
+    let resolve_only = local.evaluate_view_at_path(
+        "views/all.md".to_owned(),
+        notes_peer::view_engine::FfiViewEvalOptions {
+            candidate_path: Some("__resolve_only__".to_owned()),
+            uses_sort: true,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        perf_counters::note_room_loads(),
+        0,
+        "evaluate_view_at_path(__resolve_only__) must perform zero note LoroDoc decodes"
+    );
+    assert_eq!(resolve_only.resolved_view.id, "views/all.md");
+    assert!(resolve_only.result.entries.is_empty());
+    assert!(resolve_only.result.execution_error.is_none());
     Ok(())
 }

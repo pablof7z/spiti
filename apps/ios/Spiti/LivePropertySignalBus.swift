@@ -318,6 +318,7 @@ extension WorkspaceStore {
     func evaluateInlineView(
         hostPath: String,
         blockJSON: String,
+        candidatePath: String? = nil,
         now: Date = Date()
     ) throws -> ViewEngineBridge.ResolvedEvaluation {
         try ViewEngineBridge.evaluateInlineView(
@@ -326,6 +327,7 @@ extension WorkspaceStore {
             blockJSON: blockJSON,
             options: viewEvalOptions(
                 excludingHostPath: hostPath,
+                candidatePath: candidatePath,
                 now: now
             )
         )

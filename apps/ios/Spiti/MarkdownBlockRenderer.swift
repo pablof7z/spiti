@@ -891,17 +891,4 @@ extension InlineViewBlockSpec {
             }
         )
     }
-
-    @MainActor
-    func prepare(in store: WorkspaceStore, hostPath: String, directory: CanonicalLogicalPath?) throws -> InlineViewResolution {
-        let authored = resolve(in: store, hostPath: hostPath)
-        guard case .resolved(let view, let basePath, let overrides) = authored else { return authored }
-        var bound = view
-        bound.filter = try ViewDocument.bindRelativePaths(view.filter, directory: directory)
-        return .resolved(
-            view: bound,
-            baseViewPath: basePath,
-            hasInlineOverrides: overrides || bound.filter != view.filter
-        )
-    }
 }

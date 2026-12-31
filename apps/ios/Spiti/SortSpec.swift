@@ -660,10 +660,4 @@ enum ItemSorter {
             (idx >= 0 && idx < items.count) ? items[idx] : nil
         }
     }
-
-    /// Compares two pre-projected items directly via canonical Rust `sort_items`.
-    static func isOrderedBefore(_ lhs: SortableItem, _ rhs: SortableItem, by spec: SortSpec) -> Bool {
-        let unlimited = SortSpec(clauses: spec.clauses, limit: nil)
-        return ViewEngineBridge.sortItems([lhs, rhs], by: unlimited).first == 0
-    }
 }
