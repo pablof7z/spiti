@@ -245,4 +245,38 @@ final class SpitiExtensionPointsTests: XCTestCase {
         host.unregisterScene(id: "scene-b", token: tokenB)
         XCTAssertNil(host.sceneRouter())
     }
+
+    func testClosedOrReplacedCommandSceneReturnsNilInsteadOfFallingThrough() async {
+        let host = ExtensionHost()
+        var openedByB: [String] = []
+        var openedByAReplacement: [String] = []
+
+        let tokenA = host.registerScene(id: "scene-a", router: SceneRouter(openPath: { _, _ in }))
+        _ = host.registerScene(id: "scene-b", router: SceneRouter(openPath: { path, _ in
+            openedByB.append(path)
+        }))
+
+        // 1. Explicit unknown scene ID must return nil instead of falling through to scene-b.
+        XCTAssertNil(host.sceneRouter(for: "nonexistent-scene"))
+
+        // 2. Closing a bound command scene mid-command must return nil, never fall through to scene-b.
+        await host.withCommandScene("scene-a") {
+            host.unregisterScene(id: "scene-a", token: tokenA)
+            XCTAssertNil(host.sceneRouter())
+            host.navigation.openPath("/notes/should-not-hit-b", disposition: nil)
+        }
+        XCTAssertTrue(openedByB.isEmpty)
+
+        // 3. Replacing a bound command scene with a new token mid-command must return nil for the old binding.
+        _ = host.registerScene(id: "scene-a", router: SceneRouter(openPath: { _, _ in }))
+        await host.withCommandScene("scene-a") {
+            _ = host.registerScene(id: "scene-a", router: SceneRouter(openPath: { path, _ in
+                openedByAReplacement.append(path)
+            }))
+            XCTAssertNil(host.sceneRouter())
+            host.navigation.openPath("/notes/should-not-hit-replacement", disposition: nil)
+        }
+        XCTAssertTrue(openedByAReplacement.isEmpty)
+        XCTAssertTrue(openedByB.isEmpty)
+    }
 }

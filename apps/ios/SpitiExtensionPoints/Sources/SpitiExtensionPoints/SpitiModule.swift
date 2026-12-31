@@ -87,6 +87,10 @@ public final class ExtensionSceneRegistry<Value> {
         slotsByID[id]?.value
     }
 
+    public func token(for id: String) -> UUID? {
+        slotsByID[id]?.token
+    }
+
     public var activeOrFirst: Value? {
         for id in order {
             if let value = slotsByID[id]?.value {
@@ -152,8 +156,13 @@ public final class ExtensionHost {
     public let chrome = ChromeRegistry()
     public let virtualMounts = VirtualMountRegistry()
 
+    private struct CommandSceneBinding: Equatable, Sendable {
+        let id: String
+        let token: UUID?
+    }
+
     private let sceneRegistry = ExtensionSceneRegistry<SceneRouter>()
-    @TaskLocal private static var activeCommandSceneID: String?
+    @TaskLocal private static var activeCommandSceneBinding: CommandSceneBinding?
     private var attachHandlers: [@MainActor (WorkspaceAttachment) -> Void] = []
     private var shutdownHandlers: [@MainActor () -> Void] = []
     public private(set) var isShutDown = false
@@ -186,9 +195,15 @@ public final class ExtensionHost {
     }
 
     public func sceneRouter(for id: String? = nil) -> SceneRouter? {
-        if let targetID = id ?? Self.activeCommandSceneID,
-           let router = sceneRegistry.value(for: targetID) {
-            return router
+        if let explicitID = id {
+            return sceneRegistry.value(for: explicitID)
+        }
+        if let binding = Self.activeCommandSceneBinding {
+            guard let boundToken = binding.token,
+                  sceneRegistry.token(for: binding.id) == boundToken else {
+                return nil
+            }
+            return sceneRegistry.value(for: binding.id)
         }
         return sceneRegistry.activeOrFirst
     }
@@ -204,14 +219,16 @@ public final class ExtensionHost {
         _ sceneID: String,
         operation: () async throws -> T
     ) async rethrows -> T {
-        try await Self.$activeCommandSceneID.withValue(sceneID, operation: operation)
+        let binding = CommandSceneBinding(id: sceneID, token: sceneRegistry.token(for: sceneID))
+        return try await Self.$activeCommandSceneBinding.withValue(binding, operation: operation)
     }
 
     public func withCommandScene<T>(
         _ sceneID: String,
         operation: () throws -> T
     ) rethrows -> T {
-        try Self.$activeCommandSceneID.withValue(sceneID, operation: operation)
+        let binding = CommandSceneBinding(id: sceneID, token: sceneRegistry.token(for: sceneID))
+        return try Self.$activeCommandSceneBinding.withValue(binding, operation: operation)
     }
 
     // MARK: - Workspace Lifecycle

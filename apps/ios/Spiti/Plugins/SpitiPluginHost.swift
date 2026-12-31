@@ -203,13 +203,11 @@ final class SpitiPluginHost: ObservableObject {
     func acquireSidebarAccessoryObserver() {
         guard !isShutDown else { return }
         mountedSidebarObserverCount += 1
-        extensionAdapter.acquireSidebarAccessoryObserver()
         syncSidebarAccessoryLifecycle()
     }
 
     func releaseSidebarAccessoryObserver() {
         mountedSidebarObserverCount = max(0, mountedSidebarObserverCount - 1)
-        extensionAdapter.releaseSidebarAccessoryObserver()
         syncSidebarAccessoryLifecycle()
     }
 
@@ -244,6 +242,7 @@ final class SpitiPluginHost: ObservableObject {
 
     private func syncSidebarAccessoryLifecycle() {
         let shouldBeActive = sidebarAccessoriesEnabled && !isShutDown && store != nil && mountedSidebarObserverCount > 0
+        extensionAdapter.setSidebarAccessoriesActive(shouldBeActive)
         for plugin in uiPlugins {
             guard let provider = plugin as? any PluginSidebarAccessoryProviding else { continue }
             let pluginID = plugin.pluginID
@@ -258,7 +257,9 @@ final class SpitiPluginHost: ObservableObject {
                 sidebarAccessoriesByPlugin.removeValue(forKey: pluginID)
             }
         }
-        if !shouldBeActive, !sidebarAccessoriesSubject.value.isEmpty {
+        if shouldBeActive {
+            publishMergedSidebarAccessories()
+        } else if !sidebarAccessoriesSubject.value.isEmpty {
             sidebarAccessoriesSubject.send([])
         }
     }

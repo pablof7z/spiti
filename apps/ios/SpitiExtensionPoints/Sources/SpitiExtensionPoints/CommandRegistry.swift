@@ -79,6 +79,7 @@ public final class CommandRegistry {
     }
 
     private var providers: [Provider] = []
+    private var providersByModuleID: [String: Provider] = [:]
     private var headlessActionsByCanonicalID: [String: HeadlessCommandDescriptor] = [:]
 
     public init() {}
@@ -99,6 +100,7 @@ public final class CommandRegistry {
 
     public func register(_ provider: Provider) {
         providers.append(provider)
+        providersByModuleID[provider.moduleID] = provider
     }
 
     public func validatedCommands() throws -> [RegisteredLauncherCommand] {
@@ -115,7 +117,7 @@ public final class CommandRegistry {
         query: String,
         dependencyValues: [String: CommandValue] = [:]
     ) async -> [CommandCompletion] {
-        guard let match = resolveProvider(for: canonicalCommandID),
+        guard let match = resolveProvider(canonicalCommandID: canonicalCommandID),
               let complete = match.provider.completeArgument else {
             return []
         }
@@ -127,7 +129,7 @@ public final class CommandRegistry {
         selectorParameterID: String,
         selectorValue: CommandValue
     ) async -> DynamicParameterGroup {
-        guard let match = resolveProvider(for: canonicalCommandID),
+        guard let match = resolveProvider(canonicalCommandID: canonicalCommandID),
               let dynamic = match.provider.dynamicParameters else {
             return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
         }
@@ -139,20 +141,23 @@ public final class CommandRegistry {
         parameterID: String,
         value: CommandValue
     ) -> String? {
-        guard let match = resolveProvider(for: canonicalCommandID),
+        guard let match = resolveProvider(canonicalCommandID: canonicalCommandID),
               let formatter = match.provider.displayTitle else {
             return nil
         }
         return formatter(match.localCommandID, parameterID, value)
     }
 
-    private func resolveProvider(for canonicalCommandID: String) -> (provider: Provider, localCommandID: String)? {
-        for registered in allCommands() where registered.canonicalCommandID == canonicalCommandID {
-            if let provider = providers.first(where: { $0.moduleID == registered.moduleID }) {
-                return (provider, registered.command.id)
-            }
+    private func resolveProvider(canonicalCommandID: String) -> (provider: Provider, localCommandID: String)? {
+        let commandsByID = Dictionary(
+            allCommands().map { ($0.canonicalCommandID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        guard let registered = commandsByID[canonicalCommandID],
+              let provider = providersByModuleID[registered.moduleID] else {
+            return nil
         }
-        return nil
+        return (provider, registered.command.id)
     }
 
     private func collectCommands(onInvalid: (Error) throws -> Void) rethrows -> [RegisteredLauncherCommand] {

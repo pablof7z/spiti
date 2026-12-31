@@ -99,6 +99,7 @@ def iter_ios_swift_files(root: pathlib.Path) -> list[pathlib.Path]:
     roots: list[pathlib.Path] = [
         root / "apps" / "ios" / "Spiti",
         root / "apps" / "ios" / "SpitiPluginKit",
+        root / "apps" / "ios" / "SpitiExtensionPoints",
     ]
     plugins_dir = root / "plugins"
     if plugins_dir.is_dir():
@@ -960,7 +961,7 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     skip_dirs = {"build", ".build", "target", ".gradle", ".swiftpm", "node_modules", ".git"}
     source_exts = {".swift", ".rs", ".c", ".h", ".m", ".mm"}
     seen_files: set[str] = set()
-    for rel_root in ("apps/ios/Spiti", "apps/ios/SpitiPluginKit", "crates", "apps/backend", "plugins"):
+    for rel_root in ("apps/ios/Spiti", "apps/ios/SpitiPluginKit", "apps/ios/SpitiExtensionPoints", "crates", "apps/backend", "plugins"):
         scan_root = root / rel_root
         if not scan_root.is_dir():
             continue
@@ -1594,9 +1595,12 @@ def check_plugin_host_perf_and_isolation(root: pathlib.Path) -> list[str]:
 
     plugins_dir = root / "plugins"
     skip_dirs = {"build", ".build", ".swiftpm", "target", "DerivedData", "Tests"}
-    if plugins_dir.is_dir():
-        for path in sorted(plugins_dir.rglob("*.swift")):
-            if any(part in skip_dirs for part in path.relative_to(plugins_dir).parts):
+    env_scan_dirs = [plugins_dir, root / "apps" / "ios" / "SpitiExtensionPoints" / "Sources"]
+    for scan_dir in env_scan_dirs:
+        if not scan_dir.is_dir():
+            continue
+        for path in sorted(scan_dir.rglob("*.swift")):
+            if any(part in skip_dirs for part in path.relative_to(scan_dir).parts):
                 continue
             rel = path.relative_to(root)
             for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
@@ -1607,7 +1611,7 @@ def check_plugin_host_perf_and_isolation(root: pathlib.Path) -> list[str]:
                         lineno,
                         line,
                         "no-plugin-env-isolation-leak",
-                        "Do not read Spiti+ test/benchmark environment flags inside plugin source files; inject dependencies or gate lifecycle at the host composition boundary.",
+                        "Do not read Spiti+ test/benchmark environment flags inside plugin or extension-point source files; inject dependencies or gate lifecycle at the host composition boundary.",
                         today,
                         errors,
                     )
@@ -2576,6 +2580,7 @@ def check_no_unannotated_timers_or_sleeps(root: pathlib.Path) -> list[str]:
     scan_roots = [
         ("apps/ios/Spiti", ".swift"),
         ("apps/ios/SpitiPluginKit/Sources", ".swift"),
+        ("apps/ios/SpitiExtensionPoints/Sources", ".swift"),
         ("apps/ios/SpitiCaptureKit", ".swift"),
         ("apps/ios/SpitiMacBridge", ".swift"),
         ("apps/ios/SpitiShareExtension", ".swift"),
@@ -2662,6 +2667,7 @@ def check_no_composite_command_ui_jargon(root: pathlib.Path) -> list[str]:
     roots = [
         root / "apps" / "ios" / "Spiti",
         root / "apps" / "ios" / "SpitiPluginKit",
+        root / "apps" / "ios" / "SpitiExtensionPoints",
         root / "plugins",
     ]
     for base in roots:
@@ -2795,6 +2801,7 @@ def check_no_manual_spiti_uri_codec(root: pathlib.Path) -> list[str]:
     scan_roots = [
         root / "apps/ios/Spiti",
         root / "apps/ios/SpitiPluginKit/Sources",
+        root / "apps/ios/SpitiExtensionPoints/Sources",
         root / "crates",
         root / "apps/backend/src",
     ]
@@ -2871,6 +2878,7 @@ def check_no_deleted_omnibar_placement_abstractions(root: pathlib.Path) -> list[
     scan_roots: list[pathlib.Path] = [
         root / "apps" / "ios" / "Spiti",
         root / "apps" / "ios" / "SpitiPluginKit",
+        root / "apps" / "ios" / "SpitiExtensionPoints",
         root / "apps" / "ios" / "SpitiTests",
         root / "apps" / "ios" / "SpitiUIReviewTests",
         root / "plugins",
@@ -2916,7 +2924,7 @@ def check_json_decoding_boundaries(root: pathlib.Path) -> list[str]:
 
     json_codec_re = re.compile(r"\b(?:JSONDecoder|JSONEncoder|JSONSerialization)\b")
     import_swiftui_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+SwiftUI\b")
-    import_plugin_kit_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+SpitiPluginKit\b")
+    import_plugin_kit_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+(?:SpitiPluginKit|SpitiExtensionPoints)\b")
     import_spiti_host_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+SpitiHost\b")
     import_notes_peer_re = re.compile(r"^\s*(?:@[\w()]+\s+)*import\s+NotesPeer\b")
     spi_host_transport_re = re.compile(r"@_spi\(\s*SpitiHostTransport\s*\)\s+import\b")

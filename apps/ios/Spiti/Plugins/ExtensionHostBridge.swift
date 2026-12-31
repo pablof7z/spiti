@@ -552,12 +552,17 @@ final class ExtensionHostAdapter {
         try await host.withCommandScene(sceneID, operation: body)
     }
 
-    func acquireSidebarAccessoryObserver() {
-        host.chrome.acquireSidebarAccessoryObserver()
-    }
+    private var sidebarAccessoriesActive = false
 
-    func releaseSidebarAccessoryObserver() {
-        host.chrome.releaseSidebarAccessoryObserver()
+    func setSidebarAccessoriesActive(_ active: Bool) {
+        guard sidebarAccessoriesActive != active else { return }
+        sidebarAccessoriesActive = active
+        if active {
+            host.chrome.acquireSidebarAccessoryObserver()
+        } else {
+            host.chrome.releaseSidebarAccessoryObserver()
+            sidebarAccessories = []
+        }
     }
 
     func appSettingsEntries() -> [PluginAppSettingsEntry] {
