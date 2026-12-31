@@ -39,6 +39,51 @@ const CONTACTS_FIXTURE_JSON: &str =
 const FILE_BACKED_KANBAN_MD: &str =
     include_str!("../../../tests/fixtures/views/file-backed-kanban.md");
 
+#[test]
+fn view_edit_preserves_the_authored_fence_and_unknown_options() -> Result<()> {
+    let path = "Work.md";
+    let original = concat!(
+        "---\n",
+        "type: view\n",
+        "custom: preserve\n",
+        "---\n",
+        "# Work\n\n",
+        "Notes above the fence.\n\n",
+        "```spiti-view\n",
+        r#"{"viewAs":"notes","sort":{"by":["-property:priority","title"],"limit":3},"unknown":{"enabled":true}}"#,
+        "\n```\n\n",
+        "Notes below the fence.\n",
+    );
+    let mut view = parse_view_document(path, original, false)?;
+    assert_eq!(view.sort.clauses.len(), 2);
+    assert_eq!(view.sort.limit, Some(3));
+    assert!(parse_view_document(path, original, true).is_err());
+
+    view.title = "Renamed".to_owned();
+    let renamed = view_engine::schema::serialize_view_document(&view, Some(original))?;
+    assert_eq!(renamed, original.replace("# Work", "# Renamed"));
+
+    view.show_unread_indicator = !view.show_unread_indicator;
+    let updated = view_engine::schema::serialize_view_document(&view, Some(&renamed))?;
+    let block =
+        notes_peer::markdown::read_fenced_markdown_body(updated.clone(), "spiti-view".to_owned())
+            .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&block)?;
+    assert_eq!(payload["unknown"], json!({"enabled": true}));
+    assert_eq!(
+        payload["sort"],
+        json!({"by": ["-property:priority", "title"], "limit": 3})
+    );
+    assert_eq!(
+        payload["showUnreadIndicator"],
+        json!(view.show_unread_indicator)
+    );
+    assert!(updated.contains("custom: preserve"));
+    assert!(updated.contains("Notes above the fence."));
+    assert!(updated.ends_with("Notes below the fence.\n"));
+    Ok(())
+}
+
 fn build_fixture_workspace(
     notes_map: &[(&str, &str)],
     property_types: HashMap<String, FfiPropertyType>,

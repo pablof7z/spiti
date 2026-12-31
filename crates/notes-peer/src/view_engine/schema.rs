@@ -7,7 +7,10 @@ use serde_json::{Map, Value};
 
 use crate::{
     logical_path::{LogicalPath, is_explicit_relative_path},
-    markdown::{DocumentKind, fenced_markdown_body, frontmatter_metadata},
+    markdown::{
+        DocumentKind, fenced_markdown_body, fenced_markdown_body_range, frontmatter_metadata,
+        split_verbatim_frontmatter, write_leading_h1,
+    },
     property_schema::normalize_property_key_str,
     view_engine::{
         ViewEngineError,
@@ -320,7 +323,7 @@ pub fn parse_block_payload_json(
             }
             continue;
         }
-        if !ALLOWED_PAYLOAD_KEYS.contains(&key.as_str()) {
+        if strict && !ALLOWED_PAYLOAD_KEYS.contains(&key.as_str()) {
             return Err(ViewEngineError::invalid(format!(
                 "Unknown View option '{key}'."
             )));
@@ -656,10 +659,7 @@ pub fn serialize_view_document(
     view: &ViewDocument,
     existing_markdown: Option<&str>,
 ) -> Result<String, ViewEngineError> {
-    let payload = BlockPayload::from_view(view);
-    let json_val = serialize_block_payload_json(&payload)?;
-    let json_str = serde_json::to_string_pretty(&json_val)
-        .map_err(|err| ViewEngineError::invalid(format!("Failed to serialize view JSON: {err}")))?;
+    let json_val = serialize_block_payload_json(&BlockPayload::from_view(view))?;
 
     let clean_title = view.title.trim();
     let heading = if clean_title.is_empty() {
@@ -667,7 +667,6 @@ pub fn serialize_view_document(
     } else {
         clean_title.to_owned()
     };
-    let body = format!("# {heading}\n\n```{VIEW_FENCE_LANGUAGE}\n{json_str}\n```\n");
 
     if let Some(existing) = existing_markdown {
         let mut working = existing.to_owned();
@@ -689,16 +688,61 @@ pub fn serialize_view_document(
         } else if has_icon {
             working = crate::frontmatter::remove_property(&working, "icon");
         }
-        let (fm, _) = crate::markdown::split_verbatim_frontmatter(&working);
+        let original_view = parse_view_document(&view.id, &working, false)?;
+        let original_json = serialize_block_payload_json(&BlockPayload::from_view(&original_view))?;
+        let (fm, body) = split_verbatim_frontmatter(&working);
+        let mut body = write_leading_h1(body, &heading, true);
+        if original_json == json_val {
+            return Ok(format!("{fm}{body}"));
+        }
+        let existing_fence = fenced_markdown_body_range(&body, VIEW_FENCE_LANGUAGE);
+        let mut fields = existing_fence
+            .clone()
+            .and_then(|range| serde_json::from_str::<Map<String, Value>>(&body[range]).ok());
+        let serialized = match &mut fields {
+            Some(fields) => {
+                for &key in ALLOWED_PAYLOAD_KEYS {
+                    let updated = json_val.get(key);
+                    if original_json.get(key) != updated {
+                        match updated {
+                            Some(value) => {
+                                fields.insert(key.to_owned(), value.clone());
+                            }
+                            None => {
+                                fields.remove(key);
+                            }
+                        }
+                    }
+                }
+                serialize_view_json(fields)?
+            }
+            None => serialize_view_json(&json_val)?,
+        };
+        let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
+        let serialized = serialized.replace('\n', newline);
+        if let Some(range) = existing_fence {
+            body.replace_range(range, &format!("{serialized}{newline}"));
+        } else {
+            body.push_str(&format!(
+                "{newline}{newline}```{VIEW_FENCE_LANGUAGE}{newline}{serialized}{newline}```{newline}"
+            ));
+        }
         return Ok(format!("{fm}{body}"));
     }
 
+    let json_str = serialize_view_json(&json_val)?;
+    let body = format!("# {heading}\n\n```{VIEW_FENCE_LANGUAGE}\n{json_str}\n```\n");
     let mut fm_lines = vec!["---".to_owned(), "type: view".to_owned()];
     if let Some(icon) = trimmed_non_empty(view.icon.as_deref()) {
         fm_lines.push(format!("icon: {icon}"));
     }
     fm_lines.push("---".to_owned());
     Ok(format!("{}\n\n{body}", fm_lines.join("\n")))
+}
+
+fn serialize_view_json(value: &impl serde::Serialize) -> Result<String, ViewEngineError> {
+    serde_json::to_string_pretty(value)
+        .map_err(|err| ViewEngineError::invalid(format!("Failed to serialize view JSON: {err}")))
 }
 
 pub fn parse_inline_view_block(json: &str, strict: bool) -> Result<ViewDocument, ViewEngineError> {

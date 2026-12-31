@@ -3,6 +3,7 @@ package io.f7z.spiti.peer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.f7z.spiti.domain.views.ViewDocument
+import io.f7z.spiti.domain.views.ViewEngineRuntime
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -42,8 +43,9 @@ class MobilePeerExchangeTest {
         require(offerFilename.matches(Regex("mobile-exchange-[A-Za-z0-9]+")))
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         AndroidDnsInit.init(context)
+        ViewEngineRuntime.codec = ViewEngineBridge
 
-        val notePath = "Exchange/home.md"
+        val notePath = "Exchange.md"
         val viewPath = "Exchange/Priorities.md"
         val sortTokens = listOf("-property:priority", "-updatedAt", "title")
         val assetPath = "assets/20261216-c0ffee01.jpg"

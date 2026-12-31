@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     io::{Read, Write},
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -47,19 +48,25 @@ pub fn read_fenced_markdown_body(markdown: String, language: String) -> Option<S
 }
 
 pub(crate) fn fenced_markdown_body(markdown: &str, language: &str) -> Option<String> {
+    let range = fenced_markdown_body_range(markdown, language)?;
+    Some(markdown[range].lines().collect::<Vec<_>>().join("\n"))
+}
+
+pub(crate) fn fenced_markdown_body_range(markdown: &str, language: &str) -> Option<Range<usize>> {
     let attached = format!("```{language}");
     let separated = format!("``` {language}");
-    let mut lines = markdown.lines().skip_while(|line| {
+    let mut offset = 0;
+    let mut start = None;
+    for line in markdown.split_inclusive('\n') {
         let marker = line.trim();
-        marker != attached && marker != separated
-    });
-    lines.next()?;
-    let mut body = Vec::new();
-    for line in lines {
-        if line.trim() == "```" {
-            return Some(body.join("\n"));
+        if let Some(start) = start {
+            if marker == "```" {
+                return Some(start..offset);
+            }
+        } else if marker == attached || marker == separated {
+            start = Some(offset + line.len());
         }
-        body.push(line);
+        offset += line.len();
     }
     None
 }
