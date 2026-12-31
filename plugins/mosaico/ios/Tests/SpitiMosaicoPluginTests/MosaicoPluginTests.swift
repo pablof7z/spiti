@@ -407,7 +407,7 @@ final class MosaicoPluginTests: XCTestCase {
     func testMosaicoURLRoutingResolvesChannelAndAgentPane() throws {
         let harness = MockMosaicoHarness()
         let url = URL(string: "mosaico://infrastructure/?agent=@delta-123-agy")!
-        guard case .pane(let descriptor, _, _) = harness.host.urls.resolve(url) else {
+        guard case .pane(let descriptor, _, _, _, _) = harness.host.urls.resolve(url) else {
             return XCTFail("Expected mosaico:// channel URL to resolve to a plugin pane")
         }
         XCTAssertEqual(descriptor.kind, MosaicoURLParser.channelPaneKind)
@@ -416,7 +416,7 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(payload, MosaicoChannelPanePayload(channel: "infrastructure", agent: "delta-123-agy"))
 
         let nested = URL(string: "mosaico://household/android/?agent=nova-988-agy")!
-        guard case .pane(let nestedDescriptor, _, _) = harness.host.urls.resolve(nested) else {
+        guard case .pane(let nestedDescriptor, _, _, _, _) = harness.host.urls.resolve(nested) else {
             return XCTFail("Expected canonical nested mosaico:// URL to resolve")
         }
         let nestedPayload = try nestedDescriptor.decodePayload(MosaicoChannelPanePayload.self)

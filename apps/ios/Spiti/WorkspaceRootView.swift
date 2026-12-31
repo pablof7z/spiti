@@ -206,6 +206,9 @@ struct WorkspaceRootView: View {
             }
             commandBridge.onOpenPluginPath = sceneOpenPath
             commandBridge.onOpenPluginURL = sceneOpenURL
+            commandBridge.onOpenSystemURL = { url in
+                openURL(url)
+            }
             commandBridge.onOpenPluginTarget = sceneOpenPluginTarget
             commandBridge.onOpenResolvedURI = { uri, disposition, dismissOverlays in
                 await executeOpenResolvedURI(uri, disposition: disposition, dismissNavigationOverlays: dismissOverlays)
@@ -441,7 +444,12 @@ struct WorkspaceRootView: View {
                 compactSidebarFocusPath = nil
             }
         }
-        .onChange(of: sidebarSelection) { _, newValue in
+        .onChange(of: sidebarSelection) { oldValue, newValue in
+            #if !targetEnvironment(macCatalyst)
+            if oldValue?.isPluginPane == true && newValue?.isPluginPane != true {
+                store.pluginHost.notifyPanesClosed([iosRootPluginPaneID])
+            }
+            #endif
             guard let newValue else { return }
             recordSidebarHistoryIfNeeded(newValue)
         }
@@ -494,10 +502,36 @@ struct WorkspaceRootView: View {
                 store.pluginHost.notifyPanesClosed(poppedPaneIDs)
             }
         }
+        .onChange(of: splitDetailNavPath) { oldPath, newPath in
+            let remainingPaneIDs = Set(newPath.compactMap { destination -> UUID? in
+                if case .pluginPane(let id, _) = destination { return id }
+                return nil
+            })
+            let poppedPaneIDs = oldPath.compactMap { destination -> UUID? in
+                if case .pluginPane(let id, _) = destination, !remainingPaneIDs.contains(id) { return id }
+                return nil
+            }
+            if !poppedPaneIDs.isEmpty {
+                store.pluginHost.notifyPanesClosed(poppedPaneIDs)
+            }
+        }
         .onDisappear {
             #if targetEnvironment(macCatalyst)
             layoutController.flushAllPanes()
             layoutController.persistImmediately()
+            let closingPaneIDs = layoutController.tabs.flatMap { $0.root.allLeaves.map(\.id) }
+            store.pluginHost.notifyPanesClosed(closingPaneIDs)
+            #else
+            var closingPaneIDs: [UUID] = [iosRootPluginPaneID]
+            closingPaneIDs.append(contentsOf: compactNavPath.compactMap { destination -> UUID? in
+                if case .pluginPane(let id, _) = destination { return id }
+                return nil
+            })
+            closingPaneIDs.append(contentsOf: splitDetailNavPath.compactMap { destination -> UUID? in
+                if case .pluginPane(let id, _) = destination { return id }
+                return nil
+            })
+            store.pluginHost.notifyPanesClosed(closingPaneIDs)
             #endif
             let dismiss = pendingPluginSheetDismiss; pendingPluginSheetDismiss = nil; dismiss?()
             let contactDone = pendingContactPickerCompletion; pendingContactPickerCompletion = nil; contactDone?(nil)

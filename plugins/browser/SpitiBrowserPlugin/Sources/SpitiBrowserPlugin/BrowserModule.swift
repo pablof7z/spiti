@@ -13,6 +13,11 @@ public struct BrowserModule: SpitiModule {
         supported: [.currentPane, .newTab, .backgroundTab, .splitRight, .splitDown, .newWindow, .externalApp]
     )
 
+    public static let noteWebLinkCapabilities = OpenTargetCapabilities(
+        defaultDisposition: .externalApp,
+        supported: [.currentPane, .newTab, .backgroundTab, .splitRight, .splitDown, .newWindow, .externalApp]
+    )
+
     public init() {}
 
     @MainActor
@@ -28,11 +33,15 @@ public struct BrowserModule: SpitiModule {
             onTeardown: { $0.clearCache() }
         )
 
-        pool.onNavigationStateChange = { [weak host] in
+        let navToken = pool.addNavigationObserver { [weak host] in
             host?.panes.navigationInvalidator.invalidate()
         }
-        faviconStore.onRevisionChange = { [weak host] in
+        let revToken = faviconStore.addRevisionObserver { [weak host] in
             host?.panes.presentationInvalidator.invalidate()
+        }
+        host.onShutdown { [weak pool, weak faviconStore] in
+            pool?.removeNavigationObserver(navToken)
+            faviconStore?.removeRevisionObserver(revToken)
         }
 
         host.panes.register(
@@ -115,12 +124,8 @@ public struct BrowserModule: SpitiModule {
                 false
                 #endif
             },
-            canFocusLocationBar: { paneID in
-                #if canImport(UIKit)
-                pool.existingSession(for: paneID) != nil
-                #else
-                false
-                #endif
+            canFocusLocationBar: { _ in
+                true
             },
             focusLocationBar: { paneID in
                 #if canImport(UIKit)
@@ -155,11 +160,11 @@ public struct BrowserModule: SpitiModule {
                         onGoBackPaneHistory: ctx.goBack,
                         onGoForwardPaneHistory: ctx.goForward,
                         onOpenExternalBrowser: { externalURL in
-                            host?.navigation.openURL(externalURL)
+                            host?.navigation.openSystemURL(externalURL)
                         },
                         onOpenWebLink: { targetURL, disposition in
                             if disposition == .externalApp {
-                                host?.navigation.openURL(targetURL)
+                                host?.navigation.openSystemURL(targetURL)
                             } else {
                                 let descriptor = BrowserURLUtils.makeDescriptor(url: targetURL)
                                 _ = host?.navigation.openPane(
@@ -210,7 +215,9 @@ public struct BrowserModule: SpitiModule {
                 return .pane(
                     descriptor: descriptor,
                     actionTitle: "Open in Spiti+ Browser",
-                    capabilities: Self.webLinkCapabilities
+                    capabilities: Self.webLinkCapabilities,
+                    noteLinkCapabilities: Self.noteWebLinkCapabilities,
+                    hoverLabel: valid.absoluteString
                 )
             }
         )

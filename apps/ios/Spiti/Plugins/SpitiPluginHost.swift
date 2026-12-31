@@ -35,6 +35,7 @@ struct ExtensionNavigationTarget: Equatable, Hashable, Sendable {
 struct ScenePluginRouter {
     let openPath: (_ logicalPath: String, _ disposition: Disposition?) -> Void
     let openURL: (_ url: URL) -> Void
+    var openSystemURL: ((_ url: URL) -> Void)? = nil
     let openPluginTarget: (_ target: ExtensionNavigationTarget, _ disposition: Disposition?, _ revealIfOpen: Bool) -> String?
     let updatePluginPane: (_ paneID: UUID, _ title: String?) -> Void
     var updatePluginPanePayload: (_ paneID: UUID, _ payloadJSON: String) -> Void = { _, _ in }
@@ -282,6 +283,9 @@ final class SpitiPluginHost: ObservableObject {
             },
             openURL: { url in
                 router.openURL(url)
+            },
+            openSystemURL: { url in
+                (router.openSystemURL ?? router.openURL)(url)
             },
             openPane: { descriptor, capabilities, disposition, revealIfOpen in
                 let target = ExtensionNavigationTarget(descriptor: descriptor, capabilities: capabilities)

@@ -35,19 +35,24 @@ final class BrowserModuleTests: XCTestCase {
 
         // HTTP/HTTPS URL routing
         let httpsURL = try XCTUnwrap(URL(string: "https://example.com/guide"))
-        guard case .pane(let descriptor, let actionTitle, let capabilities) = host.urls.resolve(httpsURL) else {
+        guard case .pane(let descriptor, let actionTitle, let capabilities, let noteLinkCapabilities, let hoverLabel) = host.urls.resolve(httpsURL) else {
             return XCTFail("Expected https URL to resolve to a browser pane")
         }
         XCTAssertEqual(descriptor.kind, "browser")
         XCTAssertEqual(descriptor.title, "example.com")
         XCTAssertEqual(actionTitle, "Open in Spiti+ Browser")
         XCTAssertEqual(capabilities.defaultDisposition, .newTab)
+        XCTAssertEqual(noteLinkCapabilities?.defaultDisposition, .externalApp)
+        XCTAssertEqual(hoverLabel, httpsURL.absoluteString)
         let decoded = try PaneCodec.decode(BrowserPanePayload.self, from: descriptor.payloadJSON)
         XCTAssertEqual(decoded.url, httpsURL.absoluteString)
 
+        // Fresh browser panes report canFocusLocationBar == true before session creation
+        XCTAssertTrue(host.panes.canFocusLocationBar(paneID: UUID(), kind: BrowserPanePayload.paneKind))
+
         // about:blank resolves; other about: URLs are invalid
         let blankURL = try XCTUnwrap(URL(string: "about:blank"))
-        guard case .pane(let blankDesc, _, _) = host.urls.resolve(blankURL) else {
+        guard case .pane(let blankDesc, _, _, _, _) = host.urls.resolve(blankURL) else {
             return XCTFail("Expected about:blank to resolve to a browser pane")
         }
         XCTAssertEqual(blankDesc.title, "Browser")
@@ -126,5 +131,56 @@ final class BrowserModuleTests: XCTestCase {
             "https://example.com/icon-32.png",
             "https://example.com/favicon.ico",
         ])
+    }
+
+    func testSharedProcessResourcesNotifyMultipleHostsAndCleanUpOnShutdown() throws {
+        let shared = ModuleProcessResources()
+        let hostA = ExtensionHost(processResources: shared)
+        let hostB = ExtensionHost(processResources: shared)
+        hostA.register(BrowserModule())
+        hostB.register(BrowserModule())
+
+        let pool = try XCTUnwrap(shared.existingResource(WorkspaceWebViewPool.self))
+        let faviconStore = try XCTUnwrap(shared.existingResource(WebFaviconStore.self))
+
+        let navA0 = hostA.panes.navigationInvalidator.revision
+        let navB0 = hostB.panes.navigationInvalidator.revision
+        let paneID = UUID()
+        let url = URL(string: "https://example.com")!
+        #if canImport(UIKit)
+        _ = pool.session(for: paneID, initialURL: url)
+        #else
+        pool.registerSession(for: paneID, url: url)
+        #endif
+        XCTAssertGreaterThan(hostA.panes.navigationInvalidator.revision, navA0)
+        XCTAssertGreaterThan(hostB.panes.navigationInvalidator.revision, navB0)
+
+        let presA0 = hostA.panes.presentationInvalidator.revision
+        let presB0 = hostB.panes.presentationInvalidator.revision
+        faviconStore.notifyRevisionObserversForTesting()
+        XCTAssertGreaterThan(hostA.panes.presentationInvalidator.revision, presA0)
+        XCTAssertGreaterThan(hostB.panes.presentationInvalidator.revision, presB0)
+
+        // Shutting down hostA unregisters its observers without breaking hostB
+        hostA.shutdown()
+        let navA1 = hostA.panes.navigationInvalidator.revision
+        let navB1 = hostB.panes.navigationInvalidator.revision
+        let presA1 = hostA.panes.presentationInvalidator.revision
+        let presB1 = hostB.panes.presentationInvalidator.revision
+
+        let paneID2 = UUID()
+        #if canImport(UIKit)
+        _ = pool.session(for: paneID2, initialURL: url)
+        #else
+        pool.registerSession(for: paneID2, url: url)
+        #endif
+        faviconStore.notifyRevisionObserversForTesting()
+
+        XCTAssertEqual(hostA.panes.navigationInvalidator.revision, navA1)
+        XCTAssertGreaterThan(hostB.panes.navigationInvalidator.revision, navB1)
+        XCTAssertEqual(hostA.panes.presentationInvalidator.revision, presA1)
+        XCTAssertGreaterThan(hostB.panes.presentationInvalidator.revision, presB1)
+
+        shared.teardownAll()
     }
 }

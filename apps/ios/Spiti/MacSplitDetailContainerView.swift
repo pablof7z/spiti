@@ -17,7 +17,7 @@ enum MacSplitPaneNavigation {
         guard let validURL = WorkspacePath.webURL(from: url.absoluteString) else { return }
         guard let layoutController,
               disposition != .externalApp,
-              case .pane(let descriptor, _, _) = store.pluginHost.resolvePluginURL(validURL) else {
+              case .pane(let descriptor, _, _, _, _) = store.pluginHost.resolvePluginURL(validURL) else {
             openURL(validURL)
             return
         }
@@ -124,6 +124,9 @@ enum MacSplitPaneNavigation {
                 pluginNavigation: box,
                 openURL: openURL
             )
+        }
+        box.onOpenSystemURL = { url in
+            openURL(url)
         }
         box.onOpenPluginTarget = { target, disposition, revealIfOpen in
             let result = WorkspaceNavigator.openPluginTarget(

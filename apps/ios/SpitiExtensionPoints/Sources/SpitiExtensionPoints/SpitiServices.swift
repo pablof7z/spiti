@@ -65,6 +65,7 @@ public protocol WorkspaceService: AnyObject {
 public protocol NavigationService: AnyObject {
     func openPath(_ logicalPath: String, disposition: Disposition?)
     func openURL(_ url: URL)
+    func openSystemURL(_ url: URL)
     @discardableResult
     func openPane(
         _ descriptor: PaneDescriptor,
@@ -167,6 +168,7 @@ public final class NoopNavigationService: NavigationService {
     public init() {}
     public func openPath(_ logicalPath: String, disposition: Disposition?) {}
     public func openURL(_ url: URL) {}
+    public func openSystemURL(_ url: URL) {}
     @discardableResult
     public func openPane(
         _ descriptor: PaneDescriptor,

@@ -398,10 +398,14 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
                 excludedModifiers: excludedModifiers
             )
         case .pluginPane(let pane, let url):
+            let label = pane.hoverLabel ?? (pane.descriptor.title.isEmpty ? url.absoluteString : pane.descriptor.title)
+            let caps = (surface != .launcher && surface != .webPane)
+                ? (pane.noteLinkCapabilities ?? pane.capabilities)
+                : pane.capabilities
             return NavigationHoverTarget(
                 id: id,
-                destinationLabel: pane.descriptor.title.isEmpty ? url.absoluteString : pane.descriptor.title,
-                capabilities: pane.capabilities,
+                destinationLabel: label,
+                capabilities: caps,
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -505,6 +509,22 @@ struct ResolvedPluginURLPane: Equatable, Hashable, Sendable {
     let descriptor: PaneDescriptor
     let actionTitle: String
     let capabilities: OpenTargetCapabilities
+    let noteLinkCapabilities: OpenTargetCapabilities?
+    let hoverLabel: String?
+
+    init(
+        descriptor: PaneDescriptor,
+        actionTitle: String,
+        capabilities: OpenTargetCapabilities,
+        noteLinkCapabilities: OpenTargetCapabilities? = nil,
+        hoverLabel: String? = nil
+    ) {
+        self.descriptor = descriptor
+        self.actionTitle = actionTitle
+        self.capabilities = capabilities
+        self.noteLinkCapabilities = noteLinkCapabilities
+        self.hoverLabel = hoverLabel
+    }
 
     var navigationTarget: ExtensionNavigationTarget {
         ExtensionNavigationTarget(descriptor: descriptor, capabilities: capabilities)
@@ -527,6 +547,9 @@ enum WorkspaceClassifiedLink: Equatable, Sendable {
         case .webURL:
             return .webLink(surface: surface)
         case .pluginPane(let pane, _):
+            if surface != .launcher && surface != .webPane, let noteCaps = pane.noteLinkCapabilities {
+                return noteCaps
+            }
             return pane.capabilities
         case .externalURL, .attachment:
             return .externalOnly
@@ -561,6 +584,7 @@ enum NavigationSurface: Equatable, Hashable, Sendable {
 final class PluginNavigationBox: NavigationService {
     var onOpenPath: ((String, Disposition?) -> Void)?
     var onOpenURL: ((URL) -> Void)?
+    var onOpenSystemURL: ((URL) -> Void)?
     var onOpenPluginTarget: ((ExtensionNavigationTarget, Disposition?, Bool) -> String?)?
     var onPresentSheet: ((AnyView, (@MainActor () -> Void)?) -> Void)?
     var onDismissSheet: (() -> Void)?
@@ -571,6 +595,10 @@ final class PluginNavigationBox: NavigationService {
 
     func openURL(_ url: URL) {
         onOpenURL?(url)
+    }
+
+    func openSystemURL(_ url: URL) {
+        (onOpenSystemURL ?? onOpenURL)?(url)
     }
 
     @discardableResult
@@ -683,13 +711,15 @@ enum WorkspaceNavigator {
     ) -> ResolvedWorkspaceURL? {
         guard let browserAddress else { return nil }
         switch pluginResolution(browserAddress.url) {
-        case .pane(let descriptor, let actionTitle, let capabilities):
+        case .pane(let descriptor, let actionTitle, let capabilities, let noteLinkCapabilities, let hoverLabel):
             return ResolvedWorkspaceURL(
                 url: browserAddress.url,
                 destination: .plugin(ResolvedPluginURLPane(
                     descriptor: descriptor,
                     actionTitle: actionTitle,
-                    capabilities: capabilities
+                    capabilities: capabilities,
+                    noteLinkCapabilities: noteLinkCapabilities,
+                    hoverLabel: hoverLabel
                 )),
                 isInferred: true
             )
@@ -715,13 +745,15 @@ enum WorkspaceNavigator {
         switch address {
         case .web(let web):
             switch pluginResolution(web.url) {
-            case .pane(let descriptor, let actionTitle, let capabilities):
+            case .pane(let descriptor, let actionTitle, let capabilities, let noteLinkCapabilities, let hoverLabel):
                 return ResolvedWorkspaceURL(
                     url: web.url,
                     destination: .plugin(ResolvedPluginURLPane(
                         descriptor: descriptor,
                         actionTitle: actionTitle,
-                        capabilities: capabilities
+                        capabilities: capabilities,
+                        noteLinkCapabilities: noteLinkCapabilities,
+                        hoverLabel: hoverLabel
                     ))
                 )
             case .system:
@@ -733,13 +765,15 @@ enum WorkspaceNavigator {
             }
         case .external(let url):
             switch pluginResolution(url) {
-            case .pane(let descriptor, let actionTitle, let capabilities):
+            case .pane(let descriptor, let actionTitle, let capabilities, let noteLinkCapabilities, let hoverLabel):
                 return ResolvedWorkspaceURL(
                     url: url,
                     destination: .plugin(ResolvedPluginURLPane(
                         descriptor: descriptor,
                         actionTitle: actionTitle,
-                        capabilities: capabilities
+                        capabilities: capabilities,
+                        noteLinkCapabilities: noteLinkCapabilities,
+                        hoverLabel: hoverLabel
                     ))
                 )
             case .system: return ResolvedWorkspaceURL(url: url, destination: .system, hasExplicitSystemHandler: true)

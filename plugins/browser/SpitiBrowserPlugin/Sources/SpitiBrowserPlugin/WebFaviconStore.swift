@@ -42,8 +42,29 @@ public final class WebFaviconStore {
     /// Incremented whenever a new or updated favicon becomes available in memory.
     public private(set) var revision: Int = 0
 
-    /// Optional callback invoked whenever `revision` increments (used to invalidate `PaneRegistry.presentationInvalidator`).
-    @ObservationIgnored public var onRevisionChange: (@MainActor () -> Void)?
+    @ObservationIgnored private var revisionObservers: [UUID: @MainActor () -> Void] = [:]
+
+    @discardableResult
+    public func addRevisionObserver(_ observer: @escaping @MainActor () -> Void) -> UUID {
+        let token = UUID()
+        revisionObservers[token] = observer
+        return token
+    }
+
+    public func removeRevisionObserver(_ token: UUID) {
+        revisionObservers.removeValue(forKey: token)
+    }
+
+    public func notifyRevisionObserversForTesting() {
+        revision &+= 1
+        notifyRevisionObservers()
+    }
+
+    private func notifyRevisionObservers() {
+        for observer in revisionObservers.values {
+            observer()
+        }
+    }
 
     /// Extracts `<link rel="...icon...">` candidates from the active document.
     public static let faviconDiscoveryScriptSource = """
@@ -473,7 +494,7 @@ public final class WebFaviconStore {
 
         if originChanged || pageChanged {
             revision &+= 1
-            onRevisionChange?()
+            notifyRevisionObservers()
         }
     }
 

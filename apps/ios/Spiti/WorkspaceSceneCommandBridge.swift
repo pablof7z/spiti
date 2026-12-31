@@ -14,6 +14,7 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
     var pluginToken: UUID = UUID()
     var onOpenPluginPath: ((String, Disposition?) -> Void)?
     var onOpenPluginURL: ((URL) -> Void)?
+    var onOpenSystemURL: ((URL) -> Void)?
     var onOpenPluginTarget: ((ExtensionNavigationTarget, Disposition?, Bool) -> String?)?
     var onOpenResolvedURI: ((String, Disposition, Bool) async -> CommandDispatchResult)?
     var onOpenResolvedFolder: ((SpitiFolderDeepLink, Bool) async -> CommandDispatchResult)?
@@ -32,6 +33,9 @@ final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTarg
             },
             openURL: { [weak self] url in
                 self?.onOpenPluginURL?(url)
+            },
+            openSystemURL: { [weak self] url in
+                (self?.onOpenSystemURL ?? self?.onOpenPluginURL)?(url)
             },
             openPluginTarget: { [weak self] target, placement, revealIfOpen in
                 self?.onOpenPluginTarget?(target, placement, revealIfOpen)

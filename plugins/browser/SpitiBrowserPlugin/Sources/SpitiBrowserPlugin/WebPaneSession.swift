@@ -595,7 +595,25 @@ public final class WorkspaceWebViewPool: ObservableObject {
 
     public let sessionLimit: Int
     @Published public private(set) var navigationRevision: Int = 0
-    public var onNavigationStateChange: (@MainActor () -> Void)?
+    private var navigationObservers: [UUID: @MainActor () -> Void] = [:]
+
+    @discardableResult
+    public func addNavigationObserver(_ observer: @escaping @MainActor () -> Void) -> UUID {
+        let token = UUID()
+        navigationObservers[token] = observer
+        return token
+    }
+
+    public func removeNavigationObserver(_ token: UUID) {
+        navigationObservers.removeValue(forKey: token)
+    }
+
+    private func notifyNavigationObservers() {
+        navigationRevision &+= 1
+        for observer in navigationObservers.values {
+            observer()
+        }
+    }
 
     #if canImport(UIKit)
     public private(set) var entries: [UUID: WebPaneSession] = [:]
@@ -631,12 +649,12 @@ public final class WorkspaceWebViewPool: ObservableObject {
             faviconStore: faviconStore
         )
         created.onNavigationStateChange = { [weak self] in
-            self?.navigationRevision &+= 1
-            self?.onNavigationStateChange?()
+            self?.notifyNavigationObservers()
         }
         entries[paneID] = created
         touch(paneID)
         evictIfNeeded(protectedPaneIDs: protectedPaneIDs.union([paneID]))
+        notifyNavigationObservers()
         return created
     }
     #else
@@ -644,6 +662,7 @@ public final class WorkspaceWebViewPool: ObservableObject {
         entries[paneID] = url
         touch(paneID)
         evictIfNeeded(protectedPaneIDs: protectedPaneIDs.union([paneID]))
+        notifyNavigationObservers()
     }
     #endif
 

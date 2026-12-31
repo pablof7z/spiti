@@ -5,7 +5,13 @@ public enum URLResolution: Equatable, Sendable {
     case unhandled
     case system
     case invalid
-    case pane(descriptor: PaneDescriptor, actionTitle: String, capabilities: OpenTargetCapabilities)
+    case pane(
+        descriptor: PaneDescriptor,
+        actionTitle: String,
+        capabilities: OpenTargetCapabilities,
+        noteLinkCapabilities: OpenTargetCapabilities? = nil,
+        hoverLabel: String? = nil
+    )
 }
 
 public struct LinkPresentation: Equatable, Hashable, Sendable {

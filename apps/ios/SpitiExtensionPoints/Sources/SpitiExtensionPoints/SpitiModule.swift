@@ -119,6 +119,7 @@ public final class ExtensionSceneRegistry<Value> {
 public struct SceneRouter {
     public let openPath: (_ logicalPath: String, _ disposition: Disposition?) -> Void
     public let openURL: (_ url: URL) -> Void
+    public let openSystemURL: (_ url: URL) -> Void
     public let openPane: (_ descriptor: PaneDescriptor, _ capabilities: OpenTargetCapabilities, _ disposition: Disposition?, _ revealIfOpen: Bool) -> String?
     public let updatePaneTitle: (_ paneID: UUID, _ title: String?) -> Void
     public let updatePanePayload: (_ paneID: UUID, _ payloadJSON: String) -> Void
@@ -131,6 +132,7 @@ public struct SceneRouter {
     public init(
         openPath: @escaping (_ logicalPath: String, _ disposition: Disposition?) -> Void = { _, _ in },
         openURL: @escaping (_ url: URL) -> Void = { _ in },
+        openSystemURL: ((_ url: URL) -> Void)? = nil,
         openPane: @escaping (_ descriptor: PaneDescriptor, _ capabilities: OpenTargetCapabilities, _ disposition: Disposition?, _ revealIfOpen: Bool) -> String? = { _, _, _, _ in nil },
         updatePaneTitle: @escaping (_ paneID: UUID, _ title: String?) -> Void = { _, _ in },
         updatePanePayload: @escaping (_ paneID: UUID, _ payloadJSON: String) -> Void = { _, _ in },
@@ -142,6 +144,7 @@ public struct SceneRouter {
     ) {
         self.openPath = openPath
         self.openURL = openURL
+        self.openSystemURL = openSystemURL ?? openURL
         self.openPane = openPane
         self.updatePaneTitle = updatePaneTitle
         self.updatePanePayload = updatePanePayload
@@ -302,6 +305,10 @@ private final class HostSceneNavigationService: NavigationService {
 
     func openURL(_ url: URL) {
         host?.sceneRouter()?.openURL(url)
+    }
+
+    func openSystemURL(_ url: URL) {
+        host?.sceneRouter()?.openSystemURL(url)
     }
 
     @discardableResult

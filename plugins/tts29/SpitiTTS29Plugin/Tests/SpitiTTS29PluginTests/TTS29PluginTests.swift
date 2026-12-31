@@ -26,7 +26,7 @@ final class TTS29PluginTests: XCTestCase {
         #if canImport(TTS29PlaybackUI)
         #if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
         for (url, itemID) in [(first, "abc-123"), (second, "xyz-789")] {
-            guard case .pane(let descriptor, _, let capabilities) = host.urls.resolve(url) else {
+            guard case .pane(let descriptor, _, let capabilities, _, _) = host.urls.resolve(url) else {
                 return XCTFail("Expected a pane for \(url)")
             }
             XCTAssertEqual(descriptor.kind, TTS29PanePayload.paneKind)
