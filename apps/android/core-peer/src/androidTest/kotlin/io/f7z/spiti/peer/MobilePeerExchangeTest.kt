@@ -66,12 +66,6 @@ class MobilePeerExchangeTest {
                     notes.enroll(invite, localFixture = false)
                     assertEquals(group, notes.groupId())
                     notes.startSync()
-                    awaitExchange("iPhone's Markdown, settings and asset") {
-                        notes.notes().firstOrNull { it.path == notePath }?.markdown == original &&
-                            notes.pathSettings()["/"]?.let(Json::parseToJsonElement) == iPhoneSettings &&
-                            notes.localAssetPath(assetPath)?.let { File(it).readBytes() }?.contentEquals(iPhoneAsset) == true
-                    }
-
                     awaitExchange("the iPhone's compound-sort View") {
                         notes.notes().any { it.path == viewPath } && notes.propertyRegistry()["priority"] == "number"
                     }
@@ -81,6 +75,32 @@ class MobilePeerExchangeTest {
                     assertEquals(3L, view.sort.limit)
                     val updatedView = ViewDocument.serialize(view.copy(title = "Android priorities"), currentViewSource)
                     assertTrue(notes.saveNoteIfUnchanged(viewPath, currentViewSource, updatedView).saved)
+
+                    notes.nudgeSync()
+
+                    val originalPayload = Json.parseToJsonElement(
+                        checkNotNull(ViewDocument.extractViewBlockJSON(currentViewSource)),
+                    ).jsonObject
+                    val expectedPayload = JsonObject(originalPayload + ("showMatchingCount" to JsonPrimitive(false)))
+                    awaitExchange("the iPhone’s View option edit with its authored settings intact") {
+                        val updatedViewSource = notes.notes().firstOrNull { it.path == viewPath }?.markdown
+                        updatedViewSource?.let(ViewDocument::extractViewBlockJSON)
+                            ?.let(Json::parseToJsonElement) == expectedPayload
+                    }
+
+                    notes.saveNote("Exchange/View Verified.md", "# Android verified the View settings\n")
+                    notes.nudgeSync()
+
+                    awaitExchange("the iPhone’s Markdown at $notePath") {
+                        hasNote(notes, notePath, original)
+                    }
+                    awaitExchange("the iPhone’s workspace settings") {
+                        notes.pathSettings()["/"]?.let(Json::parseToJsonElement) == iPhoneSettings
+                    }
+                    awaitExchange("the iPhone’s asset") {
+                        notes.localAssetPath(assetPath)?.let { File(it).readBytes() }
+                            ?.contentEquals(iPhoneAsset) == true
+                    }
 
                     notes.saveNote(notePath, edited)
                     val androidAssetFile = File(workspace, "android-asset.jpg").apply { writeBytes(androidAsset) }
@@ -92,16 +112,6 @@ class MobilePeerExchangeTest {
                         notes.notes().any {
                             it.path == "Exchange/Verified.md" && it.markdown == "# iPhone verified the Android changes\n"
                         }
-                    }
-
-                    val originalPayload = Json.parseToJsonElement(
-                        checkNotNull(ViewDocument.extractViewBlockJSON(currentViewSource)),
-                    ).jsonObject
-                    val expectedPayload = JsonObject(originalPayload + ("showMatchingCount" to JsonPrimitive(false)))
-                    awaitExchange("the iPhone’s View option edit with its authored settings intact") {
-                        val updatedViewSource = notes.notes().firstOrNull { it.path == viewPath }?.markdown
-                        updatedViewSource?.let(ViewDocument::extractViewBlockJSON)
-                            ?.let(Json::parseToJsonElement) == expectedPayload
                     }
 
                     verifyPairingFromIPhone(workspace, notes, group, inactiveIPhoneGroup, pairingToken)

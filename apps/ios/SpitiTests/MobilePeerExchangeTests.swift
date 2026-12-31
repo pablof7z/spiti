@@ -76,11 +76,6 @@ final class MobilePeerExchangeTests: XCTestCase {
                 encoding: .utf8
             )
 
-            try await waitFor("Android's Markdown, settings and asset") {
-                try notes.notes().first { $0.path == notePath }?.markdown == edited
-                    && PathSettingsBridge.loadAll(from: notes)["/"] == androidSettings
-                    && (try notes.localAssetPath(path: assetPath).flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }) == androidAsset
-            }
             try await waitFor("Android's edit of the iPhone's compound-sort View") {
                 guard let source = try notes.notes().first(where: { $0.path == viewPath })?.markdown,
                       let view = ViewDocument.parse(path: viewPath, markdown: source),
@@ -99,6 +94,17 @@ final class MobilePeerExchangeTests: XCTestCase {
             let changedSource = ViewDocument.serialize(renamedView, existingMarkdown: renamedSource)
             let saved = try notes.saveNoteIfUnchanged(path: viewPath, expectedMarkdown: renamedSource, markdown: changedSource)
             XCTAssertTrue(saved.saved)
+            notes.nudgeSync()
+            try await waitFor("Android's confirmation of the iPhone's View option edit") {
+                try self.hasNote(notes, path: "Exchange/View Verified.md", markdown: "# Android verified the View settings\n")
+            }
+            print("View round trip passed for both clients.")
+
+            try await waitFor("Android's Markdown, settings and asset") {
+                try notes.notes().first { $0.path == notePath }?.markdown == edited
+                    && PathSettingsBridge.loadAll(from: notes)["/"] == androidSettings
+                    && (try notes.localAssetPath(path: assetPath).flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }) == androidAsset
+            }
             try notes.saveNote(path: "Exchange/Verified.md", markdown: "# iPhone verified the Android changes\n")
             notes.nudgeSync()
 
