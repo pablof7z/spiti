@@ -1,3 +1,4 @@
+import SpitiBrowserPlugin
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit

@@ -1,9 +1,13 @@
+import SpitiBrowserPlugin
 import SpitiExtensionPoints
 import XCTest
 @testable import Spiti
 
 @MainActor
 final class CommandPipelinePaneTests: XCTestCase {
+    private static let exampleBrowserSelection: WorkspaceSidebarSelection = .pluginPane(
+        BrowserURLUtils.makeDescriptor(url: URL(string: "https://example.com")!)
+    )
     func testPendingPanePersistsAsEmpty() {
         let pending = WorkspacePaneState(selection: .pendingURI(title: "Waiting"))
         let snapshot = PersistedSplitNode(from: .leaf(pending))
@@ -14,7 +18,7 @@ final class CommandPipelinePaneTests: XCTestCase {
     func testClosingOnlyPaneInvalidatesItsLiveHandle() throws {
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
         let target = try XCTUnwrap(controller.openOrReuseTargetPane(
-            selection: .web(url: "https://example.com"),
+            selection: Self.exampleBrowserSelection,
             target: .disposition(.currentPane),
             availableSize: CGSize(width: 1200, height: 800)
         ))
@@ -38,13 +42,13 @@ final class CommandPipelinePaneTests: XCTestCase {
 
         // Running again with the same live pane handle reuses the pane instead of splitting again.
         let reusedTarget = controller.openOrReuseTargetPane(
-            selection: .web(url: "https://example.com"),
+            selection: Self.exampleBrowserSelection,
             target: .liveHandle(liveHandle),
             availableSize: CGSize(width: 1200, height: 800)
         )
         XCTAssertEqual(reusedTarget, rawHandle)
         XCTAssertEqual(controller.activeTab.paneCount, 2)
-        XCTAssertEqual(controller.activePane.selection, .web(url: "https://example.com"))
+        XCTAssertEqual(controller.activePane.selection, Self.exampleBrowserSelection)
     }
 
     func testTabLiveHandleFocusesOwningTabAndUpdatesActivePane() throws {
@@ -56,13 +60,13 @@ final class CommandPipelinePaneTests: XCTestCase {
         XCTAssertNotEqual(controller.activeTabID, firstTabID)
 
         let resolved = controller.openOrReuseTargetPane(
-            selection: .web(url: "https://example.com"),
+            selection: Self.exampleBrowserSelection,
             target: .liveHandle(tabHandle),
             availableSize: CGSize(width: 1200, height: 800)
         )
         XCTAssertNotNil(resolved)
         XCTAssertEqual(controller.activeTabID, firstTabID)
-        XCTAssertEqual(controller.activePane.selection, .web(url: "https://example.com"))
+        XCTAssertEqual(controller.activePane.selection, Self.exampleBrowserSelection)
     }
 
     func testSplitUsesTheCapturedPaneAfterSwitchingTabs() {
@@ -99,7 +103,7 @@ final class CommandPipelinePaneTests: XCTestCase {
         ))
         let liveHandle = try XCTUnwrap(LiveTargetHandle(rawHandle))
         let foreground = controller.createTab(opening: .note(path: "foreground.md"))
-        let selection = WorkspaceSidebarSelection.web(url: "https://example.com")
+        let selection = Self.exampleBrowserSelection
 
         XCTAssertEqual(controller.openOrReuseTargetPane(
             selection: selection,
@@ -161,7 +165,7 @@ final class CommandPipelinePaneTests: XCTestCase {
         let liveHandle = try XCTUnwrap(LiveTargetHandle(rawHandle))
         controller.closePendingPane(id: controller.activePaneID)
         let stale = controller.openOrReuseTargetPane(
-            selection: .web(url: "https://example.com"),
+            selection: Self.exampleBrowserSelection,
             target: .liveHandle(liveHandle),
             availableSize: CGSize(width: 1200, height: 800)
         )

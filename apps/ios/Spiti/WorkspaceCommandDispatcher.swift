@@ -22,7 +22,6 @@ struct WorkspaceCommandEnvironment {
     let openGroupInNewWindow: ((JoinedGroupEntry) -> Void)?
     let openLayoutInNewWindow: ((WorkspaceLayoutID) -> Void)?
     let switchGroup: (JoinedGroupEntry) async throws -> Void
-    let evictWebViews: () -> Void
     let currentSelectedLogicalPath: () -> String?
     let activeNotePathForCommands: () -> String?
     let activeNewNoteDirectory: () -> String
@@ -663,14 +662,14 @@ extension WorkspaceRootView {
                 switch last {
                 case .file(let path, _, _):
                     return store.exists(path) ? path : nil
-                case .newDraft, .search, .web:
+                case .newDraft, .search, .pluginPane:
                     return nil
                 }
             }
             switch sidebarSelection ?? (store.defaultSelection) {
             case .note(let path):
                 return store.exists(path) ? path : nil
-            case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI:
+            case .empty, .newDraft, .search, .pluginPane, .pendingURI:
                 return nil
             }
         }
@@ -679,7 +678,7 @@ extension WorkspaceRootView {
             switch last {
             case .file(let path, _, _):
                 return store.exists(path) ? path : nil
-            case .newDraft, .search, .web:
+            case .newDraft, .search, .pluginPane:
                 return nil
             }
         }
@@ -694,7 +693,7 @@ extension WorkspaceRootView {
         switch currentSelection {
         case .note(let path):
             return store.exists(path) ? path : nil
-        case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI:
+        case .empty, .newDraft, .search, .pluginPane, .pendingURI:
             return nil
         }
     }
@@ -738,7 +737,6 @@ extension WorkspaceRootView {
             openGroupInNewWindow: openGroupInNewWindow,
             openLayoutInNewWindow: openLayoutInNewWindow,
             switchGroup: switchGroup,
-            evictWebViews: { webViewPool.evictAll() },
             currentSelectedLogicalPath: { currentSelectedLogicalPath() },
             activeNotePathForCommands: { activeNotePathForCommands },
             activeNewNoteDirectory: { activeNewNoteDirectory },

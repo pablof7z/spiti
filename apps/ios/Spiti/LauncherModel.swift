@@ -885,10 +885,6 @@ enum LauncherRanker {
         let openImage: String
         let supportsExternalSeparately: Bool
         switch target.destination {
-        case .browser:
-            openTitle = String(localized: "Open in Spiti+ Browser")
-            openImage = "globe"
-            supportsExternalSeparately = true
         case .plugin(let pane):
             openTitle = pane.actionTitle
             openImage = pane.descriptor.systemImage

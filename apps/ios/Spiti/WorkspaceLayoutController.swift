@@ -29,7 +29,6 @@ final class WorkspaceLayoutController: ObservableObject {
         layoutStore: WorkspaceLayoutStore? = nil,
         initialLayoutID: WorkspaceLayoutID? = nil,
         initialSelection: WorkspaceSidebarSelection = .empty,
-        initialWebTitle: String? = nil,
         initialAutoFocus: Bool = false
     ) {
         self.layoutStore = layoutStore
@@ -53,7 +52,6 @@ final class WorkspaceLayoutController: ObservableObject {
         }
         let initialPane = WorkspacePaneState(
             selection: initialSelection,
-            webTitle: initialWebTitle,
             pendingAutoFocusPath: initialAutoFocus ? initialSelection.activeNotePath : nil
         )
         let defaultTab = WorkspaceTab(root: .leaf(initialPane), activePaneID: initialPane.id)
@@ -391,7 +389,6 @@ final class WorkspaceLayoutController: ObservableObject {
         }
         tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { pane in
             pane.selection = .empty
-            pane.webTitle = nil
             pane.detailNavPath = []
             pane.history = [WorkspaceHistoryEntry(selection: .empty)]
             pane.historyIndex = 0
@@ -646,34 +643,6 @@ final class WorkspaceLayoutController: ObservableObject {
         tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID, transform)
     }
 
-    func updateWebPane(id paneID: UUID, url: URL, title: String?) {
-        guard let validURL = WorkspacePath.webURL(from: url.absoluteString) else { return }
-        let normalizedURL = validURL.absoluteString
-        let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedTitle = (trimmedTitle?.isEmpty == false) ? trimmedTitle : nil
-        var changed = false
-        for idx in tabs.indices where tabs[idx].root.containsPane(id: paneID) {
-            tabs[idx].root = tabs[idx].root.updatingPane(id: paneID) { pane in
-                guard pane.selection.isWeb else { return }
-                let nextSelection = WorkspaceSidebarSelection.web(url: normalizedURL)
-                if pane.selection != nextSelection {
-                    pane.selection = nextSelection
-                    pane.webTitle = normalizedTitle
-                    if pane.historyIndex < pane.history.count, pane.history[pane.historyIndex].selection.isWeb {
-                        pane.history[pane.historyIndex] = WorkspaceHistoryEntry(selection: nextSelection)
-                    }
-                    changed = true
-                } else if pane.webTitle != normalizedTitle {
-                    pane.webTitle = normalizedTitle
-                    changed = true
-                }
-            }
-        }
-        if changed {
-            scheduleDebouncedPersist()
-        }
-    }
-
     func updatePluginPane(id paneID: UUID, title: String?) {
         var changed = false
         for idx in tabs.indices where tabs[idx].root.containsPane(id: paneID) {
@@ -690,6 +659,31 @@ final class WorkspaceLayoutController: ObservableObject {
                     }
                     changed = true
                 }
+            }
+        }
+        if changed {
+            scheduleDebouncedPersist()
+        }
+    }
+
+    func updatePluginPanePayload(id paneID: UUID, payloadJSON: String) {
+        var changed = false
+        for idx in tabs.indices where tabs[idx].root.containsPane(id: paneID) {
+            tabs[idx].root = tabs[idx].root.updatingPane(id: paneID) { pane in
+                guard case .pluginPane(let current) = pane.selection else { return }
+                guard current.payloadJSON != payloadJSON else { return }
+                let updated = PaneDescriptor(
+                    kind: current.kind,
+                    title: current.title,
+                    systemImage: current.systemImage,
+                    payloadJSON: payloadJSON
+                )
+                let nextSelection = WorkspaceSidebarSelection.pluginPane(updated)
+                pane.selection = nextSelection
+                if pane.historyIndex < pane.history.count, pane.history[pane.historyIndex].selection.isPluginPane {
+                    pane.history[pane.historyIndex] = WorkspaceHistoryEntry(selection: nextSelection)
+                }
+                changed = true
             }
         }
         if changed {
@@ -937,11 +931,6 @@ final class WorkspaceLayoutController: ObservableObject {
                 case .newDraft:
                     updated.navigate(to: fallback, recordHistory: false)
                     changed = true
-                case .web(let url):
-                    if WorkspacePath.browserPaneURL(from: url) == nil {
-                        updated.navigate(to: fallback, recordHistory: false)
-                        changed = true
-                    }
                 case .search, .pluginPane, .pendingURI:
                     break
                 }

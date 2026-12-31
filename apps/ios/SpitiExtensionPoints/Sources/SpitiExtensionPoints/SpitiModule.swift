@@ -121,6 +121,7 @@ public struct SceneRouter {
     public let openURL: (_ url: URL) -> Void
     public let openPane: (_ descriptor: PaneDescriptor, _ capabilities: OpenTargetCapabilities, _ disposition: Disposition?, _ revealIfOpen: Bool) -> String?
     public let updatePaneTitle: (_ paneID: UUID, _ title: String?) -> Void
+    public let updatePanePayload: (_ paneID: UUID, _ payloadJSON: String) -> Void
     public let closePane: (_ paneID: UUID) -> Void
     public let ownsPane: (_ paneID: UUID) -> Bool
     public let selectedLogicalPath: () -> String?
@@ -132,6 +133,7 @@ public struct SceneRouter {
         openURL: @escaping (_ url: URL) -> Void = { _ in },
         openPane: @escaping (_ descriptor: PaneDescriptor, _ capabilities: OpenTargetCapabilities, _ disposition: Disposition?, _ revealIfOpen: Bool) -> String? = { _, _, _, _ in nil },
         updatePaneTitle: @escaping (_ paneID: UUID, _ title: String?) -> Void = { _, _ in },
+        updatePanePayload: @escaping (_ paneID: UUID, _ payloadJSON: String) -> Void = { _, _ in },
         closePane: @escaping (_ paneID: UUID) -> Void = { _ in },
         ownsPane: @escaping (_ paneID: UUID) -> Bool = { _ in false },
         selectedLogicalPath: @escaping () -> String? = { nil },
@@ -142,6 +144,7 @@ public struct SceneRouter {
         self.openURL = openURL
         self.openPane = openPane
         self.updatePaneTitle = updatePaneTitle
+        self.updatePanePayload = updatePanePayload
         self.closePane = closePane
         self.ownsPane = ownsPane
         self.selectedLogicalPath = selectedLogicalPath

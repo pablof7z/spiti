@@ -27,13 +27,7 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case kind
         case path
-        case url
         case pluginPane
-    }
-
-    var externalWebURL: URL? {
-        guard case .web(let url) = self else { return nil }
-        return WorkspacePath.webURL(from: url)
     }
 
     var persistedSelection: WorkspaceSidebarSelection {
@@ -44,11 +38,6 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
             return .search
         case .note(let path):
             return path.isEmpty ? .empty : .note(path: path)
-        case .web(let url):
-            if let valid = WorkspacePath.webURL(from: url) {
-                return .web(url: valid.absoluteString)
-            }
-            return .empty
         case .pluginPane(let descriptor):
             return .pluginPane(descriptor)
         }
@@ -65,13 +54,6 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
         case "note":
             let path = try container.decode(String.self, forKey: .path)
             self = path.isEmpty ? .empty : .note(path: path)
-        case "web":
-            let url = try container.decode(String.self, forKey: .url)
-            if let valid = WorkspacePath.webURL(from: url) {
-                self = .web(url: valid.absoluteString)
-            } else {
-                self = .empty
-            }
         case "pluginPane":
             let descriptor = try container.decode(PaneDescriptor.self, forKey: .pluginPane)
             self = .pluginPane(descriptor)
@@ -90,9 +72,6 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
         case .note(let path):
             try container.encode("note", forKey: .kind)
             try container.encode(path, forKey: .path)
-        case .web(let url):
-            try container.encode("web", forKey: .kind)
-            try container.encode(url, forKey: .url)
         case .pluginPane(let descriptor):
             try container.encode("pluginPane", forKey: .kind)
             try container.encode(descriptor, forKey: .pluginPane)
@@ -107,7 +86,6 @@ struct WorkspaceHistoryEntry: Equatable, Hashable, Sendable {
 struct WorkspacePaneState: Equatable, Identifiable {
     let id: UUID
     var selection: WorkspaceSidebarSelection
-    var webTitle: String? = nil
     var detailNavPath: [WorkspaceDestination] = []
     var history: [WorkspaceHistoryEntry]
     var historyIndex: Int
@@ -116,7 +94,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
     init(
         id: UUID = UUID(),
         selection: WorkspaceSidebarSelection = .empty,
-        webTitle: String? = nil,
         detailNavPath: [WorkspaceDestination] = [],
         history: [WorkspaceHistoryEntry]? = nil,
         historyIndex: Int? = nil,
@@ -124,7 +101,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
     ) {
         self.id = id
         self.selection = selection
-        self.webTitle = selection.isWeb ? webTitle : nil
         self.detailNavPath = detailNavPath
         let resolvedHistory: [WorkspaceHistoryEntry]
         if let history, !history.isEmpty {
@@ -154,11 +130,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
     ) {
         if target.activeNotePath != pendingAutoFocusPath {
             pendingAutoFocusPath = nil
-        }
-        if !target.isWeb {
-            webTitle = nil
-        } else if selection != target {
-            webTitle = nil
         }
         let wasPlaceholder = (selection == .empty || selection.isPendingURI)
             && history == [WorkspaceHistoryEntry(selection: selection)]
@@ -272,17 +243,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
             return draft.displayTitle
         case .note(let path):
             return store.linkMetadataEntry(forPath: path)?.title ?? WorkspacePath.displayName(for: path)
-        case .web(let urlString):
-            if let title = webTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-                return title
-            }
-            if WorkspacePath.isBlankBrowserURLString(urlString) {
-                return "Browser"
-            }
-            if let url = WorkspacePath.webURL(from: urlString) {
-                return WorkspacePath.displayHost(for: url)
-            }
-            return urlString
         case .pluginPane(let descriptor):
             let trimmed = descriptor.title.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? descriptor.kind.capitalized : trimmed
@@ -856,7 +816,6 @@ struct DetachedWindowTarget: Codable, Equatable, Hashable, Sendable {
     let id: UUID
     let location: WorkspaceLocation
     let selection: WorkspaceSidebarSelection
-    let webTitle: String?
     let autoFocus: Bool
     let draft: NewNoteDraft?
 
@@ -864,21 +823,16 @@ struct DetachedWindowTarget: Codable, Equatable, Hashable, Sendable {
         id: UUID = UUID(),
         location: WorkspaceLocation,
         sidebarSelection: WorkspaceSidebarSelection,
-        webTitle: String? = nil,
         autoFocus: Bool = false
     ) {
         self.id = id
         self.location = location
         if case .newDraft(let draft) = sidebarSelection {
             self.selection = .empty
-            self.webTitle = nil
             self.autoFocus = true
             self.draft = draft
         } else {
-            let persisted = sidebarSelection.persistedSelection
-            self.selection = persisted
-            let cleanedTitle = webTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-            self.webTitle = persisted.isWeb && cleanedTitle?.isEmpty == false ? cleanedTitle : nil
+            self.selection = sidebarSelection.persistedSelection
             self.autoFocus = autoFocus
             self.draft = nil
         }

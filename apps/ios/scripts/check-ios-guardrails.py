@@ -1633,7 +1633,6 @@ SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/Spiti/SpitiApp.swift": 1737,
     "apps/ios/Spiti/ViewDetailView.swift": 1643,
     "apps/ios/Spiti/WorkspacePool.swift": 1620,
-    "apps/ios/Spiti/WorkspaceWebPaneView.swift": 1585,
     "apps/ios/Spiti/TodosView.swift": 1485,
     "apps/ios/Spiti/MermaidFlowchart.swift": 1434,
     "apps/ios/Spiti/LayeredSettings.swift": 1424,
@@ -2070,7 +2069,6 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/WorkspaceSidebarOutlineView.swift": 1,
     "apps/ios/Spiti/WorkspaceSidebarTree.swift": 1,
     "apps/ios/Spiti/WorkspaceStore.swift": 6,
-    "apps/ios/Spiti/WorkspaceWebPaneView.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoQuestionCardView.swift": 1,
 }
 
@@ -2078,7 +2076,6 @@ BIG_O_LOOP_SHIFT_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/LauncherModel.swift": 2,
     "apps/ios/Spiti/LauncherView.swift": 1,
     "apps/ios/Spiti/NoteChangesModel.swift": 1,
-    "apps/ios/Spiti/WebFaviconStore.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoMarkdownView.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoUIPlugin.swift": 1,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoURLRouting.swift": 1,
@@ -2294,7 +2291,6 @@ TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/WorkspaceStore.swift": 1,
     "apps/ios/Spiti/WorkspaceSyncCoordinator.swift": 2,
     "apps/ios/Spiti/WorkspaceViews.swift": 2,
-    "apps/ios/Spiti/WorkspaceWebPaneView.swift": 1,
     "apps/ios/Spiti/WorkspaceWindowRegistry.swift": 1,
     "crates/notes-peer/src/group_mobile.rs": 7,
     "crates/notes-peer/src/presence.rs": 4,

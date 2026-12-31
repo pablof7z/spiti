@@ -180,14 +180,6 @@ extension WorkspaceRootView {
             let selection: WorkspaceSidebarSelection? = WorkspaceNavigator.dispatchResolvedURL(
                 resolved,
                 externally: target == .disposition(.externalApp),
-                openBrowser: { url in
-                    #if targetEnvironment(macCatalyst)
-                    if arguments.explicitTarget == nil {
-                        target = .disposition(WorkspaceNavigator.browserDefaultDisposition.defaultDisposition)
-                    }
-                    #endif
-                    return .web(url: url.absoluteString)
-                },
                 openPluginPane: { pane in
                     let pluginTarget = pane.navigationTarget
                     #if targetEnvironment(macCatalyst)
@@ -262,7 +254,7 @@ extension WorkspaceRootView {
                 sourcePaneID: input.sourcePaneID, controller: layoutController,
                 availableSize: macSplitContainerSize, openExternalURL: { _ in },
                 openInNewWindow: { selection, autoFocus in
-                    openInNewWindow(selection, autoFocus, nil)
+                    openInNewWindow(selection, autoFocus)
                 }
             )
             return navPlacement.didOpen

@@ -658,17 +658,6 @@ extension OpenURIArguments {
         }
         let urlString = resolved.url.absoluteString
         switch resolved.destination {
-        case .browser:
-            let host = WorkspacePath.displayHost(for: resolved.url)
-            let path = resolved.url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let querySuffix = resolved.url.query.map { "?\($0)" } ?? ""
-            let display = (path.isEmpty && querySuffix.isEmpty) ? host : "\(host)/\(path)\(querySuffix)"
-            return CommandCompletion(
-                id: urlString,
-                title: display,
-                subtitle: urlString,
-                systemImage: "globe"
-            )
         case .plugin(let pane):
             return CommandCompletion(
                 id: urlString,

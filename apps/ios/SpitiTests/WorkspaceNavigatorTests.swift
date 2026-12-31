@@ -215,7 +215,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
         customMap.set([.option], for: .backgroundTab)
 
         let note = WorkspaceSidebarSelection.note(path: "notes/plan.md")
-        let web = WorkspaceSidebarSelection.web(url: "https://example.com/docs")
+        let webCapabilities = OpenTargetCapabilities.webLink(surface: .webPane)
 
         // Custom remapped chords apply uniformly
         XCTAssertEqual(
@@ -228,7 +228,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
         )
         // Explicit `.option` binding in modifierMap takes precedence over web-link Option flip
         XCTAssertEqual(
-            WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.option], modifierMap: customMap),
+            WorkspaceNavigationPolicy.resolve(capabilities: webCapabilities, surface: .webPane, modifiers: [.option], modifierMap: customMap),
             .backgroundTab
         )
 
@@ -319,27 +319,25 @@ final class WorkspaceNavigatorTests: XCTestCase {
 
     func testNavigationPolicyPrecedenceAndModifierGrammar() {
         let note = WorkspaceSidebarSelection.note(path: "notes/plan.md")
-        let url = URL(string: "https://example.com/docs")!
-        let web = WorkspaceSidebarSelection.web(url: url.absoluteString)
-        let blankWeb = WorkspaceSidebarSelection.web(url: WorkspacePath.blankBrowserURLString)
+        let webNoteCaps = OpenTargetCapabilities.webLink(surface: .note)
+        let webPaneCaps = OpenTargetCapabilities.webLink(surface: .webPane)
 
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note), .currentPane)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note), .externalApp)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane), .currentPane)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: blankWeb, surface: .note), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(capabilities: webNoteCaps, surface: .note), .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(capabilities: webPaneCaps, surface: .webPane), .currentPane)
 
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .command), .backgroundTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .command), .backgroundTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(capabilities: webNoteCaps, surface: .note, modifiers: .command), .backgroundTab)
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .shift), .splitRight)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .shift), .splitRight)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(capabilities: webNoteCaps, surface: .note, modifiers: .shift), .splitRight)
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .shift]), .newTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .shift]), .newTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(capabilities: webPaneCaps, surface: .webPane, modifiers: [.command, .shift]), .newTab)
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .option]), .newWindow)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: [.command, .option]), .newWindow)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .option]), .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(capabilities: webNoteCaps, surface: .note, modifiers: [.command, .option]), .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(capabilities: webPaneCaps, surface: .webPane, modifiers: [.command, .option]), .newWindow)
 
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: .option), .externalApp)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .option), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(capabilities: webPaneCaps, surface: .webPane, modifiers: .option), .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(capabilities: webNoteCaps, surface: .note, modifiers: .option), .currentPane)
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .option), .currentPane)
 
         XCTAssertEqual(

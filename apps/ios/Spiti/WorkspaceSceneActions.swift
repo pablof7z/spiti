@@ -11,16 +11,16 @@ extension WorkspaceRootView {
     }
 
     var canGoBack: Bool {
-        let _ = webViewPool.navigationRevision
+        let _ = store.pluginHost.paneNavigationInvalidator.revision
         #if targetEnvironment(macCatalyst)
-        if layoutController.activeSelection.isWeb,
-           webViewPool.existingSession(for: layoutController.activePaneID)?.canGoBack == true {
+        if let descriptor = layoutController.activeSelection.pluginPaneDescriptor,
+           store.pluginHost.paneCanGoBack(paneID: layoutController.activePaneID, kind: descriptor.kind) {
             return true
         }
         return layoutController.canGoBackInActivePane
         #else
-        if let activeID = activeIOSWebPaneID,
-           webViewPool.existingSession(for: activeID)?.canGoBack == true {
+        if let active = activeIOSPluginPane,
+           store.pluginHost.paneCanGoBack(paneID: active.id, kind: active.kind) {
             return true
         }
         return usesSidebarNavigation && sidebarHistoryIndex > 0
@@ -28,16 +28,16 @@ extension WorkspaceRootView {
     }
 
     var canGoForward: Bool {
-        let _ = webViewPool.navigationRevision
+        let _ = store.pluginHost.paneNavigationInvalidator.revision
         #if targetEnvironment(macCatalyst)
-        if layoutController.activeSelection.isWeb,
-           webViewPool.existingSession(for: layoutController.activePaneID)?.canGoForward == true {
+        if let descriptor = layoutController.activeSelection.pluginPaneDescriptor,
+           store.pluginHost.paneCanGoForward(paneID: layoutController.activePaneID, kind: descriptor.kind) {
             return true
         }
         return layoutController.canGoForwardInActivePane
         #else
-        if let activeID = activeIOSWebPaneID,
-           webViewPool.existingSession(for: activeID)?.canGoForward == true {
+        if let active = activeIOSPluginPane,
+           store.pluginHost.paneCanGoForward(paneID: active.id, kind: active.kind) {
             return true
         }
         return usesSidebarNavigation && sidebarHistoryIndex < sidebarHistory.count - 1
@@ -45,15 +45,15 @@ extension WorkspaceRootView {
     }
 
     #if !targetEnvironment(macCatalyst)
-    var activeIOSWebPaneID: UUID? {
-        if !usesSidebarNavigation, case .web(let id, _) = compactNavPath.last {
-            return id
+    var activeIOSPluginPane: (id: UUID, kind: String)? {
+        if !usesSidebarNavigation, case .pluginPane(let id, let descriptor) = compactNavPath.last {
+            return (id, descriptor.kind)
         }
-        if usesSidebarNavigation, case .web(let id, _) = splitDetailNavPath.last {
-            return id
+        if usesSidebarNavigation, case .pluginPane(let id, let descriptor) = splitDetailNavPath.last {
+            return (id, descriptor.kind)
         }
-        if sidebarSelection?.isWeb == true {
-            return iosRootWebPaneID
+        if let descriptor = sidebarSelection?.pluginPaneDescriptor {
+            return (iosRootPluginPaneID, descriptor.kind)
         }
         return nil
     }
@@ -75,8 +75,8 @@ extension WorkspaceRootView {
                 return .newDraft(draft)
             case .search:
                 return .search
-            case .web(_, let url):
-                return .web(url: url)
+            case .pluginPane(_, let descriptor):
+                return .pluginPane(descriptor)
             }
         }
         return sidebarSelection ?? (store.defaultSelection)
@@ -103,7 +103,7 @@ extension WorkspaceRootView {
                 return store.pathCatalog.companionDirectory(forStorage: path)
             case .newDraft(let draft):
                 return draft.directory
-            case .search, .web:
+            case .search, .pluginPane:
                 return defaultScopedNewNoteDirectory
             }
         }
@@ -112,7 +112,7 @@ extension WorkspaceRootView {
             return store.pathCatalog.companionDirectory(forStorage: path)
         case .newDraft(let draft):
             return draft.directory
-        case .empty, .search, .web, .pluginPane, .pendingURI:
+        case .empty, .search, .pluginPane, .pendingURI:
             return defaultScopedNewNoteDirectory
         }
     }
@@ -157,9 +157,6 @@ extension WorkspaceRootView {
             openDeepLinkSelection(selection, disposition: disposition)
         case .newDraft(let draft):
             return openNewDraft(draft, disposition: disposition).didOpen
-        case .web(let address):
-            guard let url = URL(string: address) else { return false }
-            openInAppBrowser(url: url, disposition: disposition)
         case .pluginPane:
             guard let pluginTarget else { return false }
             openPluginTarget(pluginTarget, disposition: disposition, revealIfOpen: false)
@@ -211,7 +208,7 @@ extension WorkspaceRootView {
                 return path
             }
             return store.pathCatalog.logicalPath(forStorage: path)
-        case .empty, .newDraft, .search, .web, .pluginPane, .pendingURI:
+        case .empty, .newDraft, .search, .pluginPane, .pendingURI:
             return nil
         }
     }
@@ -245,7 +242,7 @@ extension WorkspaceRootView {
             availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
             openExternalURL: { openURL($0) },
             openInNewWindow: { sel, autoFocus in
-                openTargetInDetachedWindow(sel, autoFocus: autoFocus, webTitle: nil)
+                openTargetInDetachedWindow(sel, autoFocus: autoFocus)
             }
         )
         sidebarSelection = layoutController.activeSelection
@@ -257,29 +254,6 @@ extension WorkspaceRootView {
     }
 
     func openPluginExternalURL(_ url: URL) {
-        #if targetEnvironment(macCatalyst)
-        WorkspaceNavigator.openExternalURL(
-            url,
-            surface: .note,
-            pluginHost: store.pluginHost,
-            pluginNavigation: sceneNavigationBox,
-            openURL: openURL,
-            openWebLink: { webURL, disposition in
-                WorkspaceNavigator.execute(
-                    selection: .web(url: webURL.absoluteString),
-                    disposition: disposition,
-                    sourcePaneID: layoutController.activePaneID,
-                    controller: layoutController,
-                    availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
-                    openExternalURL: { openURL($0) },
-                    openInNewWindow: { sel, autoFocus in
-                        openTargetInDetachedWindow(sel, autoFocus: autoFocus, webTitle: nil)
-                    }
-                )
-                sidebarSelection = layoutController.activeSelection
-            }
-        )
-        #else
         WorkspaceNavigator.openExternalURL(
             url,
             surface: .note,
@@ -287,7 +261,6 @@ extension WorkspaceRootView {
             pluginNavigation: sceneNavigationBox,
             openURL: openURL
         )
-        #endif
     }
 
     @discardableResult
@@ -307,16 +280,22 @@ extension WorkspaceRootView {
             availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
             openExternalURL: { openURL($0) },
             openInNewWindow: { sel, autoFocus in
-                openTargetInDetachedWindow(sel, autoFocus: autoFocus, webTitle: nil)
+                openTargetInDetachedWindow(sel, autoFocus: autoFocus)
             }
         )
         sidebarSelection = layoutController.activeSelection
         return navPlacement.paneID.flatMap { layoutController.paneHandle(for: $0) }
         #else
         let selection = WorkspaceSidebarSelection.pluginPane(target.descriptor)
-        compactNavPath = []
-        splitDetailNavPath = []
-        navigateSidebar(to: selection)
+        if usesSidebarNavigation {
+            let previousRootID = iosRootPluginPaneID
+            iosRootPluginPaneID = UUID()
+            store.pluginHost.notifyPanesClosed([previousRootID])
+            splitDetailNavPath = []
+            navigateSidebar(to: selection)
+        } else {
+            compactNavPath.append(.pluginPane(id: UUID(), descriptor: target.descriptor))
+        }
         return nil
         #endif
     }
@@ -329,26 +308,24 @@ extension WorkspaceRootView {
 
     func openTargetInDetachedWindow(
         _ selection: WorkspaceSidebarSelection,
-        autoFocus: Bool = false,
-        webTitle: String? = nil
+        autoFocus: Bool = false
     ) {
         layoutController.flushPane(id: layoutController.activePaneID)
         let request = DetachedWindowTarget(
             location: activeGroupLocation,
             sidebarSelection: selection,
-            webTitle: webTitle,
             autoFocus: autoFocus
         )
         openWindow(id: "detached", value: request)
     }
 
-    var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
-        { selection, autoFocus, webTitle in
-            openTargetInDetachedWindow(selection, autoFocus: autoFocus, webTitle: webTitle)
+    var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool) -> Void)? {
+        { selection, autoFocus in
+            openTargetInDetachedWindow(selection, autoFocus: autoFocus)
         }
     }
     #else
-    var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
+    var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool) -> Void)? {
         nil
     }
     #endif
@@ -728,38 +705,6 @@ extension WorkspaceRootView {
         #endif
     }
 
-    func openInAppBrowser(url: URL, disposition: Disposition? = nil) {
-        let selection: WorkspaceSidebarSelection = .web(url: url.absoluteString)
-        #if targetEnvironment(macCatalyst)
-        let effectiveDisposition = disposition ?? WorkspaceNavigator.browserDefaultDisposition.defaultDisposition
-        if usesSidebarNavigation {
-            WorkspaceNavigator.execute(
-                selection: selection,
-                disposition: effectiveDisposition,
-                sourcePaneID: nil,
-                controller: layoutController,
-                availableSize: macSplitContainerSize,
-                openExternalURL: { openURL($0) },
-                openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
-            )
-            sidebarSelection = layoutController.activeSelection
-            return
-        }
-        layoutController.createTab(opening: selection)
-        sidebarSelection = layoutController.activeSelection
-        #else
-        if usesSidebarNavigation {
-            let previousRootID = iosRootWebPaneID
-            iosRootWebPaneID = UUID()
-            webViewPool.evict(paneIDs: [previousRootID])
-            splitDetailNavPath = []
-            navigateSidebar(to: selection)
-        } else {
-            compactNavPath.append(.web(id: UUID(), url: url.absoluteString))
-        }
-        #endif
-    }
-
     var macSplitVerticallyAction: (() -> Bool)? {
         #if targetEnvironment(macCatalyst)
         layoutController.activeSelection != .empty ? {
@@ -869,20 +814,22 @@ extension WorkspaceRootView {
 
     var focusLocationBarAction: (() -> Void)? {
         #if targetEnvironment(macCatalyst)
-        guard layoutController.activeSelection.isWeb,
-              let session = webViewPool.existingSession(for: layoutController.activePaneID) else {
+        guard let descriptor = layoutController.activeSelection.pluginPaneDescriptor,
+              store.pluginHost.paneCanFocusLocationBar(paneID: layoutController.activePaneID, kind: descriptor.kind) else {
             return nil
         }
+        let paneID = layoutController.activePaneID
+        let kind = descriptor.kind
         return {
-            session.requestFocusLocationBar()
+            _ = store.pluginHost.paneFocusLocationBar(paneID: paneID, kind: kind)
         }
         #else
-        guard let activeID = activeIOSWebPaneID,
-              let session = webViewPool.existingSession(for: activeID) else {
+        guard let active = activeIOSPluginPane,
+              store.pluginHost.paneCanFocusLocationBar(paneID: active.id, kind: active.kind) else {
             return nil
         }
         return {
-            session.requestFocusLocationBar()
+            _ = store.pluginHost.paneFocusLocationBar(paneID: active.id, kind: active.kind)
         }
         #endif
     }
@@ -917,16 +864,16 @@ extension WorkspaceRootView {
     func goBackInSidebar() -> Bool {
         pendingAutoFocusPath = nil
         #if targetEnvironment(macCatalyst)
-        if layoutController.activeSelection.isWeb,
-           webViewPool.existingSession(for: layoutController.activePaneID)?.goBack() == true {
+        if let descriptor = layoutController.activeSelection.pluginPaneDescriptor,
+           store.pluginHost.paneGoBack(paneID: layoutController.activePaneID, kind: descriptor.kind) {
             return true
         }
         guard layoutController.goBackInActivePane() else { return false }
         sidebarSelection = layoutController.activeSelection
         return true
         #else
-        if let activeID = activeIOSWebPaneID,
-           webViewPool.existingSession(for: activeID)?.goBack() == true {
+        if let active = activeIOSPluginPane,
+           store.pluginHost.paneGoBack(paneID: active.id, kind: active.kind) {
             return true
         }
         if sidebarHistoryIndex > 0 {
@@ -953,16 +900,16 @@ extension WorkspaceRootView {
     func goForwardInSidebar() -> Bool {
         #if targetEnvironment(macCatalyst)
         pendingAutoFocusPath = nil
-        if layoutController.activeSelection.isWeb,
-           webViewPool.existingSession(for: layoutController.activePaneID)?.goForward() == true {
+        if let descriptor = layoutController.activeSelection.pluginPaneDescriptor,
+           store.pluginHost.paneGoForward(paneID: layoutController.activePaneID, kind: descriptor.kind) {
             return true
         }
         guard layoutController.goForwardInActivePane() else { return false }
         sidebarSelection = layoutController.activeSelection
         return true
         #else
-        if let activeID = activeIOSWebPaneID,
-           webViewPool.existingSession(for: activeID)?.goForward() == true {
+        if let active = activeIOSPluginPane,
+           store.pluginHost.paneGoForward(paneID: active.id, kind: active.kind) {
             return true
         }
         guard sidebarHistoryIndex < sidebarHistory.count - 1 else { return false }

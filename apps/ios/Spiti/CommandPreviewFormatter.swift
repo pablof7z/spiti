@@ -122,7 +122,6 @@ struct LauncherLiveTargetsSnapshot: Equatable, Hashable, Sendable {
     private static func systemImage(for selection: WorkspaceSidebarSelection) -> String {
         switch selection {
         case .note, .newDraft: return "doc.text"
-        case .web: return "globe"
         case .pluginPane(let descriptor):
             let icon = descriptor.systemImage.trimmingCharacters(in: .whitespacesAndNewlines)
             return icon.isEmpty ? "puzzlepiece" : icon

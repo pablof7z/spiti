@@ -143,8 +143,7 @@ struct MacActiveEditorToolbarRoleModifier: ViewModifier {
 struct MacWorkspaceTabStripBar: View {
     @ObservedObject var controller: WorkspaceLayoutController
     let store: WorkspaceStore
-    let faviconStore: WebFaviconStore
-    let onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
+    let onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)?
 
     private func resolvedIcon(
         for selection: WorkspaceSidebarSelection,
@@ -164,15 +163,8 @@ struct MacWorkspaceTabStripBar: View {
             return ("doc.text", emoji, img, rawIcon)
         case .newDraft:
             return ("doc.text", nil, nil, nil)
-        case .web(let urlString):
-            let _ = faviconStore.revision
-            if let url = WorkspacePath.browserPaneURL(from: urlString),
-               !WorkspacePath.isBlankBrowserURL(url),
-               let favicon = faviconStore.favicon(for: url) {
-                return ("globe", nil, favicon.image, favicon.cacheKey)
-            }
-            return ("globe", nil, nil, nil)
         case .pluginPane(let descriptor):
+            let _ = store.pluginHost.panePresentationInvalidator.revision
             let presentation = store.pluginHost.panePresentation(paneID: paneID, descriptor: descriptor)
             switch presentation.icon {
             case .systemSymbol(let name):
@@ -219,7 +211,7 @@ struct MacWorkspaceTabStripBar: View {
                         { tabID in
                             guard let tab = controller.tabs.first(where: { $0.id == tabID }) else { return }
                             let pane = tab.activePane
-                            handler(pane.selection, false, pane.webTitle)
+                            handler(pane.selection, false)
                         }
                     }
                 )

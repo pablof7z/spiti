@@ -12,6 +12,8 @@ packages:
     path: SpitiExtensionPoints
   SpitiCaptureKit:
     path: SpitiCaptureKit
+  SpitiBrowserPlugin:
+    path: ../../plugins/browser/SpitiBrowserPlugin
   SpitiMosaicoPlugin:
     path: ../../plugins/mosaico/ios
   SpitiPadPlugin:
@@ -57,6 +59,8 @@ targets:
         product: SpitiCaptureKit
       - package: SpitiExtensionPoints
         product: SpitiExtensionPoints
+      - package: SpitiBrowserPlugin
+        product: SpitiBrowserPlugin
       - package: SpitiMosaicoPlugin
         product: SpitiMosaicoPlugin
       - package: SpitiPadPlugin
@@ -180,6 +184,7 @@ targets:
     platform: iOS
     sources:
       - path: SpitiTests
+      - path: ../../plugins/browser/SpitiBrowserPlugin/Tests/SpitiBrowserPluginTests
       - path: ../../plugins/mosaico/ios/Tests/SpitiMosaicoPluginTests
       - path: ../../plugins/terminal/SpitiTerminalPlugin/Tests/SpitiTerminalPluginTests
       - path: ../../plugins/tts29/SpitiTTS29Plugin/Tests/SpitiTTS29PluginTests
@@ -193,6 +198,8 @@ targets:
         product: SpitiCaptureKit
       - package: SpitiExtensionPoints
         product: SpitiExtensionPoints
+      - package: SpitiBrowserPlugin
+        product: SpitiBrowserPlugin
       - package: SpitiMosaicoPlugin
         product: SpitiMosaicoPlugin
       - package: SpitiPadPlugin

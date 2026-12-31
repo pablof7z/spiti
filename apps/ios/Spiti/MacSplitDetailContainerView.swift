@@ -8,24 +8,27 @@ enum MacSplitPaneNavigation {
         url: URL,
         disposition: Disposition,
         sourcePaneID: UUID?,
+        store: WorkspaceStore,
         layoutController: WorkspaceLayoutController?,
         containerSize: CGSize,
         openURL: OpenURLAction,
-        onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
+        onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)?
     ) {
         guard let validURL = WorkspacePath.webURL(from: url.absoluteString) else { return }
-        guard let layoutController else {
+        guard let layoutController,
+              disposition != .externalApp,
+              case .pane(let descriptor, _, _) = store.pluginHost.resolvePluginURL(validURL) else {
             openURL(validURL)
             return
         }
         WorkspaceNavigator.execute(
-            selection: .web(url: validURL.absoluteString),
+            selection: .pluginPane(descriptor),
             disposition: disposition,
             sourcePaneID: sourcePaneID,
             controller: layoutController,
             availableSize: containerSize,
             openExternalURL: { openURL($0) },
-            openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
+            openInNewWindow: onOpenInNewWindow
         )
     }
 
@@ -36,7 +39,7 @@ enum MacSplitPaneNavigation {
         controller: WorkspaceLayoutController,
         containerSize: CGSize,
         openURL: OpenURLAction,
-        onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
+        onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)?
     ) {
         WorkspaceNavigator.execute(
             selection: selection,
@@ -45,7 +48,7 @@ enum MacSplitPaneNavigation {
             controller: controller,
             availableSize: containerSize,
             openExternalURL: { openURL($0) },
-            openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
+            openInNewWindow: onOpenInNewWindow
         )
     }
 
@@ -56,7 +59,7 @@ enum MacSplitPaneNavigation {
         controller: WorkspaceLayoutController,
         containerSize: CGSize,
         openURL: OpenURLAction,
-        onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
+        onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)?
     ) {
         openSelection(
             target.selection,
@@ -76,7 +79,7 @@ enum MacSplitPaneNavigation {
         store: WorkspaceStore,
         containerSize: CGSize,
         openURL: OpenURLAction,
-        onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?,
+        onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)?,
         onSelectionSync: @escaping (WorkspaceSidebarSelection) -> Void
     ) -> PluginNavigationBox {
         let activePaneIDs = Set(controller.tabs.flatMap { $0.root.allLeaves.map(\.id) })
@@ -109,9 +112,7 @@ enum MacSplitPaneNavigation {
                 controller: controller,
                 availableSize: containerSize.width > 0 ? containerSize : nil,
                 openExternalURL: { openURL($0) },
-                openInNewWindow: onOpenInNewWindow.map { handler in
-                    { sel, autoFocus in handler(sel, autoFocus, nil) }
-                }
+                openInNewWindow: onOpenInNewWindow
             )
             onSelectionSync(controller.activeSelection)
         }
@@ -121,18 +122,7 @@ enum MacSplitPaneNavigation {
                 surface: .note,
                 pluginHost: store.pluginHost,
                 pluginNavigation: box,
-                openURL: openURL,
-                openWebLink: { webURL, disposition in
-                    openWebLink(
-                        url: webURL,
-                        disposition: disposition,
-                        sourcePaneID: paneID,
-                        layoutController: controller,
-                        containerSize: containerSize,
-                        openURL: openURL,
-                        onOpenInNewWindow: onOpenInNewWindow
-                    )
-                }
+                openURL: openURL
             )
         }
         box.onOpenPluginTarget = { target, disposition, revealIfOpen in
@@ -145,9 +135,7 @@ enum MacSplitPaneNavigation {
                 controller: controller,
                 availableSize: containerSize.width > 0 ? containerSize : nil,
                 openExternalURL: { openURL($0) },
-                openInNewWindow: onOpenInNewWindow.map { handler in
-                    { sel, autoFocus in handler(sel, autoFocus, nil) }
-                }
+                openInNewWindow: onOpenInNewWindow
             )
             onSelectionSync(controller.activeSelection)
             return result.paneID.flatMap { controller.paneHandle(for: $0) }
@@ -165,7 +153,7 @@ enum MacSplitPaneNavigation {
         store: WorkspaceStore,
         containerSize: CGSize,
         openURL: OpenURLAction,
-        onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?,
+        onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)?,
         onSelectionSync: @escaping (WorkspaceSidebarSelection) -> Void
     ) {
         let navBox = configuredNavigationBox(
@@ -186,18 +174,6 @@ enum MacSplitPaneNavigation {
             disposition: disposition,
             pluginNavigation: navBox,
             openURL: openURL,
-            onOpenWebURL: { webURL in
-                openWebLink(
-                    url: webURL,
-                    disposition: disposition,
-                    sourcePaneID: sourcePaneID,
-                    layoutController: controller,
-                    containerSize: containerSize,
-                    openURL: openURL,
-                    onOpenInNewWindow: onOpenInNewWindow
-                )
-                return true
-            },
             onOpenNote: { resolved, resolvedDisposition in
                 openResolvedNote(
                     WorkspaceResolvedNoteTarget(path: resolved),
@@ -215,14 +191,39 @@ enum MacSplitPaneNavigation {
     @ViewBuilder
     static func pluginPaneContent(
         store: WorkspaceStore,
-        paneID: UUID,
+        pane: WorkspacePaneState,
         descriptor: PaneDescriptor,
-        isActive: Bool
+        isMultiPane: Bool,
+        isActive: Bool,
+        controller: WorkspaceLayoutController,
+        hoverPreview: NavigationHoverPreviewController?
     ) -> some View {
+        let hoverID = "pane-hover-\(pane.id.uuidString)"
         if let view = store.pluginHost.makePaneView(
-            paneID: paneID,
+            paneID: pane.id,
             descriptor: descriptor,
-            isActive: isActive
+            isActive: isActive,
+            isMultiPane: isMultiPane,
+            canGoBack: pane.canGoBack,
+            canGoForward: pane.canGoForward,
+            goBack: { _ = controller.goBack(inPane: pane.id) },
+            goForward: { _ = controller.goForward(inPane: pane.id) },
+            focus: { controller.focusPane(id: pane.id) },
+            onHoverURL: { rawURL in
+                guard let rawURL, let url = URL(string: rawURL) else {
+                    hoverPreview?.endHover(id: hoverID)
+                    return
+                }
+                if WorkspacePath.webURL(from: rawURL) != nil {
+                    hoverPreview?.beginHover(
+                        .webURL(id: hoverID, url: url, surface: .webPane, visibility: .always)
+                    )
+                } else {
+                    hoverPreview?.beginHover(
+                        .externalURL(id: hoverID, url: url, surface: .webPane, visibility: .always)
+                    )
+                }
+            }
         ) {
             view
         } else {
@@ -231,62 +232,6 @@ enum MacSplitPaneNavigation {
                 logicalPath: descriptor.title
             )
         }
-    }
-
-    @ViewBuilder
-    static func webPaneContent(
-        pane: WorkspacePaneState,
-        url: URL,
-        isMultiPane: Bool,
-        isActive: Bool,
-        controller: WorkspaceLayoutController,
-        webViewPool: WorkspaceWebViewPool?,
-        containerSize: CGSize,
-        openURL: OpenURLAction,
-        onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
-    ) -> some View {
-        let protectedIDs = controller.mountedLeafPaneIDs
-        let session = (webViewPool ?? WorkspaceWebViewPool()).session(
-            for: pane.id,
-            initialURL: url,
-            initialTitle: pane.webTitle,
-            protectedPaneIDs: protectedIDs
-        )
-        WorkspaceWebPaneView(
-            paneID: pane.id,
-            url: url,
-            initialTitle: pane.webTitle,
-            isActive: isActive,
-            isMultiPane: isMultiPane,
-            canGoBackInPaneHistory: pane.canGoBack,
-            canGoForwardInPaneHistory: pane.canGoForward,
-            session: session,
-            onGoBackPaneHistory: { _ = controller.goBack(inPane: pane.id) },
-            onGoForwardPaneHistory: { _ = controller.goForward(inPane: pane.id) },
-            onOpenExternalBrowser: { externalURL in
-                openURL(externalURL)
-            },
-            onOpenWebLink: { targetURL, disposition in
-                openWebLink(
-                    url: targetURL,
-                    disposition: disposition,
-                    sourcePaneID: pane.id,
-                    layoutController: controller,
-                    containerSize: containerSize,
-                    openURL: openURL,
-                    onOpenInNewWindow: onOpenInNewWindow
-                )
-            },
-            onClosePane: isMultiPane
-                ? { controller.closePane(id: pane.id) }
-                : nil,
-            onFocusPane: {
-                controller.focusPane(id: pane.id)
-            },
-            onMetadataChange: { updatedURL, updatedTitle in
-                controller.updateWebPane(id: pane.id, url: updatedURL, title: updatedTitle)
-            }
-        )
     }
 }
 
@@ -317,11 +262,11 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
     let onRunPinnedCommand: ((ResolvedPinnedCommand, String?, UUID?) -> Void)?
     let onPaneFramesChange: (([UUID: CGRect]) -> Void)?
     let onSplitContainerSizeChange: ((CGSize) -> Void)?
-    let onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
+    let onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)?
     let singlePaneContent: (EquatableToolbarContent?) -> SinglePaneContent
 
     @Environment(\.openURL) private var openURL
-    @Environment(\.workspaceWebViewPool) private var webViewPool
+    @Environment(\.navigationHoverPreview) private var hoverPreview
 
     private var maxBreadcrumbWidth: CGFloat {
         let containerWidth = macSplitContainerSize.width > 0 ? macSplitContainerSize.width : (showsSidebar ? 900 : 760)
@@ -347,7 +292,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                     }
                     .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
                         { targetSelection in
-                            handler(targetSelection, false, nil)
+                            handler(targetSelection, false)
                         }
                     })
             } else {
@@ -461,7 +406,6 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                             MacWorkspaceTabStripBar(
                                 controller: controller,
                                 store: store,
-                                faviconStore: WebFaviconStore.shared,
                                 onOpenInNewWindow: onOpenInNewWindow
                             )
                         }
@@ -510,7 +454,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
             .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
                 { targetSelection in
-                    handler(targetSelection, false, nil)
+                    handler(targetSelection, false)
                 }
             })
             .id(pane.id)
@@ -538,7 +482,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             openWebLink(url: url, disposition: disposition, sourcePaneID: pane.id)
         }
 
-        let showsGenericPaneHeader = isMultiPane && !pane.selection.isWeb
+        let showsGenericPaneHeader = isMultiPane && !(pane.selection.pluginPaneDescriptor.map { store.pluginHost.paneHasLeadingToolbar(kind: $0.kind) } ?? false)
         NavigationStack(path: navPathBinding) {
             macSplitLeafRootContent(pane: pane, isMultiPane: isMultiPane, isActive: isActive)
                 .navigationTitle(paneTitle)
@@ -583,7 +527,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
         .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
             { targetSelection in
-                handler(targetSelection, false, nil)
+                handler(targetSelection, false)
             }
         })
         .id(pane.id)
@@ -607,28 +551,16 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             layoutName: activeLayoutDefinition.name,
             autoFocusPath: pane.pendingAutoFocusPath,
             isActivePane: isActive,
-            macWebPaneView: { validURL in
-                AnyView(
-                    MacSplitPaneNavigation.webPaneContent(
-                        pane: pane,
-                        url: validURL,
-                        isMultiPane: isMultiPane,
-                        isActive: isActive,
-                        controller: controller,
-                        webViewPool: webViewPool,
-                        containerSize: macSplitContainerSize,
-                        openURL: openURL,
-                        onOpenInNewWindow: onOpenInNewWindow
-                    )
-                )
-            },
             macPluginPaneView: { descriptor in
                 AnyView(
                     MacSplitPaneNavigation.pluginPaneContent(
                         store: store,
-                        paneID: pane.id,
+                        pane: pane,
                         descriptor: descriptor,
-                        isActive: isActive
+                        isMultiPane: isMultiPane,
+                        isActive: isActive,
+                        controller: controller,
+                        hoverPreview: hoverPreview
                     )
                 )
             },
@@ -644,8 +576,8 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                     controller.navigatePane(id: pane.id, to: .newDraft(draft))
                 case .search:
                     controller.navigatePane(id: pane.id, to: .search)
-                case .web(_, let url):
-                    controller.navigatePane(id: pane.id, to: .web(url: url))
+                case .pluginPane(_, let descriptor):
+                    controller.navigatePane(id: pane.id, to: .pluginPane(descriptor))
                 }
             },
             onNavigateBack: { _ = controller.goBack(inPane: pane.id) },
@@ -689,7 +621,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                     controller: controller,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
-                    openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
+                    openInNewWindow: onOpenInNewWindow
                 )
             },
             onRunPinnedCommand: onRunPinnedCommand.map { handler in
@@ -814,14 +746,17 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         for pane: WorkspacePaneState,
         maxWidth: CGFloat
     ) -> EquatableToolbarContent? {
-        if let webURL = pane.selection.webURLString.flatMap({ WorkspacePath.browserPaneURL(from: $0) }) {
-            let identity = "web|\(pane.id.uuidString)|\(webURL.absoluteString)|\(pane.webTitle ?? "")|w=\(Int(maxWidth))"
-            return EquatableToolbarContent(
-                identity: identity,
-                view: AnyView(macWebLocationBar(for: pane, url: webURL, maxWidth: maxWidth))
-            )
-        }
         if let descriptor = pane.selection.pluginPaneDescriptor {
+            if let customToolbar = store.pluginHost.makePaneLeadingToolbarView(
+                paneID: pane.id,
+                descriptor: descriptor,
+                maxWidth: maxWidth,
+                focus: { controller.focusPane(id: pane.id) }
+            ) {
+                let identity = "pluginToolbar|\(pane.id.uuidString)|\(descriptor.kind)|\(descriptor.payloadJSON)|w=\(Int(maxWidth))"
+                return EquatableToolbarContent(identity: identity, view: customToolbar)
+            }
+            let _ = store.pluginHost.panePresentationInvalidator.revision
             let presentation = store.pluginHost.panePresentation(paneID: pane.id, descriptor: descriptor)
             let subtitleKey = presentation.subtitle ?? ""
             let identity = "pluginPane|\(pane.id.uuidString)|\(descriptor.kind)|\(descriptor.title)|\(subtitleKey)|\(presentation.icon.cacheKey)|w=\(Int(maxWidth))"
@@ -859,32 +794,6 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
         )
     }
 
-    private func macWebLocationBar(
-        for pane: WorkspacePaneState,
-        url: URL,
-        maxWidth: CGFloat
-    ) -> some View {
-        let protectedIDs = controller.mountedLeafPaneIDs
-        let session = (webViewPool ?? WorkspaceWebViewPool()).session(
-            for: pane.id,
-            initialURL: url,
-            initialTitle: pane.webTitle,
-            protectedPaneIDs: protectedIDs
-        )
-        let width = min(max(240, maxWidth - 120), 540)
-        return WorkspaceWebLocationBar(
-            session: session,
-            width: width,
-            onFocusPane: {
-                controller.focusPane(id: pane.id)
-            },
-            onSubmitURL: { nextURL in
-                controller.focusPane(id: pane.id)
-                session.navigateToUserInput(nextURL)
-            }
-        )
-    }
-
     private func jumpToHierarchy(_ target: WorkspaceHierarchyTarget, inPane paneID: UUID) {
         switch target {
         case .note(let path):
@@ -914,6 +823,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             url: url,
             disposition: disposition,
             sourcePaneID: sourcePaneID,
+            store: store,
             layoutController: controller,
             containerSize: macSplitContainerSize,
             openURL: openURL,

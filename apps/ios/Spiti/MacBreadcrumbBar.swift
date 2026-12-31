@@ -61,7 +61,7 @@ enum MacBreadcrumbBar {
         switch destination {
         case .file(let p, _, _): return "\(p)|\(hoistSuffix)|\(layoutSuffix)"
         case .newDraft(let d): return "\(d.directory)|\(hoistSuffix)|\(layoutSuffix)"
-        case .search, .web: return ""
+        case .search, .pluginPane: return ""
         }
     }
 
@@ -88,7 +88,7 @@ enum MacBreadcrumbBar {
             path = nil
             draftDirectory = draft.directory
             draftTitle = draft.displayTitle
-        case .search, .web:
+        case .search, .pluginPane:
             return nil
         }
 

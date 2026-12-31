@@ -30,8 +30,8 @@ struct WorkspaceSplitView: View {
     var onSplitContainerSizeChange: ((CGSize) -> Void)? = nil
     var showsSidebar: Bool = true
     var windowSceneID: String? = nil
-    var iosWebPaneID: UUID = UUID()
-    var onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? = nil
+    var iosPluginPaneID: UUID = UUID()
+    var onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)? = nil
     var activeLayoutID: WorkspaceLayoutID = .default
     var onSelectLayout: ((WorkspaceLayoutID) -> Void)? = nil
     var onDeleteLayout: ((WorkspaceLayoutID) -> Void)? = nil
@@ -39,9 +39,6 @@ struct WorkspaceSplitView: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
-    #if targetEnvironment(macCatalyst)
-    @Environment(\.workspaceWebViewPool) private var webViewPool
-    #endif
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var propertiesInspector = WorkspacePropertiesInspectorController()
     @State private var hoverPreviewController = NavigationHoverPreviewController()
@@ -540,49 +537,25 @@ struct WorkspaceSplitView: View {
             layoutScope: activeLayoutScope,
             layoutName: activeLayoutDefinition.name,
             autoFocusPath: pendingAutoFocusPath,
-            iosWebPaneID: iosWebPaneID,
-            canGoBackWebHistory: canGoBack,
-            canGoForwardWebHistory: canGoForward,
-            onGoBackWebHistory: onGoBack,
-            onGoForwardWebHistory: onGoForward,
-            onOpenNewWebURL: { targetURL in
-                onSelectHistoryTarget(.web(url: targetURL.absoluteString))
-            },
-            onNewBrowserTab: {
-                onSelectHistoryTarget(.web(url: WorkspacePath.blankBrowserURLString))
-            },
-            macWebPaneView: {
-                #if targetEnvironment(macCatalyst)
-                guard let controller = layoutController else { return nil }
-                return { validURL in
-                    AnyView(
-                        MacSplitPaneNavigation.webPaneContent(
-                            pane: controller.activePane,
-                            url: validURL,
-                            isMultiPane: false,
-                            isActive: true,
-                            controller: controller,
-                            webViewPool: webViewPool,
-                            containerSize: macSplitContainerSize,
-                            openURL: openURL,
-                            onOpenInNewWindow: onOpenInNewWindow
-                        )
-                    )
-                }
-                #else
-                return nil
-                #endif
-            }(),
+            iosPluginPaneID: iosPluginPaneID,
+            canGoBackPaneHistory: canGoBack,
+            canGoForwardPaneHistory: canGoForward,
+            onGoBackPaneHistory: onGoBack,
+            onGoForwardPaneHistory: onGoForward,
             macPluginPaneView: {
                 #if targetEnvironment(macCatalyst)
                 guard let controller = layoutController else { return nil }
+                let hover = hoverPreviewController
                 return { descriptor in
                     AnyView(
                         MacSplitPaneNavigation.pluginPaneContent(
                             store: store,
-                            paneID: controller.activePaneID,
+                            pane: controller.activePane,
                             descriptor: descriptor,
-                            isActive: true
+                            isMultiPane: false,
+                            isActive: true,
+                            controller: controller,
+                            hoverPreview: hover
                         )
                     )
                 }
@@ -632,7 +605,7 @@ struct WorkspaceSplitView: View {
                         controller: controller,
                         availableSize: macSplitContainerSize,
                         openExternalURL: { openURL($0) },
-                        openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
+                        openInNewWindow: onOpenInNewWindow
                     )
                     #else
                     let paneID = controller.activePaneID
@@ -712,8 +685,8 @@ struct WorkspaceSplitView: View {
             onSelectHistoryTarget(.newDraft(draft))
         case .search:
             onShowSearch(nil, true)
-        case .web(_, let url):
-            onSelectHistoryTarget(.web(url: url))
+        case .pluginPane(_, let descriptor):
+            onSelectHistoryTarget(.pluginPane(descriptor))
         }
     }
 

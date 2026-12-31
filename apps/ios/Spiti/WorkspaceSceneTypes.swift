@@ -168,7 +168,7 @@ enum WorkspaceDestination: Hashable {
     case file(path: String, autoFocus: Bool, pendingSubNote: PendingSubNote? = nil)
     case newDraft(NewNoteDraft)
     case search
-    case web(id: UUID, url: String)
+    case pluginPane(id: UUID, descriptor: PaneDescriptor)
 }
 
 struct PendingSubNote: Hashable {

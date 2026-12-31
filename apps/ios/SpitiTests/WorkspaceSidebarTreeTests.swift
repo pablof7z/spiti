@@ -1819,7 +1819,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             tree: [root],
             pinnedItems: [],
             recentlyOpenedAtByPath: ["work/recent-a.md": now],
-            selection: .web(url: "https://example.com"),
+            selection: .pluginPane(PaneDescriptor(kind: "browser", title: "example.com", systemImage: "globe", payloadJSON: "{}")),
             expandedNodeIDs: ["work.md"],
             hoistRootPath: "work.md"
         )
@@ -1855,7 +1855,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             tree: [root],
             pinnedItems: [],
             recentlyOpenedAtByPath: ["work/recent-a.md": now],
-            selection: .web(url: "https://example.com"),
+            selection: .pluginPane(PaneDescriptor(kind: "browser", title: "example.com", systemImage: "globe", payloadJSON: "{}")),
             expandedNodeIDs: ["work.md"],
             hoistRootPath: "work.md"
         )
@@ -1956,7 +1956,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             tree: [root],
             pinnedItems: [],
             unseenPaths: [],
-            selection: .web(url: "https://example.com"),
+            selection: .pluginPane(PaneDescriptor(kind: "browser", title: "example.com", systemImage: "globe", payloadJSON: "{}")),
             expandedNodeIDs: [root.id],
             hoistRootPath: root.notePath
         )
@@ -1968,7 +1968,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             tree: [root],
             pinnedItems: [],
             unseenPaths: ["work/stale-52.md"],
-            selection: .web(url: "https://example.com"),
+            selection: .pluginPane(PaneDescriptor(kind: "browser", title: "example.com", systemImage: "globe", payloadJSON: "{}")),
             expandedNodeIDs: [root.id],
             hoistRootPath: root.notePath
         )
@@ -1980,7 +1980,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             tree: [root],
             pinnedItems: [],
             unseenPaths: [],
-            selection: .web(url: "https://example.com"),
+            selection: .pluginPane(PaneDescriptor(kind: "browser", title: "example.com", systemImage: "globe", payloadJSON: "{}")),
             expandedNodeIDs: [root.id],
             hoistRootPath: root.notePath
         )

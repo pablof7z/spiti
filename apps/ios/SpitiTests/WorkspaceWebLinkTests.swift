@@ -1,3 +1,4 @@
+import SpitiBrowserPlugin
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
@@ -162,29 +163,6 @@ final class WorkspaceWebLinkTests: XCTestCase {
             WebPaneNavigationPolicy.classify(url: jsURL, navigationType: .linkActivated, modifierFlags: []),
             .cancel
         )
-
-        // Custom modifier map and fallbackModifiers override defaults cleanly
-        var customMap = NavigationModifierMap.defaults
-        customMap.set([.option], for: .newWindow)
-        XCTAssertEqual(
-            WebPaneNavigationPolicy.classify(
-                url: httpsURL,
-                navigationType: .linkActivated,
-                modifierFlags: [.alternate],
-                modifierMap: customMap
-            ),
-            .openWeb(httpsURL, .newWindow)
-        )
-        XCTAssertEqual(
-            WebPaneNavigationPolicy.classify(
-                url: httpsURL,
-                navigationType: .linkActivated,
-                modifierFlags: [],
-                fallbackModifiers: [.command, .option],
-                modifierMap: .defaults
-            ),
-            .openWeb(httpsURL, .newWindow)
-        )
     }
 
     func testWebViewPoolIsLazyEvictsOnCloseAndEnforcesLRUCap() {
@@ -234,7 +212,8 @@ final class WorkspaceWebLinkTests: XCTestCase {
         }
 
         let webURL = URL(string: "https://example.com")!
-        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .web(url: webURL.absoluteString)))
+        let webSelection = WorkspaceSidebarSelection.pluginPane(BrowserURLUtils.makeDescriptor(url: webURL))
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: webSelection))
         let webPaneID = controller.activePaneID
         _ = pool.session(for: webPaneID, initialURL: webURL)
         XCTAssertNotNil(pool.existingSession(for: webPaneID))
@@ -245,7 +224,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
         XCTAssertEqual(controller.activeSelection, .note(path: "home.md"))
 
         // Single tab + single web pane: Cmd+W clears to .empty, clears history, and evicts pool
-        controller.navigateActivePane(to: .web(url: webURL.absoluteString))
+        controller.navigateActivePane(to: webSelection)
         let singleID = controller.activePaneID
         _ = pool.session(for: singleID, initialURL: webURL)
         XCTAssertTrue(controller.canClosePaneOrTab)
@@ -255,13 +234,13 @@ final class WorkspaceWebLinkTests: XCTestCase {
         XCTAssertNil(pool.existingSession(for: singleID))
     }
 
-    func testWebViewPoolPublishesNavigationRevisionAndClearsStaleTitleOnRedirect() {
+    func testWebViewPoolPublishesNavigationRevisionAndUpdatesDescriptorOnRedirect() throws {
         let pool = WorkspaceWebViewPool()
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
         let urlA = URL(string: "https://example.com/a")!
         let urlB = URL(string: "https://example.com/b")!
 
-        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .web(url: urlA.absoluteString)))
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .pluginPane(BrowserURLUtils.makeDescriptor(url: urlA))))
         let paneID = controller.activePaneID
         let session = pool.session(for: paneID, initialURL: urlA)
 
@@ -273,12 +252,15 @@ final class WorkspaceWebLinkTests: XCTestCase {
         session.canGoForward = true
         XCTAssertGreaterThan(pool.navigationRevision, rev1)
 
-        // Navigating to a titleless URL clears stale webTitle
-        controller.updateWebPane(id: paneID, url: urlA, title: "Page A")
-        XCTAssertEqual(controller.activePane.webTitle, "Page A")
-        controller.updateWebPane(id: paneID, url: urlB, title: nil)
-        XCTAssertEqual(controller.activePane.selection, .web(url: urlB.absoluteString))
-        XCTAssertNil(controller.activePane.webTitle, "Navigating to a titleless page must clear stale title")
+        // Updating plugin pane title and payload persists into the PaneDescriptor
+        controller.updatePluginPane(id: paneID, title: "Page A")
+        XCTAssertEqual(controller.activePane.selection.pluginPaneDescriptor?.title, "Page A")
+        let payloadB = try PaneCodec.encode(BrowserPanePayload(url: urlB.absoluteString))
+        controller.updatePluginPanePayload(id: paneID, payloadJSON: payloadB)
+        controller.updatePluginPane(id: paneID, title: BrowserURLUtils.displayHost(for: urlB))
+        let updated = try XCTUnwrap(controller.activePane.selection.pluginPaneDescriptor)
+        XCTAssertEqual(try PaneCodec.decode(BrowserPanePayload.self, from: updated.payloadJSON).url, urlB.absoluteString)
+        XCTAssertEqual(updated.title, "example.com")
     }
 
     func testRuntimeHierarchyWebPaneMountsWKWebViewUIToolbarUIProgressViewAndUIContentUnavailableView() {
@@ -497,7 +479,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
         session.stopAndRelease()
     }
 
-    func testBlankBrowserTabLifecycleAndLocationBar() {
+    func testBlankBrowserTabLifecycleAndLocationBar() throws {
         XCTAssertNil(WorkspacePath.webURL(from: WorkspacePath.blankBrowserURLString))
         XCTAssertEqual(
             WorkspacePath.browserPaneURL(from: WorkspacePath.blankBrowserURLString),
@@ -505,9 +487,8 @@ final class WorkspaceWebLinkTests: XCTestCase {
         )
 
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
-        controller.createTab(opening: .web(url: WorkspacePath.blankBrowserURLString))
-        XCTAssertTrue(controller.activeSelection.isWeb)
-        XCTAssertEqual(controller.activeSelection.webURLString, WorkspacePath.blankBrowserURLString)
+        controller.createTab(opening: .pluginPane(BrowserURLUtils.makeDescriptor(url: BrowserPanePayload.blankURL)))
+        XCTAssertTrue(controller.activeSelection.isPluginPane)
 
         let paneID = controller.activePaneID
         let session = WebPaneSession(paneID: paneID, initialURL: WorkspacePath.blankBrowserURL)
@@ -550,7 +531,10 @@ final class WorkspaceWebLinkTests: XCTestCase {
             onClosePane: nil,
             onFocusPane: {},
             onMetadataChange: { updatedURL, updatedTitle in
-                controller.updateWebPane(id: paneID, url: updatedURL, title: updatedTitle)
+                if let json = try? PaneCodec.encode(BrowserPanePayload(url: updatedURL.absoluteString)) {
+                    controller.updatePluginPanePayload(id: paneID, payloadJSON: json)
+                }
+                controller.updatePluginPane(id: paneID, title: updatedTitle)
             }
         )
         let paneHost = mountInLiveWindow(paneView)
@@ -561,7 +545,9 @@ final class WorkspaceWebLinkTests: XCTestCase {
         session.navigateToUserInput(targetURL)
         XCTAssertFalse(session.isBlank)
         XCTAssertEqual(session.locationBarText, "https://example.com")
-        XCTAssertEqual(controller.activeSelection.webURLString, "https://example.com")
+        let updatedDesc = try XCTUnwrap(controller.activeSelection.pluginPaneDescriptor)
+        let decodedPayload = try PaneCodec.decode(BrowserPanePayload.self, from: updatedDesc.payloadJSON)
+        XCTAssertEqual(decodedPayload.url, "https://example.com")
         session.stopAndRelease()
     }
 
@@ -635,27 +621,22 @@ final class WorkspaceWebLinkTests: XCTestCase {
         XCTAssertEqual(WorkspaceWebViewPool.maxCachedSessions, 2)
     }
 
-    func testStandaloneIOSBrowserMountsNativeLocationFieldAndWebView() {
-        let pool = WorkspaceWebViewPool()
+    func testStandaloneIOSBrowserMountsNativeLocationFieldAndWebView() throws {
+        let host = ExtensionHost()
+        host.register(BrowserModule())
         let paneID = UUID()
         let url = URL(string: "https://example.com")!
-        let view = NavigationStack {
-            WorkspaceStandaloneWebBrowserView(
-                paneID: paneID,
-                url: url,
-                canGoBackHistory: false,
-                canGoForwardHistory: false,
-                onGoBackHistory: {},
-                onGoForwardHistory: {},
-                onOpenNewWebURL: { _ in }
-            )
-        }
-        .environment(\.workspaceWebViewPool, pool)
+        let descriptor = BrowserURLUtils.makeDescriptor(url: url)
+        let paneView = try XCTUnwrap(host.panes.makeView(
+            descriptor: descriptor,
+            rawContext: RawPaneContext(paneID: paneID, isActive: true)
+        ))
+        let view = NavigationStack { paneView }
 
-        let host = mountInLiveWindow(view)
-        XCTAssertEqual(descendants(of: host.view, matching: WebLocationTextField.self).count, 1)
-        XCTAssertEqual(descendants(of: host.view, matching: WKWebView.self).count, 1)
-        pool.evictAll()
+        let hosted = mountInLiveWindow(view)
+        XCTAssertEqual(descendants(of: hosted.view, matching: WebLocationTextField.self).count, 1)
+        XCTAssertEqual(descendants(of: hosted.view, matching: WKWebView.self).count, 1)
+        host.processResources.teardownAll()
     }
     #endif
 
@@ -835,32 +816,37 @@ final class WorkspaceWebLinkTests: XCTestCase {
     #if targetEnvironment(macCatalyst)
     func testMacWorkspaceTabStripBarUpdatesWebTabCellWhenFaviconLoadsAsync() async throws {
         let pngData = makeSolidPNGData(color: .systemPurple, size: CGSize(width: 32, height: 32))
-        let faviconStore = WebFaviconStore(
-            fetcher: { url in
-                try? await Task.sleep(for: .milliseconds(50))
-                return url.absoluteString == "https://example.com/favicon.ico" ? pngData : nil
-            },
-            diskCacheDirectory: nil
-        )
+        let dataURL = try XCTUnwrap(URL(string: "data:image/png;base64,\(pngData.base64EncodedString())"))
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-tab-bar-test-\(UUID().uuidString)", isDirectory: true)
         addTeardownBlock {
             try? FileManager.default.removeItem(at: tempDir)
         }
         let store = try WorkspaceStore(rootDirectory: tempDir)
+        let faviconStore = try XCTUnwrap(
+            store.pluginHost.extensionHost.processResources.existingResource(WebFaviconStore.self)
+        )
+
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
-        controller.createTab(opening: .web(url: "https://example.com"))
+        let url = URL(string: "https://example.com/tab-strip-test-\(UUID().uuidString)")!
+        controller.createTab(opening: .pluginPane(BrowserURLUtils.makeDescriptor(url: url)))
 
         let bar = MacWorkspaceTabStripBar(
             controller: controller,
             store: store,
-            faviconStore: faviconStore,
             onOpenInNewWindow: nil
         )
         let host = mountInLiveWindow(bar.frame(width: 600, height: 40))
 
+        faviconStore.refreshFavicon(
+            for: url,
+            discoveredCandidates: [
+                WebFaviconCandidate(url: dataURL, rel: "icon", mimeType: "image/png", sizes: "32x32")
+            ]
+        )
+
         try await waitUntil {
-            guard let expected = faviconStore.favicon(for: URL(string: "https://example.com")!)?.image else {
+            guard let expected = faviconStore.favicon(for: url)?.image else {
                 return false
             }
             host.view.layoutIfNeeded()

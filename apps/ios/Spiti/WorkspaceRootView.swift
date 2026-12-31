@@ -67,17 +67,14 @@ struct WorkspaceRootView: View {
         self.showsSidebar = showsSidebar
         self.initialDetachedTarget = initialDetachedTarget
         self.onDetachedTitleChange = onDetachedTitleChange
-        let pool = WorkspaceWebViewPool()
         #if targetEnvironment(macCatalyst)
         let detachedTarget = initialDetachedTarget
         let initialController = Self.makeInitialLayoutController(
             store: store,
-            pool: pool,
             initialLayoutID: initialLayoutID,
             initialDetachedTarget: detachedTarget
         )
         let initialSelection = initialController.activeSelection
-        self._webViewPool = StateObject(wrappedValue: pool)
         self._layoutController = StateObject(wrappedValue: initialController)
         self._sidebarSelection = State(initialValue: initialSelection)
         #else
@@ -87,7 +84,6 @@ struct WorkspaceRootView: View {
             ? preferredLayoutID
             : .default
         let fallbackSelection = Self.fallbackSelection(for: resolvedInitialLayoutID, in: store)
-        self._webViewPool = StateObject(wrappedValue: pool)
         self._layoutController = StateObject(
             wrappedValue: WorkspaceLayoutController(
                 layoutStore: layoutStore,
@@ -101,7 +97,6 @@ struct WorkspaceRootView: View {
     #if targetEnvironment(macCatalyst)
     private static func makeInitialLayoutController(
         store: WorkspaceStore,
-        pool: WorkspaceWebViewPool,
         initialLayoutID: WorkspaceLayoutID?,
         initialDetachedTarget: DetachedWindowTarget?
     ) -> WorkspaceLayoutController {
@@ -110,7 +105,6 @@ struct WorkspaceRootView: View {
             controller = WorkspaceLayoutController(
                 layoutStore: nil,
                 initialSelection: detached.resolvedSidebarSelection,
-                initialWebTitle: detached.webTitle,
                 initialAutoFocus: detached.autoFocus
             )
         } else {
@@ -125,8 +119,7 @@ struct WorkspaceRootView: View {
                 initialSelection: fallbackSelection
             )
         }
-        controller.onPanesClosed = { [weak pool, weak store] ids in
-            pool?.evict(paneIDs: ids)
+        controller.onPanesClosed = { [weak store] ids in
             store?.pluginHost.notifyPanesClosed(ids)
         }
         controller.onDuplicatePluginPaneForSplit = { [weak store] paneID, descriptor in
@@ -143,9 +136,8 @@ struct WorkspaceRootView: View {
     @Environment(\.openWindow) var openWindow
     #endif
 
-    @StateObject var webViewPool: WorkspaceWebViewPool
     @StateObject var layoutController: WorkspaceLayoutController
-    @State var iosRootWebPaneID = UUID()
+    @State var iosRootPluginPaneID = UUID()
     @State var macPaneFrames: [UUID: CGRect] = [:]
     @State var macSplitContainerSize: CGSize = .zero
 
@@ -221,6 +213,11 @@ struct WorkspaceRootView: View {
             commandBridge.onUpdatePluginPane = { paneID, title in
                 #if targetEnvironment(macCatalyst)
                 layoutController.updatePluginPane(id: paneID, title: title)
+                #endif
+            }
+            commandBridge.onUpdatePluginPanePayload = { paneID, payloadJSON in
+                #if targetEnvironment(macCatalyst)
+                layoutController.updatePluginPanePayload(id: paneID, payloadJSON: payloadJSON)
                 #endif
             }
             commandBridge.onClosePluginPane = { paneID in
@@ -309,14 +306,13 @@ struct WorkspaceRootView: View {
                     onSplitContainerSizeChange: { macSplitContainerSize = $0 },
                     showsSidebar: showsSidebar,
                     windowSceneID: windowSceneID,
-                    iosWebPaneID: iosRootWebPaneID,
+                    iosPluginPaneID: iosRootPluginPaneID,
                     onOpenInNewWindow: macOpenInNewWindowHandler,
                     activeLayoutID: layoutController.activeLayoutID,
                     onSelectLayout: { selectLayout($0) },
                     onDeleteLayout: { pendingDeleteLayoutID = $0 },
                     onOpenFolderInNewLayout: { openFolderInLayout($0) }
                 )
-                .environment(\.workspaceWebViewPool, webViewPool)
                 .environment(\.documentBlockRequests, documentBlockRequests)
                 .environment(\.activeEditorTarget, activeEditorTarget)
                 .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
@@ -325,7 +321,6 @@ struct WorkspaceRootView: View {
             } else {
                 ZStack {
                     compactUnifiedView
-                        .environment(\.workspaceWebViewPool, webViewPool)
                         .environment(\.documentBlockRequests, documentBlockRequests)
                         .environment(\.activeEditorTarget, activeEditorTarget)
                         .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
@@ -457,9 +452,6 @@ struct WorkspaceRootView: View {
             }
             publishDetachedTitleIfNeeded()
         }
-        .onChange(of: layoutController.activePane.webTitle) { _, _ in
-            publishDetachedTitleIfNeeded()
-        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 layoutController.flushAllPanes()
@@ -490,16 +482,16 @@ struct WorkspaceRootView: View {
         }
         .onPreferenceChange(CanInsertDocumentBlock.self) { canInsertDocumentBlockInScene = $0 }
         .onChange(of: compactNavPath) { oldPath, newPath in
-            let remainingWebIDs = Set(newPath.compactMap { destination -> UUID? in
-                if case .web(let id, _) = destination { return id }
+            let remainingPaneIDs = Set(newPath.compactMap { destination -> UUID? in
+                if case .pluginPane(let id, _) = destination { return id }
                 return nil
             })
-            let poppedWebIDs = oldPath.compactMap { destination -> UUID? in
-                if case .web(let id, _) = destination, !remainingWebIDs.contains(id) { return id }
+            let poppedPaneIDs = oldPath.compactMap { destination -> UUID? in
+                if case .pluginPane(let id, _) = destination, !remainingPaneIDs.contains(id) { return id }
                 return nil
             }
-            if !poppedWebIDs.isEmpty {
-                webViewPool.evict(paneIDs: poppedWebIDs)
+            if !poppedPaneIDs.isEmpty {
+                store.pluginHost.notifyPanesClosed(poppedPaneIDs)
             }
         }
         .onDisappear {
@@ -507,7 +499,6 @@ struct WorkspaceRootView: View {
             layoutController.flushAllPanes()
             layoutController.persistImmediately()
             #endif
-            webViewPool.evictAll()
             let dismiss = pendingPluginSheetDismiss; pendingPluginSheetDismiss = nil; dismiss?()
             let contactDone = pendingContactPickerCompletion; pendingContactPickerCompletion = nil; contactDone?(nil)
             newContactTarget?.onComplete?(nil); newViewTarget?.onComplete?(nil)
@@ -925,13 +916,7 @@ struct WorkspaceRootView: View {
             layoutScope: activeLayoutScope,
             layoutName: activeLayoutDefinition.name,
             autoFocusPath: pendingAutoFocusPath,
-            iosWebPaneID: iosRootWebPaneID,
-            onOpenNewWebURL: { targetURL in
-                compactNavPath.append(.web(id: UUID(), url: targetURL.absoluteString))
-            },
-            onNewBrowserTab: {
-                openInAppBrowser(url: WorkspacePath.blankBrowserURL)
-            },
+            iosPluginPaneID: iosRootPluginPaneID,
             onNavigate: { compactNavPath.append($0) },
             onNavigateBack: { navigateSidebar(to: store.defaultSelection) },
             onJumpToHierarchy: handleJumpToHierarchy,

@@ -446,12 +446,6 @@ final class ParameterizedCommandCatalog {
         }
         if let resolved = WorkspaceNavigator.resolveURIURL(address, pluginHost: pluginHost) {
             switch resolved.destination {
-            case .browser:
-                #if targetEnvironment(macCatalyst)
-                return .webLink(surface: surface)
-                #else
-                return OpenTargetCapabilities(defaultDisposition: .currentPane, supported: [.currentPane, .externalApp])
-                #endif
             case .plugin(let pane):
                 #if targetEnvironment(macCatalyst)
                 return OpenTargetCapabilities(

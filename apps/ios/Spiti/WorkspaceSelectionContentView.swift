@@ -73,14 +73,11 @@ struct WorkspaceSelectionContentView: View {
     let layoutName: String
     let autoFocusPath: String?
     var isActivePane: Bool = true
-    var iosWebPaneID: UUID = UUID()
-    var canGoBackWebHistory: Bool = false
-    var canGoForwardWebHistory: Bool = false
-    var onGoBackWebHistory: (() -> Void)? = nil
-    var onGoForwardWebHistory: (() -> Void)? = nil
-    var onOpenNewWebURL: ((URL) -> Void)? = nil
-    var onNewBrowserTab: (() -> Void)? = nil
-    var macWebPaneView: ((URL) -> AnyView)? = nil
+    var iosPluginPaneID: UUID = UUID()
+    var canGoBackPaneHistory: Bool = false
+    var canGoForwardPaneHistory: Bool = false
+    var onGoBackPaneHistory: (() -> Void)? = nil
+    var onGoForwardPaneHistory: (() -> Void)? = nil
     var macPluginPaneView: ((PaneDescriptor) -> AnyView)? = nil
     let onNavigate: (WorkspaceDestination) -> Void
     let onNavigateBack: () -> Void
@@ -112,9 +109,6 @@ struct WorkspaceSelectionContentView: View {
 
         case .search:
             searchContentView
-
-        case .web(let urlString):
-            webContentView(urlString: urlString)
 
         case .pluginPane(let descriptor):
             pluginPaneView(descriptor: descriptor)
@@ -251,40 +245,6 @@ struct WorkspaceSelectionContentView: View {
     }
 
     @ViewBuilder
-    private func webContentView(urlString: String) -> some View {
-        #if targetEnvironment(macCatalyst)
-        if surface != .compactRoot,
-           let validURL = WorkspacePath.browserPaneURL(from: urlString),
-           let macWebPaneView {
-            macWebPaneView(validURL)
-        } else {
-            EmptyView()
-        }
-        #else
-        if let validURL = WorkspacePath.browserPaneURL(from: urlString) {
-            WorkspaceStandaloneWebBrowserView(
-                paneID: iosWebPaneID,
-                url: validURL,
-                canGoBackHistory: canGoBackWebHistory,
-                canGoForwardHistory: canGoForwardWebHistory,
-                onGoBackHistory: onGoBackWebHistory ?? {},
-                onGoForwardHistory: onGoForwardWebHistory ?? {},
-                onOpenNewWebURL: { targetURL in
-                    onOpenNewWebURL?(targetURL)
-                },
-                onOpenTreeSheet: surface == .compactRoot ? onOpenTreeSheet : nil,
-                onNewBrowserTab: {
-                    onNewBrowserTab?()
-                }
-            )
-            .id(surface == .compactRoot ? "compact-web-\(iosWebPaneID.uuidString)" : "ipad-web-\(iosWebPaneID.uuidString)")
-        } else {
-            EmptyView()
-        }
-        #endif
-    }
-
-    @ViewBuilder
     private func pluginPaneView(descriptor: PaneDescriptor) -> some View {
         #if targetEnvironment(macCatalyst)
         if surface != .compactRoot, let macPluginPaneView {
@@ -296,10 +256,25 @@ struct WorkspaceSelectionContentView: View {
             )
         }
         #else
-        UnavailablePluginView(
-            pluginID: descriptor.kind,
-            logicalPath: descriptor.title
-        )
+        if let view = store.pluginHost.makePaneView(
+            paneID: iosPluginPaneID,
+            descriptor: descriptor,
+            isActive: isActivePane,
+            isMultiPane: false,
+            canGoBack: canGoBackPaneHistory,
+            canGoForward: canGoForwardPaneHistory,
+            goBack: onGoBackPaneHistory ?? {},
+            goForward: onGoForwardPaneHistory ?? {},
+            openSidebar: surface == .compactRoot ? onOpenTreeSheet : nil
+        ) {
+            view
+                .id(surface == .compactRoot ? "compact-pane-\(iosPluginPaneID.uuidString)" : "ipad-pane-\(iosPluginPaneID.uuidString)")
+        } else {
+            UnavailablePluginView(
+                pluginID: descriptor.kind,
+                logicalPath: descriptor.title
+            )
+        }
         #endif
     }
 }
@@ -379,31 +354,25 @@ struct WorkspaceDestinationRouter: View {
                 onViewCreated: onViewCreated
             )
             .id(destination)
-        case .web(let paneID, let urlString):
-            #if !targetEnvironment(macCatalyst)
-            if let validURL = WorkspacePath.browserPaneURL(from: urlString) {
-                WorkspaceStandaloneWebBrowserView(
-                    paneID: paneID,
-                    url: validURL,
-                    canGoBackHistory: false,
-                    canGoForwardHistory: false,
-                    onGoBackHistory: onNavigateBack,
-                    onGoForwardHistory: {},
-                    onOpenNewWebURL: { targetURL in
-                        onNavigate(.web(id: UUID(), url: targetURL.absoluteString))
-                    },
-                    onOpenTreeSheet: nil,
-                    onNewBrowserTab: {
-                        onNavigate(.web(id: UUID(), url: WorkspacePath.blankBrowserURLString))
-                    }
+        case .pluginPane(let paneID, let descriptor):
+            if let view = store.pluginHost.makePaneView(
+                paneID: paneID,
+                descriptor: descriptor,
+                isActive: true,
+                isMultiPane: false,
+                canGoBack: false,
+                canGoForward: false,
+                goBack: onNavigateBack,
+                goForward: {}
+            ) {
+                view.id(destination)
+            } else {
+                UnavailablePluginView(
+                    pluginID: descriptor.kind,
+                    logicalPath: descriptor.title
                 )
                 .id(destination)
-            } else {
-                EmptyView()
             }
-            #else
-            EmptyView()
-            #endif
         }
     }
 }

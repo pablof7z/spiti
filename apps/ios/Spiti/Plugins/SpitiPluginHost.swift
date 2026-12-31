@@ -37,6 +37,7 @@ struct ScenePluginRouter {
     let openURL: (_ url: URL) -> Void
     let openPluginTarget: (_ target: ExtensionNavigationTarget, _ disposition: Disposition?, _ revealIfOpen: Bool) -> String?
     let updatePluginPane: (_ paneID: UUID, _ title: String?) -> Void
+    var updatePluginPanePayload: (_ paneID: UUID, _ payloadJSON: String) -> Void = { _, _ in }
     var closePluginPane: (_ paneID: UUID) -> Void = { _ in }
     let ownsPane: (_ paneID: UUID) -> Bool
     let selectedLogicalPath: () -> String?
@@ -288,6 +289,9 @@ final class SpitiPluginHost: ObservableObject {
             },
             updatePaneTitle: { paneID, title in
                 router.updatePluginPane(paneID, title)
+            },
+            updatePanePayload: { paneID, payloadJSON in
+                router.updatePluginPanePayload(paneID, payloadJSON)
             },
             closePane: { paneID in
                 router.closePluginPane(paneID)
@@ -581,18 +585,104 @@ final class SpitiPluginHost: ObservableObject {
         extensionHost.virtualMounts.makeResourceView(for: resourceKind, logicalPath: logicalPath)
     }
 
-    func makePaneView(paneID: UUID, descriptor: PaneDescriptor, isActive: Bool) -> AnyView? {
+    var panePresentationInvalidator: PaneRegistry.Invalidator {
+        extensionHost.panes.presentationInvalidator
+    }
+
+    var paneNavigationInvalidator: PaneRegistry.Invalidator {
+        extensionHost.panes.navigationInvalidator
+    }
+
+    func makePaneView(
+        paneID: UUID,
+        descriptor: PaneDescriptor,
+        isActive: Bool,
+        isMultiPane: Bool = false,
+        canGoBack: Bool = false,
+        canGoForward: Bool = false,
+        goBack: @escaping () -> Void = {},
+        goForward: @escaping () -> Void = {},
+        focus: @escaping () -> Void = {},
+        onHoverURL: @escaping (String?) -> Void = { _ in },
+        openSidebar: (() -> Void)? = nil
+    ) -> AnyView? {
         let rawContext = RawPaneContext(
             paneID: paneID,
             isActive: isActive,
+            isMultiPane: isMultiPane,
+            canGoBack: canGoBack,
+            canGoForward: canGoForward,
             updateTitle: { [weak self] title in
                 self?.updatePluginPane(paneID: paneID, title: title)
             },
+            updatePayloadJSON: { [weak self] payloadJSON in
+                self?.updatePluginPanePayload(paneID: paneID, payloadJSON: payloadJSON)
+            },
+            goBack: goBack,
+            goForward: goForward,
+            focus: focus,
+            close: { [weak self] in
+                self?.closePluginPane(paneID: paneID)
+            },
+            onHoverURL: onHoverURL,
+            openSidebar: openSidebar
+        )
+        return extensionHost.panes.makeView(descriptor: descriptor, rawContext: rawContext)
+    }
+
+    func makePaneLeadingToolbarView(
+        paneID: UUID,
+        descriptor: PaneDescriptor,
+        maxWidth: CGFloat,
+        focus: @escaping () -> Void = {}
+    ) -> AnyView? {
+        let rawContext = RawPaneContext(
+            paneID: paneID,
+            isActive: true,
+            updateTitle: { [weak self] title in
+                self?.updatePluginPane(paneID: paneID, title: title)
+            },
+            updatePayloadJSON: { [weak self] payloadJSON in
+                self?.updatePluginPanePayload(paneID: paneID, payloadJSON: payloadJSON)
+            },
+            focus: focus,
             close: { [weak self] in
                 self?.closePluginPane(paneID: paneID)
             }
         )
-        return extensionHost.panes.makeView(descriptor: descriptor, rawContext: rawContext)
+        return extensionHost.panes.makeLeadingToolbarView(
+            descriptor: descriptor,
+            rawContext: rawContext,
+            maxWidth: maxWidth
+        )
+    }
+
+    func paneHasLeadingToolbar(kind: String) -> Bool {
+        extensionHost.panes.hasLeadingToolbarView(kind: kind)
+    }
+
+    func paneCanGoBack(paneID: UUID, kind: String) -> Bool {
+        extensionHost.panes.canGoBack(paneID: paneID, kind: kind)
+    }
+
+    func paneCanGoForward(paneID: UUID, kind: String) -> Bool {
+        extensionHost.panes.canGoForward(paneID: paneID, kind: kind)
+    }
+
+    func paneGoBack(paneID: UUID, kind: String) -> Bool {
+        extensionHost.panes.goBack(paneID: paneID, kind: kind)
+    }
+
+    func paneGoForward(paneID: UUID, kind: String) -> Bool {
+        extensionHost.panes.goForward(paneID: paneID, kind: kind)
+    }
+
+    func paneCanFocusLocationBar(paneID: UUID, kind: String) -> Bool {
+        extensionHost.panes.canFocusLocationBar(paneID: paneID, kind: kind)
+    }
+
+    func paneFocusLocationBar(paneID: UUID, kind: String) -> Bool {
+        extensionHost.panes.focusLocationBar(paneID: paneID, kind: kind)
     }
 
     func panePresentation(paneID: UUID, descriptor: PaneDescriptor) -> PanePresentation {
@@ -778,6 +868,11 @@ final class SpitiPluginHost: ObservableObject {
     func updatePluginPane(paneID: UUID, title: String?) {
         let router = sceneRegistry.allEntries.first(where: { $0.ownsPane(paneID) }) ?? sceneRegistry.activeEntry
         router?.updatePluginPane(paneID, title)
+    }
+
+    func updatePluginPanePayload(paneID: UUID, payloadJSON: String) {
+        let router = sceneRegistry.allEntries.first(where: { $0.ownsPane(paneID) }) ?? sceneRegistry.activeEntry
+        router?.updatePluginPanePayload(paneID, payloadJSON)
     }
 
     func closePluginPane(paneID: UUID) {

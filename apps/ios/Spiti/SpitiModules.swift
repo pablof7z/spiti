@@ -1,4 +1,5 @@
 import Foundation
+import SpitiBrowserPlugin
 import SpitiExtensionPoints
 import SpitiMosaicoPlugin
 import SpitiPadPlugin
@@ -19,6 +20,7 @@ enum SpitiModules {
         padStoreProvider: @escaping @MainActor () -> (any PadStoreClient)? = { nil },
         mosaicoClientProvider: @escaping @MainActor (String) -> (any MosaicoBackendClient)? = { _ in nil }
     ) {
+        host.register(BrowserModule())
         host.register(MosaicoModule(makeClient: { mosaicoClientProvider(MosaicoModule.moduleID) }))
         host.register(PadModule(makeStore: padStoreProvider))
         #if targetEnvironment(macCatalyst) || os(macOS)

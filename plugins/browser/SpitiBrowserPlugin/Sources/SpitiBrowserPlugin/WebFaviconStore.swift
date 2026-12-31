@@ -2,35 +2,51 @@ import CryptoKit
 import Foundation
 import ImageIO
 import Observation
+#if canImport(UIKit)
 import UIKit
+#endif
 
-struct WebFaviconCandidate: Equatable, Hashable {
-    let url: URL
-    let rel: String
-    let mimeType: String
-    let sizes: String
+public struct WebFaviconCandidate: Equatable, Hashable, Sendable {
+    public let url: URL
+    public let rel: String
+    public let mimeType: String
+    public let sizes: String
+
+    public init(url: URL, rel: String, mimeType: String, sizes: String) {
+        self.url = url
+        self.rel = rel
+        self.mimeType = mimeType
+        self.sizes = sizes
+    }
 }
 
-struct ResolvedWebFavicon {
-    let image: UIImage
-    let cacheKey: String
+#if canImport(UIKit)
+public struct ResolvedWebFavicon {
+    public let image: UIImage
+    public let cacheKey: String
+
+    public init(image: UIImage, cacheKey: String) {
+        self.image = image
+        self.cacheKey = cacheKey
+    }
 }
+#endif
 
 /// Fetches, decodes, and caches favicons for webpage tabs.
 ///
+/// Owned by `ExtensionHost.processResources` — zero global static mutable state.
 /// Lookup is synchronous from an in-memory cache so tab strip renders never block.
-/// Cache misses asynchronously check the on-disk cache and fall back to `<origin>/favicon.ico`,
-/// while live `WebPaneSession` instances also report `<link rel="...icon...">` candidates from the DOM.
 @MainActor
 @Observable
-final class WebFaviconStore {
-    static let shared = WebFaviconStore()
-
+public final class WebFaviconStore {
     /// Incremented whenever a new or updated favicon becomes available in memory.
-    private(set) var revision: Int = 0
+    public private(set) var revision: Int = 0
+
+    /// Optional callback invoked whenever `revision` increments (used to invalidate `PaneRegistry.presentationInvalidator`).
+    @ObservationIgnored public var onRevisionChange: (@MainActor () -> Void)?
 
     /// Extracts `<link rel="...icon...">` candidates from the active document.
-    static let faviconDiscoveryScriptSource = """
+    public static let faviconDiscoveryScriptSource = """
     (function() {
       var links = document.querySelectorAll('link[rel]');
       var results = [];
@@ -55,7 +71,7 @@ final class WebFaviconStore {
     })();
     """
 
-    typealias DataFetcher = @Sendable (URL) async throws -> Data?
+    public typealias DataFetcher = @Sendable (URL) async throws -> Data?
 
     private static let maxFaviconBytes = 512 * 1024
     private static let maxCachedEntries = 256
@@ -63,28 +79,41 @@ final class WebFaviconStore {
 
     @ObservationIgnored private let fetcher: DataFetcher
     @ObservationIgnored private let diskCacheDirectory: URL?
+    #if canImport(UIKit)
     @ObservationIgnored private var originCache: [String: ResolvedWebFavicon] = [:]
     @ObservationIgnored private var pageCache: [String: ResolvedWebFavicon] = [:]
+    #endif
     @ObservationIgnored private var originAccessOrder: [String] = []
     @ObservationIgnored private var pageAccessOrder: [String] = []
     @ObservationIgnored private var inFlightOriginKeys: Set<String> = []
     @ObservationIgnored private var inFlightPageKeys: Set<String> = []
     @ObservationIgnored private var failedOriginLookups: [String: Date] = [:]
 
-    init(
-        fetcher: @escaping DataFetcher = WebFaviconStore.defaultDataFetcher,
+    public init(
+        fetcher: @escaping DataFetcher = { try await WebFaviconStore.defaultDataFetcher($0) },
         diskCacheDirectory: URL? = WebFaviconStore.defaultDiskCacheDirectory()
     ) {
         self.fetcher = fetcher
         self.diskCacheDirectory = diskCacheDirectory
     }
 
-    // MARK: - Public API
+    public func clearCache() {
+        #if canImport(UIKit)
+        originCache.removeAll()
+        pageCache.removeAll()
+        #endif
+        originAccessOrder.removeAll()
+        pageAccessOrder.removeAll()
+        inFlightOriginKeys.removeAll()
+        inFlightPageKeys.removeAll()
+        failedOriginLookups.removeAll()
+    }
 
+    #if canImport(UIKit)
     /// Returns a cached favicon for `url` if available in memory.
     /// Does not mutate observable state synchronously; on a miss, schedules a background load.
-    func favicon(for url: URL) -> ResolvedWebFavicon? {
-        guard !WorkspacePath.isBlankBrowserURL(url),
+    public func favicon(for url: URL) -> ResolvedWebFavicon? {
+        guard !BrowserURLUtils.isBlankURL(url),
               let originKey = Self.originKey(for: url) else {
             return nil
         }
@@ -100,8 +129,8 @@ final class WebFaviconStore {
     }
 
     /// Updates the favicon for a loaded page using `<link>` candidates extracted from its DOM.
-    func refreshFavicon(for pageURL: URL, discoveredCandidates: [WebFaviconCandidate]) {
-        guard !WorkspacePath.isBlankBrowserURL(pageURL),
+    public func refreshFavicon(for pageURL: URL, discoveredCandidates: [WebFaviconCandidate]) {
+        guard !BrowserURLUtils.isBlankURL(pageURL),
               let originKey = Self.originKey(for: pageURL) else {
             return
         }
@@ -130,9 +159,10 @@ final class WebFaviconStore {
             )
         }
     }
+    #endif
 
     /// Parses the raw array returned by `faviconDiscoveryScriptSource`.
-    nonisolated static func parseDiscoveryPayload(_ payload: Any?) -> [WebFaviconCandidate] {
+    public nonisolated static func parseDiscoveryPayload(_ payload: Any?) -> [WebFaviconCandidate] {
         guard let items = payload as? [[String: Any]] else { return [] }
         return items.compactMap { dict in
             guard let href = dict["href"] as? String,
@@ -148,7 +178,7 @@ final class WebFaviconStore {
 
     // MARK: - Keying & Candidate Ranking
 
-    nonisolated static func originKey(for url: URL) -> String? {
+    public nonisolated static func originKey(for url: URL) -> String? {
         guard let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
               let host = url.host?.lowercased(),
@@ -165,7 +195,7 @@ final class WebFaviconStore {
         return "\(scheme)://\(host)\(portSuffix)"
     }
 
-    nonisolated static func pageKey(for url: URL) -> String {
+    public nonisolated static func pageKey(for url: URL) -> String {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
             return url.absoluteString
         }
@@ -173,14 +203,12 @@ final class WebFaviconStore {
         return components.string ?? url.absoluteString
     }
 
-    nonisolated static func defaultFaviconURL(for pageURL: URL) -> URL? {
+    public nonisolated static func defaultFaviconURL(for pageURL: URL) -> URL? {
         guard let origin = originKey(for: pageURL) else { return nil }
         return URL(string: "\(origin)/favicon.ico")
     }
 
-    /// Orders discovered icon candidates for native `UIImage` decoding, skipping SVG-only entries
-    /// (which `CGImageSource` / `UIImage` do not decode) and appending `<origin>/favicon.ico` as fallback.
-    nonisolated static func rankedCandidateURLs(
+    public nonisolated static func rankedCandidateURLs(
         pageURL: URL,
         discovered: [WebFaviconCandidate]
     ) -> [URL] {
@@ -282,7 +310,7 @@ final class WebFaviconStore {
 
     // MARK: - Decoding
 
-    nonisolated static func decodeDataURL(_ url: URL) -> Data? {
+    public nonisolated static func decodeDataURL(_ url: URL) -> Data? {
         guard url.scheme?.lowercased() == "data" else { return nil }
         let raw = url.absoluteString
         guard let commaIndex = raw.firstIndex(of: ",") else { return nil }
@@ -295,9 +323,8 @@ final class WebFaviconStore {
         return payload.removingPercentEncoding?.data(using: .utf8)
     }
 
-    /// Decodes raster favicon data (PNG, ICO, JPEG, GIF, WebP) and normalizes it to a crisp,
-    /// bounded-size `UIImage`. For multi-frame `.ico` files, selects the sharpest frame >= 32px.
-    nonisolated static func decodeFaviconImage(from data: Data, maxPixelSize: Int = 64) -> UIImage? {
+    #if canImport(UIKit)
+    public nonisolated static func decodeFaviconImage(from data: Data, maxPixelSize: Int = 64) -> UIImage? {
         guard !data.isEmpty, data.count <= maxFaviconBytes else { return nil }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return nil
@@ -315,7 +342,6 @@ final class WebFaviconStore {
             let height = (props?[kCGImagePropertyPixelHeight] as? Int) ?? 0
             let dim = max(width, height)
             guard dim > 0 else { continue }
-            // Prefer the smallest frame that is >= 32px and <= targetPixels, otherwise largest available.
             let metric: Int
             if dim >= 32 && dim <= targetPixels {
                 metric = 10_000 - abs(dim - 32)
@@ -447,6 +473,7 @@ final class WebFaviconStore {
 
         if originChanged || pageChanged {
             revision &+= 1
+            onRevisionChange?()
         }
     }
 
@@ -457,23 +484,13 @@ final class WebFaviconStore {
     ) {
         order.removeAll { $0 == key }
         order.append(key)
-        while order.count > Self.maxCachedEntries {
-            let evicted = order.removeFirst()
-            dictionary.removeValue(forKey: evicted)
+        if order.count > Self.maxCachedEntries {
+            let overflow = order.count - Self.maxCachedEntries
+            for evicted in order.prefix(overflow) {
+                dictionary.removeValue(forKey: evicted)
+            }
+            order.removeFirst(overflow)
         }
-    }
-
-    // MARK: - Disk Cache
-
-    private nonisolated static func defaultDiskCacheDirectory() -> URL? {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("SpitiWebFavicons", isDirectory: true)
-    }
-
-    private nonisolated static func diskCacheURL(for originKey: String, in directory: URL) -> URL {
-        let digest = SHA256.hash(data: Data(originKey.utf8))
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return directory.appendingPathComponent("\(hex).png")
     }
 
     private func loadFromDisk(originKey: String) async -> UIImage? {
@@ -494,10 +511,24 @@ final class WebFaviconStore {
             try? pngData.write(to: fileURL, options: .atomic)
         }
     }
+    #endif
+
+    // MARK: - Disk Cache
+
+    public nonisolated static func defaultDiskCacheDirectory() -> URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("SpitiWebFavicons", isDirectory: true)
+    }
+
+    private nonisolated static func diskCacheURL(for originKey: String, in directory: URL) -> URL {
+        let digest = SHA256.hash(data: Data(originKey.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent("\(hex).png")
+    }
 
     // MARK: - Network Transport
 
-    nonisolated static func defaultDataFetcher(_ url: URL) async throws -> Data? {
+    public nonisolated static func defaultDataFetcher(_ url: URL) async throws -> Data? {
         var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
         request.setValue("image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)

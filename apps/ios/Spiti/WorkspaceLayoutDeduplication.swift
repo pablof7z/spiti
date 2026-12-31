@@ -13,7 +13,6 @@ extension WorkspaceLayoutController {
         return WorkspacePaneState(
             id: UUID(),
             selection: pane.selection,
-            webTitle: pane.webTitle,
             detailNavPath: pane.detailNavPath,
             history: pane.history,
             historyIndex: pane.historyIndex,
@@ -41,7 +40,6 @@ extension WorkspaceLayoutController {
             return WorkspacePaneState(
                 id: newID,
                 selection: pane.selection,
-                webTitle: pane.webTitle,
                 detailNavPath: pane.detailNavPath,
                 history: pane.history,
                 historyIndex: pane.historyIndex,

@@ -242,9 +242,6 @@ enum CommandOutputSchemas {
         case .note(let storagePath):
             let resolved = noteLogicalPathAndURI(forStoragePath: storagePath, store: store)
             return (resolved.path, resolved.uri)
-        case .web(let urlString):
-            let resolvedURL = WorkspacePath.webURL(from: urlString)?.absoluteString ?? urlString
-            return (nil, resolvedURL)
         case .empty, .newDraft, .search, .pluginPane, .pendingURI:
             return (nil, nil)
         }
