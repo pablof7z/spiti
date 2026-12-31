@@ -2027,3 +2027,31 @@ enum LauncherRanker {
         }
     }
 }
+
+extension WorkspaceLayoutScope {
+    /// Strips the active layout root prefix (and any additional drill-down scope prefix) from
+    /// quick-open / launcher / command-picker breadcrumbs.
+    func relativeBreadcrumbs(
+        from breadcrumbs: [QuickOpenBreadcrumb],
+        stripping additionalScopeBreadcrumbs: [QuickOpenBreadcrumb] = []
+    ) -> [QuickOpenBreadcrumb] {
+        var result = breadcrumbs
+        if let rootDir = rootDirectoryPath {
+            if let matchIndex = result.firstIndex(where: {
+                $0.directoryPath.caseInsensitiveCompare(rootDir) == .orderedSame
+            }) {
+                result = Array(result.dropFirst(matchIndex + 1))
+            }
+        }
+        if !additionalScopeBreadcrumbs.isEmpty {
+            let scopeDir = additionalScopeBreadcrumbs.last?.directoryPath
+            if let scopeDir,
+               let matchIndex = result.firstIndex(where: {
+                   $0.directoryPath.caseInsensitiveCompare(scopeDir) == .orderedSame
+               }) {
+                result = Array(result.dropFirst(matchIndex + 1))
+            }
+        }
+        return result
+    }
+}

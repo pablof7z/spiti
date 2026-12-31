@@ -39,7 +39,9 @@ on:
       - apps/backend/tests/**
       - apps/backend/deploy/**
       - apps/ios/Spiti/**
+      - apps/ios/SpitiCaptureKit/**
       - apps/ios/SpitiExtensionPoints/**
+      - apps/ios/SpitiKit/**
       - apps/ios/SpitiTests/**
       - apps/ios/SpitiUIReviewTests/**
       - apps/ios/DESIGN.md

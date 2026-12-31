@@ -1136,7 +1136,7 @@ enum MarkdownProseStyler {
         let mentions: [NSRange]
         let headingSourceRanges: [(range: NSRange, level: Int, delimiters: [NSRange])]
         let strongDelimiters: [MarkdownEditingProjection.Delimiters]
-        let fencedCodeBlocks: [SegmentedDocumentCodec.FencedCodeBlockDescriptor]
+        let fencedCodeBlocks: [MarkdownBlocks.FencedCodeBlockDescriptor]
     }
 
     private static let codeBodyParagraphStyle: NSParagraphStyle = {
@@ -1205,7 +1205,7 @@ enum MarkdownProseStyler {
         let hasSliceContextDefs = !prefixStr.isEmpty || !suffixStr.isEmpty
         let parseInput = hasSliceContextDefs ? (prefixStr + markdown + suffixStr) : markdown
         let prepared = MarkdownProseParser.prepare(parseInput)
-        let topLevelFencedBlocks = SegmentedDocumentCodec.fencedCodeBlocks(in: markdown)
+        let topLevelFencedBlocks = MarkdownBlocks.fencedCodeBlocks(in: markdown)
         var replacements: [MarkdownEditingProjection.Replacement] = []
         var delimiters: [MarkdownEditingProjection.Delimiters] = []
         var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
@@ -1227,7 +1227,7 @@ enum MarkdownProseStyler {
             }
         }
 
-        func applyFencedBlockStyling(_ block: SegmentedDocumentCodec.FencedCodeBlockDescriptor, blockID: Int) {
+        func applyFencedBlockStyling(_ block: MarkdownBlocks.FencedCodeBlockDescriptor, blockID: Int) {
             guard block.fullRange.length > 0, NSMaxRange(block.fullRange) <= source.length else { return }
             let isActive = activeSourceSelection.map { block.intersects(selection: $0) } ?? false
             let collapsesFences = !isActive && block.canCollapseFences

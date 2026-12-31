@@ -2821,7 +2821,7 @@ final class SegmentedEditorSession {
         }
         if case .prose(let lastID, let lastText) = parsed.blocks.last {
             let lastLen = (lastText as NSString).length
-            if let lastFence = SegmentedDocumentCodec.fencedCodeBlocks(in: lastText).last,
+            if let lastFence = MarkdownBlocks.fencedCodeBlocks(in: lastText).last,
                lastFence.isClosed,
                NSMaxRange(lastFence.fullRange) == lastLen {
                 let updated = lastText + "\n"

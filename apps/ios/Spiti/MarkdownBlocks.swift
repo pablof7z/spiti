@@ -282,18 +282,18 @@ enum MarkdownBlocks {
     static func parseItemLink(_ content: String) -> (label: String, target: String?, isExternal: Bool) {
         let trimmed = content.trimmingCharacters(in: .whitespaces)
 
-        if let mdLink = SegmentedDocumentCodec.parseExactMarkdownLink(trimmed) {
+        if let mdLink = parseExactMarkdownLink(trimmed) {
             if mdLink.href.lowercased().hasPrefix("household-member:") {
                 return (content, nil, false)
             }
             return (mdLink.title, mdLink.href, WorkspacePath.isExternalURL(mdLink.href))
         }
 
-        if let target = SegmentedDocumentCodec.parseExactBareFileLink(trimmed) {
+        if let target = parseExactBareFileLink(trimmed) {
             return (WorkspacePath.displayName(for: target), target, false)
         }
 
-        if let wiki = SegmentedDocumentCodec.parseExactWikilink(trimmed) {
+        if let wiki = parseExactWikilink(trimmed) {
             let rawTarget = wiki.target
                 .split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first
                 .map(String.init)?
@@ -749,5 +749,225 @@ extension MarkdownBlocks {
             return text.replacingCharacters(in: NSRange(location: targetStart, length: end - targetStart), with: branch + separator + crossedText)
         }
         return text.replacingCharacters(in: NSRange(location: start, length: after - start), with: "")
+    }
+
+    // MARK: - Pure Link & Fenced Code Block Syntax Helpers
+
+    static func parseExactBareFileLink(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("["), trimmed.hasSuffix("]"), !trimmed.hasPrefix("[[") else { return nil }
+        let inner = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        guard !inner.isEmpty, !inner.contains("["), !inner.contains("]"),
+              inner.lowercased().hasSuffix(".md") else { return nil }
+        return inner
+    }
+
+    private static let exactWikilinkRegex = try! NSRegularExpression(pattern: #"^\\?\[\\?\[([^\[\]\r\n]+?)\\?\]\\?\]$"#)
+
+    static func parseExactWikilink(_ text: String) -> (target: String, label: String?)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ns = trimmed as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        guard let match = exactWikilinkRegex.firstMatch(in: trimmed, range: range) else { return nil }
+        let inner = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !inner.isEmpty, !inner.contains("["), !inner.contains("]") else { return nil }
+        if let bar = inner.firstIndex(of: "|") {
+            let target = String(inner[..<bar]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = String(inner[inner.index(after: bar)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !target.isEmpty, !target.contains(":") else { return nil }
+            return (target, label.isEmpty ? nil : label)
+        }
+        guard !inner.contains(":") else { return nil }
+        return (inner, nil)
+    }
+
+    static func parseExactMarkdownLink(_ text: String) -> (title: String, href: String)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("["),
+              trimmed.hasSuffix(")"),
+              let mid = trimmed.range(of: "](") else {
+            return nil
+        }
+        let title = String(trimmed[trimmed.index(after: trimmed.startIndex)..<mid.lowerBound])
+        let href = String(trimmed[mid.upperBound..<trimmed.index(before: trimmed.endIndex)])
+        guard !title.isEmpty, !href.isEmpty, !title.contains("]"), !title.contains("[") else { return nil }
+        // Verify balanced parentheses inside href so `[A](a) and [B](b)` or `[A](a) (note)` are rejected.
+        var depth = 0
+        for ch in href {
+            if ch == "(" {
+                depth += 1
+            } else if ch == ")" {
+                depth -= 1
+                if depth < 0 { return nil }
+            }
+        }
+        guard depth == 0 else { return nil }
+        return (title, href)
+    }
+
+    /// Parsed CommonMark fenced code block descriptor with strictly disjoint fence/body UTF-16 ranges.
+    struct FencedCodeBlockDescriptor: Equatable {
+        let fullRange: NSRange
+        let openingFenceRange: NSRange
+        let openingLineEndRange: NSRange
+        let bodyRange: NSRange
+        let closingFenceRange: NSRange?
+        let closingCollapseRange: NSRange?
+        let fenceCharacter: Character
+        let fenceLength: Int
+        let leadingIndent: String
+        let containerPrefix: String?
+        let language: String?
+
+        var isClosed: Bool { closingFenceRange != nil }
+        var canCollapseFences: Bool { isClosed && bodyRange.length > 0 && containerPrefix == nil }
+
+        func contains(offset: Int) -> Bool {
+            offset >= fullRange.location && offset <= NSMaxRange(fullRange)
+        }
+
+        func intersects(selection: NSRange) -> Bool {
+            if selection.length == 0 {
+                return contains(offset: selection.location)
+            }
+            return NSIntersectionRange(selection, fullRange).length > 0
+        }
+
+        func shifted(by delta: Int) -> FencedCodeBlockDescriptor {
+            FencedCodeBlockDescriptor(
+                fullRange: NSRange(location: fullRange.location + delta, length: fullRange.length),
+                openingFenceRange: NSRange(location: openingFenceRange.location + delta, length: openingFenceRange.length),
+                openingLineEndRange: NSRange(location: openingLineEndRange.location + delta, length: openingLineEndRange.length),
+                bodyRange: NSRange(location: bodyRange.location + delta, length: bodyRange.length),
+                closingFenceRange: closingFenceRange.map { NSRange(location: $0.location + delta, length: $0.length) },
+                closingCollapseRange: closingCollapseRange.map { NSRange(location: $0.location + delta, length: $0.length) },
+                fenceCharacter: fenceCharacter,
+                fenceLength: fenceLength,
+                leadingIndent: leadingIndent,
+                containerPrefix: containerPrefix,
+                language: language
+            )
+        }
+    }
+
+    /// Parses a single line as a CommonMark opening fence (`0...3` leading spaces, `>= 3` backticks or tildes).
+    static func parseOpeningFenceLine(_ line: String) -> (marker: Character, count: Int, leadingIndent: String, language: String?)? {
+        let leadingSpaces = line.prefix(while: { $0 == " " }).count
+        guard leadingSpaces <= 3 else { return nil }
+        let rest = line.dropFirst(leadingSpaces)
+        guard let first = rest.first, first == "`" || first == "~" else { return nil }
+        let count = rest.prefix(while: { $0 == first }).count
+        guard count >= 3 else { return nil }
+        let info = rest.dropFirst(count)
+        if first == "`", info.contains("`") { return nil }
+        let trimmedInfo = info.trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstToken = trimmedInfo.prefix { !$0.isWhitespace }
+        let language = firstToken.isEmpty ? nil : String(firstToken)
+        return (first, count, String(repeating: " ", count: leadingSpaces), language)
+    }
+
+    static func isClosingFenceLine(_ line: String, marker: Character, minCount: Int) -> Bool {
+        let leadingSpaces = line.prefix(while: { $0 == " " }).count
+        guard leadingSpaces <= 3 else { return false }
+        let rest = line.dropFirst(leadingSpaces)
+        guard rest.first == marker else { return false }
+        let count = rest.prefix(while: { $0 == marker }).count
+        guard count >= minCount else { return false }
+        return rest.dropFirst(count).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Returns CommonMark-compliant fenced code block descriptors in a Markdown fragment.
+    static func fencedCodeBlocks(in text: String) -> [FencedCodeBlockDescriptor] {
+        guard !text.isEmpty else { return [] }
+        let lines = text.components(separatedBy: "\n")
+        var descriptors: [FencedCodeBlockDescriptor] = []
+        var active: (
+            marker: Character,
+            count: Int,
+            leadingIndent: String,
+            language: String?,
+            openStart: Int,
+            openLen: Int,
+            openLineEnd: Int
+        )? = nil
+        var offset = 0
+
+        for (idx, rawLine) in lines.enumerated() {
+            let hasCR = rawLine.hasSuffix("\r")
+            let line = hasCR ? String(rawLine.dropLast()) : rawLine
+            let lineLen = line.utf16.count
+            let rawLineLen = rawLine.utf16.count
+            let hasNewline = idx < lines.count - 1
+            let lineBreakLen = (hasCR ? 1 : 0) + (hasNewline ? 1 : 0)
+            let lineEnd = offset + rawLineLen + (hasNewline ? 1 : 0)
+
+            if let fence = active {
+                if isClosingFenceLine(line, marker: fence.marker, minCount: fence.count) {
+                    let bodyStart = fence.openLineEnd
+                    // Exclude the line break (`\n` or `\r\n`) immediately preceding the closing fence.
+                    var precedingBreakLen = 0
+                    if offset > bodyStart {
+                        let nsText = text as NSString
+                        if offset >= 2 && nsText.character(at: offset - 1) == 10 && nsText.character(at: offset - 2) == 13 {
+                            precedingBreakLen = 2
+                        } else if nsText.character(at: offset - 1) == 10 {
+                            precedingBreakLen = 1
+                        }
+                    }
+                    let bodyEnd = max(bodyStart, offset - precedingBreakLen)
+                    let bodyLen = max(0, bodyEnd - bodyStart)
+                    let openRange = NSRange(location: fence.openStart, length: fence.openLen)
+                    let openEndRange = NSRange(location: fence.openStart, length: fence.openLineEnd - fence.openStart)
+                    let bodyRange = NSRange(location: bodyStart, length: bodyLen)
+                    let closeRange = NSRange(location: offset, length: lineLen)
+                    let closeCollapseRange: NSRange? = bodyLen > 0
+                        ? NSRange(location: max(bodyStart, offset - precedingBreakLen), length: lineLen + precedingBreakLen)
+                        : nil
+                    let fullRange = NSRange(location: fence.openStart, length: (offset + lineLen) - fence.openStart)
+                    descriptors.append(FencedCodeBlockDescriptor(
+                        fullRange: fullRange,
+                        openingFenceRange: openRange,
+                        openingLineEndRange: openEndRange,
+                        bodyRange: bodyRange,
+                        closingFenceRange: closeRange,
+                        closingCollapseRange: closeCollapseRange,
+                        fenceCharacter: fence.marker,
+                        fenceLength: fence.count,
+                        leadingIndent: fence.leadingIndent,
+                        containerPrefix: nil,
+                        language: fence.language
+                    ))
+                    active = nil
+                }
+            } else if let opened = parseOpeningFenceLine(line) {
+                let openLineEnd = offset + lineLen + lineBreakLen
+                active = (opened.marker, opened.count, opened.leadingIndent, opened.language, offset, lineLen, openLineEnd)
+            }
+            offset = lineEnd
+        }
+
+        if let fence = active {
+            let bodyStart = min(fence.openLineEnd, offset)
+            let bodyLen = max(0, offset - bodyStart)
+            descriptors.append(FencedCodeBlockDescriptor(
+                fullRange: NSRange(location: fence.openStart, length: offset - fence.openStart),
+                openingFenceRange: NSRange(location: fence.openStart, length: fence.openLen),
+                openingLineEndRange: NSRange(location: fence.openStart, length: fence.openLineEnd - fence.openStart),
+                bodyRange: NSRange(location: bodyStart, length: bodyLen),
+                closingFenceRange: nil,
+                closingCollapseRange: nil,
+                fenceCharacter: fence.marker,
+                fenceLength: fence.count,
+                leadingIndent: fence.leadingIndent,
+                containerPrefix: nil,
+                language: fence.language
+            ))
+        }
+        return descriptors
+    }
+
+    /// Returns UTF-16 source ranges of fenced code blocks (` ``` ` / `~~~`) in a Markdown fragment.
+    static func fencedCodeRanges(in text: String) -> [NSRange] {
+        fencedCodeBlocks(in: text).map(\.fullRange)
     }
 }

@@ -281,3 +281,23 @@ extension EnvironmentValues {
         set { self[ActiveEditorTargetKey.self] = newValue }
     }
 }
+
+extension CommandID {
+    static func editorAction(for commandID: String) -> EditorCommandAction? {
+        switch normalize(commandID) {
+        case editorToggleBold: return .toggleBold
+        case editorToggleBullet: return .toggleBullet
+        case editorToggleChecklist: return .toggleChecklist
+        case editorHeading1: return .heading(.h1)
+        case editorHeading2: return .heading(.h2)
+        case editorHeading3: return .heading(.h3)
+        case editorBody: return .heading(.body)
+        case editorCreatePage: return .createPageFromSelection
+        case editorAttachPhoto: return .attach(.photoLibrary)
+        case editorTakePhoto: return .attach(.takePhoto)
+        case editorRecordVoiceNote: return .attach(.recordVoiceNote)
+        case editorChooseFile: return .attach(.chooseFile)
+        default: return nil
+        }
+    }
+}

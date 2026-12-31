@@ -2,7 +2,6 @@
 import Foundation
 import SpitiHost
 import SpitiExtensionPoints
-import UIKit
 
 struct MacAppRunCommand: Equatable, Sendable {
     let id: String

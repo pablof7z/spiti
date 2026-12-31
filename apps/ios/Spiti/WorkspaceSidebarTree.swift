@@ -1505,3 +1505,56 @@ struct WorkspaceSidebarHoistState: Equatable {
         }
     }
 }
+
+extension WorkspaceLayoutScope {
+    /// Single authoritative parent-breadcrumb trimmer shared by Mac breadcrumbs and iOS/iPad
+    /// back-button hierarchy menus. When a custom layout root is active, omits the layout root
+    /// and every ancestor above it so `/path1/path2/path3/path4` displays as `path3 > path4`.
+    func relativeParents(
+        from parents: [WorkspaceHierarchyItem],
+        currentPath: String?,
+        hoistRootPath: String? = nil,
+        pathCatalog: LogicalPathCatalog? = nil
+    ) -> [WorkspaceHierarchyItem] {
+        if let hoistRootPath, !hoistRootPath.isEmpty {
+            if let currentPath, currentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame {
+                return []
+            }
+            if let matchIndex = parents.firstIndex(where: { parent in
+                if case .note(let parentPath) = parent.target {
+                    return parentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame
+                }
+                return false
+            }) {
+                return Array(parents[matchIndex...])
+            }
+        }
+
+        guard let normalizedRoot = rootPath?.lowercased() else {
+            return parents
+        }
+
+        func matchesLayoutRoot(_ storagePath: String) -> Bool {
+            let logical: String
+            if let pathCatalog {
+                logical = CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: storagePath)).rawValue
+            } else {
+                logical = CanonicalLogicalPath(storagePath).rawValue
+            }
+            return logical.lowercased() == normalizedRoot
+        }
+
+        if let currentPath, matchesLayoutRoot(currentPath) {
+            return []
+        }
+        if let matchIndex = parents.firstIndex(where: { parent in
+            if case .note(let parentPath) = parent.target {
+                return matchesLayoutRoot(parentPath)
+            }
+            return false
+        }) {
+            return Array(parents.dropFirst(matchIndex + 1))
+        }
+        return parents
+    }
+}

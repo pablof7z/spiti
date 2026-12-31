@@ -11,8 +11,8 @@ enum CodeBlockEditEngine {
     static func enclosingBlock(
         at offset: Int,
         in source: String
-    ) -> SegmentedDocumentCodec.FencedCodeBlockDescriptor? {
-        SegmentedDocumentCodec.fencedCodeBlocks(in: source).first { $0.contains(offset: offset) }
+    ) -> MarkdownBlocks.FencedCodeBlockDescriptor? {
+        MarkdownBlocks.fencedCodeBlocks(in: source).first { $0.contains(offset: offset) }
     }
 
     /// Handles typing the 3rd backtick (`` ` ``) or tilde (`~`) at the start of a line (Obsidian style):
@@ -58,12 +58,12 @@ enum CodeBlockEditEngine {
 
         let lineRange = currentLineRange(in: ns, at: selection.location)
         let lineText = ns.substring(with: lineRange)
-        let blocks = SegmentedDocumentCodec.fencedCodeBlocks(in: source)
+        let blocks = MarkdownBlocks.fencedCodeBlocks(in: source)
 
         // 1. Check if cursor is at the end of a valid opening fence line (auto-close fence).
         if selection.length == 0,
            selection.location == NSMaxRange(lineRange),
-           let opened = SegmentedDocumentCodec.parseOpeningFenceLine(lineText) {
+           let opened = MarkdownBlocks.parseOpeningFenceLine(lineText) {
             // Check whether this line is the opening fence of an *unclosed* block (not a closing fence
             // of a prior block and not an already-closed block).
             let matchingBlock = blocks.first { $0.openingFenceRange == lineRange }
@@ -287,7 +287,7 @@ enum CodeBlockEditEngine {
         guard selection.length == 0 else { return nil }
         let ns = source as NSString
         guard selection.location >= 0, selection.location <= ns.length else { return nil }
-        guard let block = SegmentedDocumentCodec.fencedCodeBlocks(in: source).last,
+        guard let block = MarkdownBlocks.fencedCodeBlocks(in: source).last,
               block.isClosed,
               let closeRange = block.closingFenceRange,
               NSMaxRange(block.fullRange) == ns.length,
@@ -328,7 +328,7 @@ enum CodeBlockEditEngine {
 
     private static func isInBody(
         offset: Int,
-        block: SegmentedDocumentCodec.FencedCodeBlockDescriptor
+        block: MarkdownBlocks.FencedCodeBlockDescriptor
     ) -> Bool {
         if offset >= block.bodyRange.location && offset <= NSMaxRange(block.bodyRange) {
             return true
@@ -347,7 +347,7 @@ enum CodeBlockEditEngine {
 
     private static func detectIndentUnit(
         in ns: NSString,
-        block: SegmentedDocumentCodec.FencedCodeBlockDescriptor,
+        block: MarkdownBlocks.FencedCodeBlockDescriptor,
         currentLine: String
     ) -> String {
         if currentLine.hasPrefix("\t") { return "\t" }
@@ -379,7 +379,7 @@ enum CodeBlockEditEngine {
     /// Conversely, if the remainder leaves `openingBlock`'s closing fence unmatched (e.g. an already-closed
     /// 4-backtick block wrapping a 3-backtick example), `openingBlock` is genuinely closed.
     private static func closingFenceBelongsToLowerBlock(
-        openingBlock: SegmentedDocumentCodec.FencedCodeBlockDescriptor,
+        openingBlock: MarkdownBlocks.FencedCodeBlockDescriptor,
         in source: String
     ) -> Bool {
         guard let grabbedClose = openingBlock.closingFenceRange else { return false }
@@ -387,7 +387,7 @@ enum CodeBlockEditEngine {
         let afterOpenOffset = openingBlock.openingLineEndRange.location + openingBlock.openingLineEndRange.length
         guard afterOpenOffset <= ns.length else { return false }
         let remainder = ns.substring(from: afterOpenOffset)
-        let remainderBlocks = SegmentedDocumentCodec.fencedCodeBlocks(in: remainder)
+        let remainderBlocks = MarkdownBlocks.fencedCodeBlocks(in: remainder)
         let relativeCloseLoc = grabbedClose.location - afterOpenOffset
         return remainderBlocks.contains { lower in
             guard lower.isClosed else { return false }

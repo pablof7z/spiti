@@ -405,6 +405,9 @@ struct SpitiApp: App {
 
     init() {
         TzamiProbe.shared.installIfEnabled()
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+        SpitiAppPreferences.reviewPreferencesProvider = { SpitiReviewFixtures.reviewPreferences() }
+        #endif
         let dir = Self.resolvedStorageDirectory()
         let prefs = SpitiAppPreferences.resolve()
         var sharingEnabled = !SpitiAppPreferences.isRunningUnitTestHost

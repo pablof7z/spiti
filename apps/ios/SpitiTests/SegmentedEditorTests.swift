@@ -1084,13 +1084,13 @@ final class SegmentedEditorTests: XCTestCase {
 
     func testFencedCodeDescriptorDisjointRangesAndFourSpaceIndentedNotFenced() {
         let emptyBlock = "```json\n```"
-        let blocks = SegmentedDocumentCodec.fencedCodeBlocks(in: emptyBlock)
+        let blocks = MarkdownBlocks.fencedCodeBlocks(in: emptyBlock)
         XCTAssertEqual(blocks.count, 1)
         XCTAssertEqual(NSIntersectionRange(blocks[0].openingFenceRange, blocks[0].closingFenceRange!).length, 0)
         XCTAssertFalse(blocks[0].canCollapseFences)
 
         let indented = "    ```json\n    {\"a\": 1}\n    ```"
-        XCTAssertTrue(SegmentedDocumentCodec.fencedCodeBlocks(in: indented).isEmpty)
+        XCTAssertTrue(MarkdownBlocks.fencedCodeBlocks(in: indented).isEmpty)
     }
 
     @MainActor

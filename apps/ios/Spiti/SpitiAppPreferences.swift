@@ -28,6 +28,10 @@ extension ProcessInfo {
 
 @MainActor
 enum SpitiAppPreferences {
+    /// Optional app-layer hook for UI review fixture preferences so `SpitiAppPreferences`
+    /// stays decoupled from debug review fixtures.
+    static var reviewPreferencesProvider: (() -> UserDefaults?)?
+
     static var isRunningUnitTestHost: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     }
@@ -45,11 +49,9 @@ enum SpitiAppPreferences {
            let defaults = UserDefaults(suiteName: "app.pfer.spiti.dev") {
             return defaults
         }
-        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
-        if let defaults = SpitiReviewFixtures.reviewPreferences() {
+        if let defaults = reviewPreferencesProvider?() {
             return defaults
         }
-        #endif
         return .standard
     }
 }

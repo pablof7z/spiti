@@ -677,7 +677,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         private var styledHashtags: [(range: NSRange, tag: String)] = []
         private var styledMentions: [NSRange] = []
-        private var fencedCodeBlocks: [SegmentedDocumentCodec.FencedCodeBlockDescriptor] = []
+        private var fencedCodeBlocks: [MarkdownBlocks.FencedCodeBlockDescriptor] = []
         private var activeCodeBlockIndex: Int?
         private var appliedCodeInputTraits = false
         private var lastReportedActiveState: SegmentedProseActiveState?
@@ -745,7 +745,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let hashtags: [(range: NSRange, tag: String)]
             let headings: [(range: NSRange, level: Int, delimiters: [NSRange])]
             let strongDelimiters: [MarkdownEditingProjection.Delimiters]
-            let fencedCodeBlocks: [SegmentedDocumentCodec.FencedCodeBlockDescriptor]
+            let fencedCodeBlocks: [MarkdownBlocks.FencedCodeBlockDescriptor]
         }
 
         func debugMetadataSnapshot() -> DebugMetadataSnapshot {
@@ -1696,7 +1696,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             case .page(_, let relativeLink, _):
                 insertion = "[[\(relativeLink)]] "
             case .member(let name, let reference):
-                let parsedLink = SegmentedDocumentCodec.parseExactMarkdownLink(reference)
+                let parsedLink = MarkdownBlocks.parseExactMarkdownLink(reference)
                 let href = parsedLink?.href ?? reference
                 insertion = "[@\(name)](\(href)) "
             }
@@ -1731,7 +1731,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         private func isInsideFencedCode(offset: Int, in markdown: String) -> Bool {
-            SegmentedDocumentCodec.fencedCodeBlocks(in: markdown).contains { $0.contains(offset: offset) }
+            MarkdownBlocks.fencedCodeBlocks(in: markdown).contains { $0.contains(offset: offset) }
         }
 
         private func reportActiveState() {
@@ -3120,7 +3120,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     if block.fullRange.location >= sourceEnd {
                         fencedCodeBlocks[i] = block.shifted(by: delta)
                     } else if block.bodyRange.location <= sourceStart && sourceEnd <= NSMaxRange(block.bodyRange) {
-                        fencedCodeBlocks[i] = SegmentedDocumentCodec.FencedCodeBlockDescriptor(
+                        fencedCodeBlocks[i] = MarkdownBlocks.FencedCodeBlockDescriptor(
                             fullRange: NSRange(location: block.fullRange.location, length: block.fullRange.length + delta),
                             openingFenceRange: block.openingFenceRange,
                             openingLineEndRange: block.openingLineEndRange,
@@ -3746,7 +3746,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 }
                 let lineRange = currentLineRange(in: ns, at: sel.location)
                 let line = ns.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
-                if let wiki = SegmentedDocumentCodec.parseExactWikilink(line) {
+                if let wiki = MarkdownBlocks.parseExactWikilink(line) {
                     tv.resignFirstResponder()
                     parent.onOpenLink(wiki.target)
                     parent.onCreatePageResult?(wiki.target)
