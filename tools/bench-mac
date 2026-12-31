@@ -45,20 +45,40 @@ TRIVIAL_ROOT_EXACT = frozenset({
     "UIApplicationMain",
     "UINSApplicationMain",
     "NSApplicationMain",
+    "_NSApplicationMainWithInfoDictionary",
+    "KitRendererCommon",
     "-[NSApplication run]",
+    "_DPSBlockUntilNextEventMatchingListInMode",
+    "ReceiveNextEventCommon",
+    "_BlockUntilNextEventMatchingListInMode",
     "_DPSNextEvent",
     "RunCurrentEventLoopInMode",
     "_CFRunLoopRunSpecificWithOptions",
     "__CFRunLoopRun",
     "__CFRunLoopServiceMachPort",
+    "_dispatch_main_queue_callback_4CF",
+    "_dispatch_main_queue_drain",
+    "_dispatch_client_callout",
+    "_dispatch_call_block_and_release",
+    "schedulerStepScheduledMainSectionContinue",
+    "_UIUpdateSequenceRunNext",
+    "__setupUpdateSequence_block_invoke_2",
 })
+
+TRIVIAL_ROOT_SUBSTRINGS = (
+    "App.main",
+    "runApp",
+    "nextEventMatchingMask",
+    "_nextEventMatchingEventMask",
+    "UC::DriverCore::continueProcessing",
+)
 
 
 def _is_trivial_root_frame(cleaned_sym: str) -> bool:
     base = re.split(r"\s+\(in\s+", cleaned_sym, maxsplit=1)[0].strip()
     if base in TRIVIAL_ROOT_EXACT:
         return True
-    return "App.main" in base or "runApp" in base
+    return any(token in base for token in TRIVIAL_ROOT_SUBSTRINGS)
 
 
 def print_sample_hotspots(evidence_dir: Path) -> None:
@@ -103,6 +123,12 @@ def print_sample_hotspots(evidence_dir: Path) -> None:
             idle_skip_indent = None
 
         if "__CFRunLoopServiceMachPort" in text:
+            while stack and stack[-1]["indent"] >= indent:
+                stack.pop()
+            for anc in stack:
+                anc["count"] = max(0, anc["count"] - count)
+            for anc in stack[:-1]:
+                anc["child_sum"] = max(0, anc["child_sum"] - count)
             idle_skip_indent = indent
             continue
 
@@ -135,6 +161,8 @@ def print_sample_hotspots(evidence_dir: Path) -> None:
         for sym in list(seen_symbol_indents):
             if indent <= seen_symbol_indents[sym]:
                 del seen_symbol_indents[sym]
+        if node["count"] <= 0:
+            continue
         text = node["text"]
         sym = _clean_symbol(text)
         if sym not in seen_symbol_indents:
@@ -158,7 +186,7 @@ def print_sample_hotspots(evidence_dir: Path) -> None:
 
     if all_inclusive:
         print("\n=== Top Main-Thread Active All-Library Inclusive Frames ===", flush=True)
-        for sym, cnt in sorted(all_inclusive.items(), key=lambda kv: (-kv[1], kv[0]))[:15]:
+        for sym, cnt in sorted(all_inclusive.items(), key=lambda kv: (-kv[1], kv[0]))[:20]:
             pct = cnt * 100.0 / denom
             print(f"  {cnt:5d} ({pct:5.1f}%)  {sym}", flush=True)
 

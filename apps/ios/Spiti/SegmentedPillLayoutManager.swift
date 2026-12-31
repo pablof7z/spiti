@@ -25,13 +25,28 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         let metrics: InlinePillMetrics
     }
 
+    private struct CachedPill {
+        var range: NSRange
+        let color: UIColor
+        let font: UIFont
+        let lineSpacing: CGFloat
+        let hasLeadingIcon: Bool
+        let precededByWhitespace: Bool
+        let metrics: InlinePillMetrics
+    }
+
+    private struct PillSurfaceCacheKey: Hashable {
+        let colorID: ObjectIdentifier
+        let isHovered: Bool
+    }
+
     weak var ownerTextView: UITextView?
     private(set) var sideTableDecorations: [SideTableDecoration] = []
     private var _hoveredPillRange: NSRange?
     private var cachedCodeBlocks: [(info: CodeBlockSurfaceInfo, range: NSRange)] = []
     private var cachedBlockquoteRanges: [NSRange] = []
     private var cachedThematicBreakRanges: [NSRange] = []
-    private var cachedPills: [(range: NSRange, color: UIColor)] = []
+    private var cachedPills: [CachedPill] = []
     private var backgroundCacheDirty = true
     private var cachedStorageID: ObjectIdentifier?
 
@@ -115,7 +130,10 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
             }
         }
         for i in cachedPills.indices {
-            if !shiftCachedRange(&cachedPills[i].range, editStart: editStart, oldEditEnd: oldEditEnd, delta: delta) {
+            // Invalidate if the edit touched the character immediately before the pill,
+            // because `precededByWhitespace` may have changed.
+            if cachedPills[i].range.location == oldEditEnd ||
+                !shiftCachedRange(&cachedPills[i].range, editStart: editStart, oldEditEnd: oldEditEnd, delta: delta) {
                 backgroundCacheDirty = true
                 return
             }
@@ -166,6 +184,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
             }
         }
 
+        let nsString = storage.string as NSString
         storage.enumerateAttribute(.segmentedPillColor, in: fullRange, options: []) { value, range, _ in
             guard let color = value as? UIColor else { return }
             if let lastIdx = cachedPills.indices.last,
@@ -173,7 +192,29 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
                cachedPills[lastIdx].color == color {
                 cachedPills[lastIdx].range.length += range.length
             } else {
-                cachedPills.append((range, color))
+                let font = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont)
+                    ?? UIFont.preferredFont(forTextStyle: .body)
+                let paragraphStyle = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+                let lineSpacing = paragraphStyle?.lineSpacing ?? 0
+                let hasLeadingIcon = storage.attribute(.attachment, at: range.location, effectiveRange: nil) is InlineLinkIconAttachment
+                let precededByWhitespace: Bool = {
+                    guard range.location > 0 else { return false }
+                    let prevUnit = nsString.character(at: range.location - 1)
+                    guard let scalar = UnicodeScalar(prevUnit) else { return false }
+                    return CharacterSet.whitespaces.contains(scalar)
+                }()
+                let metrics = InlinePillMetrics(font: font, hasLeadingIcon: hasLeadingIcon)
+                cachedPills.append(
+                    CachedPill(
+                        range: range,
+                        color: color,
+                        font: font,
+                        lineSpacing: lineSpacing,
+                        hasLeadingIcon: hasLeadingIcon,
+                        precededByWhitespace: precededByWhitespace,
+                        metrics: metrics
+                    )
+                )
             }
         }
     }
@@ -238,8 +279,6 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
               fullRange.location >= 0,
               NSMaxRange(fullRange) <= storage.length,
               fullRange.length > 0 else { return [] }
-        let pillGlyphRange = glyphRange(forCharacterRange: fullRange, actualCharacterRange: nil)
-        guard pillGlyphRange.location != NSNotFound, pillGlyphRange.length > 0 else { return [] }
 
         let font = (storage.attribute(.font, at: fullRange.location, effectiveRange: nil) as? UIFont)
             ?? UIFont.preferredFont(forTextStyle: .body)
@@ -253,6 +292,38 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
             return CharacterSet.whitespaces.contains(scalar)
         }()
         let metrics = InlinePillMetrics(font: font, hasLeadingIcon: hasLeadingIcon)
+
+        return pillFragments(
+            forCharacterRange: fullRange,
+            lineSpacing: lineSpacing,
+            precededByWhitespace: precededByWhitespace,
+            metrics: metrics,
+            at: origin
+        )
+    }
+
+    private func pillFragments(
+        for cachedPill: CachedPill,
+        at origin: CGPoint
+    ) -> [PillFragmentGeometry] {
+        pillFragments(
+            forCharacterRange: cachedPill.range,
+            lineSpacing: cachedPill.lineSpacing,
+            precededByWhitespace: cachedPill.precededByWhitespace,
+            metrics: cachedPill.metrics,
+            at: origin
+        )
+    }
+
+    private func pillFragments(
+        forCharacterRange fullRange: NSRange,
+        lineSpacing: CGFloat,
+        precededByWhitespace: Bool,
+        metrics: InlinePillMetrics,
+        at origin: CGPoint
+    ) -> [PillFragmentGeometry] {
+        let pillGlyphRange = glyphRange(forCharacterRange: fullRange, actualCharacterRange: nil)
+        guard pillGlyphRange.location != NSNotFound, pillGlyphRange.length > 0 else { return [] }
 
         var rawFragments: [(glyphRect: CGRect, baselineY: CGFloat, lineOriginX: CGFloat)] = []
         enumerateLineFragments(forGlyphRange: pillGlyphRange) { lineRect, _, textContainer, lineGlyphRange, _ in
@@ -485,35 +556,71 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
     }
 
     private func drawInlinePills(
-        _ pills: ArraySlice<(range: NSRange, color: UIColor)>,
+        _ pills: ArraySlice<CachedPill>,
         traits: UITraitCollection,
         at origin: CGPoint
     ) {
-        for (fullRange, color) in pills {
-            let isHovered = _hoveredPillRange.map { NSIntersectionRange($0, fullRange).length > 0 } ?? false
-            let surface = InlinePillSurface.resolve(
-                accentColor: color,
-                traitCollection: traits,
-                isHovered: isHovered
-            )
-            let fragments = pillFragments(forFullCharacterRange: fullRange, at: origin)
-            for fragment in fragments {
-                let fillPath = fragment.metrics.fillPath(
-                    in: fragment.rect,
-                    isFirstFragment: fragment.isFirstFragment,
-                    isLastFragment: fragment.isLastFragment
-                )
-                surface.fillColor.setFill()
-                fillPath.fill()
+        let ctx = UIGraphicsGetCurrentContext()
+        ctx?.saveGState()
+        defer { ctx?.restoreGState() }
 
-                let strokePath = fragment.metrics.strokePath(
-                    in: fragment.rect,
-                    strokeWidth: surface.strokeWidth,
-                    isFirstFragment: fragment.isFirstFragment,
-                    isLastFragment: fragment.isLastFragment
+        var surfaceCache: [PillSurfaceCacheKey: InlinePillSurface] = [:]
+        var appliedSurfaceKey: PillSurfaceCacheKey?
+
+        for pill in pills {
+            let isHovered = _hoveredPillRange.map { NSIntersectionRange($0, pill.range).length > 0 } ?? false
+            let surfaceKey = PillSurfaceCacheKey(colorID: ObjectIdentifier(pill.color), isHovered: isHovered)
+            let surface: InlinePillSurface
+            if let cached = surfaceCache[surfaceKey] {
+                surface = cached
+            } else {
+                let resolved = InlinePillSurface.resolve(
+                    accentColor: pill.color,
+                    traitCollection: traits,
+                    isHovered: isHovered
                 )
-                surface.strokeColor.setStroke()
-                strokePath.stroke()
+                surfaceCache[surfaceKey] = resolved
+                surface = resolved
+            }
+
+            let fragments = pillFragments(for: pill, at: origin)
+            for fragment in fragments {
+                if let ctx, fragment.isFirstFragment && fragment.isLastFragment {
+                    guard fragment.rect.width > 0, fragment.rect.height > 0 else { continue }
+                    let radius = max(0, min(fragment.cornerRadius, fragment.rect.width / 2, fragment.rect.height / 2))
+                    let cgPath = CGPath(
+                        roundedRect: fragment.rect,
+                        cornerWidth: radius,
+                        cornerHeight: radius,
+                        transform: nil
+                    )
+                    if appliedSurfaceKey != surfaceKey {
+                        ctx.setFillColor(surface.fillColor.cgColor)
+                        ctx.setStrokeColor(surface.strokeColor.cgColor)
+                        ctx.setLineWidth(surface.strokeWidth)
+                        appliedSurfaceKey = surfaceKey
+                    }
+                    ctx.addPath(cgPath)
+                    ctx.drawPath(using: .fillStroke)
+                } else {
+                    let fillPath = fragment.metrics.fillPath(
+                        in: fragment.rect,
+                        isFirstFragment: fragment.isFirstFragment,
+                        isLastFragment: fragment.isLastFragment
+                    )
+                    surface.fillColor.setFill()
+                    fillPath.fill()
+
+                    let strokePath = fragment.metrics.strokePath(
+                        in: fragment.rect,
+                        strokeWidth: surface.strokeWidth,
+                        isFirstFragment: fragment.isFirstFragment,
+                        isLastFragment: fragment.isLastFragment
+                    )
+                    surface.strokeColor.setStroke()
+                    strokePath.stroke()
+                    appliedSurfaceKey = nil
+                }
             }
         }
     }
