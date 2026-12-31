@@ -2,6 +2,7 @@ package io.f7z.spiti.peer
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.f7z.spiti.domain.views.FontSizeSetting
 import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewEngineRuntime
 import kotlinx.coroutines.async
@@ -56,7 +57,9 @@ class MobilePeerExchangeTest {
         val edited = "# iPhone fixture\n\n- [x] Café and 🍋\n\nAndroid kept the Markdown.\n"
         val iPhoneAsset = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0xFF.toByte(), 0xD9.toByte())
         val androidAsset = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x02, 0xFF.toByte(), 0xD9.toByte())
-        val iPhoneSettings = Json.parseToJsonElement("""{"appearance":{"font_size":"s"},"exchange":"iphone"}""")
+        val iPhoneSettings = Json.parseToJsonElement(
+            """{"appearance":{"font_size":"${FontSizeSetting.SMALL.rawValue}"},"exchange":"iphone"}""",
+        )
         val androidSettings = """{"appearance":{"font_size":"xl"},"exchange":"android"}"""
 
         val workspace = Files.createTempDirectory(context.filesDir.toPath(), "mobile-exchange-").toFile()
