@@ -16,8 +16,8 @@ class MosaicoUIPluginTests {
     @Test
     fun syncLocalConfigPushesNostrRelayAndNsecToTypedClient() {
         val store = SpitiLocalStore()
-        store.setString(SpitiLocalStore.Keys.NOSTR_RELAY, "wss://relay.example")
-        store.setSecret(SpitiLocalStore.Keys.NOSTR_NSEC, "nsec1test")
+        store.set("wss://relay.example", SpitiLocalStore.Keys.NOSTR_RELAY)
+        store.setSecret("nsec1test", SpitiLocalStore.Keys.NOSTR_NSEC)
 
         var capturedRelay: String? = null
         var capturedNsec: String? = null

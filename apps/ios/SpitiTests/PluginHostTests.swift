@@ -747,50 +747,63 @@ final class PluginHostTests: XCTestCase {
         try store.notes.saveNote(path: storagePath, markdown: markdown)
         try store.reload()
 
-        func action(_ id: String, _ payload: SpitiExtensionPoints.CommandValue = .null) async throws -> SpitiExtensionPoints.CommandValue {
-            try await store.pluginHost.noteData.invokeNoteAction(
-                for: logicalPath, pluginID: "pad", actionID: id, payload: payload,
-                author: "Reviewer", role: "human", returning: SpitiExtensionPoints.CommandValue.self
-            )
-        }
-
+        let padStore = store.notes.padStore()
         let original = (markdown as NSString).range(of: "Launch plan")
-        let selection: SpitiExtensionPoints.CommandValue = .object([
-            "utf16_start": .int(Int64(original.location)),
-            "utf16_end": .int(Int64(NSMaxRange(original))),
-            "body_offset": .int(Int64(heading.utf16.count)),
-            "displayed_body": .string(body),
-        ])
-        let capture = try await action("capture-comment", selection)
-        let beforeSend = try await action("list")
-        XCTAssertEqual(beforeSend.objectValue?["threads"]?.arrayValue, [])
+        let captureReq = FfiPadCaptureCommentRequest(
+            binding: nil,
+            expectedDocument: nil,
+            utf16Start: UInt32(original.location),
+            utf16End: UInt32(NSMaxRange(original)),
+            bodyOffset: UInt32(heading.utf16.count),
+            displayedBody: body
+        )
+        let captured = try padStore.captureComment(
+            logicalPath: logicalPath,
+            request: captureReq,
+            author: "Reviewer",
+            role: "human"
+        )
+        let beforeSend = try padStore.listThreads(logicalPath: logicalPath, author: "Reviewer", role: "human")
+        XCTAssertTrue(beforeSend.isEmpty)
 
         let changed = heading + "An inserted sentence.\n\n" + body
         try store.notes.saveNote(path: storagePath, markdown: changed)
         try store.reload()
         do {
-            _ = try await action("capture-comment", selection)
+            _ = try padStore.captureComment(
+                logicalPath: logicalPath,
+                request: captureReq,
+                author: "Reviewer",
+                role: "human"
+            )
             XCTFail("An outdated selection cannot capture against different Markdown")
-        } catch FfiPluginError.InvalidAction {
+        } catch PadError.Rejected {
         }
 
-        let result = try await action("send-review", .object([
-            "entries": .array([]),
-            "comments": .array([.object([
-                "draft_id": .string("draft"),
-                "body": .string("A **staged** root"),
-                "capture": capture,
-            ])]),
-        ]))
-        let threadID = try XCTUnwrap(result.objectValue?["created"]?.objectValue?["draft"]?.stringValue)
-        let listed = try await action("list")
-        let threads = try XCTUnwrap(listed.objectValue?["threads"]?.arrayValue)
+        let committed = try padStore.commitReview(
+            logicalPath: logicalPath,
+            request: FfiPadCommitReviewRequest(
+                binding: captured.binding,
+                incarnation: captured.incarnation,
+                attempt: UUID().uuidString,
+                entries: [],
+                comments: [FfiPadReviewNewComment(
+                    draftId: "draft",
+                    body: "A **staged** root",
+                    capture: captured.capture
+                )]
+            ),
+            author: "Reviewer",
+            role: "human"
+        )
+        let threadID = try XCTUnwrap(committed.created["draft"])
+        let threads = try padStore.listThreads(logicalPath: logicalPath, author: "Reviewer", role: "human")
         XCTAssertEqual(threads.count, 1)
-        let thread = try XCTUnwrap(threads.first?.objectValue)
-        XCTAssertEqual(thread["id"]?.stringValue, threadID)
-        XCTAssertEqual(thread["messages"]?.arrayValue?.first?.objectValue?["body"]?.stringValue, "A **staged** root")
+        let thread = try XCTUnwrap(threads.first)
+        XCTAssertEqual(thread.id, threadID)
+        XCTAssertEqual(thread.messages.first?.body, "A **staged** root")
         let shifted = (changed as NSString).range(of: "Launch plan")
-        XCTAssertEqual(thread["resolved_anchor"]?.objectValue?["utf16_start"]?.intValue, Int64(shifted.location))
+        XCTAssertEqual(thread.resolvedAnchor.utf16Start, UInt32(shifted.location))
         XCTAssertEqual(store.markdown[storagePath], changed)
     }
 
@@ -3236,16 +3249,11 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(store.pluginHost.editorDecorationRevision(for: "/alpha"), alphaDecoRev0)
 
         // 2. Direct peer mosaico property write + reload must scope invalidation strictly to /alpha.
-        let mosaicoRes = try store.notes.invokePluginNoteAction(
+        try store.notes.mosaicoClient().setNoteAgent(
             logicalPath: "/alpha",
-            pluginId: "mosaico",
-            actionId: "set_agent",
-            payloadJson: #"{"agent":"scout-agy"}"#,
-            author: "CLI",
-            role: "agent",
-            invocationContextJson: nil
+            agent: "scout-agy",
+            author: "CLI"
         )
-        XCTAssertTrue(mosaicoRes.didMutate)
         try store.reload()
         XCTAssertGreaterThan(store.pluginHost.noteData.dataRevision(for: "/alpha"), alphaDataRev0)
         XCTAssertGreaterThan(store.pluginHost.noteData.documentRevision(for: "/alpha"), alphaDocRev0)
@@ -3263,16 +3271,15 @@ final class PluginHostTests: XCTestCase {
         let alphaDecoRev1 = store.pluginHost.editorDecorationRevision(for: "/alpha")
         let range = (alphaText as NSString).range(of: "Highlight target")
         XCTAssertNotEqual(range.location, NSNotFound)
-        let padRes = try store.notes.invokePluginNoteAction(
+        let padRes = try store.notes.padStore().createThread(
             logicalPath: "/alpha",
-            pluginId: "pad",
-            actionId: "create",
-            payloadJson: #"{"body":"Review this line.","utf16_start":\#(range.location),"utf16_end":\#(NSMaxRange(range))}"#,
+            utf16Start: UInt32(range.location),
+            utf16End: UInt32(NSMaxRange(range)),
+            body: "Review this line.",
             author: "CLI",
-            role: "agent",
-            invocationContextJson: nil
+            role: "agent"
         )
-        XCTAssertTrue(padRes.didMutate)
+        XCTAssertFalse(padRes.threadId.isEmpty)
 
         var decorations = store.pluginHost.editorDecorations(for: "/alpha")
         for _ in 0..<50 where decorations.isEmpty {
@@ -3342,12 +3349,7 @@ final class PluginHostTests: XCTestCase {
                 await notes.subscribeGroupPresenceChanges(observer: observer)
             }
             let pluginStream = notesPeerRevisionStream { observer in
-                try await notes.subscribePluginStream(
-                    pluginId: "mosaico",
-                    streamId: "session_roster",
-                    paramsJson: "",
-                    observer: observer
-                )
+                try await notes.mosaicoClient().subscribeRoster(observer: observer)
             }
 
             for stream in [syncStream, presenceStream, groupPresenceStream, pluginStream] {
@@ -3462,35 +3464,126 @@ private struct TestNoteDataAdapter {
             throw WorkspaceWriteError.saveFailed("Workspace unavailable")
         }
         let payloadData = try JSONEncoder().encode(payload)
-        let payloadJSON = String(decoding: payloadData, as: UTF8.self)
-        let contextJSON: String? = try invocationContext.map {
-            String(decoding: try JSONEncoder().encode($0), as: UTF8.self)
-        }
-        let res = try await BlockingFFIRunner.call {
-            try peer.invokePluginNoteAction(
-                logicalPath: logicalPath,
-                pluginId: pluginID,
-                actionId: actionID,
-                payloadJson: payloadJSON,
-                author: author,
-                role: role,
-                invocationContextJson: contextJSON
-            )
-        }
-        if res.didMutate, !res.journaled, let store = host.hostStore, store.notes === peer {
-            var targetStoragePaths = Set(res.updatedProperties.map(\.storagePath))
-            if let resolved = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) {
-                targetStoragePaths.insert(resolved)
-            }
-            if !targetStoragePaths.isEmpty {
-                store.applyPersistedPluginPropertyDelta(
-                    storagePaths: targetStoragePaths,
-                    updatedProperties: res.updatedProperties
+        let jsonObject = (try? JSONSerialization.jsonObject(with: payloadData)) as? [String: Any] ?? [:]
+
+        switch (pluginID, actionID) {
+        case ("mosaico", "set_agent"):
+            let agent = jsonObject["agent"] as? String
+            try await BlockingFFIRunner.call {
+                try peer.mosaicoClient().setNoteAgent(
+                    logicalPath: logicalPath,
+                    agent: agent,
+                    author: author
                 )
             }
-            host.notifyScopedNoteDataMutation(logicalPath: logicalPath, pluginID: pluginID)
+            if let store = host.hostStore, store.notes === peer {
+                let allProps = (try? peer.readAllPluginNoteProperties()) ?? []
+                if let resolved = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) {
+                    let matching = allProps.filter { $0.storagePath == resolved }
+                    store.applyPersistedPluginPropertyDelta(
+                        storagePaths: [resolved],
+                        updatedProperties: matching
+                    )
+                }
+                host.notifyScopedNoteDataMutation(logicalPath: logicalPath, pluginID: pluginID)
+            }
+            return "{}"
+
+        case ("pad", "create"):
+            let start = UInt32((jsonObject["utf16_start"] as? Int) ?? 0)
+            let end = UInt32((jsonObject["utf16_end"] as? Int) ?? Int(start))
+            let body = jsonObject["body"] as? String
+            if let question = jsonObject["question"] as? [String: Any],
+               let rawOptions = question["options"] as? [[String: Any]] {
+                let options = rawOptions.compactMap { $0["wording"] as? String }
+                let created = try await BlockingFFIRunner.call {
+                    try peer.padStore().createQuestion(
+                        logicalPath: logicalPath,
+                        utf16Start: start,
+                        utf16End: end,
+                        prompt: body ?? "",
+                        options: options,
+                        author: author,
+                        role: role
+                    )
+                }
+                return #"{"thread_id":"\#(created.threadId)"}"#
+            } else {
+                let created = try await BlockingFFIRunner.call {
+                    try peer.padStore().createThread(
+                        logicalPath: logicalPath,
+                        utf16Start: start,
+                        utf16End: end,
+                        body: body,
+                        author: author,
+                        role: role
+                    )
+                }
+                return #"{"thread_id":"\#(created.threadId)"}"#
+            }
+
+        case ("pad", "reply"):
+            let threadID = (jsonObject["thread_id"] as? String) ?? ""
+            let body = (jsonObject["body"] as? String) ?? ""
+            let thread = try await BlockingFFIRunner.call {
+                try peer.padStore().replyThread(
+                    logicalPath: logicalPath,
+                    threadId: threadID,
+                    body: body,
+                    author: author,
+                    role: role
+                )
+            }
+            return #"{"thread_id":"\#(thread.id)"}"#
+
+        case ("pad", "send-review"):
+            let rawEntries = (jsonObject["entries"] as? [[String: Any]]) ?? []
+            let entries: [FfiPadReviewEntry] = rawEntries.map { entry in
+                let rawAnswer = entry["answer"] as? [String: Any]
+                let answer = rawAnswer.map {
+                    FfiPadAnswer(
+                        wording: ($0["wording"] as? String) ?? "",
+                        optionId: $0["option_id"] as? String
+                    )
+                }
+                return FfiPadReviewEntry(
+                    threadId: (entry["thread_id"] as? String) ?? "",
+                    body: (entry["body"] as? String) ?? "",
+                    answer: answer
+                )
+            }
+            try await BlockingFFIRunner.call {
+                let store = peer.padStore()
+                let proj = try store.reviewProjection(
+                    logicalPath: logicalPath,
+                    request: FfiPadProjectionRequest(
+                        binding: nil,
+                        expectedDocument: nil,
+                        basisDocument: nil,
+                        textRevision: nil,
+                        anchors: [:]
+                    ),
+                    author: author,
+                    role: role
+                )
+                _ = try store.commitReview(
+                    logicalPath: logicalPath,
+                    request: FfiPadCommitReviewRequest(
+                        binding: proj.binding,
+                        incarnation: proj.incarnation,
+                        attempt: UUID().uuidString,
+                        entries: entries,
+                        comments: []
+                    ),
+                    author: author,
+                    role: role
+                )
+            }
+            return "{}"
+
+        default:
+            throw WorkspaceWriteError.saveFailed("Unsupported test action \(pluginID).\(actionID)")
         }
-        return res.payloadJson
     }
 }
 
