@@ -46,6 +46,7 @@ import io.f7z.spiti.domain.views.KanbanChildCard
 import io.f7z.spiti.domain.views.KanbanChildNotesMode
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewPresentation
+import io.f7z.spiti.domain.views.ViewEvalOptions
 import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
@@ -64,6 +65,9 @@ import org.junit.runner.RunWith
 class KanbanBoardUiTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @get:Rule
+    val viewWorkspace = ViewEngineTestWorkspace()
 
     @Test
     fun foldMoveAndCreateUseTheViewAndNoteCallbacks() {
@@ -110,6 +114,9 @@ class KanbanBoardUiTest {
                             notes[path] = markdown
                             null
                         }
+                    },
+                    evaluateView = { draft, query, retention ->
+                        viewWorkspace.evaluate(snapshot, draft, ViewEvalOptions(extraSearchText = query, stickyRetention = retention))
                     },
                     resolveForEvaluation = { draft ->
                         if (draft.extendsPath == base.id) ViewResolution.Resolved(draft.copy(filter = base.filter), base.id)

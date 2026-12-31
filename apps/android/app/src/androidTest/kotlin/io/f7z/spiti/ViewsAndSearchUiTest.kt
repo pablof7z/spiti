@@ -34,6 +34,7 @@ import io.f7z.spiti.domain.views.LocalSettingsDocument
 import io.f7z.spiti.domain.views.LocalSettingsStore
 import io.f7z.spiti.domain.views.RecentSearchesStore
 import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewEvalOptions
 import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.SettingsNode
@@ -66,6 +67,9 @@ class ViewsAndSearchUiTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    @get:Rule
+    val viewWorkspace = ViewEngineTestWorkspace()
 
     private fun testRoster(): HouseholdRoster = HouseholdRoster(
         currentMemberId = "11111111-1111-4111-8111-111111111111",
@@ -110,6 +114,18 @@ class ViewsAndSearchUiTest {
                     index = index,
                     notesMap = notes,
                     roster = testRoster(),
+                    evaluateView = { view, query, retention ->
+                        val member = checkNotNull(testRoster().currentMember)
+                        viewWorkspace.evaluate(
+                            notes, view,
+                            ViewEvalOptions(
+                                extraSearchText = query,
+                                currentMemberIdOverride = member.id,
+                                currentMemberNamesOverride = listOf(member.name),
+                                stickyRetention = retention,
+                            ),
+                        )
+                    },
                     onSaveView = { updated, _, _ ->
                         notes[updated.id] = ViewDocument.serialize(updated, notes[updated.id])
                         activeView = checkNotNull(ViewDocument.parse(updated.id, notes[updated.id]!!))
@@ -158,16 +174,18 @@ class ViewsAndSearchUiTest {
             "trips/packing.md" to initialPacking,
         )
 
+        val view = WorkspaceView(id = "todos", title = "Todos", viewAs = ViewPresentation.TODOS)
         composeRule.setContent {
-            val index = remember(notes.toMap()) {
-                WorkspaceIndex.build(notes.keys.sorted(), { notes[it].orEmpty() })
-            }
+            val snapshot = notes.toMap()
+            val index = remember(snapshot) { WorkspaceIndex.build(snapshot.keys.sorted(), snapshot::getValue) }
+            val evaluation = remember(snapshot) { viewWorkspace.evaluate(snapshot, view) }
             SpitiTheme {
                 TodosScreen(
                     index = index,
                     notesMap = notes,
                     roster = testRoster(),
                     todoLayout = TodoViewLayout.NESTED,
+                    todoGroups = evaluation.todoGroups,
                     onOpenPage = {},
                     onSaveNote = { path, markdown -> notes[path] = markdown },
                     onToggleChecklist = { _, _, _ -> error("This test does not toggle a checklist item") },
@@ -244,6 +262,9 @@ class ViewsAndSearchUiTest {
                     index = index,
                     notesMap = notes,
                     sidebarNodes = sidebar,
+                    evaluateView = { draft, query, retention ->
+                        viewWorkspace.evaluate(notes, draft, ViewEvalOptions(extraSearchText = query, stickyRetention = retention))
+                    },
                     onSaveView = { _, _, _ -> null },
                     onOpenPage = {},
                     onSaveNote = { path, markdown -> notes[path] = markdown },

@@ -540,7 +540,9 @@ internal fun ViewScreen(
     }
 
     LaunchedEffect(evaluation, retentionKey) {
-        stickyRetention.record(evaluation = evaluation, key = retentionKey)
+        if (evaluation.executionError == null) {
+            stickyRetention.record(evaluation = evaluation, key = retentionKey)
+        }
     }
     DisposableEffect(view.id) {
         onDispose { stickyRetention.clear() }
@@ -783,6 +785,16 @@ internal fun ViewScreen(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val executionError = evaluation.executionError
+            if (executionError != null) {
+                BrokenViewContent(
+                    resolution = ViewResolution.InvalidDefinition(executionError),
+                    candidates = emptyList(),
+                    canRepair = false,
+                    onReplaceBase = {},
+                )
+                return@Box
+            }
             when (effectiveView.viewAs) {
                 ViewPresentation.TODOS -> {
                     val includeMatchedCompleted = remember(draftFilter) {
