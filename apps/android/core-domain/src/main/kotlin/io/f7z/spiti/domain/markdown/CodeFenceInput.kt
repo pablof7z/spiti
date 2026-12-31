@@ -40,6 +40,12 @@ object CodeFenceInput {
         }
     }
 
+    fun isInside(source: String, offset: Int): Boolean {
+        val line = Utf16Lines.boundsAt(source, offset)
+        val fence = openFenceBefore(source, line.lineStart) ?: return false
+        return !isClosingLine(fence, line.rawRange.substring(source))
+    }
+
     fun tab(source: String, selection: Utf16Range, outdent: Boolean): MarkdownEdit? {
         val bounds = Utf16Lines.boundsAt(source, selection.start)
         val fence = openFenceBefore(source, bounds.lineStart) ?: return null

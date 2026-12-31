@@ -111,6 +111,7 @@ import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.AutocompleteTrigger
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.CodeFenceInput
+import io.f7z.spiti.domain.markdown.ProseTypingSession
 import io.f7z.spiti.domain.markdown.EditableProse
 import io.f7z.spiti.domain.markdown.MarkdownCard
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
@@ -535,6 +536,7 @@ private fun LiveDocumentContent(
     val rosterLookup = remember(roster) { roster?.asRosterLookup() }
 
     var editingProse by remember(editorIdentity) { mutableStateOf<EditableProse?>(null) }
+    val typingSession = remember(editorIdentity) { ProseTypingSession() }
     var fieldValue by remember(editorIdentity) { mutableStateOf(TextFieldValue()) }
     var focusedItemId by remember(editorIdentity) { mutableStateOf<String?>(null) }
     var titleFocused by remember(editorIdentity) { mutableStateOf(false) }
@@ -567,6 +569,7 @@ private fun LiveDocumentContent(
     val latestReadOnly by rememberUpdatedState(isReadOnly)
 
     fun blurProse(): Utf16Range? {
+        typingSession.reset()
         val prose = editingProse ?: return null
         editingProse = null
         if (latestReadOnly || !fieldValue.text.isBlank() || prose.range.isEmpty) return null
@@ -662,11 +665,13 @@ private fun LiveDocumentContent(
     // Reading and accessibility children can mutate the document outside the active
     // field. Reparse after those actions instead of projecting a stale source range.
     fun editBody(body: String) {
+        typingSession.reset()
         editingProse = null
         onSourceChanged(doc.replacingBody(body))
     }
 
-    fun editProse(next: TextFieldValue) {
+    fun editProse(next: TextFieldValue, fromTextField: Boolean = false) {
+        if (!fromTextField) typingSession.reset()
         val prose = editingProse ?: return
         val before = latestDocumentReader()
         if (latestReadOnly || prose.range.endExclusive > before.body.length) return
@@ -697,6 +702,7 @@ private fun LiveDocumentContent(
             null
         }
         if (promoted != null) {
+            typingSession.reset()
             val promotedBody = NoteDocument(promoted.source).body
             val removed = body.length - promotedBody.length
             val remaining = (next.text.length - removed).coerceAtLeast(0)
@@ -898,15 +904,16 @@ private fun LiveDocumentContent(
                                     value = fieldValue,
                                     onValueChange = { next ->
                                         val range = Utf16Range(fieldValue.selection.min, fieldValue.selection.max)
-                                        val typed = next.text.getOrNull(range.start)?.takeIf {
-                                            (it == '`' || it == '~' || it == '\n') &&
-                                                next.selection.start == range.start + 1 &&
-                                                next.text.length == fieldValue.text.length - range.length + 1 &&
-                                                next.text.removeRange(range.start, range.start + 1) ==
-                                                    fieldValue.text.removeRange(range.start, range.endExclusive)
+                                        val typingEdit = if (fieldValue.composition == null && next.composition == null) {
+                                            typingSession.edit(
+                                                fieldValue.text, range, next.text,
+                                                Utf16Range(next.selection.min, next.selection.max),
+                                            )
+                                        } else {
+                                            typingSession.reset()
+                                            null
                                         }
-                                        val codeEdit = typed?.let { CodeFenceInput.typed(fieldValue.text, range, it) }
-                                        val decision = if (codeEdit == null) {
+                                        val decision = if (typingEdit == null && next.composition == null) {
                                             SmartUrlPasteHelper.detectFromSplice(fieldValue, next)
                                         } else {
                                             null
@@ -916,12 +923,11 @@ private fun LiveDocumentContent(
                                             is SmartURLPaste.PasteDecision.InsertBareURL -> decision.edit
                                             else -> null
                                         }
-                                        val edit = codeEdit ?: pasteEdit
-                                        editProse(if (edit != null) {
-                                            MarkdownFormattingActions.applyMarkdownEdit(fieldValue, edit)
-                                        } else {
-                                            next
-                                        })
+                                        val edit = typingEdit ?: pasteEdit
+                                        val updated = edit?.let {
+                                            MarkdownFormattingActions.applyMarkdownEdit(fieldValue, it)
+                                        } ?: next
+                                        editProse(updated, fromTextField = pasteEdit == null)
                                         if (decision is SmartURLPaste.PasteDecision.InsertBareURL &&
                                             SmartURLPaste.isPublicFetchableUrl(decision.url)
                                         ) {
@@ -1158,7 +1164,7 @@ private fun LiveDocumentContent(
             }
             EditorFormattingToolbar(
                 value = fieldValue,
-                onApplyValue = ::editProse,
+                onApplyValue = { editProse(it) },
                 onInsertPhoto = { photoPicker.openPicker() },
                 onInsertView = if (inlineWorkspace != null && !isReadOnly) {
                     {
