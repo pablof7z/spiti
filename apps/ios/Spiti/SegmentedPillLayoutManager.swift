@@ -258,26 +258,109 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
     }
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
-        drawCodeBlockSurfaces(forGlyphRange: glyphsToShow, at: origin)
-        drawBlockquoteBars(forGlyphRange: glyphsToShow, at: origin)
-        drawThematicBreaks(forGlyphRange: glyphsToShow, at: origin)
-        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
-        drawSideTableDecorations(forGlyphRange: glyphsToShow, at: origin)
-
-        guard let storage = textStorage, storage.length > 0 else { return }
+        guard let storage = textStorage, storage.length > 0 else {
+            super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+            return
+        }
         let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        guard charRange.location != NSNotFound, charRange.length > 0 else { return }
+        guard charRange.location != NSNotFound, charRange.length > 0 else {
+            super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+            return
+        }
 
-        var drawnFullRanges: [NSRange] = []
-        let traits = ownerTextView?.traitCollection ?? .current
+        let traits = ownerTextView?.traitCollection
+        var codeBlockRuns: [(info: CodeBlockSurfaceInfo, range: NSRange)] = []
+        var blockquoteRanges: [NSRange] = []
+        var thematicBreakRanges: [NSRange] = []
+        var pillRuns: [(color: UIColor, range: NSRange)] = []
 
-        storage.enumerateAttribute(.segmentedPillColor, in: charRange) { value, range, _ in
-            guard let color = value as? UIColor else { return }
-            let fullRange = fullPillCharacterRange(containing: range.location) ?? range
-            if drawnFullRanges.contains(where: { $0 == fullRange }) {
-                return
+        storage.enumerateAttributes(
+            in: charRange,
+            options: .longestEffectiveRangeNotRequired
+        ) { attrs, range, _ in
+            if let info = attrs[.codeBlockSurface] as? CodeBlockSurfaceInfo {
+                codeBlockRuns.append((info, range))
             }
-            drawnFullRanges.append(fullRange)
+            if (attrs[.blockquoteBar] as? Bool) == true {
+                if let lastIdx = blockquoteRanges.indices.last,
+                   NSMaxRange(blockquoteRanges[lastIdx]) == range.location {
+                    blockquoteRanges[lastIdx].length += range.length
+                } else {
+                    blockquoteRanges.append(range)
+                }
+            }
+            if (attrs[.thematicBreakRule] as? Bool) == true {
+                if let lastIdx = thematicBreakRanges.indices.last,
+                   NSMaxRange(thematicBreakRanges[lastIdx]) == range.location {
+                    thematicBreakRanges[lastIdx].length += range.length
+                } else {
+                    thematicBreakRanges.append(range)
+                }
+            }
+            if let color = attrs[.segmentedPillColor] as? UIColor {
+                if let lastIdx = pillRuns.indices.last,
+                   NSMaxRange(pillRuns[lastIdx].range) == range.location,
+                   pillRuns[lastIdx].color == color {
+                    pillRuns[lastIdx].range.length += range.length
+                } else {
+                    pillRuns.append((color, range))
+                }
+            }
+        }
+
+        if !codeBlockRuns.isEmpty {
+            drawCodeBlockSurfaces(
+                codeBlockRuns,
+                in: storage,
+                visibleCharRange: charRange,
+                traits: traits,
+                at: origin
+            )
+        }
+        if !blockquoteRanges.isEmpty {
+            drawBlockquoteBars(blockquoteRanges, traits: traits, at: origin)
+        }
+        if !thematicBreakRanges.isEmpty {
+            drawThematicBreaks(thematicBreakRanges, traits: traits, at: origin)
+        }
+
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+
+        if !sideTableDecorations.isEmpty {
+            drawSideTableDecorations(
+                in: storage,
+                visibleCharRange: charRange,
+                traits: traits,
+                at: origin
+            )
+        }
+
+        if !pillRuns.isEmpty {
+            drawInlinePills(
+                pillRuns,
+                visibleCharRange: charRange,
+                traits: traits ?? .current,
+                at: origin
+            )
+        }
+    }
+
+    private func drawInlinePills(
+        _ pillRuns: [(color: UIColor, range: NSRange)],
+        visibleCharRange charRange: NSRange,
+        traits: UITraitCollection,
+        at origin: CGPoint
+    ) {
+        let charRangeStart = charRange.location
+        let charRangeEnd = NSMaxRange(charRange)
+        var drawnPillLocations: Set<Int> = []
+
+        for (color, range) in pillRuns {
+            let touchesEdge = range.location == charRangeStart || NSMaxRange(range) == charRangeEnd
+            let fullRange = touchesEdge ? (fullPillCharacterRange(containing: range.location) ?? range) : range
+            guard drawnPillLocations.insert(fullRange.location).inserted else {
+                continue
+            }
 
             let isHovered = _hoveredPillRange.map { NSIntersectionRange($0, fullRange).length > 0 } ?? false
             let surface = InlinePillSurface.resolve(
@@ -307,15 +390,14 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         }
     }
 
-    private func drawSideTableDecorations(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
-        guard !sideTableDecorations.isEmpty,
-              let storage = textStorage,
-              storage.length > 0 else { return }
-        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        guard visibleCharRange.location != NSNotFound else { return }
+    private func drawSideTableDecorations(
+        in storage: NSTextStorage,
+        visibleCharRange: NSRange,
+        traits: UITraitCollection?,
+        at origin: CGPoint
+    ) {
         let visibleStart = visibleCharRange.location
         let visibleEnd = NSMaxRange(visibleCharRange)
-        let traits = ownerTextView?.traitCollection
         let isDark = traits?.userInterfaceStyle == .dark
 
         // Decorations are sorted by displayRange.location (not NSMaxRange), so scan with
@@ -367,21 +449,22 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         }
     }
 
-    private func drawCodeBlockSurfaces(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
-        guard let storage = textStorage, storage.length > 0 else { return }
-        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
-
+    private func drawCodeBlockSurfaces(
+        _ runs: [(info: CodeBlockSurfaceInfo, range: NSRange)],
+        in storage: NSTextStorage,
+        visibleCharRange: NSRange,
+        traits: UITraitCollection?,
+        at origin: CGPoint
+    ) {
         // Group full contiguous runs by blockID for code blocks intersecting visibleCharRange,
         // expanding only to contiguous .codeBlockSurface neighbors so top/bottom corners
         // and badges render identically even during partial redraws without scanning 0..<storage.length.
         var blocks: [(info: CodeBlockSurfaceInfo, range: NSRange)] = []
-        storage.enumerateAttribute(.codeBlockSurface, in: visibleCharRange) { value, range, _ in
-            guard let info = value as? CodeBlockSurfaceInfo else { return }
+        for (info, range) in runs {
             if let last = blocks.last,
                last.info.blockID == info.blockID,
                NSMaxRange(last.range) >= NSMaxRange(range) {
-                return
+                continue
             }
             var start = range.location
             while start > 0 {
@@ -419,7 +502,6 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         }
 
         guard !blocks.isEmpty else { return }
-        let traits = ownerTextView?.traitCollection
         let isDark = traits?.userInterfaceStyle == .dark
         // Subtle surface just slightly lifted from the editor canvas (matching Obsidian & read mode).
         let fillColor: UIColor = isDark
@@ -490,21 +572,19 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         }
     }
 
-    private func drawBlockquoteBars(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
-        guard let storage = textStorage, storage.length > 0 else { return }
-        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
-
-        let traits = ownerTextView?.traitCollection
+    private func drawBlockquoteBars(
+        _ ranges: [NSRange],
+        traits: UITraitCollection?,
+        at origin: CGPoint
+    ) {
         let barColor: UIColor = {
             let base = UIColor.separator
             return traits.map { base.resolvedColor(with: $0) } ?? base
         }()
 
-        storage.enumerateAttribute(.blockquoteBar, in: visibleCharRange) { value, range, _ in
-            guard (value as? Bool) == true else { return }
+        for range in ranges {
             let barGlyphRange = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            guard barGlyphRange.location != NSNotFound, barGlyphRange.length > 0 else { return }
+            guard barGlyphRange.location != NSNotFound, barGlyphRange.length > 0 else { continue }
 
             var minY = CGFloat.greatestFiniteMagnitude
             var maxY = CGFloat.leastNormalMagnitude
@@ -512,7 +592,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
                 minY = min(minY, usedRect.minY)
                 maxY = max(maxY, usedRect.maxY)
             }
-            guard minY < maxY else { return }
+            guard minY < maxY else { continue }
 
             let barRect = CGRect(
                 x: origin.x + 2,
@@ -525,21 +605,19 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         }
     }
 
-    private func drawThematicBreaks(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
-        guard let storage = textStorage, storage.length > 0 else { return }
-        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
-
-        let traits = ownerTextView?.traitCollection
+    private func drawThematicBreaks(
+        _ ranges: [NSRange],
+        traits: UITraitCollection?,
+        at origin: CGPoint
+    ) {
         let lineColor: UIColor = {
             let base = UIColor.separator
             return traits.map { base.resolvedColor(with: $0) } ?? base
         }()
 
-        storage.enumerateAttribute(.thematicBreakRule, in: visibleCharRange) { value, range, _ in
-            guard (value as? Bool) == true else { return }
+        for range in ranges {
             let ruleGlyphRange = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            guard ruleGlyphRange.location != NSNotFound, ruleGlyphRange.length > 0 else { return }
+            guard ruleGlyphRange.location != NSNotFound, ruleGlyphRange.length > 0 else { continue }
 
             enumerateLineFragments(forGlyphRange: ruleGlyphRange) { lineRect, _, textContainer, _, _ in
                 let midY = origin.y + lineRect.midY

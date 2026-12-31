@@ -46,6 +46,11 @@ final class MarkdownInputTextView: UITextView {
     override var undoManager: UndoManager? { documentUndoManager ?? sourceUndoManager }
     var isComposing: Bool { settingMarkedText || markedTextRange != nil }
 
+    #if targetEnvironment(macCatalyst)
+    private var _fastTokenizer: UITextInputTokenizer?
+    override var tokenizer: UITextInputTokenizer { (layoutManager as? SegmentedPillLayoutManager)?.ownerTextView != nil ? FastMacTextInputTokenizer.resolve(for: self, fallback: super.tokenizer, cache: &_fastTokenizer) : super.tokenizer }
+    #endif
+
     func beginSuppressingNativeUndo() {
         guard documentUndoManager == nil, !isSuppressingNativeUndo else { return }
         isSuppressingNativeUndo = true

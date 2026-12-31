@@ -355,6 +355,7 @@
 		E8E5DB826D7642C21DD67677 /* TemplateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CE6C91B5E032BFEF4A990FD /* TemplateTests.swift */; };
 		E972991346930ABFA76FC03D /* WorkspaceSplitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D03DC1DE41B7B18EC75A214 /* WorkspaceSplitView.swift */; };
 		E989437FAB8A80FE7E057B13 /* CommandPipelinePaneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 237FA39CA9DF239A1C249053 /* CommandPipelinePaneTests.swift */; };
+		EBBBA931A7CBD3D314B702BF /* FastMacTextInputTokenizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 375504199CE290A61391FDFF /* FastMacTextInputTokenizer.swift */; };
 		EDEF3ED47FF384657092E1D5 /* NotesPeerStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43442A859F54BE4F50E030E6 /* NotesPeerStream.swift */; };
 		EE4BE17502650A7A71F3D64D /* ObservedQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D4ABBD99E0845177F73296F /* ObservedQuery.swift */; };
 		EED7D50E682E22C2F180C800 /* LauncherDispatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0BFEA4796A8C299169C7AD0 /* LauncherDispatch.swift */; };
@@ -534,6 +535,7 @@
 		341515A2F1CC8E7BF4F77931 /* SpitiCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiCommands.swift; sourceTree = "<group>"; };
 		345EAC9EC2A36B4FBD2EAE93 /* SpitiPluginNoteDataBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiPluginNoteDataBridge.swift; sourceTree = "<group>"; };
 		36834EA8FB8EA2B10D5CFEA1 /* SpitiPluginHostTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiPluginHostTransport.swift; sourceTree = "<group>"; };
+		375504199CE290A61391FDFF /* FastMacTextInputTokenizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastMacTextInputTokenizer.swift; sourceTree = "<group>"; };
 		37D5337D479E6F0EDCCF0FB5 /* TableColumnLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableColumnLayout.swift; sourceTree = "<group>"; };
 		385973C08D55914AA251C8E6 /* CollaboratorColor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollaboratorColor.swift; sourceTree = "<group>"; };
 		393CB90BB7D5F0AB6999B04D /* SpitiApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiApp.swift; sourceTree = "<group>"; };
@@ -899,6 +901,7 @@
 				C0C05C714A08182DF3363B6D /* EditorSettingsView.swift */,
 				3096CD30253100D818382826 /* EditorTextViewSupport.swift */,
 				31A05E5C107C1192822A2B27 /* ExecutableCommand.swift */,
+				375504199CE290A61391FDFF /* FastMacTextInputTokenizer.swift */,
 				429DD366D29E3FA30378243B /* FilterCriterionEditorState.swift */,
 				9DB2715C7709A556F6634584 /* FilterCriterionEditorView.swift */,
 				697EC072B04B018DB33D985D /* FilterCriterionPickers.swift */,
@@ -1734,6 +1737,7 @@
 				CD80EDE2FDA290E0A8D138B3 /* ExecutableCommand.swift in Sources */,
 				4E87A55EB91467FB2EB87ACD /* ExtensionHostBridge+Services.swift in Sources */,
 				E202A425007ADEB6AA91850F /* ExtensionHostBridge.swift in Sources */,
+				EBBBA931A7CBD3D314B702BF /* FastMacTextInputTokenizer.swift in Sources */,
 				7164058B45501A957A857081 /* FilterCriterionEditorState.swift in Sources */,
 				2059F343FFBE8E74A7207651 /* FilterCriterionEditorView.swift in Sources */,
 				726E33E891D667232FCCEC02 /* FilterCriterionPickers.swift in Sources */,

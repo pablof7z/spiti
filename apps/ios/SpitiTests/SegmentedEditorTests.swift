@@ -4957,4 +4957,131 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(expanded.displayed.count, 52)
         XCTAssertEqual(expanded.collapsedCount, 0)
     }
+
+    // MARK: - FastMacTextInputTokenizer
+
+    func testFastMacTextInputTokenizerWordSentenceParagraphCharacterAndDocument() throws {
+        let tv = MarkdownInputTextView()
+        let text = "Hello, world! Next sentence?\nSecond 😀 line"
+        tv.text = text
+        let tokenizer = FastMacTextInputTokenizer(
+            textInput: tv,
+            fallback: UITextInputStringTokenizer(textInput: tv)
+        )
+
+        func pos(_ offset: Int) throws -> UITextPosition {
+            try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: offset))
+        }
+        func textIn(_ range: UITextRange?) -> String? {
+            range.flatMap { tv.text(in: $0) }
+        }
+        func offsetOf(_ position: UITextPosition?) -> Int? {
+            position.map { tv.offset(from: tv.beginningOfDocument, to: $0) }
+        }
+
+        // Document
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(0), with: .document, inDirection: .storage(.forward))),
+            text
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(5), toBoundary: .document, inDirection: .storage(.forward))),
+            (text as NSString).length
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(5), toBoundary: .document, inDirection: .storage(.backward))),
+            0
+        )
+        XCTAssertTrue(tokenizer.isPosition(try pos(0), atBoundary: .document, inDirection: .storage(.backward)))
+        XCTAssertTrue(tokenizer.isPosition(try pos((text as NSString).length), atBoundary: .document, inDirection: .storage(.forward)))
+
+        // Word (ASCII + punctuation)
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(2), with: .word, inDirection: .storage(.forward))),
+            "Hello"
+        )
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(5), with: .word, inDirection: .storage(.backward))),
+            "Hello"
+        )
+        XCTAssertNil(tokenizer.rangeEnclosingPosition(try pos(5), with: .word, inDirection: .storage(.forward)))
+        XCTAssertTrue(tokenizer.isPosition(try pos(5), atBoundary: .word, inDirection: .storage(.forward)))
+        XCTAssertTrue(tokenizer.isPosition(try pos(7), atBoundary: .word, inDirection: .storage(.backward)))
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(0), toBoundary: .word, inDirection: .storage(.forward))),
+            5
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(5), toBoundary: .word, inDirection: .storage(.forward))),
+            12
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(12), toBoundary: .word, inDirection: .storage(.backward))),
+            7
+        )
+
+        // Sentence
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(2), with: .sentence, inDirection: .storage(.forward))),
+            "Hello, world!"
+        )
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(15), with: .sentence, inDirection: .storage(.forward))),
+            "Next sentence?"
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(2), toBoundary: .sentence, inDirection: .storage(.forward))),
+            13
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(13), toBoundary: .sentence, inDirection: .storage(.forward))),
+            28
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(28), toBoundary: .sentence, inDirection: .storage(.backward))),
+            14
+        )
+        XCTAssertTrue(tokenizer.isPosition(try pos(13), atBoundary: .sentence, inDirection: .storage(.forward)))
+        XCTAssertTrue(tokenizer.isPosition(try pos(14), atBoundary: .sentence, inDirection: .storage(.backward)))
+
+        // Paragraph
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(2), with: .paragraph, inDirection: .storage(.forward))),
+            "Hello, world! Next sentence?"
+        )
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(30), with: .paragraph, inDirection: .storage(.forward))),
+            "Second 😀 line"
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(2), toBoundary: .paragraph, inDirection: .storage(.forward))),
+            28
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(35), toBoundary: .paragraph, inDirection: .storage(.backward))),
+            29
+        )
+        XCTAssertTrue(tokenizer.isPosition(try pos(29), atBoundary: .paragraph, inDirection: .storage(.backward)))
+        XCTAssertTrue(tokenizer.isPosition(try pos(28), atBoundary: .paragraph, inDirection: .storage(.forward)))
+
+        // Character (emoji surrogate pair at UTF-16 offset 36..38)
+        let emojiStart = (text as NSString).range(of: "😀").location
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(emojiStart), with: .character, inDirection: .storage(.forward))),
+            "😀"
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(emojiStart), toBoundary: .character, inDirection: .storage(.forward))),
+            emojiStart + 2
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(emojiStart + 2), toBoundary: .character, inDirection: .storage(.backward))),
+            emojiStart
+        )
+        XCTAssertFalse(tokenizer.isPosition(try pos(emojiStart + 1), atBoundary: .character, inDirection: .storage(.forward)))
+
+        #if targetEnvironment(macCatalyst)
+        XCTAssertTrue(tv.tokenizer is FastMacTextInputTokenizer)
+        #endif
+    }
 }
