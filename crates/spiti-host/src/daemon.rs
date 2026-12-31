@@ -259,9 +259,6 @@ impl GroupManager {
         let name_lock = Arc::new(RwLock::new(group_name));
         let (stop_tx, _stop_rx) = watch::channel(false);
 
-        let has_plugin_subscribers = !notes_peer::plugins::PluginRegistry::from_compiled()
-            .hook_subscribers()
-            .is_empty();
         let hook_handle = if let Some(ref store) = self.hook_store {
             Some(spawn_group_hook_watcher_live(
                 group_id,
@@ -276,7 +273,7 @@ impl GroupManager {
                 Arc::clone(&self.ui_command_bridge),
                 stop_tx.subscribe(),
             ))
-        } else if self.hooks_enabled && (!self.hooks.is_empty() || has_plugin_subscribers) {
+        } else if self.hooks_enabled && !self.hooks.is_empty() {
             let log_path = self.hooks_log_path.clone().unwrap_or_else(|| {
                 state_path
                     .parent()
@@ -501,9 +498,6 @@ impl GroupManager {
             }
         });
 
-        let has_plugin_subscribers = !notes_peer::plugins::PluginRegistry::from_compiled()
-            .hook_subscribers()
-            .is_empty();
         let hook_handle = if let Some(ref store) = self.hook_store {
             Some(spawn_group_hook_watcher_live(
                 group_id,
@@ -518,7 +512,7 @@ impl GroupManager {
                 Arc::clone(&self.ui_command_bridge),
                 stop_tx.subscribe(),
             ))
-        } else if self.hooks_enabled && (!self.hooks.is_empty() || has_plugin_subscribers) {
+        } else if self.hooks_enabled && !self.hooks.is_empty() {
             let log_path = self
                 .hooks_log_path
                 .clone()

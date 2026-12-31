@@ -361,24 +361,6 @@ pub trait PathProvider: Send + Sync {
     ) -> Result<ProviderActionResult, PluginError>;
 }
 
-/// Context passed to compiled `PluginHookSubscriber`s when a Loro note changes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginHookContext {
-    pub group_id: String,
-    pub event: String,
-    pub logical_path: String,
-    pub properties: BTreeMap<String, serde_json::Value>,
-    pub is_local_edit: bool,
-    pub is_agent_edit: bool,
-}
-
-/// Compiled background hook subscriber invoked by `spiti daemon` for enabled groups.
-pub trait PluginHookSubscriber: Send + Sync {
-    fn subscriber_id(&self) -> &'static str;
-
-    fn on_note_event(&self, ctx: &PluginHookContext) -> Result<(), PluginError>;
-}
-
 /// Stable CRDT text anchor (point or range) into a note's Markdown content.
 ///
 /// Stores opaque Loro cursor bytes (encoded at the `notes-peer` boundary) plus
@@ -585,10 +567,6 @@ pub trait SpitiRustPlugin: Send + Sync {
     fn descriptor(&self) -> PluginDescriptor;
 
     fn path_provider(&self) -> Option<Arc<dyn PathProvider>> {
-        None
-    }
-
-    fn hook_subscriber(&self) -> Option<Arc<dyn PluginHookSubscriber>> {
         None
     }
 

@@ -112,7 +112,10 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
         else {
             return
         }
-        SpitiAppLifecycleRegistry.shared.current = MacAppLifecycleHost(pool: pool)
+        let lifecycleHost = MacAppLifecycleHost(pool: pool)
+        SpitiAppLifecycleRegistry.shared.current = lifecycleHost
+        MacRelauncherCoordinator.shared.bind(lifecycle: lifecycleHost)
+        MacRelauncherCoordinator.shared.startObservingIfNeeded()
         MacAppCommandServer.shared.register { [weak pool] command in
             guard let pool else {
                 return .failure("Workspace host is not ready.")

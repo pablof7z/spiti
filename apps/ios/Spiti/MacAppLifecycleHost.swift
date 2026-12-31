@@ -5,18 +5,35 @@ extension Notification.Name {
     static let spitiFlushBeforeRestart = Notification.Name("app.pfer.spiti.flushBeforeRestart")
 }
 
-/// Process-wide registry binding the live `PluginAppLifecycleHost` once the app shell boots.
-/// Defaults to `NoopPluginAppLifecycleHost` in unit tests, benchmarks, and UI reviews.
+/// Internal Mac app lifecycle & cross-group note routing seam for `MacRelauncherCoordinator`.
+@MainActor
+protocol MacAppLifecycleControlling: AnyObject {
+    var isLiveAppSession: Bool { get }
+    var isHeadlessBackground: Bool { get }
+    func requestGracefulExit()
+    func openNote(inGroup groupIdentifier: String, logicalPath: String, disposition: Disposition?)
+}
+
+@MainActor
+final class NoopMacAppLifecycleHost: MacAppLifecycleControlling {
+    var isLiveAppSession: Bool { false }
+    var isHeadlessBackground: Bool { false }
+    func requestGracefulExit() {}
+    func openNote(inGroup groupIdentifier: String, logicalPath: String, disposition: Disposition?) {}
+}
+
+/// Process-wide registry binding the live `MacAppLifecycleControlling` once the app shell boots.
+/// Defaults to `NoopMacAppLifecycleHost` in unit tests, benchmarks, and UI reviews.
 @MainActor
 final class SpitiAppLifecycleRegistry {
     static let shared = SpitiAppLifecycleRegistry()
-    var current: any PluginAppLifecycleHost = NoopPluginAppLifecycleHost()
+    var current: any MacAppLifecycleControlling = NoopMacAppLifecycleHost()
     private init() {}
 }
 
 #if targetEnvironment(macCatalyst)
 @MainActor
-final class MacAppLifecycleHost: PluginAppLifecycleHost {
+final class MacAppLifecycleHost: MacAppLifecycleControlling {
     private struct RestartMarker: Encodable {
         let pid: Int32
         let startedAtMs: Int64

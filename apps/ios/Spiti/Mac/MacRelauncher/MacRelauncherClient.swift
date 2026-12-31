@@ -1,14 +1,15 @@
+#if targetEnvironment(macCatalyst) || os(macOS)
 import Foundation
 
-public struct MacRelauncherStatusPayload: Codable, Equatable, Sendable {
-    public let generation: Int
-    public let requestedAt: String?
-    public let stagedBuild: String?
-    public let group: String
-    public let changelogPaths: [String]
-    public let staged: Bool
+struct MacRelauncherStatusPayload: Codable, Equatable, Sendable {
+    let generation: Int
+    let requestedAt: String?
+    let stagedBuild: String?
+    let group: String
+    let changelogPaths: [String]
+    let staged: Bool
 
-    public init(
+    init(
         generation: Int,
         requestedAt: String? = nil,
         stagedBuild: String? = nil,
@@ -25,12 +26,12 @@ public struct MacRelauncherStatusPayload: Codable, Equatable, Sendable {
     }
 }
 
-public struct MacRelauncherAppliedChangesPayload: Codable, Equatable, Sendable {
-    public let group: String
-    public let changelogPaths: [String]
-    public let sinceLastLaunchPath: String?
+struct MacRelauncherAppliedChangesPayload: Codable, Equatable, Sendable {
+    let group: String
+    let changelogPaths: [String]
+    let sinceLastLaunchPath: String?
 
-    public init(
+    init(
         group: String = "personal",
         changelogPaths: [String] = [],
         sinceLastLaunchPath: String? = nil
@@ -94,3 +95,4 @@ enum MacRelauncherClient {
         return http.statusCode == 200
     }
 }
+#endif

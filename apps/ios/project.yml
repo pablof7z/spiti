@@ -23,8 +23,6 @@ packages:
     exactVersion: 1.5.1
   SpitiTTS29Plugin:
     path: ../../plugins/tts29/SpitiTTS29Plugin
-  SpitiMacRelauncherPlugin:
-    path: ../../plugins/mac-relauncher/SpitiMacRelauncherPlugin
 configs:
   Debug: debug
   Release: release
@@ -71,9 +69,6 @@ targets:
         platformFilter: macOS
       - package: SpitiTTS29Plugin
         product: SpitiTTS29Plugin
-        platformFilter: macOS
-      - package: SpitiMacRelauncherPlugin
-        product: SpitiMacRelauncherPlugin
         platformFilter: macOS
     info:
       path: Spiti/Info.plist
@@ -188,7 +183,6 @@ targets:
       - path: ../../plugins/mosaico/ios/Tests/SpitiMosaicoPluginTests
       - path: ../../plugins/terminal/SpitiTerminalPlugin/Tests/SpitiTerminalPluginTests
       - path: ../../plugins/tts29/SpitiTTS29Plugin/Tests/SpitiTTS29PluginTests
-      - path: ../../plugins/mac-relauncher/SpitiMacRelauncherPlugin/Tests/SpitiMacRelauncherPluginTests
     dependencies:
       - target: Spiti
       - package: NotesPeer
@@ -211,9 +205,6 @@ targets:
         platformFilter: macOS
       - package: SpitiTTS29Plugin
         product: SpitiTTS29Plugin
-        platformFilter: macOS
-      - package: SpitiMacRelauncherPlugin
-        product: SpitiMacRelauncherPlugin
         platformFilter: macOS
     settings:
       base:

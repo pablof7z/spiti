@@ -161,13 +161,6 @@ data class PluginLauncherCommand(
     val perform: (input: String?) -> PluginCommandOutcome,
 )
 
-data class PluginInspectorTab(
-    val id: String,
-    val title: String,
-    val icon: ImageVector = Icons.Default.Extension,
-    val content: @Composable () -> Unit,
-)
-
 data class PluginPathOverflowAction(
     val id: String,
     val title: String,
@@ -396,7 +389,7 @@ interface PluginHostContext {
  * `e4a8be12` on iOS/Mac).
  *
  * **Main-thread non-blocking contract (`cf94740e`):** Synchronous contribution hooks
- * (`editorDecorations`, `mentionEntities`, `launcherCommands`, `inspectorTab`,
+ * (`editorDecorations`, `mentionEntities`, `launcherCommands`,
  * `pathOverflowActions`, `pathSettingsSections`) execute on the main thread and may
  * be called on typing or navigation hot paths. Implementations MUST stay bounded to
  * fast in-memory lookups — never perform blocking I/O, synchronous Rust FFI, or heavy
@@ -445,15 +438,7 @@ interface PluginFencedBlockProviding : SpitiUIPlugin {
     ): (@Composable () -> Unit)?
 }
 
-/** 4. Contributing a tab to the native path Inspector. */
-interface PluginInspectorTabProviding : SpitiUIPlugin {
-    fun inspectorTab(
-        logicalPath: String,
-        context: PluginHostContext,
-    ): PluginInspectorTab?
-}
-
-/** 5. Contributing `@`-mention autocomplete entities. */
+/** 4. Contributing `@`-mention autocomplete entities. */
 interface PluginMentionProviding : SpitiUIPlugin {
     fun mentionEntities(query: String, context: PluginHostContext): List<MentionEntity>
 }

@@ -2,10 +2,10 @@
 import Foundation
 import SpitiPluginKit
 import XCTest
-@testable import SpitiMacRelauncherPlugin
+@testable import Spiti
 
 @MainActor
-private final class MockLifecycleHost: PluginAppLifecycleHost {
+private final class MockLifecycleHost: MacAppLifecycleControlling {
     var isLiveAppSession: Bool = true
     var isHeadlessBackground: Bool = false
     var exitCount: Int = 0
@@ -21,7 +21,7 @@ private final class MockLifecycleHost: PluginAppLifecycleHost {
 }
 
 @MainActor
-final class MacRelauncherPluginTests: XCTestCase {
+final class MacRelauncherTests: XCTestCase {
     func testTargetPathsOpensDirectlyForOneOrTwoAndViewForMoreThanTwo() {
         XCTAssertEqual(
             MacRelauncherCoordinator.targetPathsToOpen(

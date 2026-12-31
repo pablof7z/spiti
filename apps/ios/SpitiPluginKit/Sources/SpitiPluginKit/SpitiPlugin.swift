@@ -130,21 +130,6 @@ public struct MentionEntity: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Native inspector tab rendered inside NavigationSplitView's `.inspector(isPresented:)`.
-public struct PluginInspectorTab: Identifiable {
-    public let id: String
-    public let title: String
-    public let systemImage: String
-    public let content: AnyView
-
-    public init(id: String, title: String, systemImage: String, content: AnyView) {
-        self.id = id
-        self.title = title
-        self.systemImage = systemImage
-        self.content = content
-    }
-}
-
 /// Overflow menu action contributed by an enabled plugin into the host path `...` menu.
 public struct PluginPathOverflowAction: Identifiable {
     public let id: String
@@ -859,7 +844,6 @@ public protocol PluginHostContext: AnyObject {
     var navigation: any PluginNavigationHost { get }
     var noteData: any PluginNoteDataHost { get }
     var editor: any PluginEditorHost { get }
-    var appLifecycle: any PluginAppLifecycleHost { get }
     var localStore: SpitiLocalStore { get }
 }
 
@@ -871,7 +855,6 @@ public extension PluginHostContext {
     var navigation: any PluginNavigationHost { NoopPluginNavigationHost() }
     var noteData: any PluginNoteDataHost { NoopPluginNoteDataHost() }
     var editor: any PluginEditorHost { NoopPluginEditorHost() }
-    var appLifecycle: any PluginAppLifecycleHost { NoopPluginAppLifecycleHost() }
     var localStore: SpitiLocalStore { .shared }
     func mutatePluginSettings<Request: Encodable & Sendable>(
         pluginID: String,
@@ -1105,15 +1088,6 @@ public extension PluginBlockProviding {
     func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool {
         false
     }
-}
-
-/// Opt-in capability for contributing a tab to the native path Inspector.
-@MainActor
-public protocol PluginInspectorTabProviding: SpitiUIPlugin {
-    func inspectorTab(
-        for logicalPath: String,
-        context: any PluginHostContext
-    ) -> PluginInspectorTab?
 }
 
 /// Opt-in capability for contributing `@`-mention autocomplete entities.

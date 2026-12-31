@@ -19,54 +19,32 @@ struct InspectorTabHostView: View {
 
     var body: some View {
         let _ = pathMetadataSignalRevision
-        let pluginTabs = store.pluginHost.inspectorTabs(for: logicalPath)
-        let activeTab = selectedTabID == "info"
-            ? nil
-            : pluginTabs.first(where: { $0.id == selectedTabID })
-        let content = VStack(spacing: 0) {
-            if !pluginTabs.isEmpty {
-                Picker("Inspector", selection: $selectedTabID) {
-                    Text("Info").tag("info")
-                    ForEach(pluginTabs) { tab in
-                        Text(tab.title).tag(tab.id)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                Divider()
-            }
-            if let activeTab {
-                activeTab.content
-            } else {
-                NotePropertiesInspectorView(
-                    source: source,
-                    roster: store.roster,
-                    isContact: isContact,
-                    allowsArchiving: allowsArchiving,
-                    pageIcon: pageIcon,
-                    pageIconImage: pageIconImage,
-                    workspacePropertyKeys: store.linkMetadataAllPropertyKeys,
-                    hiddenEditablePropertyKeys: store.pluginHost.pluginOwnedPropertyKeys,
-                    propertyRegistry: store.propertyRegistry,
-                    workspacePaths: store.allLogicalPaths,
-                    readOnlyMetadataFields: store.readOnlyMetadataFields(for: storagePath),
-                    isSheetPresentation: false,
-                    onChangePropertyType: { key, type in
-                        try? store.setPropertyType(type, forKey: key)
-                    },
-                    onOpenPath: nil,
-                    onSaveIcon: onSaveIcon,
-                    onChange: onChange,
-                    onDismiss: onDismiss
-                )
-            }
-        }
+        let content = NotePropertiesInspectorView(
+            source: source,
+            roster: store.roster,
+            isContact: isContact,
+            allowsArchiving: allowsArchiving,
+            pageIcon: pageIcon,
+            pageIconImage: pageIconImage,
+            workspacePropertyKeys: store.linkMetadataAllPropertyKeys,
+            hiddenEditablePropertyKeys: store.pluginHost.pluginOwnedPropertyKeys,
+            propertyRegistry: store.propertyRegistry,
+            workspacePaths: store.allLogicalPaths,
+            readOnlyMetadataFields: store.readOnlyMetadataFields(for: storagePath),
+            isSheetPresentation: false,
+            onChangePropertyType: { key, type in
+                try? store.setPropertyType(type, forKey: key)
+            },
+            onOpenPath: nil,
+            onSaveIcon: onSaveIcon,
+            onChange: onChange,
+            onDismiss: onDismiss
+        )
 
         if isSheetPresentation {
             NavigationStack {
                 content
-                    .navigationTitle(activeTab?.title ?? "Info")
+                    .navigationTitle("Info")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {

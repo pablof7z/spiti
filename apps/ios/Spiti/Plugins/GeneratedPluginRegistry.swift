@@ -10,9 +10,6 @@ import SpitiTerminalPlugin
 #if targetEnvironment(macCatalyst) || os(macOS)
 import SpitiTTS29Plugin
 #endif
-#if targetEnvironment(macCatalyst) || os(macOS)
-import SpitiMacRelauncherPlugin
-#endif
 
 @MainActor
 enum GeneratedPluginRegistry {
@@ -21,9 +18,6 @@ enum GeneratedPluginRegistry {
     #endif
     #if targetEnvironment(macCatalyst) || os(macOS)
     private static let processState3 = TTS29UIPlugin.ProcessState()
-    #endif
-    #if targetEnvironment(macCatalyst) || os(macOS)
-    private static let processState4 = MacRelauncherUIPlugin.ProcessState()
     #endif
 
     static func compiledUIPlugins() -> [any SpitiUIPlugin] {
@@ -35,9 +29,6 @@ enum GeneratedPluginRegistry {
         #endif
         #if targetEnvironment(macCatalyst) || os(macOS)
         plugins.append(TTS29UIPlugin(processState: processState3))
-        #endif
-        #if targetEnvironment(macCatalyst) || os(macOS)
-        plugins.append(MacRelauncherUIPlugin(processState: processState4))
         #endif
         return plugins
     }

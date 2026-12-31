@@ -1,7 +1,6 @@
 pub(crate) mod context;
 pub(crate) mod journal;
 pub(crate) mod matcher;
-pub(crate) mod plugin_subscribers;
 pub(crate) mod runner;
 pub(crate) mod search;
 pub(crate) mod state_diff;

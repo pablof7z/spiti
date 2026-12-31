@@ -72,8 +72,6 @@ final class SpitiPluginHost: ObservableObject {
     /// Non-`@Published` publisher so high-frequency accessory updates (e.g. playback progress)
     /// only re-render the isolated leaf `SidebarAccessoriesHostView`, never `WorkspaceSplitView` or editors.
     let sidebarAccessoriesSubject = CurrentValueSubject<[HostSidebarAccessory], Never>([])
-    /// Non-`@Published` publisher for plugin-owned Mac window trailing toolbar items.
-    let windowToolbarItemsSubject = CurrentValueSubject<[HostWindowToolbarItem], Never>([])
 
     enum EditorPaneCommand {
         case scrollToSourceRange(Range<Int>, pulseHighlight: Bool)
@@ -122,13 +120,8 @@ final class SpitiPluginHost: ObservableObject {
     private var activeSidebarAccessoryPluginIDs: Set<String> = []
     private var sidebarAccessoriesByPlugin: [String: [HostSidebarAccessory]] = [:]
     private var mountedSidebarObserverCount: Int = 0
-    var activeWindowToolbarPluginIDs: Set<String> = []
-    var windowToolbarItemsByPlugin: [String: [HostWindowToolbarItem]] = [:]
-    var mountedWindowToolbarObserverCount: Int = 0
     private var isShutDown: Bool = false
     var isHostShutDown: Bool { isShutDown }
-    var isWindowToolbarEnabled: Bool { sidebarAccessoriesEnabled }
-    var hasAttachedStore: Bool { store != nil }
     var registeredUIPlugins: [any SpitiUIPlugin] { uiPlugins }
     var editorPanes: [UUID: EditorPaneBinding] = [:]
     let editorPaneWaiter = AsyncConditionWaiter()
@@ -142,7 +135,6 @@ final class SpitiPluginHost: ObservableObject {
     var navigation: any PluginNavigationHost { navigationBridge }
     var noteData: any PluginNoteDataHost { noteDataBridge }
     var editor: any PluginEditorHost { editorBridge }
-    var appLifecycle: any PluginAppLifecycleHost { SpitiAppLifecycleRegistry.shared.current }
 
     init(
         store: WorkspaceStore? = nil,
@@ -193,8 +185,6 @@ final class SpitiPluginHost: ObservableObject {
         }
         mountedSidebarObserverCount = 0
         syncSidebarAccessoryLifecycle()
-        mountedWindowToolbarObserverCount = 0
-        syncWindowToolbarLifecycle()
         metadataBridge.shutdown(plugins: uiPlugins, context: self, store: store)
         lastSyncedPeerID = nil
         lastAttachedPeerID = nil
@@ -291,7 +281,6 @@ final class SpitiPluginHost: ObservableObject {
             notifyAnchoredBlockHostsAttached()
         }
         syncSidebarAccessoryLifecycle()
-        syncWindowToolbarLifecycle()
     }
 
     @discardableResult
@@ -686,12 +675,6 @@ final class SpitiPluginHost: ObservableObject {
             }
         }
         return nil
-    }
-
-    func inspectorTabs(for logicalPath: String) -> [PluginInspectorTab] {
-        uiPlugins.compactMap { plugin in
-            (plugin as? any PluginInspectorTabProviding)?.inspectorTab(for: logicalPath, context: self)
-        }
     }
 
     func pathOverflowActions(for resourceKind: String, logicalPath: String) -> [PluginPathOverflowAction] {

@@ -1,4 +1,37 @@
+#if targetEnvironment(macCatalyst)
 import SwiftUI
+
+/// Isolated leaf modifier observing `MacRelauncherCoordinator.shared` so staged-update
+/// restart controls render in the Mac window top-right toolbar without re-rendering
+/// `WorkspaceSplitView` or note editors.
+struct MacRelauncherToolbarModifier: ViewModifier {
+    @ObservedObject private var coordinator = MacRelauncherCoordinator.shared
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                if coordinator.state != .idle {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        MacRelauncherToolbarControl(
+                            coordinator: coordinator,
+                            onOpenPendingChanges: { [weak coordinator] in
+                                coordinator?.openPendingChangelog()
+                            }
+                        )
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+            }
+            .task {
+                let lifecycle = SpitiAppLifecycleRegistry.shared.current
+                guard lifecycle.isLiveAppSession else { return }
+                coordinator.bind(lifecycle: lifecycle)
+                coordinator.startObservingIfNeeded()
+                await coordinator.refreshStatus()
+                await coordinator.consumeAndOpenAppliedChangesIfNeeded()
+            }
+    }
+}
 
 struct MacRelauncherToolbarControl: View {
     @ObservedObject var coordinator: MacRelauncherCoordinator
@@ -220,3 +253,4 @@ private struct MacRelauncherToolbarIconButton: View {
         .accessibilityIdentifier(identifier)
     }
 }
+#endif

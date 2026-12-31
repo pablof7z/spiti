@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -32,10 +32,6 @@ use super::{
         hook_errors_path_for_log, record_hook_error_outcome, truncate_utf8,
     },
     matcher::{HookPayload, evaluate_hook},
-    plugin_subscribers::{
-        PendingPluginSubscriber, dispatch_newly_published_plugin_subscribers,
-        dispatch_plugin_hook_subscribers, enqueue_plugin_subscriber,
-    },
     runner::execute_hook,
     search::{HookSearchCatalog, evaluate_search_query, evaluate_search_query_with_engine},
     state_diff::{
@@ -169,8 +165,44 @@ pub(super) fn spawn_group_hook_watcher_with_engine(
         ui_command_bridge,
         stop_rx,
         engine_override,
-        None,
     )
+}
+
+fn sync_known_plugin_props_on_catalog_change(
+    workspace: &Arc<FolderWorkspace>,
+    known_published_uuids: &mut HashSet<Uuid>,
+    known_plugin_props: &mut HashMap<Uuid, BTreeMap<String, String>>,
+) {
+    let _ = workspace.with_checkpoint(|store, _| {
+        let files = store.file_catalog()?;
+        let current_published: HashSet<Uuid> =
+            files.winning_claims().map(|entry| entry.document).collect();
+        known_plugin_props.retain(|uuid, _| current_published.contains(uuid));
+        let newly_published: Vec<Uuid> = current_published
+            .iter()
+            .copied()
+            .filter(|uuid| !known_published_uuids.contains(uuid))
+            .collect();
+        if !newly_published.is_empty() {
+            let new_rooms: Vec<String> = newly_published
+                .iter()
+                .map(|uuid| notes_peer::workspace::note_room(*uuid))
+                .collect();
+            let room_refs: Vec<&str> = new_rooms.iter().map(String::as_str).collect();
+            for prop in store.read_indexed_plugin_properties_for_rooms(&room_refs, true)? {
+                let Some(uuid) = parse_note_room_uuid(&prop.room) else {
+                    continue;
+                };
+                known_plugin_props
+                    .entry(uuid)
+                    .or_default()
+                    .entry(prop.key)
+                    .or_insert(prop.value);
+            }
+        }
+        *known_published_uuids = current_published;
+        Ok(())
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -187,12 +219,6 @@ pub(super) fn spawn_group_hook_watcher_inner(
     ui_command_bridge: UiCommandBridgeSlot,
     mut stop_rx: watch::Receiver<bool>,
     engine_override: Option<PathBuf>,
-    plugin_subscribers_override: Option<
-        Vec<(
-            String,
-            Arc<dyn notes_peer::spiti_plugin_api::PluginHookSubscriber>,
-        )>,
-    >,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let local_endpoint: EndpointId = match peer.endpoint_id().parse() {
@@ -227,23 +253,10 @@ pub(super) fn spawn_group_hook_watcher_inner(
         let mut hooks = initial_snapshot.hooks.clone();
         let mut known_published_uuids: HashSet<Uuid> = initial_known.keys().copied().collect();
         let mut hook_known: Vec<HashMap<Uuid, KnownNoteState>> = vec![initial_known; hooks.len()];
-        let plugin_subscribers = plugin_subscribers_override.unwrap_or_else(|| {
-            notes_peer::plugins::PluginRegistry::from_compiled().hook_subscribers()
-        });
         let mut pending: HashMap<(Uuid, usize), PendingNote> = HashMap::new();
-        let mut pending_plugin_subscribers: HashMap<Uuid, PendingPluginSubscriber> = HashMap::new();
 
         loop {
-            let next_hook_deadline = pending.values().map(|p| p.deadline).min();
-            let next_plugin_deadline = pending_plugin_subscribers
-                .values()
-                .map(|p| p.deadline)
-                .min();
-            let next_deadline = match (next_hook_deadline, next_plugin_deadline) {
-                (Some(a), Some(b)) => Some(std::cmp::min(a, b)),
-                (Some(a), None) | (None, Some(a)) => Some(a),
-                (None, None) => None,
-            };
+            let next_deadline = pending.values().map(|p| p.deadline).min();
 
             tokio::select! {
                 _ = stop_rx.changed() => {
@@ -403,14 +416,10 @@ pub(super) fn spawn_group_hook_watcher_inner(
                     };
                     cursor = next_seq;
                     if catalog_changed {
-                        dispatch_newly_published_plugin_subscribers(
+                        sync_known_plugin_props_on_catalog_change(
                             &workspace,
                             &mut known_published_uuids,
                             &mut known_plugin_props,
-                            &mut pending_plugin_subscribers,
-                            !plugin_subscribers.is_empty(),
-                            now,
-                            catalog_remote,
                         );
                     }
                     if catalog_changed || settings_changed {
@@ -468,14 +477,6 @@ pub(super) fn spawn_group_hook_watcher_inner(
                                         fire_saved_immediately,
                                     )
                                 });
-                        }
-                        if !plugin_subscribers.is_empty() {
-                            enqueue_plugin_subscriber(
-                                &mut pending_plugin_subscribers,
-                                uuid,
-                                now,
-                                saw_remote,
-                            );
                         }
                     }
                     if !plugin_rooms.is_empty() {
@@ -585,14 +586,6 @@ pub(super) fn spawn_group_hook_watcher_inner(
                                             });
                                     }
                                 }
-                                if !plugin_subscribers.is_empty() {
-                                    enqueue_plugin_subscriber(
-                                        &mut pending_plugin_subscribers,
-                                        uuid,
-                                        now,
-                                        saw_remote,
-                                    );
-                                }
                             }
                             Ok(())
                         });
@@ -614,27 +607,6 @@ pub(super) fn spawn_group_hook_watcher_inner(
                     }
                 }, if next_deadline.is_some() => {
                     let now = tokio::time::Instant::now();
-                    let ready_plugin: Vec<(Uuid, PendingPluginSubscriber)> =
-                        pending_plugin_subscribers
-                            .iter()
-                            .filter(|(_, p)| p.deadline <= now)
-                            .map(|(uuid, p)| (*uuid, p.clone()))
-                            .collect();
-                    for (uuid, _) in &ready_plugin {
-                        pending_plugin_subscribers.remove(uuid);
-                    }
-                    for (uuid, pending_info) in ready_plugin {
-                        dispatch_plugin_hook_subscribers(
-                            group_id,
-                            &peer,
-                            &workspace,
-                            uuid,
-                            pending_info.saw_remote,
-                            &plugin_subscribers,
-                            &semaphore,
-                        );
-                    }
-
                     let ready: Vec<((Uuid, usize), PendingNote)> = pending
                         .iter()
                         .filter(|(_, p)| p.deadline <= now)

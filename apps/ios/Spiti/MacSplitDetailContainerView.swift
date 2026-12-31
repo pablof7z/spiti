@@ -452,8 +452,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                                         assetRevisionTick: store.assetRevisionTick
                                     )
                                 },
-                                actions: nil,
-                                pluginHost: store.pluginHost
+                                actions: nil
                             )
                         )
                     }
@@ -474,8 +473,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                             canGoForward: canGoForward,
                             showsLeadingSpacer: canGoBack || canGoForward,
                             leadingToolbar: activeLeadingToolbar,
-                            actions: toolbarActions,
-                            pluginHost: store.pluginHost
+                            actions: toolbarActions
                         )
                     )
                 }

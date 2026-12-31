@@ -19,8 +19,6 @@ import io.f7z.spiti.pluginkit.PluginEditorSelectionActionProviding
 import io.f7z.spiti.pluginkit.PluginFencedBlockProviding
 import io.f7z.spiti.pluginkit.PluginGroupMember
 import io.f7z.spiti.pluginkit.PluginHostContext
-import io.f7z.spiti.pluginkit.PluginInspectorTab
-import io.f7z.spiti.pluginkit.PluginInspectorTabProviding
 import io.f7z.spiti.pluginkit.PluginLauncherCommand
 import io.f7z.spiti.pluginkit.PluginLauncherCommandProviding
 import io.f7z.spiti.pluginkit.PluginMentionProviding
@@ -482,11 +480,6 @@ class SpitiPluginHost(
         }
         return null
     }
-
-    fun inspectorTabs(logicalPath: String): List<PluginInspectorTab> =
-        uiPlugins.filterIsInstance<PluginInspectorTabProviding>().mapNotNull { plugin ->
-            runPluginHookSafely(null) { plugin.inspectorTab(logicalPath, this) }
-        }
 
     fun mentionEntities(query: String): List<MentionEntity> =
         uiPlugins.filterIsInstance<PluginMentionProviding>().flatMap { plugin ->

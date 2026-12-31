@@ -1,8 +1,9 @@
+#if targetEnvironment(macCatalyst) || os(macOS)
+import Combine
 import Foundation
 import SpitiPluginKit
-import SwiftUI
 
-public enum MacRelauncherBannerState: Equatable, Sendable {
+enum MacRelauncherBannerState: Equatable, Sendable {
     case idle
     case countdown(startedAt: Date, deadline: Date)
     case snoozed(until: Date)
@@ -11,30 +12,31 @@ public enum MacRelauncherBannerState: Equatable, Sendable {
 }
 
 @MainActor
-public final class MacRelauncherCoordinator: ObservableObject {
-    public static let darwinNotificationName = "app.pfer.spiti.restart-requested"
-    public static let defaultPort = 47291
-    public static let defaultChangelogRootPath = "/projects/spiti/changelog"
-    public static let defaultSinceLastLaunchPath = "/projects/spiti/changelog/since-last-launch"
+final class MacRelauncherCoordinator: ObservableObject {
+    static let shared = MacRelauncherCoordinator()
+    static let darwinNotificationName = "app.pfer.spiti.restart-requested"
+    static let defaultPort = 47291
+    static let defaultChangelogRootPath = "/projects/spiti/changelog"
+    static let defaultSinceLastLaunchPath = "/projects/spiti/changelog/since-last-launch"
 
-    @Published public private(set) var state: MacRelauncherBannerState = .idle
-    @Published public private(set) var changelogGroup: String = "personal"
-    @Published public private(set) var changelogPaths: [String] = []
+    @Published private(set) var state: MacRelauncherBannerState = .idle
+    @Published private(set) var changelogGroup: String = "personal"
+    @Published private(set) var changelogPaths: [String] = []
 
-    public private(set) var lastSeenGeneration: Int = 0
+    private(set) var lastSeenGeneration: Int = 0
     private var scheduledTask: Task<Void, Never>?
     private var observerRegistered = false
     private var onStateChanged: (() -> Void)?
 
-    public let countdownDuration: TimeInterval
-    public let snoozeDuration: TimeInterval
+    let countdownDuration: TimeInterval
+    let snoozeDuration: TimeInterval
     private let nowProvider: () -> Date
     private let fetchStatusAction: () async -> MacRelauncherStatusPayload?
     private let consumeAppliedChangesAction: () async -> MacRelauncherAppliedChangesPayload?
     private let requestRestartNowAction: (_ headless: Bool) async -> Bool
-    private var lifecycleHost: (any PluginAppLifecycleHost)?
+    private var lifecycleHost: (any MacAppLifecycleControlling)?
 
-    public init(
+    init(
         countdownDuration: TimeInterval = 60,
         snoozeDuration: TimeInterval = 5 * 60,
         nowProvider: @escaping () -> Date = Date.init,
@@ -56,12 +58,12 @@ public final class MacRelauncherCoordinator: ObservableObject {
         scheduledTask?.cancel()
     }
 
-    func bind(lifecycle: any PluginAppLifecycleHost, onStateChanged: @escaping () -> Void) {
+    func bind(lifecycle: any MacAppLifecycleControlling, onStateChanged: (() -> Void)? = nil) {
         self.lifecycleHost = lifecycle
         self.onStateChanged = onStateChanged
     }
 
-    public nonisolated static func countdownProgress(startedAt: Date, deadline: Date, at now: Date) -> Double {
+    nonisolated static func countdownProgress(startedAt: Date, deadline: Date, at now: Date) -> Double {
         let total = deadline.timeIntervalSince(startedAt)
         guard total > 0 else { return 1 }
         let elapsed = now.timeIntervalSince(startedAt)
@@ -71,7 +73,7 @@ public final class MacRelauncherCoordinator: ObservableObject {
     /// Resolves which changelog paths should be opened for a list of applied/pending paths:
     /// - 1 or 2 paths: open each note directly
     /// - > 2 paths: open the "since last launch" (or fallback) View note
-    public nonisolated static func targetPathsToOpen(
+    nonisolated static func targetPathsToOpen(
         changelogPaths: [String],
         multiFallbackPath: String
     ) -> [String] {
@@ -85,7 +87,7 @@ public final class MacRelauncherCoordinator: ObservableObject {
         return [multiFallbackPath]
     }
 
-    public func startObservingIfNeeded() {
+    func startObservingIfNeeded() {
         #if targetEnvironment(macCatalyst)
         guard !observerRegistered else { return }
         observerRegistered = true
@@ -96,12 +98,12 @@ public final class MacRelauncherCoordinator: ObservableObject {
         #endif
     }
 
-    public func refreshStatus() async {
+    func refreshStatus() async {
         guard let payload = await fetchStatusAction() else { return }
         applyStatus(payload)
     }
 
-    public func consumeAndOpenAppliedChangesIfNeeded() async {
+    func consumeAndOpenAppliedChangesIfNeeded() async {
         guard let lifecycleHost, lifecycleHost.isLiveAppSession, !lifecycleHost.isHeadlessBackground else {
             return
         }
@@ -121,7 +123,7 @@ public final class MacRelauncherCoordinator: ObservableObject {
         }
     }
 
-    public func applyStatus(_ payload: MacRelauncherStatusPayload) {
+    func applyStatus(_ payload: MacRelauncherStatusPayload) {
         guard state != .restarting else { return }
         guard payload.staged else {
             scheduledTask?.cancel()
@@ -140,7 +142,7 @@ public final class MacRelauncherCoordinator: ObservableObject {
         }
     }
 
-    public func startCountdown() {
+    func startCountdown() {
         guard state != .restarting else { return }
         scheduledTask?.cancel()
         let startedAt = nowProvider()
@@ -149,6 +151,7 @@ public final class MacRelauncherCoordinator: ObservableObject {
         let delay = max(0, countdownDuration)
         scheduledTask = Task { [weak self] in
             if delay > 0 {
+                // timer-allow: ui-delay staged-update restart countdown
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
             guard !Task.isCancelled, let self else { return }
@@ -158,7 +161,7 @@ public final class MacRelauncherCoordinator: ObservableObject {
         }
     }
 
-    public func snooze() {
+    func snooze() {
         guard state != .restarting else { return }
         scheduledTask?.cancel()
         let until = nowProvider().addingTimeInterval(snoozeDuration)
@@ -166,6 +169,7 @@ public final class MacRelauncherCoordinator: ObservableObject {
         let delay = max(0, snoozeDuration)
         scheduledTask = Task { [weak self] in
             if delay > 0 {
+                // timer-allow: ui-delay staged-update snooze window
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
             guard !Task.isCancelled, let self else { return }
@@ -175,20 +179,20 @@ public final class MacRelauncherCoordinator: ObservableObject {
         }
     }
 
-    public func cancel() {
+    func cancel() {
         guard state != .restarting else { return }
         scheduledTask?.cancel()
         scheduledTask = nil
         setState(.cancelled)
     }
 
-    public func pauseCountdownForReview() {
+    func pauseCountdownForReview() {
         if case .countdown = state {
             cancel()
         }
     }
 
-    public func openPendingChangelog() {
+    func openPendingChangelog() {
         pauseCountdownForReview()
         guard let lifecycleHost else { return }
         let targets = Self.targetPathsToOpen(
@@ -205,7 +209,7 @@ public final class MacRelauncherCoordinator: ObservableObject {
         }
     }
 
-    public func restartNow() {
+    func restartNow() {
         guard state != .restarting else { return }
         scheduledTask?.cancel()
         scheduledTask = nil
@@ -226,7 +230,7 @@ public final class MacRelauncherCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Darwin Notification & Loopback HTTP
+    // MARK: - Darwin Notification
 
     #if targetEnvironment(macCatalyst)
     private func registerDarwinObserver() {
@@ -249,84 +253,4 @@ public final class MacRelauncherCoordinator: ObservableObject {
     }
     #endif
 }
-
-/// Compiled Mac-only UI plugin managing staged-update restart coordination and post-relaunch
-/// changelog navigation.
-@MainActor
-public final class MacRelauncherUIPlugin: PluginWindowToolbarProviding {
-    @MainActor
-    public final class ProcessState {
-        let coordinator = MacRelauncherCoordinator()
-        var activeSinks: [ObjectIdentifier: PluginWindowToolbarSink] = [:]
-
-        public init() {}
-
-        func pushToolbarState() {
-            let items: [PluginWindowToolbarItem]
-            if coordinator.state == .idle {
-                items = []
-            } else {
-                items = [
-                    PluginWindowToolbarItem(
-                        id: "mac-relauncher-status",
-                        content: AnyView(
-                            MacRelauncherToolbarControl(
-                                coordinator: coordinator,
-                                onOpenPendingChanges: { [weak coordinator] in
-                                    coordinator?.openPendingChangelog()
-                                }
-                            )
-                        )
-                    )
-                ]
-            }
-            for sink in activeSinks.values {
-                sink.replaceItems(items)
-            }
-        }
-    }
-
-    public let pluginID = "mac-relauncher"
-    public let displayName = "Mac Relauncher"
-
-    private let processState: ProcessState
-
-    public init(processState: ProcessState? = nil) {
-        self.processState = processState ?? ProcessState()
-    }
-
-    public func onHostAttached(context: any PluginHostContext) {
-        guard context.appLifecycle.isLiveAppSession else { return }
-        processState.coordinator.bind(lifecycle: context.appLifecycle) { [weak processState] in
-            processState?.pushToolbarState()
-        }
-        processState.coordinator.startObservingIfNeeded()
-    }
-
-    public func onWindowToolbarLifecycleChanged(
-        active: Bool,
-        context: any PluginHostContext,
-        sink: PluginWindowToolbarSink
-    ) {
-        let key = ObjectIdentifier(context)
-        if active {
-            processState.activeSinks[key] = sink
-            guard context.appLifecycle.isLiveAppSession else {
-                sink.replaceItems([])
-                return
-            }
-            processState.coordinator.bind(lifecycle: context.appLifecycle) { [weak processState] in
-                processState?.pushToolbarState()
-            }
-            processState.coordinator.startObservingIfNeeded()
-            processState.pushToolbarState()
-            Task { [weak coordinator = processState.coordinator] in
-                await coordinator?.refreshStatus()
-                await coordinator?.consumeAndOpenAppliedChangesIfNeeded()
-            }
-        } else {
-            processState.activeSinks.removeValue(forKey: key)
-            sink.replaceItems([])
-        }
-    }
-}
+#endif

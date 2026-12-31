@@ -295,17 +295,98 @@ fn expand_pattern_mounts(pattern: &str, existing_dirs: &[LogicalPath]) -> Vec<Lo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spiti_plugin_echo_test::EchoTestPlugin;
+    use spiti_plugin_api::{
+        ArtifactPayload, PathProvider, PluginCapabilities, PluginDescriptor, PluginError,
+        PluginRevisionStream, ProviderAction, ProviderActionResult, ProviderContext,
+        SpitiRustPlugin, VirtualNode, VirtualPage,
+    };
+
+    struct StubVirtualProvider;
+
+    impl PathProvider for StubVirtualProvider {
+        fn provider_id(&self) -> &'static str {
+            "stub-virtual"
+        }
+
+        fn list_children(
+            &self,
+            _ctx: &ProviderContext,
+            _rel_path: &str,
+            _cursor: Option<&str>,
+            _limit: usize,
+        ) -> Result<VirtualPage, PluginError> {
+            Ok(VirtualPage {
+                nodes: Vec::new(),
+                next_cursor: None,
+            })
+        }
+
+        fn stat(&self, _ctx: &ProviderContext, rel_path: &str) -> Result<VirtualNode, PluginError> {
+            Ok(VirtualNode {
+                rel_path: rel_path.to_string(),
+                title: rel_path.to_string(),
+                is_container: false,
+                resource_kind: "stub.item".to_string(),
+                icon: None,
+                badge_text: None,
+                status_tone: None,
+            })
+        }
+
+        fn read(
+            &self,
+            _ctx: &ProviderContext,
+            _rel_path: &str,
+        ) -> Result<ArtifactPayload, PluginError> {
+            Err(PluginError::NotFound("stub".to_string()))
+        }
+
+        fn open_stream(
+            &self,
+            _ctx: &ProviderContext,
+            _rel_path: &str,
+        ) -> Result<Box<dyn PluginRevisionStream>, PluginError> {
+            Err(PluginError::NotFound("stub".to_string()))
+        }
+
+        fn invoke(
+            &self,
+            _ctx: &ProviderContext,
+            _rel_path: &str,
+            _action: ProviderAction,
+        ) -> Result<ProviderActionResult, PluginError> {
+            Err(PluginError::NotFound("stub".to_string()))
+        }
+    }
+
+    struct StubVirtualPlugin;
+
+    impl SpitiRustPlugin for StubVirtualPlugin {
+        fn descriptor(&self) -> PluginDescriptor {
+            PluginDescriptor {
+                id: "stub-virtual",
+                display_name: "Stub Virtual",
+                capabilities: PluginCapabilities {
+                    provides_paths: true,
+                    ..Default::default()
+                },
+            }
+        }
+
+        fn path_provider(&self) -> Option<Arc<dyn PathProvider>> {
+            Some(Arc::new(StubVirtualProvider))
+        }
+    }
 
     #[test]
     fn loro_note_wins_over_virtual_mount_and_uncompiled_degrades_cleanly() {
-        let existing = vec![WorkspacePath::parse("virtual/echo.md").unwrap()];
+        let existing = vec![WorkspacePath::parse("virtual/stub.md").unwrap()];
         let resolver = PathResolver::new(&existing);
         let mounts = vec![
             MountBinding {
-                id: "m-echo".to_string(),
-                matcher: MountMatcher::Exact(LogicalPath::parse("/virtual/echo").unwrap()),
-                plugin_id: "echo-test".to_string(),
+                id: "m-stub".to_string(),
+                matcher: MountMatcher::Exact(LogicalPath::parse("/virtual/stub").unwrap()),
+                plugin_id: "stub-virtual".to_string(),
                 options: JsonObject::empty(),
             },
             MountBinding {
@@ -315,19 +396,19 @@ mod tests {
                 options: JsonObject::empty(),
             },
         ];
-        let registry = PluginRegistry::new(vec![Arc::new(EchoTestPlugin::new())]);
+        let registry = PluginRegistry::new(vec![Arc::new(StubVirtualPlugin)]);
         let router = NamespaceRouter::new(&resolver, &mounts, &registry, "g1".to_string());
 
         // Exact collision: Loro wins
-        let exact = router.resolve(&LogicalPath::parse("/virtual/echo").unwrap());
+        let exact = router.resolve(&LogicalPath::parse("/virtual/stub").unwrap());
         assert!(matches!(exact, Some(ResolvedPath::Loro { .. })));
 
-        // Subpath under mount: resolves to echo-test
-        let child = router.resolve(&LogicalPath::parse("/virtual/echo/item-1").unwrap());
+        // Subpath under mount: resolves to stub-virtual
+        let child = router.resolve(&LogicalPath::parse("/virtual/stub/item-1").unwrap());
         assert!(matches!(
             child,
             Some(ResolvedPath::Plugin { ref plugin_id, ref rel_path, .. })
-                if plugin_id == "echo-test" && rel_path == "item-1"
+                if plugin_id == "stub-virtual" && rel_path == "item-1"
         ));
 
         // Uncompiled plugin: UnavailablePlugin

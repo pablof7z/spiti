@@ -587,11 +587,6 @@ final class PluginHostTests: XCTestCase {
         }
         XCTAssertEqual(try XCTUnwrap(discussion).utf16SourceRange, mark.utf16SourceRange)
 
-
-        // Pad no longer registers an Inspector tab; comments are surfaced via anchored cards and note overflow menu
-        let tabs = store.pluginHost.inspectorTabs(for: logicalPath)
-        XCTAssertFalse(tabs.contains { $0.id == "pad" }, "Pad must not contribute an Inspector tab")
-
         var presentedSheet: IdentifiedPluginSheet?
         let sceneToken = store.pluginHost.registerScene(
             sceneID: "test-pad-scene",
@@ -2111,7 +2106,6 @@ final class PluginHostTests: XCTestCase {
         _ = store.pluginHost.editorDecorations(for: "/sample")
         _ = store.pluginHost.mentionEntities(query: "agent")
         _ = store.pluginHost.launcherCommands()
-        _ = store.pluginHost.inspectorTabs(for: "/sample")
         _ = store.pluginHost.pathOverflowActions(for: "note", logicalPath: "/sample")
         _ = store.pluginHost.pathSettingsSections(for: "note", logicalPath: "/sample")
         let elapsed = ContinuousClock.now - start
@@ -2158,7 +2152,6 @@ final class PluginHostTests: XCTestCase {
             ),
             actions: noopBlockActions
         ))
-        XCTAssertTrue(identityHost.inspectorTabs(for: "/note").isEmpty)
         XCTAssertTrue(identityHost.mentionEntities(query: "").isEmpty)
         XCTAssertTrue(identityHost.launcherCommands().isEmpty)
         XCTAssertTrue(identityHost.pathOverflowActions(for: PluginResourceKind.note, logicalPath: "/note").isEmpty)
@@ -2225,10 +2218,6 @@ final class PluginHostTests: XCTestCase {
             ),
             actions: noopBlockActions
         ))
-        XCTAssertFalse(
-            store.pluginHost.inspectorTabs(for: "/alpha").contains { $0.id == "mosaico" },
-            "Mosaico must not contribute an Inspector tab"
-        )
 
         // 3. Computed-property lifecycle invokes activation & cleanup callbacks and clears stored metadata on disable and detach.
         final class LifecycleSpyPlugin: SpitiUIPlugin, PluginComputedPropertyProviding, PluginMentionProviding {

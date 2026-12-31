@@ -10,7 +10,6 @@
 pub mod config;
 pub mod ffi;
 pub mod generated_registry;
-pub mod guard;
 pub mod note_data;
 pub(crate) mod note_observation;
 pub mod router;
@@ -22,15 +21,11 @@ use loro::{LoroDoc, LoroValue, ValueOrContainer};
 pub use spiti_plugin_api;
 use spiti_plugin_api::{
     CommandDescriptor, JsonObject, PathProvider, PluginDescriptor, PluginError,
-    PluginHookSubscriber, PluginNoteActionContext, PluginNoteEntry, PluginNoteStore,
-    PluginPropertyDescriptor, SpitiRustPlugin, canonical_plugin_command_id,
+    PluginNoteActionContext, PluginNoteEntry, PluginNoteStore, PluginPropertyDescriptor,
+    SpitiRustPlugin, canonical_plugin_command_id,
 };
 
 use crate::property_schema::normalize_property_key_str;
-
-use self::guard::{
-    GuardedHookSubscriber, GuardedPathProvider, call_plugin, call_plugin_infallible,
-};
 
 /// Registry of all compiled-in Rust plugins for the current target.
 #[derive(Clone, Default)]
@@ -71,23 +66,14 @@ impl PluginRegistry {
         let mut owned_properties = Vec::new();
         let mut property_owner_by_key = HashMap::new();
         for p in plugins {
-            let Ok(desc) = call_plugin_infallible("<unknown>", "descriptor", || p.descriptor())
-            else {
-                continue;
-            };
-            if let Ok(prop_descs) =
-                call_plugin_infallible(desc.id, "owned_property_descriptors", || {
-                    p.owned_property_descriptors()
-                })
-            {
-                for prop in prop_descs {
-                    let key = normalize_property_key_str(prop.key);
-                    if key.is_empty() || property_owner_by_key.contains_key(&key) {
-                        continue;
-                    }
-                    property_owner_by_key.insert(key, desc.id);
-                    owned_properties.push((desc.id.to_string(), prop));
+            let desc = p.descriptor();
+            for prop in p.owned_property_descriptors() {
+                let key = normalize_property_key_str(prop.key);
+                if key.is_empty() || property_owner_by_key.contains_key(&key) {
+                    continue;
                 }
+                property_owner_by_key.insert(key, desc.id);
+                owned_properties.push((desc.id.to_string(), prop));
             }
             by_id.insert(desc.id, Arc::clone(&p));
             descriptors_by_id.insert(desc.id, desc.clone());
@@ -105,12 +91,9 @@ impl PluginRegistry {
     }
 
     pub fn uses_note_action_journal(&self, plugin_id: &str) -> bool {
-        self.by_id.get(plugin_id).is_some_and(|plugin| {
-            call_plugin_infallible(plugin_id, "uses_note_action_journal", || {
-                plugin.uses_note_action_journal()
-            })
-            .unwrap_or(false)
-        })
+        self.by_id
+            .get(plugin_id)
+            .is_some_and(|plugin| plugin.uses_note_action_journal())
     }
 
     /// Returns all `(plugin_id, descriptor)` pairs for properties owned by compiled plugins.
@@ -184,12 +167,7 @@ impl PluginRegistry {
                 continue;
             }
             entries.sort_by(|a, b| a.key.cmp(&b.key));
-            let Ok(extracted) = call_plugin_infallible(desc.id, "extract_note_properties", || {
-                plugin.extract_note_properties(&entries)
-            }) else {
-                continue;
-            };
-            for (raw_key, raw_val) in extracted {
+            for (raw_key, raw_val) in plugin.extract_note_properties(&entries) {
                 let key = normalize_property_key_str(&raw_key);
                 let val = raw_val.trim().to_string();
                 if val.is_empty() {
@@ -222,31 +200,10 @@ impl PluginRegistry {
     }
 
     pub fn path_provider(&self, plugin_id: &str) -> Option<Arc<dyn PathProvider>> {
-        let plugin = self.by_id.get(plugin_id)?;
-        let desc = self.descriptors_by_id.get(plugin_id)?;
-        let provider = call_plugin_infallible(desc.id, "path_provider", || plugin.path_provider())
-            .ok()
-            .flatten()?;
-        Some(Arc::new(GuardedPathProvider::new(desc.id, provider)))
+        self.by_id.get(plugin_id)?.path_provider()
     }
 
-    pub fn hook_subscribers(&self) -> Vec<(String, Arc<dyn PluginHookSubscriber>)> {
-        self.plugins
-            .iter()
-            .zip(self.descriptors.iter())
-            .filter_map(|(p, desc)| {
-                let sub =
-                    call_plugin_infallible(desc.id, "hook_subscriber", || p.hook_subscriber())
-                        .ok()
-                        .flatten()?;
-                let guarded: Arc<dyn PluginHookSubscriber> =
-                    Arc::new(GuardedHookSubscriber::new(desc.id, sub));
-                Some((desc.id.to_string(), guarded))
-            })
-            .collect()
-    }
-
-    /// Applies device-local configuration to a compiled plugin with panic containment.
+    /// Applies device-local configuration to a compiled plugin.
     pub fn update_local_config(
         &self,
         plugin_id: &str,
@@ -255,12 +212,10 @@ impl PluginRegistry {
         let plugin = self
             .get(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        call_plugin(plugin_id, "update_local_config", || {
-            plugin.update_local_config(config_json)
-        })
+        plugin.update_local_config(config_json)
     }
 
-    /// Notifies a compiled plugin of updated root plugin settings with panic containment.
+    /// Notifies a compiled plugin of updated root plugin settings.
     pub fn notify_plugin_settings_changed(
         &self,
         plugin_id: &str,
@@ -270,13 +225,10 @@ impl PluginRegistry {
         let Some(plugin) = self.get(plugin_id) else {
             return;
         };
-        let _ = call_plugin(plugin_id, "on_plugin_settings_changed", || {
-            plugin.on_plugin_settings_changed(revision, settings);
-            Ok(())
-        });
+        plugin.on_plugin_settings_changed(revision, settings);
     }
 
-    /// Applies a semantic settings mutation on a compiled plugin with panic containment.
+    /// Applies a semantic settings mutation on a compiled plugin.
     pub fn mutate_plugin_settings(
         &self,
         plugin_id: &str,
@@ -287,12 +239,10 @@ impl PluginRegistry {
         let plugin = self
             .get(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        call_plugin(plugin_id, "mutate_plugin_settings", || {
-            plugin.mutate_plugin_settings(mutation_id, params_json, current)
-        })
+        plugin.mutate_plugin_settings(mutation_id, params_json, current)
     }
 
-    /// Runs a mount-independent read-only query against a compiled plugin with panic containment.
+    /// Runs a mount-independent read-only query against a compiled plugin.
     pub fn query_plugin(
         &self,
         plugin_id: &str,
@@ -302,12 +252,10 @@ impl PluginRegistry {
         let plugin = self
             .get(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        call_plugin(plugin_id, "query_plugin", || {
-            plugin.query_plugin(query_id, params_json)
-        })
+        plugin.query_plugin(query_id, params_json)
     }
 
-    /// Opens a compiled plugin's live revision stream with full panic containment.
+    /// Opens a compiled plugin's live revision stream.
     pub fn open_stream(
         &self,
         plugin_id: &str,
@@ -317,17 +265,10 @@ impl PluginRegistry {
         let plugin = self
             .get(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        let canonical_id = plugin.descriptor().id;
-        let stream = call_plugin(canonical_id, "open_stream", || {
-            plugin.open_stream(stream_id, params_json)
-        })?;
-        Ok(Box::new(guard::GuardedPluginRevisionStream::new(
-            canonical_id,
-            stream,
-        )))
+        plugin.open_stream(stream_id, params_json)
     }
 
-    /// Executes a mount-independent write action against a compiled plugin with panic containment.
+    /// Executes a mount-independent write action against a compiled plugin.
     pub fn invoke_plugin_action(
         &self,
         plugin_id: &str,
@@ -337,12 +278,10 @@ impl PluginRegistry {
         let plugin = self
             .get(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        call_plugin(plugin_id, "invoke_plugin_action", || {
-            plugin.invoke_plugin_action(action_id, params_json)
-        })
+        plugin.invoke_plugin_action(action_id, params_json)
     }
 
-    /// Applies a mount editor draft to current mount options with panic containment.
+    /// Applies a mount editor draft to current mount options.
     pub fn patch_mount_options(
         &self,
         plugin_id: &str,
@@ -353,12 +292,10 @@ impl PluginRegistry {
         let plugin = self
             .get(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
-        call_plugin(plugin_id, "patch_mount_options", || {
-            plugin.patch_mount_options(original, current, edits_json)
-        })
+        plugin.patch_mount_options(original, current, edits_json)
     }
 
-    /// Runs a note-scoped plugin action with capability check and panic containment.
+    /// Runs a note-scoped plugin action with capability check.
     pub fn invoke_note_action(
         &self,
         plugin_id: &str,
@@ -378,9 +315,7 @@ impl PluginRegistry {
                 "Plugin `{plugin_id}` does not support note actions"
             )));
         }
-        call_plugin(plugin_id, "invoke_note_action", || {
-            plugin.invoke_note_action(ctx, store, action_id, payload)
-        })
+        plugin.invoke_note_action(ctx, store, action_id, payload)
     }
 
     /// Returns validated canonical command descriptors for all compiled Rust plugins.
@@ -402,9 +337,7 @@ impl PluginRegistry {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for (plugin, desc) in self.plugins.iter().zip(self.descriptors.iter()) {
-            let actions = call_plugin_infallible(desc.id, "note_action_descriptors", || {
-                plugin.note_action_descriptors()
-            })?;
+            let actions = plugin.note_action_descriptors();
             for action in actions {
                 let canonical = canonical_plugin_command_id(desc.id, &action.action_id)?;
                 if !seen.insert(canonical.clone()) {

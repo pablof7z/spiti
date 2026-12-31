@@ -32,10 +32,7 @@ use crate::{
     workspace_peer::FolderWorkspace,
 };
 
-use super::{
-    context::*, journal::*, matcher::*, plugin_subscribers::*, runner::*, search::*, state_diff::*,
-    watcher::*,
-};
+use super::{context::*, journal::*, matcher::*, runner::*, search::*, state_diff::*, watcher::*};
 
 #[test]
 fn glob_matches_single_double_star_and_question_mark() {
@@ -2108,73 +2105,6 @@ async fn direct_execute_hook_does_not_mutate_hook_errors_file() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn plugin_hook_subscriber_panic_does_not_block_healthy_subscribers() {
-    use notes_peer::spiti_plugin_api::{PluginError, PluginHookContext, PluginHookSubscriber};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct PanickingSubscriber;
-    impl PluginHookSubscriber for PanickingSubscriber {
-        fn subscriber_id(&self) -> &'static str {
-            "panicker"
-        }
-        fn on_note_event(&self, _ctx: &PluginHookContext) -> Result<(), PluginError> {
-            panic!("subscriber exploded")
-        }
-    }
-
-    struct FailingSubscriber;
-    impl PluginHookSubscriber for FailingSubscriber {
-        fn subscriber_id(&self) -> &'static str {
-            "failer"
-        }
-        fn on_note_event(&self, _ctx: &PluginHookContext) -> Result<(), PluginError> {
-            Err(PluginError::ProviderFailure("transient failure".into()))
-        }
-    }
-
-    struct HealthySubscriber {
-        seen: Arc<AtomicUsize>,
-    }
-    impl PluginHookSubscriber for HealthySubscriber {
-        fn subscriber_id(&self) -> &'static str {
-            "healthy"
-        }
-        fn on_note_event(&self, _ctx: &PluginHookContext) -> Result<(), PluginError> {
-            self.seen.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-    }
-
-    let healthy_seen = Arc::new(AtomicUsize::new(0));
-    let subscribers: Vec<(String, Arc<dyn PluginHookSubscriber>)> = vec![
-        ("panicker".to_string(), Arc::new(PanickingSubscriber)),
-        ("failer".to_string(), Arc::new(FailingSubscriber)),
-        (
-            "healthy".to_string(),
-            Arc::new(HealthySubscriber {
-                seen: Arc::clone(&healthy_seen),
-            }),
-        ),
-    ];
-    let ctx = PluginHookContext {
-        group_id: "g1".to_string(),
-        event: "note.updated".to_string(),
-        logical_path: "/notes/test".to_string(),
-        properties: BTreeMap::new(),
-        is_local_edit: true,
-        is_agent_edit: false,
-    };
-
-    let failures = deliver_plugin_hook_event(&subscribers, &ctx);
-    assert_eq!(healthy_seen.load(Ordering::SeqCst), 1);
-    assert_eq!(failures.len(), 2);
-    assert_eq!(failures[0].0, "panicker");
-    assert!(failures[0].1.to_string().contains("panicked"));
-    assert_eq!(failures[1].0, "failer");
-    assert!(failures[1].1.to_string().contains("transient failure"));
-}
-
 #[tokio::test]
 async fn pause_prevents_queued_execution_waiting_for_permit_from_starting() -> Result<()> {
     let dir = tempfile::TempDir::new()?;
@@ -2910,143 +2840,8 @@ fn adv_repro_1c_read_note_by_logical_path_returns_draft_when_published_checkpoin
 }
 
 #[tokio::test]
-async fn adv_repro_4_plugin_subscribers_receive_duplicate_events_on_new_note_and_folder_publish_draft()
--> Result<()> {
-    use notes_peer::spiti_plugin_api::{PluginError, PluginHookContext, PluginHookSubscriber};
-    use std::sync::Mutex as StdMutex;
-
-    struct RecordingSub {
-        events: Arc<StdMutex<Vec<(String, String)>>>,
-    }
-    impl PluginHookSubscriber for RecordingSub {
-        fn subscriber_id(&self) -> &'static str {
-            "recorder"
-        }
-        fn on_note_event(&self, ctx: &PluginHookContext) -> Result<(), PluginError> {
-            self.events
-                .lock()
-                .unwrap()
-                .push((ctx.event.clone(), ctx.logical_path.clone()));
-            Ok(())
-        }
-    }
-
-    let dir = tempfile::TempDir::new()?;
-    let state_path = dir.path().join("state.loro");
-    let md_dir = dir.path().join("markdown");
-    fs::create_dir_all(&md_dir)?;
-    let store = Arc::new(std::sync::Mutex::new(
-        notes_peer::checkpoint::CheckpointStore::open(&state_path)?,
-    ));
-    let root = Arc::new(notes_peer::markdown::MarkdownRoot::open(&md_dir)?);
-    let ws = Arc::new(FolderWorkspace::from_shared_store(
-        Arc::clone(&store),
-        &state_path,
-        &md_dir,
-    )?);
-    let peer = Arc::new(LocalNotes::from_store_with_folder(store, Some(root))?);
-    let group_id = Uuid::new_v4();
-
-    let events = Arc::new(StdMutex::new(Vec::<(String, String)>::new()));
-    let subscribers: Vec<(String, Arc<dyn PluginHookSubscriber>)> = vec![(
-        "recorder".to_string(),
-        Arc::new(RecordingSub {
-            events: Arc::clone(&events),
-        }),
-    )];
-
-    let (_active_tx, active_rx) = watch::channel(Arc::new(ActiveHookSnapshot {
-        revision: String::new(),
-        hooks_enabled: true,
-        hooks: Vec::new(),
-        sources: HashMap::new(),
-    }));
-    let log_file = dir.path().join("hooks.log.jsonl");
-    let error_store = Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_file)));
-    let (stop_tx, stop_rx) = watch::channel(false);
-    let handle = spawn_group_hook_watcher_inner(
-        group_id,
-        Arc::new(RwLock::new(Some("Personal".into()))),
-        md_dir.clone(),
-        ws.clone(),
-        peer.clone(),
-        active_rx,
-        log_file,
-        error_store,
-        Arc::new(Semaphore::new(4)),
-        new_ui_command_bridge_slot(),
-        stop_rx,
-        None,
-        Some(subscribers),
-    );
-    tokio::task::yield_now().await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
-
-    // Case A: normal new published note via save_note
-    peer.save_note("projects/new-note.md".into(), "# Brand New\n".into())?;
-    for _ in 0..30 {
-        if !events.lock().unwrap().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let after_new_note = events.lock().unwrap().clone();
-
-    // Case B: create_draft + folder-backed publish_draft
-    events.lock().unwrap().clear();
-    let draft = peer.create_draft(
-        "projects".into(),
-        Some("projects/temp.md".into()),
-        "temp".into(),
-        "# Draft\n".into(),
-    )?;
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let during_draft = events.lock().unwrap().clone();
-
-    peer.publish_draft(draft.path, Some("published-draft".into()))?;
-    for _ in 0..30 {
-        if !events.lock().unwrap().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let after_publish = events.lock().unwrap().clone();
-
-    let _ = stop_tx.send(true);
-    let _ = handle.await;
-
-    assert!(
-        after_new_note.len() == 1 && during_draft.is_empty() && after_publish.len() == 1,
-        "DUPLICATE PLUGIN SUBSCRIBER DELIVERY: after_new_note={after_new_note:?} (expected 1), during_draft={during_draft:?} (expected 0), after_publish={after_publish:?} (expected 1)"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn non_property_plugin_writes_skip_hooks_and_subscribers_and_preserve_agent_suppression()
--> Result<()> {
-    use notes_peer::spiti_plugin_api::{
-        PluginError, PluginHookContext, PluginHookSubscriber, PluginNoteStore,
-    };
-    use std::sync::Mutex as StdMutex;
-
-    struct RecordingSub {
-        events: Arc<StdMutex<Vec<(String, String)>>>,
-    }
-    impl PluginHookSubscriber for RecordingSub {
-        fn subscriber_id(&self) -> &'static str {
-            "recorder"
-        }
-        fn on_note_event(&self, ctx: &PluginHookContext) -> Result<(), PluginError> {
-            self.events.lock().unwrap().push((
-                ctx.logical_path.clone(),
-                serde_json::to_string(&ctx.properties).unwrap(),
-            ));
-            Ok(())
-        }
-    }
+async fn non_property_plugin_writes_skip_hooks_and_preserve_agent_suppression() -> Result<()> {
+    use notes_peer::spiti_plugin_api::PluginNoteStore;
 
     let dir = tempfile::TempDir::new()?;
     let state_path = dir.path().join("state.loro");
@@ -3089,14 +2884,6 @@ async fn non_property_plugin_writes_skip_hooks_and_subscribers_and_preserve_agen
     hook.ignore_agent_edits = true;
     hook.debounce_secs = 0;
 
-    let sub_events = Arc::new(StdMutex::new(Vec::<(String, String)>::new()));
-    let subscribers: Vec<(String, Arc<dyn PluginHookSubscriber>)> = vec![(
-        "recorder".to_string(),
-        Arc::new(RecordingSub {
-            events: Arc::clone(&sub_events),
-        }),
-    )];
-
     let (_active_tx, active_rx) = watch::channel(Arc::new(ActiveHookSnapshot {
         revision: String::new(),
         hooks_enabled: true,
@@ -3119,12 +2906,11 @@ async fn non_property_plugin_writes_skip_hooks_and_subscribers_and_preserve_agen
         new_ui_command_bridge_slot(),
         stop_rx,
         None,
-        Some(subscribers),
     );
     tokio::task::yield_now().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // 1. Human non-property `pad` write must NOT fire user hooks or PluginHookSubscribers.
+    // 1. Human non-property `pad` write must NOT fire user hooks.
     notes_peer::plugins::note_data::LoroPluginNoteStore::new(
         ws.store_mutex(),
         note_id,
@@ -3135,11 +2921,6 @@ async fn non_property_plugin_writes_skip_hooks_and_subscribers_and_preserve_agen
     assert!(
         !capture_file.exists(),
         "non-property pad write must not fire user note.updated hook"
-    );
-    assert!(
-        sub_events.lock().unwrap().is_empty(),
-        "non-property pad write must not fire PluginHookSubscriber: {:?}",
-        *sub_events.lock().unwrap()
     );
 
     // 2. Subsequent agent-attributed property write must STILL be suppressed by
@@ -3153,21 +2934,10 @@ async fn non_property_plugin_writes_skip_hooks_and_subscribers_and_preserve_agen
         "agent".into(),
         None,
     )?;
-    for _ in 0..30 {
-        if !sub_events.lock().unwrap().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         !capture_file.exists(),
         "agent-attributed plugin property write after human pad write must remain suppressed"
-    );
-    assert_eq!(
-        sub_events.lock().unwrap().len(),
-        1,
-        "property-changing plugin write should notify PluginHookSubscriber"
     );
 
     // 3. Human property write fires user hook normally.
@@ -3195,26 +2965,7 @@ async fn non_property_plugin_writes_skip_hooks_and_subscribers_and_preserve_agen
 }
 
 #[tokio::test]
-async fn plugin_property_writes_coalesce_and_fire_with_same_batch_catalog_change() -> Result<()> {
-    use notes_peer::spiti_plugin_api::{PluginError, PluginHookContext, PluginHookSubscriber};
-    use std::sync::Mutex as StdMutex;
-
-    struct RecordingSub {
-        events: Arc<StdMutex<Vec<(String, String)>>>,
-    }
-    impl PluginHookSubscriber for RecordingSub {
-        fn subscriber_id(&self) -> &'static str {
-            "recorder"
-        }
-        fn on_note_event(&self, ctx: &PluginHookContext) -> Result<(), PluginError> {
-            self.events.lock().unwrap().push((
-                ctx.logical_path.clone(),
-                serde_json::to_string(&ctx.properties).unwrap(),
-            ));
-            Ok(())
-        }
-    }
-
+async fn plugin_property_writes_fire_with_same_batch_catalog_change() -> Result<()> {
     let dir = tempfile::TempDir::new()?;
     let state_path = dir.path().join("state.loro");
     let md_dir = dir.path().join("markdown");
@@ -3227,7 +2978,6 @@ async fn plugin_property_writes_coalesce_and_fire_with_same_batch_catalog_change
         .and_then(|s| Uuid::parse_str(s).ok())
         .unwrap_or_else(Uuid::new_v4);
 
-    peer.save_note("notes/burst.md".into(), "# Burst\n".into())?;
     peer.save_note("notes/existing.md".into(), "# Existing\n".into())?;
 
     let capture_file = dir.path().join("captured.jsonl");
@@ -3248,14 +2998,6 @@ async fn plugin_property_writes_coalesce_and_fire_with_same_batch_catalog_change
     hook.ignore_local = false;
     hook.ignore_agent_edits = false;
     hook.debounce_secs = 0;
-
-    let sub_events = Arc::new(StdMutex::new(Vec::<(String, String)>::new()));
-    let subscribers: Vec<(String, Arc<dyn PluginHookSubscriber>)> = vec![(
-        "recorder".to_string(),
-        Arc::new(RecordingSub {
-            events: Arc::clone(&sub_events),
-        }),
-    )];
 
     let (_active_tx, active_rx) = watch::channel(Arc::new(ActiveHookSnapshot {
         revision: String::new(),
@@ -3279,44 +3021,12 @@ async fn plugin_property_writes_coalesce_and_fire_with_same_batch_catalog_change
         new_ui_command_bridge_slot(),
         stop_rx,
         None,
-        Some(subscribers),
     );
     tokio::task::yield_now().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // 1. Burst of rapid plugin property writes on /notes/burst coalesces to a single delivery.
-    for agent in ["agent-1", "agent-2", "agent-3", "agent-final"] {
-        peer.invoke_plugin_note_action(
-            "/notes/burst".into(),
-            "mosaico".into(),
-            "set_agent".into(),
-            format!(r#"{{"agent":"{agent}"}}"#),
-            "Pablo".into(),
-            "human".into(),
-            None,
-        )?;
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    for _ in 0..30 {
-        if !sub_events.lock().unwrap().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let burst_events = sub_events.lock().unwrap().clone();
-    assert_eq!(
-        burst_events.len(),
-        1,
-        "rapid burst of plugin property writes must coalesce into 1 subscriber delivery: {burst_events:?}"
-    );
-    assert_eq!(burst_events[0].0, "/notes/burst");
-    let burst_props: Value = serde_json::from_str(&burst_events[0].1)?;
-    assert_eq!(burst_props["mosaico-agent"], "agent-final");
-
-    // 2. CATALOG_ROOM + plugin/<existing> arriving in the same RoomDelta::Rooms batch
+    // CATALOG_ROOM + plugin/<existing> arriving in the same RoomDelta::Rooms batch
     // must NOT overwrite known_plugin_props for already-published /notes/existing before diffing.
-    sub_events.lock().unwrap().clear();
     peer.save_note("notes/unrelated-new.md".into(), "# Unrelated\n".into())?;
     peer.invoke_plugin_note_action(
         "/notes/existing".into(),
@@ -3337,49 +3047,13 @@ async fn plugin_property_writes_coalesce_and_fire_with_same_batch_catalog_change
     assert_eq!(hook_payload["event"], "note.updated");
     assert_eq!(hook_payload["frontmatter"]["mosaico"], "true");
 
-    for _ in 0..30 {
-        let guard = sub_events.lock().unwrap();
-        if guard.iter().any(|(path, _)| path == "/notes/existing") {
-            break;
-        }
-        drop(guard);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let batch_sub_events = sub_events.lock().unwrap().clone();
-    let existing_sub = batch_sub_events
-            .iter()
-            .find(|(path, _)| path == "/notes/existing")
-            .expect("PluginHookSubscriber must fire for /notes/existing when CATALOG_ROOM + plugin/<uuid> arrive in same batch");
-    let existing_props: Value = serde_json::from_str(&existing_sub.1)?;
-    assert_eq!(existing_props["mosaico"], "true");
-
     let _ = stop_tx.send(true);
     let _ = handle.await;
     Ok(())
 }
 
 #[tokio::test]
-async fn full_sync_and_active_reload_preserve_plugin_subscribers_and_surviving_hooks() -> Result<()>
-{
-    use notes_peer::spiti_plugin_api::{PluginError, PluginHookContext, PluginHookSubscriber};
-    use std::sync::Mutex as StdMutex;
-
-    struct RecordingSub {
-        events: Arc<StdMutex<Vec<(String, String)>>>,
-    }
-    impl PluginHookSubscriber for RecordingSub {
-        fn subscriber_id(&self) -> &'static str {
-            "recorder"
-        }
-        fn on_note_event(&self, ctx: &PluginHookContext) -> Result<(), PluginError> {
-            self.events.lock().unwrap().push((
-                ctx.logical_path.clone(),
-                serde_json::to_string(&ctx.properties).unwrap(),
-            ));
-            Ok(())
-        }
-    }
-
+async fn active_reload_preserves_surviving_hooks() -> Result<()> {
     let dir = tempfile::TempDir::new()?;
     let state_path = dir.path().join("state.loro");
     let md_dir = dir.path().join("markdown");
@@ -3393,7 +3067,6 @@ async fn full_sync_and_active_reload_preserve_plugin_subscribers_and_surviving_h
         .unwrap_or_else(Uuid::new_v4);
 
     peer.save_note("notes/target.md".into(), "# Target\n".into())?;
-    peer.save_note("notes/noise.md".into(), "# Noise\n".into())?;
 
     let keep_file = dir.path().join("keep.jsonl");
     let drop_file = dir.path().join("drop.jsonl");
@@ -3432,14 +3105,6 @@ async fn full_sync_and_active_reload_preserve_plugin_subscribers_and_surviving_h
     drop_hook.ignore_agent_edits = false;
     drop_hook.debounce_secs = 1;
 
-    let sub_events = Arc::new(StdMutex::new(Vec::<(String, String)>::new()));
-    let subscribers: Vec<(String, Arc<dyn PluginHookSubscriber>)> = vec![(
-        "recorder".to_string(),
-        Arc::new(RecordingSub {
-            events: Arc::clone(&sub_events),
-        }),
-    )];
-
     let (active_tx, active_rx) = watch::channel(Arc::new(ActiveHookSnapshot {
         revision: "v1".into(),
         hooks_enabled: true,
@@ -3462,13 +3127,12 @@ async fn full_sync_and_active_reload_preserve_plugin_subscribers_and_surviving_h
         new_ui_command_bridge_slot(),
         stop_rx,
         None,
-        Some(subscribers),
     );
     tokio::task::yield_now().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // 1. Trigger an edit and reload active_rx while both pending queues are armed:
-    //    insert a new hook at index 0, shift "keep" to index 1, and drop "drop".
+    // Trigger an edit and reload active_rx while pending queues are armed:
+    // insert a new hook at index 0, shift "keep" to index 1, and drop "drop".
     peer.save_note("notes/target.md".into(), "# Target v2\n".into())?;
     tokio::time::sleep(Duration::from_millis(80)).await;
 
@@ -3482,22 +3146,6 @@ async fn full_sync_and_active_reload_preserve_plugin_subscribers_and_surviving_h
         sources: HashMap::new(),
     }))?;
 
-    // PluginHookSubscriber must remain untouched by active_rx reload and fire.
-    for _ in 0..30 {
-        if !sub_events.lock().unwrap().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(
-        sub_events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(p, _)| p == "/notes/target"),
-        "pending_plugin_subscribers must survive active_rx reload"
-    );
-
     // Surviving hook "keep" (remapped from index 0 to index 1) must still fire; "drop" must not.
     let keep_raw = wait_for_test_lines(&keep_file, 1).await?;
     let keep_count = keep_raw.lines().filter(|l| !l.trim().is_empty()).count();
@@ -3507,89 +3155,9 @@ async fn full_sync_and_active_reload_preserve_plugin_subscribers_and_surviving_h
         "removed hook must not fire after active_rx reload"
     );
 
-    // 2. >256 saves on an unrelated note together with a plugin property update on
-    //    existing note /notes/target must still detect and enqueue it.
-    sub_events.lock().unwrap().clear();
-    peer.invoke_plugin_note_action(
-        "/notes/target".into(),
-        "mosaico".into(),
-        "set_enabled".into(),
-        r#"{"enabled":true}"#.into(),
-        "Pablo".into(),
-        "human".into(),
-        None,
-    )?;
-    let noise_id = ws.with_checkpoint(|store, _| {
-        let catalog = store.file_catalog()?;
-        let wp = catalog
-            .resolver()
-            .resolve_existing(&LogicalPath::parse("/notes/noise")?)
-            .expect("noise note must exist");
-        Ok(catalog.winning_claim_at(&wp).unwrap().document)
-    })?;
-    ws.with_checkpoint(|store, _| {
-        let noise_room = format!("note/{noise_id}");
-        for i in 0..270 {
-            let cp = store.load(&noise_room)?;
-            cp.document
-                .get_text("content")
-                .update(&format!("# Noise {i}\n"), Default::default())?;
-            cp.document.commit();
-            store.save(&noise_room, &cp)?;
-        }
-        Ok(())
-    })?;
-
-    for _ in 0..40 {
-        let guard = sub_events.lock().unwrap();
-        if guard.iter().any(|(p, _)| p == "/notes/target") {
-            break;
-        }
-        drop(guard);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let full_sync_events = sub_events.lock().unwrap().clone();
-    let target_event = full_sync_events
-        .iter()
-        .find(|(p, _)| p == "/notes/target")
-        .expect("270 unrelated saves must not drop plugin property update on /notes/target");
-    let props: Value = serde_json::from_str(&target_event.1)?;
-    assert_eq!(props["mosaico"], "true");
-
     let _ = stop_tx.send(true);
     let _ = handle.await;
     Ok(())
-}
-
-#[test]
-fn enqueue_plugin_subscriber_caps_deadline_at_max_wait() {
-    let mut pending = HashMap::new();
-    let uuid = Uuid::new_v4();
-    let t0 = tokio::time::Instant::now();
-
-    enqueue_plugin_subscriber(&mut pending, uuid, t0, false);
-    assert_eq!(pending[&uuid].first_seen, t0);
-    assert_eq!(pending[&uuid].deadline, t0 + PLUGIN_SUBSCRIBER_DEBOUNCE);
-    assert!(!pending[&uuid].saw_remote);
-
-    let t1 = t0 + Duration::from_millis(200);
-    enqueue_plugin_subscriber(&mut pending, uuid, t1, true);
-    assert_eq!(pending[&uuid].first_seen, t0);
-    assert_eq!(pending[&uuid].deadline, t1 + PLUGIN_SUBSCRIBER_DEBOUNCE);
-    assert!(pending[&uuid].saw_remote);
-
-    let t2 = t0 + Duration::from_millis(900);
-    enqueue_plugin_subscriber(&mut pending, uuid, t2, false);
-    assert_eq!(pending[&uuid].first_seen, t0);
-    assert_eq!(
-        pending[&uuid].deadline,
-        t0 + PLUGIN_SUBSCRIBER_MAX_WAIT,
-        "deadline must be capped at first_seen + 1000ms"
-    );
-    assert!(
-        pending[&uuid].saw_remote,
-        "saw_remote must stay sticky across coalesced enqueues"
-    );
 }
 
 #[tokio::test]
