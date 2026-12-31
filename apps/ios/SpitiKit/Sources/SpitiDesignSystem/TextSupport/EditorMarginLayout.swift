@@ -4,11 +4,11 @@ import SpitiExtensionPoints
 import SpitiCore
 
 /// Unified key identifying either a persisted inline decoration or an ephemeral anchored overlay.
-enum EditorAnchorKey: Hashable, Sendable {
+public enum EditorAnchorKey: Hashable, Sendable {
     case decoration(ScopedID)
     case overlay(ScopedID)
 
-    var sortTuple: (Int, String, String) {
+    public var sortTuple: (Int, String, String) {
         switch self {
         case .decoration(let scoped):
             return (0, scoped.moduleID, scoped.id)
@@ -19,13 +19,13 @@ enum EditorAnchorKey: Hashable, Sendable {
 }
 
 /// Input card geometry for collision-free vertical stacking in the editor margin rail.
-struct MarginAnchorItem: Equatable, Sendable {
-    let key: EditorAnchorKey
-    let anchorY: CGFloat
-    let anchorX: CGFloat
-    let cardHeight: CGFloat
+public struct MarginAnchorItem: Equatable, Sendable {
+    public let key: EditorAnchorKey
+    public let anchorY: CGFloat
+    public let anchorX: CGFloat
+    public let cardHeight: CGFloat
 
-    init(key: EditorAnchorKey, anchorY: CGFloat, anchorX: CGFloat = 0, cardHeight: CGFloat) {
+    public init(key: EditorAnchorKey, anchorY: CGFloat, anchorX: CGFloat = 0, cardHeight: CGFloat) {
         self.key = key
         self.anchorY = anchorY
         self.anchorX = anchorX
@@ -34,18 +34,18 @@ struct MarginAnchorItem: Equatable, Sendable {
 }
 
 /// Presentation mode chosen from the editor viewport width.
-enum EditorAnnotationPresentationMode: Equatable {
+public enum EditorAnnotationPresentationMode: Equatable {
     case marginRail(railWidth: CGFloat)
     case anchoredPopover
 }
 
 /// Pure geometry layout engine shared by the margin rail and anchored popover host.
-enum EditorMarginLayout {
-    static let defaultContentMaxWidth: CGFloat = ContentWidthSetting.default.maxWidth ?? 760
-    static let defaultRailWidth: CGFloat = 260
-    static let defaultRailSpacing: CGFloat = 20
+public enum EditorMarginLayout {
+    public static let defaultContentMaxWidth: CGFloat = ContentWidthSetting.default.maxWidth ?? 760
+    public static let defaultRailWidth: CGFloat = 260
+    public static let defaultRailSpacing: CGFloat = 20
 
-    static func presentationMode(
+    public static func presentationMode(
         viewportWidth: CGFloat,
         contentMaxWidth: CGFloat? = EditorMarginLayout.defaultContentMaxWidth,
         railWidth: CGFloat = 260,
@@ -59,7 +59,7 @@ enum EditorMarginLayout {
         return .marginRail(railWidth: railWidth)
     }
 
-    static func resolveCardPositions(
+    public static func resolveCardPositions(
         items: [MarginAnchorItem],
         focusedKey: EditorAnchorKey?,
         minGap: CGFloat = 8,
@@ -124,7 +124,7 @@ enum EditorMarginLayout {
         return result
     }
 
-    static func resolvedAnchorRect(
+    public static func resolvedAnchorRect(
         for key: EditorAnchorKey,
         measuredRects: [EditorAnchorKey: CGRect],
         fallbackTopY: CGFloat = 24,

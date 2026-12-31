@@ -8,26 +8,30 @@ import SpitiCore
 /// Pauses automatically on note switch or app backgrounding.
 @MainActor
 @Observable
-final class AudioPlaybackCoordinator: NSObject, AVAudioPlayerDelegate {
-    private(set) var activeAssetPath: String?
-    private(set) var isPlaying: Bool = false
-    private(set) var currentTime: TimeInterval = 0
-    private(set) var duration: TimeInterval = 0
-    private(set) var lastError: String?
+public final class AudioPlaybackCoordinator: NSObject, AVAudioPlayerDelegate {
+    public override init() {
+        super.init()
+    }
+
+    public private(set) var activeAssetPath: String?
+    public private(set) var isPlaying: Bool = false
+    public private(set) var currentTime: TimeInterval = 0
+    public private(set) var duration: TimeInterval = 0
+    public private(set) var lastError: String?
 
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var progressTimer: Timer?
 
-    func isPlaying(assetPath: String) -> Bool {
+    public func isPlaying(assetPath: String) -> Bool {
         activeAssetPath == assetPath && isPlaying
     }
 
-    func progress(for assetPath: String) -> (current: TimeInterval, duration: TimeInterval) {
+    public func progress(for assetPath: String) -> (current: TimeInterval, duration: TimeInterval) {
         guard activeAssetPath == assetPath else { return (0, 0) }
         return (currentTime, duration)
     }
 
-    func togglePlayPause(assetPath: String, fileURL: URL) {
+    public func togglePlayPause(assetPath: String, fileURL: URL) {
         lastError = nil
         if activeAssetPath == assetPath, let player {
             if player.isPlaying {
@@ -64,20 +68,20 @@ final class AudioPlaybackCoordinator: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    func seek(assetPath: String, to time: TimeInterval) {
+    public func seek(assetPath: String, to time: TimeInterval) {
         guard activeAssetPath == assetPath, let player else { return }
         let clamped = max(0, min(time, player.duration))
         player.currentTime = clamped
         currentTime = clamped
     }
 
-    func pause() {
+    public func pause() {
         player?.pause()
         isPlaying = false
         stopTimer()
     }
 
-    func stop() {
+    public func stop() {
         player?.stop()
         player = nil
         activeAssetPath = nil
@@ -113,7 +117,7 @@ final class AudioPlaybackCoordinator: NSObject, AVAudioPlayerDelegate {
         progressTimer = nil
     }
 
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+    public nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.isPlaying = false
@@ -126,7 +130,7 @@ final class AudioPlaybackCoordinator: NSObject, AVAudioPlayerDelegate {
 /// Native AAC `.m4a` voice note recorder backed by `AVAudioRecorder`.
 @MainActor
 @Observable
-final class VoiceNoteRecorder: NSObject, AVAudioRecorderDelegate {
+public final class VoiceNoteRecorder: NSObject, AVAudioRecorderDelegate {
     private(set) var isRecording: Bool = false
     private(set) var elapsedSeconds: TimeInterval = 0
     private(set) var errorMessage: String?
@@ -135,13 +139,13 @@ final class VoiceNoteRecorder: NSObject, AVAudioRecorderDelegate {
     @ObservationIgnored private var outputURL: URL?
     @ObservationIgnored private var meterTimer: Timer?
 
-    enum StartOutcome {
+    public enum StartOutcome {
         case started
         case permissionDenied
         case failed(String)
     }
 
-    func start() async -> StartOutcome {
+    public func start() async -> StartOutcome {
         errorMessage = nil
         let granted = await AVAudioApplication.requestRecordPermission()
         guard granted else {
@@ -193,7 +197,7 @@ final class VoiceNoteRecorder: NSObject, AVAudioRecorderDelegate {
         }
     }
 
-    func stop() -> URL? {
+    public func stop() -> URL? {
         stopTimer()
         recorder?.stop()
         recorder = nil
@@ -203,7 +207,7 @@ final class VoiceNoteRecorder: NSObject, AVAudioRecorderDelegate {
         return result
     }
 
-    func cancel() {
+    public func cancel() {
         stopTimer()
         recorder?.stop()
         recorder = nil
@@ -233,13 +237,13 @@ final class VoiceNoteRecorder: NSObject, AVAudioRecorderDelegate {
 }
 
 /// Native SwiftUI `.sheet` UI for recording a voice note.
-struct VoiceNoteRecorderSheet: View {
-    let onComplete: (URL, String) -> Void
+public struct VoiceNoteRecorderSheet: View {
+    public let onComplete: (URL, String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var recorder = VoiceNoteRecorder()
 
-    var body: some View {
+    public var body: some View {
         NavigationStack {
             VStack(spacing: 16) {
                 Label(formattedElapsed, systemImage: "waveform")
@@ -292,5 +296,11 @@ struct VoiceNoteRecorderSheet: View {
         let mins = total / 60
         let secs = total % 60
         return String(format: "%d:%02d", mins, secs)
+    }
+
+    public init(
+        onComplete: @escaping (URL, String) -> Void
+    ) {
+        self.onComplete = onComplete
     }
 }

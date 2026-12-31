@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 import SpitiCore
 
-enum AvatarInitials {
-    static func from(_ name: String) -> String {
+public enum AvatarInitials {
+    public static func from(_ name: String) -> String {
         let tokens = name
             .split(whereSeparator: \.isWhitespace)
             .map { token in
@@ -19,10 +19,10 @@ enum AvatarInitials {
     }
 }
 
-struct MemberAvatarView: View {
-    let name: String
-    var avatarData: Data? = nil
-    let size: CGFloat
+public struct MemberAvatarView: View {
+    public let name: String
+    public var avatarData: Data? = nil
+    public let size: CGFloat
     @Environment(\.colorScheme) private var colorScheme
 
     private var initials: String {
@@ -63,7 +63,7 @@ struct MemberAvatarView: View {
         }
     }
 
-    var body: some View {
+    public var body: some View {
         if let photo = WorkspaceMedia.avatarImage(for: avatarData) {
             Image(uiImage: photo)
                 .resizable()
@@ -81,5 +81,15 @@ struct MemberAvatarView: View {
                 .frame(width: size, height: size)
                 .accessibilityHidden(true)
         }
+    }
+
+    public init(
+        name: String,
+        avatarData: Data? = nil,
+        size: CGFloat
+    ) {
+        self.name = name
+        self.avatarData = avatarData
+        self.size = size
     }
 }

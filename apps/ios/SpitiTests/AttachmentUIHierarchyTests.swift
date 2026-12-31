@@ -1,4 +1,5 @@
 import QuickLook
+@testable import SpitiDesignSystem
 import SwiftUI
 import UIKit
 import XCTest

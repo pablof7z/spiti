@@ -3,15 +3,15 @@ import Foundation
 import UIKit
 import SpitiCore
 
-struct DeviceIdentity: Codable, Equatable {
-    static let currentSchemaVersion = 1
+public struct DeviceIdentity: Codable, Equatable {
+    public static let currentSchemaVersion = 1
 
-    var schemaVersion: Int
-    let deviceID: UUID
-    var deviceName: String
-    var deviceClass: String
+    public var schemaVersion: Int
+    public let deviceID: UUID
+    public var deviceName: String
+    public var deviceClass: String
 
-    init(
+    public init(
         schemaVersion: Int = Self.currentSchemaVersion,
         deviceID: UUID = UUID(),
         deviceName: String = DeviceIdentity.defaultDeviceName(),
@@ -24,7 +24,7 @@ struct DeviceIdentity: Codable, Equatable {
         self.deviceClass = deviceClass
     }
 
-    static func defaultDeviceClass() -> String {
+    public static func defaultDeviceClass() -> String {
         if DevicePlatform.isMac {
             return "mac"
         }
@@ -34,7 +34,7 @@ struct DeviceIdentity: Codable, Equatable {
         return "iphone"
     }
 
-    static func defaultDeviceName() -> String {
+    public static func defaultDeviceName() -> String {
         #if targetEnvironment(macCatalyst)
         // Use POSIX gethostname() rather than ProcessInfo.hostName, which calls
         // NSHost and can block the main thread on reverse mDNS resolution at launch.
@@ -56,7 +56,7 @@ struct DeviceIdentity: Codable, Equatable {
         #endif
     }
 
-    static func systemImageName(for deviceClass: String?) -> String {
+    public static func systemImageName(for deviceClass: String?) -> String {
         switch deviceClass?.lowercased() {
         case "mac":
             return "laptopcomputer"
@@ -70,18 +70,18 @@ struct DeviceIdentity: Codable, Equatable {
     }
 }
 
-struct DeviceIdentityStore {
-    let url: URL
+public struct DeviceIdentityStore {
+    public let url: URL
 
-    init(storageDirectory: URL) {
+    public init(storageDirectory: URL) {
         self.url = storageDirectory.appendingPathComponent("device-identity.json")
     }
 
-    init(url: URL) {
+    public init(url: URL) {
         self.url = url
     }
 
-    func loadOrCreate() -> DeviceIdentity {
+    public func loadOrCreate() -> DeviceIdentity {
         if let data = try? Data(contentsOf: url),
            let decoded = try? JSONDecoder().decode(DeviceIdentity.self, from: data) {
             return decoded
@@ -91,7 +91,7 @@ struct DeviceIdentityStore {
         return created
     }
 
-    func save(_ identity: DeviceIdentity) throws {
+    public func save(_ identity: DeviceIdentity) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(
             at: directory,

@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiDesignSystem
 import SpitiCore
 
 /// Shared Sort and Limit submenus used by Search (`ViewDisplayToolbarControls`) and Views (`ViewDetailView`).

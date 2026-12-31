@@ -1,13 +1,13 @@
 import SwiftUI
 
-struct ArchivedNoteStatusBar: View {
-    let isDirectlyArchived: Bool
-    let ancestorTitle: String?
-    let canUnarchive: Bool
-    let onUnarchive: () -> Void
-    let onOpenAncestor: (() -> Void)?
+public struct ArchivedNoteStatusBar: View {
+    public let isDirectlyArchived: Bool
+    public let ancestorTitle: String?
+    public let canUnarchive: Bool
+    public let onUnarchive: () -> Void
+    public let onOpenAncestor: (() -> Void)?
 
-    var body: some View {
+    public var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Label(
@@ -42,5 +42,19 @@ struct ArchivedNoteStatusBar: View {
             Divider()
         }
         .accessibilityIdentifier("archived-note-status-bar")
+    }
+
+    public init(
+        isDirectlyArchived: Bool,
+        ancestorTitle: String?,
+        canUnarchive: Bool,
+        onUnarchive: @escaping () -> Void,
+        onOpenAncestor: (() -> Void)?
+    ) {
+        self.isDirectlyArchived = isDirectlyArchived
+        self.ancestorTitle = ancestorTitle
+        self.canUnarchive = canUnarchive
+        self.onUnarchive = onUnarchive
+        self.onOpenAncestor = onOpenAncestor
     }
 }

@@ -1,4 +1,5 @@
 import SpitiExtensionPoints
+@testable import SpitiDesignSystem
 import SwiftUI
 import UIKit
 import XCTest
@@ -500,14 +501,14 @@ final class SegmentedEditorTests: XCTestCase {
         )
         let linked = try XCTUnwrap(index.entry(forPath: "projects/spiti.md"))
         let original = "- [[projects/spiti.md]]"
-        let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: linked)
+        let descriptions = WorkspaceEntrySummary.bulletLinkDescriptions(for: linked)
         XCTAssertEqual(descriptions.short, "Household notes")
         XCTAssertEqual(
             descriptions.long,
             "Local-first workspace\u{2028}with Nostr sync"
         )
         XCTAssertEqual(
-            SegmentedProseTextView.bulletLinkDescriptions(for: index.entry(forPath: "journal/2026-10.md")).long,
+            WorkspaceEntrySummary.bulletLinkDescriptions(for: index.entry(forPath: "journal/2026-10.md")).long,
             nil
         )
         let (tv, coord, getMD) = makeProseHarness(
@@ -663,14 +664,14 @@ final class SegmentedEditorTests: XCTestCase {
         )
 
         let monthEntry = index.entry(forPath: "journal/2026-10.md")
-        let monthBulletDescriptions = SegmentedProseTextView.bulletLinkDescriptions(for: monthEntry)
+        let monthBulletDescriptions = WorkspaceEntrySummary.bulletLinkDescriptions(for: monthEntry)
         XCTAssertNil(monthBulletDescriptions.short)
         XCTAssertNil(monthBulletDescriptions.long)
         // Checklist items keep their body preview fallback unchanged.
         XCTAssertNotNil(WorkspaceIndex.checklistPreview(for: monthEntry, itemTitle: "2026-10"))
 
         let kitchenEntry = index.entry(forPath: "projects/kitchen.md")
-        let kitchenBulletDescriptions = SegmentedProseTextView.bulletLinkDescriptions(for: kitchenEntry)
+        let kitchenBulletDescriptions = WorkspaceEntrySummary.bulletLinkDescriptions(for: kitchenEntry)
         XCTAssertEqual(kitchenBulletDescriptions.short, "Tile options")
         XCTAssertEqual(
             kitchenBulletDescriptions.long,

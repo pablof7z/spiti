@@ -1,4 +1,5 @@
 import Foundation
+@testable import SpitiDesignSystem
 import SwiftUI
 import Testing
 import UIKit

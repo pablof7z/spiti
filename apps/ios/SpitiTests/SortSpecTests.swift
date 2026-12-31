@@ -1,4 +1,5 @@
 import NotesPeer
+@testable import SpitiDesignSystem
 import XCTest
 @testable import Spiti
 @testable import SpitiCore

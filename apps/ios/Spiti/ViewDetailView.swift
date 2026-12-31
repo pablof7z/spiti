@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiDesignSystem
 import SpitiCore
 
 /// Native View screen: clean edge-to-edge content with native inline-editable navigation title,

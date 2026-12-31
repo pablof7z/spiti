@@ -1,3 +1,4 @@
+@testable import SpitiDesignSystem
 #if targetEnvironment(macCatalyst) || os(macOS)
 import Foundation
 import SpitiExtensionPoints

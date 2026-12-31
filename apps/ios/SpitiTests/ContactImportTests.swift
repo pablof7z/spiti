@@ -1,4 +1,5 @@
 import Contacts
+@testable import SpitiDesignSystem
 import Foundation
 import XCTest
 @testable import Spiti

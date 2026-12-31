@@ -5,11 +5,11 @@ import UniformTypeIdentifiers
 import UIKit
 import SpitiCore
 
-enum WorkspaceMedia {
-    static let maxDimension: CGFloat = 1600
-    static let maxBytes = 900_000
-    static let avatarMaxDimension: CGFloat = 256
-    static let avatarMaxBytes = 120_000
+public enum WorkspaceMedia {
+    public static let maxDimension: CGFloat = 1600
+    public static let maxBytes = 900_000
+    public static let avatarMaxDimension: CGFloat = 256
+    public static let avatarMaxBytes = 120_000
 
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
@@ -25,7 +25,7 @@ enum WorkspaceMedia {
         return cache
     }()
 
-    static func prepareJPEGData(
+    public static func prepareJPEGData(
         from image: UIImage,
         maxDimension: CGFloat = maxDimension,
         maxBytes: Int = maxBytes
@@ -41,7 +41,7 @@ enum WorkspaceMedia {
         return smaller.jpegData(compressionQuality: 0.45)
     }
 
-    static func prepareAvatarJPEGData(
+    public static func prepareAvatarJPEGData(
         from image: UIImage,
         maxDimension: CGFloat = avatarMaxDimension,
         maxBytes: Int = avatarMaxBytes
@@ -61,7 +61,7 @@ enum WorkspaceMedia {
         return data
     }
 
-    static func squareAvatarImage(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+    public static func squareAvatarImage(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
         let size = image.size
         guard size.width > 0, size.height > 0 else { return image }
         let shortest = min(size.width, size.height)
@@ -84,7 +84,7 @@ enum WorkspaceMedia {
         }
     }
 
-    static func avatarImage(for data: Data?) -> UIImage? {
+    public static func avatarImage(for data: Data?) -> UIImage? {
         guard let data, !data.isEmpty else { return nil }
         let digest = SHA256.hash(data: data)
         let key = digest.map { String(format: "%02x", $0) }.joined() as NSString
@@ -97,7 +97,7 @@ enum WorkspaceMedia {
         return image
     }
 
-    static func downscaledImage(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+    public static func downscaledImage(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
         let size = image.size
         guard size.width > 0, size.height > 0 else { return image }
         let longest = max(size.width, size.height)
@@ -115,17 +115,17 @@ enum WorkspaceMedia {
         }
     }
 
-    static func markdownAttachmentSyntax(for assetPath: String, from sourcePath: String, label: String) -> String {
+    public static func markdownAttachmentSyntax(for assetPath: String, from sourcePath: String, label: String) -> String {
         let relative = WorkspacePath.relativeLink(from: sourcePath, to: assetPath)
         let dest = WorkspacePath.markdownDestination(for: relative)
         return "![\(label)](\(dest))"
     }
 
-    static func cacheKey(namespace: String, assetPath: String) -> String {
+    public static func cacheKey(namespace: String, assetPath: String) -> String {
         "\(namespace)::\(assetPath)"
     }
 
-    static func cachedImage(for key: String, dataProvider: () -> Data?) -> UIImage? {
+    public static func cachedImage(for key: String, dataProvider: () -> Data?) -> UIImage? {
         let nsKey = key as NSString
         if let existing = cache.object(forKey: nsKey) {
             return existing
@@ -138,38 +138,56 @@ enum WorkspaceMedia {
         return image
     }
 
-    static func storeCachedImage(_ image: UIImage, for key: String) {
+    public static func storeCachedImage(_ image: UIImage, for key: String) {
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
         cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
     }
 
-    static func clearCache(for key: String) {
+    public static func clearCache(for key: String) {
         cache.removeObject(forKey: key as NSString)
     }
 
-    static func clearAllCache() {
+    public static func clearAllCache() {
         cache.removeAllObjects()
     }
 
     // MARK: - Universal Pasteboard & Drag-and-Drop Attachment Extraction
 
-    struct StagedAttachment: Sendable {
-        let fileURL: URL
-        let originalFilename: String
-        let isTemporary: Bool
+    public struct StagedAttachment: Sendable {
+        public let fileURL: URL
+        public let originalFilename: String
+        public let isTemporary: Bool
 
-        func cleanupIfTemporary() {
+        public func cleanupIfTemporary() {
             guard isTemporary else { return }
             try? FileManager.default.removeItem(at: fileURL)
         }
+
+        public init(
+            fileURL: URL,
+            originalFilename: String,
+            isTemporary: Bool
+        ) {
+            self.fileURL = fileURL
+            self.originalFilename = originalFilename
+            self.isTemporary = isTemporary
+        }
     }
 
-    struct AttachmentExtractionResult: Sendable {
-        let attachments: [StagedAttachment]
-        let rejectedMarkdownOrDirectory: Bool
+    public struct AttachmentExtractionResult: Sendable {
+        public let attachments: [StagedAttachment]
+        public let rejectedMarkdownOrDirectory: Bool
+
+        public init(
+            attachments: [StagedAttachment],
+            rejectedMarkdownOrDirectory: Bool
+        ) {
+            self.attachments = attachments
+            self.rejectedMarkdownOrDirectory = rejectedMarkdownOrDirectory
+        }
     }
 
-    static let acceptedDropTypes: [UTType] = [
+    public static let acceptedDropTypes: [UTType] = [
         .fileURL, .image, .audio, .pdf, .movie, .archive
     ]
 
@@ -184,7 +202,7 @@ enum WorkspaceMedia {
         (.archive, "archive.zip")
     ]
 
-    static func isRejectedAttachmentFileURL(_ url: URL) -> Bool {
+    public static func isRejectedAttachmentFileURL(_ url: URL) -> Bool {
         guard url.isFileURL else { return true }
         if url.pathExtension.lowercased() == "md" {
             return true
@@ -206,7 +224,7 @@ enum WorkspaceMedia {
         return false
     }
 
-    static func pasteboardHasAttachment(in pasteboard: UIPasteboard = .general) -> Bool {
+    public static func pasteboardHasAttachment(in pasteboard: UIPasteboard = .general) -> Bool {
         if let urls = pasteboard.urls, urls.contains(where: \.isFileURL) {
             return true
         }
@@ -226,7 +244,7 @@ enum WorkspaceMedia {
         return false
     }
 
-    static func extractPasteboardAttachments(from pasteboard: UIPasteboard = .general) -> AttachmentExtractionResult {
+    public static func extractPasteboardAttachments(from pasteboard: UIPasteboard = .general) -> AttachmentExtractionResult {
         // Check local file URLs first (on Mac Catalyst, Finder Cmd+C on any file or folder
         // populates pasteboard.image with a Finder icon while pasteboard.urls has the real file).
         if let urls = pasteboard.urls {
@@ -267,7 +285,7 @@ enum WorkspaceMedia {
         return AttachmentExtractionResult(attachments: [], rejectedMarkdownOrDirectory: false)
     }
 
-    static func canAcceptAttachmentDrop(_ providers: [NSItemProvider]) -> Bool {
+    public static func canAcceptAttachmentDrop(_ providers: [NSItemProvider]) -> Bool {
         providers.contains { provider in
             if provider.canLoadObject(ofClass: UIImage.self) {
                 return true
@@ -281,7 +299,7 @@ enum WorkspaceMedia {
         }
     }
 
-    static func loadAttachments(
+    public static func loadAttachments(
         from providers: [NSItemProvider],
         completion: @escaping @MainActor (AttachmentExtractionResult) -> Void
     ) {

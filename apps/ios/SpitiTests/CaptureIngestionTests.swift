@@ -1,4 +1,5 @@
 import Foundation
+@testable import SpitiDesignSystem
 import SpitiCaptureKit
 import UniformTypeIdentifiers
 import XCTest

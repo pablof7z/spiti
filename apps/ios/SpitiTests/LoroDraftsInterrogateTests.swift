@@ -1,4 +1,5 @@
 import NotesPeer
+@testable import SpitiDesignSystem
 import SwiftUI
 import UIKit
 import XCTest

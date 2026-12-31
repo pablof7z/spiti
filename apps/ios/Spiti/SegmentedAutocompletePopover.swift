@@ -1,4 +1,5 @@
 import UIKit
+import SpitiDesignSystem
 import SpitiCore
 
 enum SegmentedAutocompleteTrigger: Equatable {

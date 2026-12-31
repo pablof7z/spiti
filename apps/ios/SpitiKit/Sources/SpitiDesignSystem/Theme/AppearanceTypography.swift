@@ -2,18 +2,18 @@ import SwiftUI
 import UIKit
 import SpitiCore
 
-enum AppearanceTypography {
-    static func installedFontFamilies() -> [String] {
+public enum AppearanceTypography {
+    public static func installedFontFamilies() -> [String] {
         UIFont.familyNames.sorted { lhs, rhs in
             lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
         }
     }
 
-    static func isFamilyAvailable(_ familyName: String) -> Bool {
+    public static func isFamilyAvailable(_ familyName: String) -> Bool {
         !UIFont.fontNames(forFamilyName: familyName).isEmpty
     }
 
-    static func scaledPointSize(
+    public static func scaledPointSize(
         for textStyle: UIFont.TextStyle,
         fontSize: FontSizeSetting = .default
     ) -> CGFloat {
@@ -23,7 +23,7 @@ enum AppearanceTypography {
     }
 
     /// Resolves a Dynamic Type-scaled `UIFont` for the requested `FontSetting`, text style, and `FontSizeSetting`.
-    static func uiFont(
+    public static func uiFont(
         for setting: FontSetting,
         textStyle: UIFont.TextStyle = .body,
         weight: UIFont.Weight = .regular,
@@ -35,7 +35,7 @@ enum AppearanceTypography {
     }
 
     /// Resolves a heading `UIFont` using the resolved heading font family and font size scale.
-    static func headingUIFont(
+    public static func headingUIFont(
         for appearance: AppearanceSettings,
         level: Int
     ) -> UIFont {
@@ -52,7 +52,7 @@ enum AppearanceTypography {
     }
 
     /// Resolves a `UIFont` at an explicit point size (e.g. headings derived from Dynamic Type body size).
-    static func uiFont(
+    public static func uiFont(
         for setting: FontSetting,
         pointSize: CGFloat,
         weight: UIFont.Weight = .regular,
@@ -84,7 +84,7 @@ enum AppearanceTypography {
 
     /// Applies bold and italic traits sequentially so fonts without an italic face
     /// (such as `PT Mono` on macOS) preserve their bold face on `***bold italic***`.
-    static func applyTraits(to base: UIFont, bold: Bool, italic: Bool) -> UIFont {
+    public static func applyTraits(to base: UIFont, bold: Bool, italic: Bool) -> UIFont {
         var current = base
         if bold,
            let desc = current.fontDescriptor.withSymbolicTraits(
@@ -104,7 +104,7 @@ enum AppearanceTypography {
     }
 
     /// Resolves a SwiftUI `Font` matching the `FontSetting` and `FontSizeSetting` (for titles and previews).
-    static func swiftUIFont(
+    public static func swiftUIFont(
         for setting: FontSetting,
         textStyle: UIFont.TextStyle = .body,
         weight: UIFont.Weight = .regular,
@@ -114,7 +114,7 @@ enum AppearanceTypography {
     }
 
     /// Resolves the document title SwiftUI `Font` using the heading font and font size scale.
-    static func titleSwiftUIFont(for appearance: AppearanceSettings) -> Font {
+    public static func titleSwiftUIFont(for appearance: AppearanceSettings) -> Font {
         swiftUIFont(
             for: appearance.effectiveHeadingFont,
             textStyle: .largeTitle,
@@ -124,7 +124,7 @@ enum AppearanceTypography {
     }
 
     /// Resolves a monospaced SwiftUI `Font` scaled by `FontSizeSetting` (for code blocks and raw HTML).
-    static func monospacedSwiftUIFont(
+    public static func monospacedSwiftUIFont(
         textStyle: UIFont.TextStyle = .callout,
         fontSize: FontSizeSetting = .default
     ) -> Font {

@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiDesignSystem
 import SpitiCore
 
 struct WorkspaceSearchView: View {

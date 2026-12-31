@@ -1,4 +1,5 @@
 import Observation
+import SpitiDesignSystem
 import PhotosUI
 import SwiftUI
 import UIKit

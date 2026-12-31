@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiDesignSystem
 import SpitiCore
 
 // MARK: - Group Members (+ Top-Right, Swipe-to-Hide/Remove, Long-Press + to Toggle Hidden)

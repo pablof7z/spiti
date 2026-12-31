@@ -2,6 +2,7 @@
 import BackgroundTasks
 #endif
 import Foundation
+import SpitiDesignSystem
 import OSLog
 import SpitiCaptureKit
 import SpitiCore

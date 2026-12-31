@@ -1,4 +1,5 @@
 import SpitiExtensionPoints
+import SpitiDesignSystem
 import NotesPeer
 import OSLog
 import SwiftUI

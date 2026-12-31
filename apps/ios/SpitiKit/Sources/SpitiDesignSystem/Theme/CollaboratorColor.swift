@@ -1,10 +1,10 @@
 import SwiftUI
 import SpitiCore
 
-enum CollaboratorColor {
+public enum CollaboratorColor {
     private static let hues = [6, 20, 34, 48, 62, 100, 130, 172, 196, 214, 232, 250, 268, 286, 304, 322, 340, 354]
 
-    static func forName(_ name: String) -> UIColor {
+    public static func forName(_ name: String) -> UIColor {
         let hue = Double(hashAndHue(for: name).hue)
         let saturation = 0.55
         let lightness = 0.32
@@ -19,7 +19,7 @@ enum CollaboratorColor {
         return UIColor(red: channel(0), green: channel(8), blue: channel(4), alpha: 1)
     }
 
-    static func hashAndHue(for name: String) -> (hash: UInt64, slot: Int, hue: Int) {
+    public static func hashAndHue(for name: String) -> (hash: UInt64, slot: Int, hue: Int) {
         let offsetBasis: UInt64 = 0xcbf29ce484222325
         let prime: UInt64 = 0x100000001b3
         let trimmed = name.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n"))
@@ -32,7 +32,7 @@ enum CollaboratorColor {
         return (hash, slot, hues[slot])
     }
 
-    static func swatchImage(for name: String, avatar: UIImage? = nil) -> UIImage {
+    public static func swatchImage(for name: String, avatar: UIImage? = nil) -> UIImage {
         let color = forName(name)
         if let avatar {
             let diameter: CGFloat = 18
@@ -63,7 +63,7 @@ enum CollaboratorColor {
         }.withRenderingMode(.alwaysOriginal)
     }
 
-    static func avatarStripImage(names: [String], overflow: Int, colorScheme: ColorScheme) -> UIImage {
+    public static func avatarStripImage(names: [String], overflow: Int, colorScheme: ColorScheme) -> UIImage {
         avatarStripImage(
             participants: names.map { ($0, $0, nil) },
             overflow: overflow,
@@ -71,7 +71,7 @@ enum CollaboratorColor {
         )
     }
 
-    static func avatarStripImage(
+    public static func avatarStripImage(
         participants: [(name: String, colorKey: String, avatar: UIImage?)],
         overflow: Int,
         colorScheme: ColorScheme

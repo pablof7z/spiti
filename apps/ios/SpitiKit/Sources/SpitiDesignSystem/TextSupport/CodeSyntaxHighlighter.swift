@@ -1,7 +1,7 @@
 import UIKit
 import SpitiCore
 
-enum CodeTokenKind: Equatable, Hashable {
+public enum CodeTokenKind: Equatable, Hashable {
     case keyword
     case string
     case propertyKey
@@ -15,7 +15,7 @@ enum CodeTokenKind: Equatable, Hashable {
     case diffAdded
     case diffRemoved
 
-    var color: UIColor {
+    public var color: UIColor {
         switch self {
         case .keyword: return .systemPink
         case .string: return .systemGreen
@@ -33,15 +33,23 @@ enum CodeTokenKind: Equatable, Hashable {
     }
 }
 
-struct CodeSyntaxToken: Equatable {
-    let range: NSRange
-    let kind: CodeTokenKind
+public struct CodeSyntaxToken: Equatable {
+    public let range: NSRange
+    public let kind: CodeTokenKind
+
+    public init(
+        range: NSRange,
+        kind: CodeTokenKind
+    ) {
+        self.range = range
+        self.kind = kind
+    }
 }
 
 /// Pure-Swift, synchronous, single-pass stateful lexical syntax highlighter.
 /// Scans UTF-16 code units left-to-right so keywords inside strings or comments
 /// are never mis-highlighted and returned `NSRange`s are always exact UTF-16 spans.
-enum CodeSyntaxHighlighter {
+public enum CodeSyntaxHighlighter {
     private enum LanguageFamily {
         case json
         case yaml
@@ -108,12 +116,12 @@ enum CodeSyntaxHighlighter {
     }()
 
     /// Clears the syntax token cache (primarily for deterministic benchmarks and tests).
-    static func clearCache() {
+    public static func clearCache() {
         cache.removeAllObjects()
     }
 
     /// Normalizes a fenced code block info string to its lowercase first token (e.g. `"Swift title=Demo"` -> `"swift"`).
-    static func normalizedLanguage(_ raw: String?) -> String? {
+    public static func normalizedLanguage(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -122,7 +130,7 @@ enum CodeSyntaxHighlighter {
         return first.lowercased()
     }
 
-    static func tokens(in code: String, language: String?) -> [CodeSyntaxToken] {
+    public static func tokens(in code: String, language: String?) -> [CodeSyntaxToken] {
         guard !code.isEmpty, let lang = normalizedLanguage(language),
               let family = resolveFamily(for: lang) else { return [] }
 
@@ -162,7 +170,7 @@ enum CodeSyntaxHighlighter {
         return result
     }
 
-    static func attributedString(
+    public static func attributedString(
         for code: String,
         language: String?,
         font: UIFont,

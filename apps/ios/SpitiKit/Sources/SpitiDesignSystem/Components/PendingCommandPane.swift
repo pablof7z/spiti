@@ -2,10 +2,10 @@ import SwiftUI
 import UIKit
 import SpitiCore
 
-struct PendingCommandPane: View {
-    let title: String
+public struct PendingCommandPane: View {
+    public let title: String
 
-    var body: some View {
+    public var body: some View {
         VStack(spacing: 8) {
             CommandActivityIndicator()
             Text(title.isEmpty ? "Waiting for command…" : title)
@@ -30,5 +30,11 @@ struct PendingCommandPane: View {
         static func dismantleUIView(_ indicator: UIActivityIndicatorView, coordinator: ()) {
             indicator.stopAnimating()
         }
+    }
+
+    public init(
+        title: String
+    ) {
+        self.title = title
     }
 }

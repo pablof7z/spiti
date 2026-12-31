@@ -1,3 +1,4 @@
+import SpitiDesignSystem
 #if targetEnvironment(macCatalyst)
 import SwiftUI
 import SpitiCore

@@ -1,4 +1,5 @@
 import Combine
+@testable import SpitiDesignSystem
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit

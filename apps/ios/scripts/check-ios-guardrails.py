@@ -1632,11 +1632,11 @@ SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/Spiti/ViewDetailView.swift": 1643,
     "apps/ios/Spiti/WorkspacePool.swift": 1620,
     "apps/ios/Spiti/TodosView.swift": 1485,
-    "apps/ios/Spiti/MermaidFlowchart.swift": 1435,
+    "apps/ios/Spiti/MermaidFlowchart.swift": 1436,
     "apps/ios/SpitiKit/Sources/SpitiCore/Settings/LayeredSettings.swift": 1424,
     "apps/ios/Spiti/WorkspaceSidebarTree.swift": 1408,
     "apps/ios/Spiti/SegmentedDocumentCodec.swift": 1319,
-    "apps/ios/Spiti/SegmentedChecklistSection.swift": 1288,
+    "apps/ios/Spiti/SegmentedChecklistSection.swift": 1289,
     "apps/ios/Spiti/SpitiReviewFixtures.swift": 1236,
     "apps/ios/Spiti/KanbanBoardView.swift": 1078,
     "apps/ios/Spiti/WorkspaceNavigator.swift": 1066,
@@ -2029,7 +2029,7 @@ def print_diff_hazards(root: pathlib.Path, base_ref: str) -> int:
 
 
 BIG_O_HEAVY_ALLOC_RATCHET: dict[str, int] = {
-    "apps/ios/Spiti/AudioPlaybackCoordinator.swift": 1,
+    "apps/ios/SpitiKit/Sources/SpitiDesignSystem/Platform/AudioPlaybackCoordinator.swift": 1,
     "plugins/terminal/SpitiTerminalPlugin/Sources/SpitiTerminalPlugin/TerminalCwdResolver.swift": 1,
 }
 
@@ -2261,7 +2261,7 @@ def check_big_o_perf_heuristics(root: pathlib.Path) -> list[str]:
 TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/backend/deploy/hooks/dispatch-mosaico.py": 1,
     "apps/backend/scripts/verify-note-query.py": 1,
-    "apps/ios/Spiti/AudioPlaybackCoordinator.swift": 2,
+    "apps/ios/SpitiKit/Sources/SpitiDesignSystem/Platform/AudioPlaybackCoordinator.swift": 2,
     "apps/ios/Spiti/CommandParameterBindingEngine.swift": 1,
     "apps/ios/Spiti/ContactImporter.swift": 1,
     "apps/ios/Spiti/DocumentPickerPresenter.swift": 1,

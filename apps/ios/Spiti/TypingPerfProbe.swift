@@ -209,6 +209,7 @@ final class TypingPerfProbe {
 #endif
 
 import Foundation
+import SpitiDesignSystem
 import OSLog
 import QuartzCore
 import UIKit

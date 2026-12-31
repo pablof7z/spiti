@@ -8,17 +8,17 @@ import SpitiCore
 /// `CoreNLP::WordTagger`, `icu::RuleBasedTokenizer::init`, or `NLLangid`
 /// on every keystroke. Visual `.line` queries and private
 /// `_UITextInputControllerTokenizer` selectors forward to `fallback`.
-final class FastMacTextInputTokenizer: NSObject, UITextInputTokenizer {
+public final class FastMacTextInputTokenizer: NSObject, UITextInputTokenizer {
     private weak var textInput: UITextView?
     private let fallback: UITextInputTokenizer
 
-    init(textInput: UITextView, fallback: UITextInputTokenizer) {
+    public init(textInput: UITextView, fallback: UITextInputTokenizer) {
         self.textInput = textInput
         self.fallback = fallback
         super.init()
     }
 
-    static func resolve(
+    public static func resolve(
         for textInput: UITextView,
         fallback: @autoclosure () -> UITextInputTokenizer,
         cache: inout UITextInputTokenizer?
@@ -29,13 +29,13 @@ final class FastMacTextInputTokenizer: NSObject, UITextInputTokenizer {
         return created
     }
 
-    override func responds(to aSelector: Selector!) -> Bool {
+    public override func responds(to aSelector: Selector!) -> Bool {
         if super.responds(to: aSelector) { return true }
         guard textInput != nil else { return false }
         return (fallback as AnyObject).responds(to: aSelector)
     }
 
-    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+    public override func forwardingTarget(for aSelector: Selector!) -> Any? {
         guard textInput != nil else { return nil }
         if (fallback as AnyObject).responds(to: aSelector) {
             return fallback
@@ -43,7 +43,7 @@ final class FastMacTextInputTokenizer: NSObject, UITextInputTokenizer {
         return super.forwardingTarget(for: aSelector)
     }
 
-    func isPosition(
+    public func isPosition(
         _ position: UITextPosition,
         atBoundary granularity: UITextGranularity,
         inDirection direction: UITextDirection
@@ -88,7 +88,7 @@ final class FastMacTextInputTokenizer: NSObject, UITextInputTokenizer {
         }
     }
 
-    func isPosition(
+    public func isPosition(
         _ position: UITextPosition,
         withinTextUnit granularity: UITextGranularity,
         inDirection direction: UITextDirection
@@ -126,7 +126,7 @@ final class FastMacTextInputTokenizer: NSObject, UITextInputTokenizer {
         }
     }
 
-    func position(
+    public func position(
         from position: UITextPosition,
         toBoundary granularity: UITextGranularity,
         inDirection direction: UITextDirection
@@ -240,7 +240,7 @@ final class FastMacTextInputTokenizer: NSObject, UITextInputTokenizer {
         return target.flatMap { textInput.position(from: textInput.beginningOfDocument, offset: $0) }
     }
 
-    func rangeEnclosingPosition(
+    public func rangeEnclosingPosition(
         _ position: UITextPosition,
         with granularity: UITextGranularity,
         inDirection direction: UITextDirection

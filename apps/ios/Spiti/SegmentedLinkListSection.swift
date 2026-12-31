@@ -1,4 +1,5 @@
 import Observation
+import SpitiDesignSystem
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit
@@ -533,7 +534,7 @@ final class SegmentedLinkListController {
         if let resolved, let store {
             let doc = NoteDocument(store.text(for: resolved.path))
             if doc.canEditProperties {
-                let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
+                let descriptions = WorkspaceEntrySummary.bulletLinkDescriptions(for: resolved)
                 let initialSubtitle = descriptions.short ?? descriptions.long ?? ""
                 editShortDescriptionDraft = initialSubtitle
                 editShortDescriptionInitial = initialSubtitle
@@ -625,7 +626,7 @@ final class SegmentedLinkListController {
         if unchanged, let store {
             let doc = NoteDocument(store.text(for: entry.path))
             if doc.canEditProperties {
-                let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+                let descriptions = WorkspaceEntrySummary.bulletLinkDescriptions(for: entry)
                 let seeded = descriptions.short ?? descriptions.long ?? ""
                 editShortDescriptionDraft = seeded
                 editShortDescriptionInitial = seeded

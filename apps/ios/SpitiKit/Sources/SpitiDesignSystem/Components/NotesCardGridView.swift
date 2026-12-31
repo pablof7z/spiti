@@ -2,10 +2,10 @@ import SwiftUI
 import SpitiCore
 
 /// Responsive card-grid layout for Notes views showing tiles with title, preview, due badge, and colored tags.
-struct NotesCardGridView: View {
-    let entries: [WorkspaceEntrySummary]
-    var nonMatchingPaths: Set<String> = []
-    let onSelectPath: (String) -> Void
+public struct NotesCardGridView: View {
+    public let entries: [WorkspaceEntrySummary]
+    public var nonMatchingPaths: Set<String> = []
+    public let onSelectPath: (String) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -16,7 +16,7 @@ struct NotesCardGridView: View {
         return [GridItem(.adaptive(minimum: 168, maximum: 280), spacing: 12)]
     }
 
-    var body: some View {
+    public var body: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
             ForEach(entries) { entry in
                 let isNonMatching = nonMatchingPaths.contains(entry.path.lowercased())
@@ -33,6 +33,16 @@ struct NotesCardGridView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    public init(
+        entries: [WorkspaceEntrySummary],
+        nonMatchingPaths: Set<String> = [],
+        onSelectPath: @escaping (String) -> Void
+    ) {
+        self.entries = entries
+        self.nonMatchingPaths = nonMatchingPaths
+        self.onSelectPath = onSelectPath
     }
 }
 

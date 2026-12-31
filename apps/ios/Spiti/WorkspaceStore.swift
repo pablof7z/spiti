@@ -1,4 +1,5 @@
 import Combine
+import SpitiDesignSystem
 import Foundation
 import NotesPeer
 import os
@@ -2444,7 +2445,7 @@ final class WorkspaceStore {
             guard let entry = linkedNoteSummary(trimmed, from: sourcePath) else { return nil }
             let icon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)
                 ?? entry.documentKind.typeSpecificSystemIcon.map(ExtensionIcon.systemSymbol)
-            let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+            let descriptions = WorkspaceEntrySummary.bulletLinkDescriptions(for: entry)
             let subtitle = descriptions.short ?? descriptions.long
             return LinkPresentation(title: entry.title, subtitle: subtitle, icon: icon)
         }
@@ -2458,7 +2459,7 @@ final class WorkspaceStore {
                let entry = linkMetadataEntry(forPath: storagePath) {
                 let noteIcon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)
                     ?? entry.documentKind.typeSpecificSystemIcon.map(ExtensionIcon.systemSymbol)
-                let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+                let descriptions = WorkspaceEntrySummary.bulletLinkDescriptions(for: entry)
                 let subtitle = descriptions.short ?? descriptions.long
                 return LinkPresentation(
                     title: entry.title,

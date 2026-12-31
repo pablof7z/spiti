@@ -1,4 +1,5 @@
 import CoreGraphics
+@testable import SpitiDesignSystem
 import Foundation
 import SpitiExtensionPoints
 import SwiftUI

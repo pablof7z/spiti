@@ -1,4 +1,5 @@
 import Foundation
+import SpitiDesignSystem
 import SpitiExtensionPoints
 import SpitiCore
 #if targetEnvironment(macCatalyst)

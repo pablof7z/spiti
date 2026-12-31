@@ -1,4 +1,5 @@
 import AVFoundation
+import SpitiDesignSystem
 import CoreImage.CIFilterBuiltins
 import CoreTransferable
 import SpitiCore

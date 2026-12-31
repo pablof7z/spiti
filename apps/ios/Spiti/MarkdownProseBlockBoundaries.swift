@@ -1,4 +1,5 @@
 import cmark_gfm
+import SpitiDesignSystem
 import Foundation
 import Markdown
 import SpitiCore

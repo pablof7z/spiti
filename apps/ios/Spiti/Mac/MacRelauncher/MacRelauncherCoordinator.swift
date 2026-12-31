@@ -1,3 +1,4 @@
+import SpitiDesignSystem
 #if targetEnvironment(macCatalyst) || os(macOS)
 import Combine
 import Foundation

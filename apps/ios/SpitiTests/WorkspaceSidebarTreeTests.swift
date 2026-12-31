@@ -1,4 +1,5 @@
 import Foundation
+@testable import SpitiDesignSystem
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit

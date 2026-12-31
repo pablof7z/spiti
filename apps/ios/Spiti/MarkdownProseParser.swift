@@ -1,4 +1,5 @@
 import Foundation
+import SpitiDesignSystem
 import Markdown
 import SpitiExtensionPoints
 import UIKit

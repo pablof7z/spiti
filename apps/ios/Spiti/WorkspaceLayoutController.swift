@@ -1,4 +1,5 @@
 import Combine
+import SpitiDesignSystem
 import CoreGraphics
 import Foundation
 import SpitiExtensionPoints

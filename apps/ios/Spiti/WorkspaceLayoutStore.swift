@@ -1,4 +1,5 @@
 import Foundation
+import SpitiDesignSystem
 import SpitiCore
 
 /// Strictly local, per-device, per-group persistence for workspace tabs, split-pane trees,

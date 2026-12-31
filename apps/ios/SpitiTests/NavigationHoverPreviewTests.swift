@@ -1,4 +1,5 @@
 import SpitiBrowserPlugin
+@testable import SpitiDesignSystem
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit

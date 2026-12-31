@@ -1,4 +1,5 @@
 import SpitiExtensionPoints
+import SpitiDesignSystem
 import SwiftUI
 import UIKit
 import SpitiCore
@@ -214,17 +215,6 @@ final class WorkspaceUnreadBadgeView: UIView {
     }
 }
 
-struct NotesRowMetadata: Equatable {
-    struct Field: Equatable {
-        let label: String
-        let text: String
-        var isStatus = false
-    }
-
-    var showsUnread = false
-    var fields: [Field] = []
-}
-
 struct LinkListDisplayRow: Equatable {
     enum MissingIconBehavior {
         /// Reserve an empty transparent icon slot when other rows in the list have icons.
@@ -279,7 +269,7 @@ struct LinkListDisplayRow: Equatable {
         accessibilityIdentifier: String
     ) -> LinkListDisplayRow {
         let subtitle = presentation?.subtitle ?? {
-            let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+            let descriptions = WorkspaceEntrySummary.bulletLinkDescriptions(for: entry)
             return descriptions.short ?? descriptions.long
         }()
         let statusBadge = resolvedStatusBadge(for: entry)
@@ -318,7 +308,7 @@ struct LinkListDisplayRow: Equatable {
             }
             return entry?.documentKind.typeSpecificSystemIcon.map(ExtensionIcon.systemSymbol)
         }()
-        let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+        let descriptions = WorkspaceEntrySummary.bulletLinkDescriptions(for: entry)
         let subtitle = descriptions.short ?? descriptions.long
         let statusBadge = entry?.isArchived == true ? "Archived" : nil
         return LinkListDisplayRow(
@@ -334,29 +324,6 @@ struct LinkListDisplayRow: Equatable {
             missingIconBehavior: missingIconBehavior,
             accessibilityIdentifier: accessibilityIdentifier
         )
-    }
-}
-
-extension SegmentedProseTextView {
-    static func bulletLinkDescriptions(for entry: WorkspaceEntrySummary?) -> (short: String?, long: String?) {
-        guard let entry else { return (nil, nil) }
-        let short = entry.shortDescription.flatMap { raw -> String? in
-            let normalized = raw
-                .replacingOccurrences(of: "\r\n", with: " ")
-                .replacingOccurrences(of: "\n", with: " ")
-                .replacingOccurrences(of: "\r", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return normalized.isEmpty ? nil : normalized
-        }
-        let long = entry.description.flatMap { raw -> String? in
-            let normalized = raw
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "\r\n", with: "\u{2028}")
-                .replacingOccurrences(of: "\n", with: "\u{2028}")
-                .replacingOccurrences(of: "\r", with: "\u{2028}")
-            return normalized.isEmpty ? nil : normalized
-        }
-        return (short, long)
     }
 }
 

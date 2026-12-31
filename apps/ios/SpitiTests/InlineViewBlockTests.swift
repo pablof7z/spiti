@@ -1,4 +1,5 @@
 import Combine
+@testable import SpitiDesignSystem
 import Foundation
 import XCTest
 import SwiftUI

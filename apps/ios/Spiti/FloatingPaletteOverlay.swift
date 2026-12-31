@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiDesignSystem
 
 /// Instant, zero-animation floating palette container for keyboard-driven modals
 /// (Launcher) on Mac Catalyst and regular-width iPad.

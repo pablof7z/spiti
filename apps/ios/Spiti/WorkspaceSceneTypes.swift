@@ -1,4 +1,5 @@
 import Combine
+import SpitiDesignSystem
 import SpitiExtensionPoints
 import SwiftUI
 import SpitiCore
@@ -170,17 +171,6 @@ enum WorkspaceDestination: Hashable {
     case newDraft(NewNoteDraft)
     case search
     case pluginPane(id: UUID, descriptor: PaneDescriptor)
-}
-
-struct PendingSubNote: Hashable {
-    let parentPath: String
-    let block: MarkdownBlock
-
-    var title: String {
-        block.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    var initialBody: String { "# \(title)\n" }
 }
 
 private struct WorkspacePullDownQuickOpenKey: EnvironmentKey {

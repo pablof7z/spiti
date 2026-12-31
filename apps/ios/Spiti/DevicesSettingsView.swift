@@ -1,4 +1,5 @@
 import CoreImage.CIFilterBuiltins
+import SpitiDesignSystem
 import NotesPeer
 import SwiftUI
 import SpitiCore

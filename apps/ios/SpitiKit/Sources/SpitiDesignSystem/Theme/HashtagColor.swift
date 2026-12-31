@@ -4,8 +4,8 @@ import SpitiCore
 
 /// Deterministic 18-slot hashtag palette matching Opensidian's `colored-hashtags` plugin
 /// so identical hashtags share the same WCAG AA (>= 4.5:1) color across both apps.
-enum HashtagColor {
-    static let paletteSize = 18
+public enum HashtagColor {
+    public static let paletteSize = 18
 
     private struct SlotSpec {
         let hue: Double
@@ -51,7 +51,7 @@ enum HashtagColor {
         hslToUIColor(h: spec.hue, s: spec.solidSat, l: spec.solidLum)
     }
 
-    static func normalize(_ raw: String) -> String {
+    public static func normalize(_ raw: String) -> String {
         var tag = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if tag.hasPrefix("#") {
             tag.removeFirst()
@@ -61,7 +61,7 @@ enum HashtagColor {
         return tag
     }
 
-    static func hash(_ normalized: String) -> UInt32 {
+    public static func hash(_ normalized: String) -> UInt32 {
         var h: UInt32 = 0x811c9dc5
         for unit in normalized.utf16 {
             h ^= UInt32(unit)
@@ -75,35 +75,35 @@ enum HashtagColor {
         return h
     }
 
-    static func slot(for rawTag: String) -> Int {
+    public static func slot(for rawTag: String) -> Int {
         let normalized = normalize(rawTag)
         guard !normalized.isEmpty else { return 0 }
         return Int(hash(normalized) % UInt32(paletteSize))
     }
 
-    static func foreground(forSlot slot: Int) -> UIColor {
+    public static func foreground(forSlot slot: Int) -> UIColor {
         let clamped = ((slot % paletteSize) + paletteSize) % paletteSize
         return foregroundColors[clamped]
     }
 
-    static func solidUIColor(forSlot slot: Int) -> UIColor {
+    public static func solidUIColor(forSlot slot: Int) -> UIColor {
         let clamped = ((slot % paletteSize) + paletteSize) % paletteSize
         return solidUIColors[clamped]
     }
 
-    static func foreground(for tag: String) -> UIColor {
+    public static func foreground(for tag: String) -> UIColor {
         foreground(forSlot: slot(for: tag))
     }
 
-    static func color(for tag: String) -> Color {
+    public static func color(for tag: String) -> Color {
         Color(foreground(for: tag))
     }
 
-    static func solidColor(for tag: String) -> Color {
+    public static func solidColor(for tag: String) -> Color {
         Color(solidUIColor(forSlot: slot(for: tag)))
     }
 
-    static func attributedList(_ tags: [String]) -> AttributedString {
+    public static func attributedList(_ tags: [String]) -> AttributedString {
         var result = AttributedString()
         for (index, tag) in tags.enumerated() {
             if index > 0 {

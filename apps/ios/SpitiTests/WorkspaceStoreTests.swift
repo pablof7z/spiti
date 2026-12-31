@@ -1,4 +1,5 @@
 import NotesPeer
+@testable import SpitiDesignSystem
 import Observation
 import SwiftUI
 import UIKit

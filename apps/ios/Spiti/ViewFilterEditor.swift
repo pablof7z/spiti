@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiDesignSystem
 import SpitiCore
 
 /// Helper extensions for editing top-level rules and nested groups in `FilterBuilderPopover`

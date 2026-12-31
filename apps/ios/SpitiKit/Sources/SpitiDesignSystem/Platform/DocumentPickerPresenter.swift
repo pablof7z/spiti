@@ -7,13 +7,13 @@ import UniformTypeIdentifiers
 /// Shared UIKit `UIDocumentPickerViewController` presenter for folder and file picking
 /// with guaranteed single-shot completion on selection, cancellation, swipe dismissal, or error.
 @MainActor
-final class DocumentPickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
-    static let shared = DocumentPickerPresenter()
+public final class DocumentPickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+    public static let shared = DocumentPickerPresenter()
 
     private var activeSession: (pickerID: ObjectIdentifier, action: SingleShotAction<[URL]>)?
 
     #if targetEnvironment(macCatalyst)
-    func pickFolder(preferredSceneID: String? = nil) async -> URL? {
+    public func pickFolder(preferredSceneID: String? = nil) async -> URL? {
         let urls = await pick(
             contentTypes: [.folder],
             allowsMultipleSelection: false,
@@ -23,7 +23,7 @@ final class DocumentPickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdapt
     }
     #endif
 
-    func pickFiles(
+    public func pickFiles(
         contentTypes: [UTType] = [.item],
         allowsMultipleSelection: Bool = true,
         preferredSceneID: String? = nil
@@ -66,28 +66,28 @@ final class DocumentPickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdapt
         session.action.finish(urls)
     }
 
-    nonisolated func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    public nonisolated func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         let pickerID = ObjectIdentifier(controller)
         Task { @MainActor [weak self] in
             self?.finishSession(pickerID: pickerID, urls: urls)
         }
     }
 
-    nonisolated func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    public nonisolated func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         let pickerID = ObjectIdentifier(controller)
         Task { @MainActor [weak self] in
             self?.finishSession(pickerID: pickerID, urls: nil)
         }
     }
 
-    nonisolated func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    public nonisolated func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         let pickerID = ObjectIdentifier(presentationController.presentedViewController)
         Task { @MainActor [weak self] in
             self?.finishSession(pickerID: pickerID, urls: nil)
         }
     }
 
-    static func topMostViewControllerAwaitingDismissal(preferredSceneID: String? = nil) async -> UIViewController? {
+    public static func topMostViewControllerAwaitingDismissal(preferredSceneID: String? = nil) async -> UIViewController? {
         for _ in 0..<20 {
             guard let candidate = topMostViewController(preferredSceneID: preferredSceneID) else { return nil }
             if candidate.presentedViewController?.isBeingDismissed == true {
@@ -99,7 +99,7 @@ final class DocumentPickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdapt
         return topMostViewController(preferredSceneID: preferredSceneID)
     }
 
-    static func topMostViewController(preferredSceneID: String? = nil) -> UIViewController? {
+    public static func topMostViewController(preferredSceneID: String? = nil) -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
         if let preferredSceneID,
@@ -135,12 +135,12 @@ final class DocumentPickerPresenter: NSObject, UIDocumentPickerDelegate, UIAdapt
 /// Shared UIKit `PHPickerViewController` presenter replacing SwiftUI `.photosPicker`
 /// so photo attachment commands receive deterministic completion on both selection and cancellation.
 @MainActor
-final class PhotoPickerPresenter: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
-    static let shared = PhotoPickerPresenter()
+public final class PhotoPickerPresenter: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    public static let shared = PhotoPickerPresenter()
 
     private var activeSession: (pickerID: ObjectIdentifier, action: SingleShotAction<Data>)?
 
-    func pickImageData(preferredSceneID: String? = nil) async -> Data? {
+    public func pickImageData(preferredSceneID: String? = nil) async -> Data? {
         activeSession?.action.finish(nil)
         activeSession = nil
         guard let presenter = await DocumentPickerPresenter.topMostViewControllerAwaitingDismissal(preferredSceneID: preferredSceneID) else {
@@ -169,7 +169,7 @@ final class PhotoPickerPresenter: NSObject, PHPickerViewControllerDelegate, UIAd
         session.action.finish(data)
     }
 
-    nonisolated func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+    public nonisolated func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         let pickerID = ObjectIdentifier(picker)
         guard let provider = results.first?.itemProvider,
               provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else {
@@ -189,7 +189,7 @@ final class PhotoPickerPresenter: NSObject, PHPickerViewControllerDelegate, UIAd
         }
     }
 
-    nonisolated func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    public nonisolated func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         let pickerID = ObjectIdentifier(presentationController.presentedViewController)
         Task { @MainActor [weak self] in
             self?.finishSession(pickerID: pickerID, data: nil)
