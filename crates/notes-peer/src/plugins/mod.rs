@@ -9,10 +9,12 @@
 
 pub mod config;
 pub mod ffi;
+#[allow(dead_code)]
 pub mod generated_registry;
 pub mod note_data;
 pub(crate) mod note_observation;
 pub mod router;
+pub mod typed_ffi;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -36,6 +38,8 @@ pub struct PluginRegistry {
     descriptors_by_id: HashMap<&'static str, PluginDescriptor>,
     owned_properties: Vec<(String, PluginPropertyDescriptor)>,
     property_owner_by_key: HashMap<String, &'static str>,
+    #[cfg(feature = "bundled-plugins")]
+    mosaico_plugin: Option<Arc<spiti_plugin_mosaico::MosaicoPlugin>>,
 }
 
 static COMPILED_REGISTRY: OnceLock<PluginRegistry> = OnceLock::new();
@@ -51,7 +55,27 @@ pub struct ExtractedPluginProperty {
 
 impl PluginRegistry {
     pub fn from_compiled() -> Self {
-        Self::new(generated_registry::compiled_rust_plugins())
+        #[cfg(feature = "bundled-plugins")]
+        {
+            let mosaico = Arc::new(spiti_plugin_mosaico::MosaicoPlugin::new());
+            let pad = Arc::new(spiti_plugin_pad::PadPlugin::new());
+            let plugins: Vec<Arc<dyn SpitiRustPlugin>> = vec![
+                Arc::clone(&mosaico) as Arc<dyn SpitiRustPlugin>,
+                pad as Arc<dyn SpitiRustPlugin>,
+            ];
+            let mut registry = Self::new(plugins);
+            registry.mosaico_plugin = Some(mosaico);
+            registry
+        }
+        #[cfg(not(feature = "bundled-plugins"))]
+        {
+            Self::new(generated_registry::compiled_rust_plugins())
+        }
+    }
+
+    #[cfg(feature = "bundled-plugins")]
+    pub fn mosaico_plugin(&self) -> Option<Arc<spiti_plugin_mosaico::MosaicoPlugin>> {
+        self.mosaico_plugin.clone()
     }
 
     pub fn compiled() -> &'static Self {
@@ -87,6 +111,8 @@ impl PluginRegistry {
             descriptors_by_id,
             owned_properties,
             property_owner_by_key,
+            #[cfg(feature = "bundled-plugins")]
+            mosaico_plugin: None,
         }
     }
 

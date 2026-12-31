@@ -115,26 +115,90 @@ final class ExtensionWorkspaceServiceBridge: SpitiExtensionPoints.WorkspaceServi
         try host?.removeGroupMember(id: id)
     }
 
-    func readGroupModuleSettings<T: Decodable>(_ type: T.Type, moduleID: String) -> T? { nil }
+    func readGroupModuleSettings<T: Decodable>(_ type: T.Type, moduleID: String) -> T? {
+        guard let notes = host?.hostStore?.notes else { return nil }
+        return ModuleSettingsBridge.read(type, moduleID: moduleID, from: notes)
+    }
+
     func mutateGroupModuleSettings<T: Codable>(
         _ type: T.Type,
         moduleID: String,
         defaultValue: @autoclosure () -> T,
         mutate: (inout T) -> Void
     ) throws {
-        var value = defaultValue()
-        mutate(&value)
+        guard let notes = host?.hostStore?.notes else {
+            var value = defaultValue()
+            mutate(&value)
+            return
+        }
+        try ModuleSettingsBridge.mutate(
+            type,
+            moduleID: moduleID,
+            defaultValue: defaultValue,
+            mutate: mutate,
+            in: notes
+        )
     }
 
-    func mountPoints(for moduleID: String) -> [SpitiExtensionPoints.MountPoint] { [] }
-    func mountBindings(for moduleID: String) -> [SpitiExtensionPoints.MountBinding] { [] }
-    func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> SpitiExtensionPoints.VirtualPage {
-        SpitiExtensionPoints.VirtualPage()
+    func mountPoints(for moduleID: String) -> [SpitiExtensionPoints.MountPoint] {
+        (host?.mountPoints(for: moduleID) ?? []).map {
+            SpitiExtensionPoints.MountPoint(
+                id: $0.mountID,
+                moduleID: $0.pluginID,
+                logicalPath: $0.logicalPath,
+                parentLogicalPath: $0.parentLogicalPath,
+                available: $0.available
+            )
+        }
     }
-    func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String { path }
-    func saveMountBinding(_ binding: SpitiExtensionPoints.MountBinding, expectedGroupID: String) async throws -> SpitiExtensionPoints.MountBinding { binding }
-    func removeMount(id: String) throws {}
-    func invalidateVirtualMounts(for moduleID: String) {}
+
+    func mountBindings(for moduleID: String) -> [SpitiExtensionPoints.MountBinding] {
+        (host?.mountBindings(for: moduleID) ?? []).map(ExtensionHostConversions.toExtensionMountBinding)
+    }
+
+    func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> SpitiExtensionPoints.VirtualPage {
+        guard let host else { return SpitiExtensionPoints.VirtualPage() }
+        let page = try await host.listVirtualChildren(at: logicalPath, cursor: cursor, limit: limit)
+        return SpitiExtensionPoints.VirtualPage(
+            nodes: page.nodes.map {
+                SpitiExtensionPoints.VirtualNode(
+                    logicalPath: $0.logicalPath,
+                    title: $0.title,
+                    resourceKind: $0.resourceKind,
+                    isContainer: $0.isContainer,
+                    icon: $0.icon,
+                    badgeText: $0.badgeText,
+                    statusTone: $0.statusTone.map(ExtensionHostConversions.toExtensionStatusTone)
+                )
+            },
+            nextCursor: page.nextCursor
+        )
+    }
+
+    func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
+        guard let host else { return path }
+        return try host.canonicalMountPath(path, relativeTo: relativeTo)
+    }
+
+    func saveMountBinding(_ binding: SpitiExtensionPoints.MountBinding, expectedGroupID: String) async throws -> SpitiExtensionPoints.MountBinding {
+        guard let host else { return binding }
+        let saved = try await host.saveMountOptionsRaw(
+            expectedGroupID: expectedGroupID,
+            pluginID: binding.moduleID,
+            original: nil,
+            path: binding.mountPath,
+            encode: { binding.optionsJSON }
+        )
+        return ExtensionHostConversions.toExtensionMountBinding(saved)
+    }
+
+    func removeMount(id: String) throws {
+        try host?.removeMount(id: id)
+    }
+
+    func invalidateVirtualMounts(for moduleID: String) {
+        host?.bumpBlockHostRevision()
+    }
 }
 
 /// Conversions between `SpitiExtensionPoints` and `SpitiPluginKit` types.
@@ -451,20 +515,34 @@ extension PluginLauncherRegistration {
         extensionHost: ExtensionHost
     ) -> PluginLauncherRegistration {
         let cmd = registered.command
+        let registration: PluginLauncherCommand.Registration
+        if let headless = cmd.headlessAction {
+            registration = .headless(PluginHeadlessAction(
+                pluginID: headless.moduleID,
+                actionID: headless.actionID,
+                canonicalID: headless.canonicalID,
+                outputFields: headless.outputFields.map(ExtensionHostConversions.toPluginOutputField)
+            ))
+        } else {
+            registration = .local(
+                id: cmd.id,
+                outputFields: cmd.outputFields.map(ExtensionHostConversions.toPluginOutputField)
+            )
+        }
         let bridgedCommand = PluginLauncherCommand(
-            id: cmd.id,
+            registration: registration,
             title: cmd.title,
             subtitle: cmd.subtitle,
             systemImage: cmd.systemImage,
             parameterSummary: cmd.parameterSummary,
             parameters: cmd.parameters.map(ExtensionHostConversions.toPluginCommandParameter),
-            outputFields: cmd.outputFields.map(ExtensionHostConversions.toPluginOutputField),
             supportsPipelineExecution: cmd.supportsPipelineExecution,
             requiresInteractiveUI: cmd.requiresInteractiveUI,
             requiresMountedEditor: cmd.requiresMountedEditor,
             perform: { invocation in
                 let extInvocation = CommandInvocation(
                     logicalPath: invocation.logicalPath,
+                    selection: invocation.selection.map(ExtensionHostConversions.toExtensionSelection),
                     invocationContext: invocation.invocationContext.map(ExtensionHostConversions.toExtensionCommandValue),
                     arguments: invocation.arguments.mapValues(ExtensionHostConversions.toExtensionCommandValue)
                 )
@@ -478,10 +556,13 @@ extension PluginLauncherRegistration {
             canonicalCommandID: registered.canonicalCommandID,
             extensionHost: extensionHost
         )
+        let hostCanonicalID = registered.canonicalCommandID.hasPrefix("plugin.")
+            ? registered.canonicalCommandID
+            : "plugin.\(registered.canonicalCommandID)"
         return PluginLauncherRegistration(
             pluginID: registered.moduleID,
             pluginDisplayName: registered.displayName,
-            canonicalCommandID: registered.canonicalCommandID,
+            canonicalCommandID: hostCanonicalID,
             command: bridgedCommand,
             provider: adapter
         )
@@ -505,7 +586,9 @@ final class ExtensionHostAdapter {
     ) {
         self.pluginHost = pluginHost
         let services = SpitiServices(
-            workspace: ExtensionWorkspaceServiceBridge(host: pluginHost)
+            workspace: ExtensionWorkspaceServiceBridge(host: pluginHost),
+            editor: ExtensionEditorServiceBridge(host: pluginHost),
+            store: ExtensionStoreServiceBridge(host: pluginHost)
         )
         self.host = ExtensionHost(
             services: services,
@@ -516,7 +599,17 @@ final class ExtensionHostAdapter {
             pluginHost?.invalidateLinkPresentations()
         }
         if registerCompiledModules {
-            SpitiModules.registerAll(into: self.host)
+            SpitiModules.registerAll(
+                into: self.host,
+                padStoreProvider: { [weak pluginHost] in
+                    guard let peer = pluginHost?.hostStore?.notes else { return nil }
+                    return PadStoreBridge(store: peer.padStore(), host: pluginHost)
+                },
+                mosaicoClientProvider: { [weak pluginHost] moduleID in
+                    guard let peer = pluginHost?.hostStore?.notes else { return nil }
+                    return MosaicoClientBridge(client: peer.mosaicoClient(), host: pluginHost, moduleID: moduleID)
+                }
+            )
         }
         self.sidebarCancellable = self.host.chrome.sidebarAccessoriesSubject.sink { [weak self] items in
             guard let self else { return }

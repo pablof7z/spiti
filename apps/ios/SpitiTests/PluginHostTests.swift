@@ -1,5 +1,6 @@
 import Combine
 import NotesPeer
+import SpitiExtensionPoints
 import SpitiMosaicoPlugin
 import SpitiPadPlugin
 @_spi(SpitiHostTransport) import SpitiPluginKit
@@ -779,15 +780,15 @@ final class PluginHostTests: XCTestCase {
         try store.notes.saveNote(path: storagePath, markdown: markdown)
         try store.reload()
 
-        func action(_ id: String, _ payload: CommandValue = .null) async throws -> CommandValue {
+        func action(_ id: String, _ payload: SpitiPluginKit.CommandValue = .null) async throws -> SpitiPluginKit.CommandValue {
             try await store.pluginHost.noteData.invokeNoteAction(
                 for: logicalPath, pluginID: "pad", actionID: id, payload: payload,
-                author: "Reviewer", role: "human", returning: CommandValue.self
+                author: "Reviewer", role: "human", returning: SpitiPluginKit.CommandValue.self
             )
         }
 
         let original = (markdown as NSString).range(of: "Launch plan")
-        let selection: CommandValue = .object([
+        let selection: SpitiPluginKit.CommandValue = .object([
             "utf16_start": .int(Int64(original.location)),
             "utf16_end": .int(Int64(NSMaxRange(original))),
             "body_offset": .int(Int64(heading.utf16.count)),
@@ -1460,48 +1461,79 @@ final class PluginHostTests: XCTestCase {
     }
 
     func testSharedLocalStorePropagatesNostrNsecToMosaico() throws {
-        final class RecordingContext: PluginHostContext {
-            let localStore: SpitiLocalStore
-            var localConfigByPlugin: [String: String] = [:]
+        @MainActor
+        final class RecordingMosaicoClient: MosaicoBackendClient, @unchecked Sendable {
+            var lastRelay: String?
+            var lastNsec: String?
 
-            init(localStore: SpitiLocalStore) {
-                self.localStore = localStore
+            func updateLocalConfig(relay: String?, nsec: String?) throws {
+                lastRelay = relay
+                lastNsec = nsec
             }
-
-            func setPluginLocalConfig<T: Encodable>(_ value: T, for pluginID: String) throws {
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-                let data = try encoder.encode(value)
-                localConfigByPlugin[pluginID] = String(decoding: data, as: UTF8.self)
+            func loadCatalog(relay: String?) async throws -> MosaicoCatalog { MosaicoCatalog() }
+            func editMountFilters(filters: MosaicoMountFilters, catalog: MosaicoCatalog, edit: MosaicoMountFilterEdit?) async throws -> MosaicoMountFilterState {
+                MosaicoMountFilterState(selections: MosaicoMountFilterSelections(), rows: [:])
             }
-            func mountPoints(for pluginID: String) -> [PluginMountPoint] { [] }
-            func noteProperties(for logicalPath: String) -> [String: String] { [:] }
-            func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
-                PluginVirtualPage(nodes: [])
+            func saveMountOptions(expectedGroupID: String, original: MountBinding?, path: String?, draft: MosaicoMountDraft) async throws -> MountBinding {
+                MountBinding(id: "m", moduleID: "mosaico")
             }
-            func openPath(_ logicalPath: String) {}
+            func readRoster(at logicalPath: String) async throws -> MosaicoRosterPayload { MosaicoRosterPayload(sessions: []) }
+            func readSession(at logicalPath: String) async throws -> MosaicoSessionResource { throw MosaicoBackendError.unavailable("unused") }
+            func readChannelMounted(at logicalPath: String) async throws -> MosaicoChannelResource { throw MosaicoBackendError.unavailable("unused") }
+            func readChannelDirect(channel: String, relay: String?) async throws -> MosaicoChannelResource { throw MosaicoBackendError.unavailable("unused") }
+            func readChannelDeltaDirect(channel: String, relay: String?, sinceCreatedAt: UInt64) async throws -> MosaicoChannelResource { throw MosaicoBackendError.unavailable("unused") }
+            func sendSessionReply(at logicalPath: String, target: String, message: String) async throws -> MosaicoSessionActionResult { MosaicoSessionActionResult() }
+            func answerSessionQuestion(at logicalPath: String, questionEventID: String, answers: [MosaicoQuestionAnswer]) async throws -> MosaicoSessionActionResult { MosaicoSessionActionResult() }
+            func sendChannelReplyMounted(at logicalPath: String, target: String, message: String) async throws -> MosaicoChannelActionResult { MosaicoChannelActionResult() }
+            func answerChannelQuestionMounted(at logicalPath: String, questionEventID: String, answers: [MosaicoQuestionAnswer]) async throws -> MosaicoChannelActionResult { MosaicoChannelActionResult() }
+            func sendChannelReplyDirect(channel: String, relay: String?, target: String, message: String) async throws -> MosaicoChannelActionResult { MosaicoChannelActionResult() }
+            func answerChannelQuestionDirect(channel: String, relay: String?, questionEventID: String, answers: [MosaicoQuestionAnswer]) async throws -> MosaicoChannelActionResult { MosaicoChannelActionResult() }
+            func setNoteEnabled(_ enabled: Bool, at logicalPath: String, author: String) async throws {}
+            func setNoteAgent(_ agent: String?, at logicalPath: String, author: String) async throws {}
+            func sendHeadlessAction(at logicalPath: String, actionID: String, payload: [String: SpitiExtensionPoints.CommandValue], invocationContext: SpitiExtensionPoints.CommandValue?) async throws -> [String: SpitiExtensionPoints.CommandValue] { [:] }
+            func sessionPropertiesDelta(handles: [String], sinceRevision: UInt64, relay: String?) async throws -> MosaicoSessionPropertiesDelta {
+                MosaicoSessionPropertiesDelta(revision: 0, fullSnapshot: false, changed: [:])
+            }
+            func actionsProjectionDelta(sinceRevision: UInt64) async throws -> MosaicoActionProjectionDelta {
+                MosaicoActionProjectionDelta(revision: 0, fullSnapshot: false, actions: [])
+            }
+            func upsertAction(_ action: MosaicoActionDefinition, replacingID: String?) async throws {}
+            func deleteAction(id: String) async throws {}
+            func inspectInvokedAction(id: String, hasSelection: Bool) async throws -> MosaicoActionInspection { throw MosaicoBackendError.unavailable("unused") }
+            func previewAction(prompt: String, path: String, group: String, selection: String?, selectionOffset: Int?, inputs: [String: String]) async throws -> String { "" }
+            func subscribeRoster() -> AsyncThrowingStream<UInt64, Error> { AsyncThrowingStream { $0.finish() } }
+            func subscribeChannelDirect(channel: String, relay: String?) -> AsyncThrowingStream<UInt64, Error> { AsyncThrowingStream { $0.finish() } }
+            func subscribeVirtualPath(_ logicalPath: String) -> AsyncThrowingStream<UInt64, Error> { AsyncThrowingStream { $0.finish() } }
+            func sidecarChanges(for logicalPath: String) -> AnyPublisher<MosaicoSidecarChange, Never> {
+                Empty<MosaicoSidecarChange, Never>().eraseToAnyPublisher()
+            }
         }
 
         let suiteName = "spiti-local-store-test-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let localStore = SpitiLocalStore(defaults: defaults, secrets: InMemorySecretStorage())
-        let ctx = RecordingContext(localStore: localStore)
+        let localStore = SpitiExtensionPoints.SpitiLocalStore(defaults: defaults, secrets: SpitiExtensionPoints.InMemorySecretStorage())
+        let recordingClient = RecordingMosaicoClient()
+        let services = SpitiServices(
+            workspace: NoopWorkspaceService(),
+            store: NoopStoreService(localStore: localStore)
+        )
+        let runtime = MosaicoRuntime(services: services, navigation: NoopNavigationService(), makeClient: { recordingClient })
         let mosaico = MosaicoLocalSettingsStore()
 
         let hexKey = String(repeating: "a", count: 64)
-        XCTAssertTrue(SpitiLocalStore.isValidNsec(hexKey))
-        XCTAssertTrue(SpitiLocalStore.isValidNsec(""))
-        XCTAssertFalse(SpitiLocalStore.isValidNsec("not-a-valid-key"))
-        XCTAssertTrue(SpitiLocalStore.isValidRelayURL("wss://nip29.f7z.io"))
-        XCTAssertTrue(SpitiLocalStore.isValidRelayURL("ws://localhost:7777"))
-        XCTAssertTrue(SpitiLocalStore.isValidRelayURL(""))
-        XCTAssertFalse(SpitiLocalStore.isValidRelayURL("https://example.com"))
+        XCTAssertTrue(SpitiPluginKit.SpitiLocalStore.isValidNsec(hexKey))
+        XCTAssertTrue(SpitiPluginKit.SpitiLocalStore.isValidNsec(""))
+        XCTAssertFalse(SpitiPluginKit.SpitiLocalStore.isValidNsec("not-a-valid-key"))
+        XCTAssertTrue(SpitiPluginKit.SpitiLocalStore.isValidRelayURL("wss://nip29.f7z.io"))
+        XCTAssertTrue(SpitiPluginKit.SpitiLocalStore.isValidRelayURL("ws://localhost:7777"))
+        XCTAssertTrue(SpitiPluginKit.SpitiLocalStore.isValidRelayURL(""))
+        XCTAssertFalse(SpitiPluginKit.SpitiLocalStore.isValidRelayURL("https://example.com"))
 
         var notifications = 0
         let observer = NotificationCenter.default.addObserver(
-            forName: SpitiLocalStore.didChangeNotification,
+            forName: SpitiExtensionPoints.SpitiLocalStore.didChangeNotification,
             object: nil,
             queue: nil
         ) { _ in
@@ -1509,27 +1541,27 @@ final class PluginHostTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
-        localStore.set("wss://nip29.f7z.io", forKey: SpitiLocalStore.Keys.nostrRelay)
-        try localStore.setSecret(hexKey, forKey: SpitiLocalStore.Keys.nostrNsec)
-        XCTAssertEqual(localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay), "wss://nip29.f7z.io")
-        XCTAssertEqual(localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec), hexKey)
-        XCTAssertTrue(localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec))
+        localStore.set("wss://nip29.f7z.io", forKey: SpitiExtensionPoints.SpitiLocalStore.Keys.nostrRelay)
+        try localStore.setSecret(hexKey, forKey: SpitiExtensionPoints.SpitiLocalStore.Keys.nostrNsec)
+        XCTAssertEqual(localStore.string(forKey: SpitiExtensionPoints.SpitiLocalStore.Keys.nostrRelay), "wss://nip29.f7z.io")
+        XCTAssertEqual(localStore.secret(forKey: SpitiExtensionPoints.SpitiLocalStore.Keys.nostrNsec), hexKey)
         XCTAssertEqual(notifications, 2)
 
-        try mosaico.syncToRust(context: ctx)
-        XCTAssertTrue(ctx.localConfigByPlugin["mosaico"]?.contains("wss://nip29.f7z.io") == true)
-        XCTAssertTrue(ctx.localConfigByPlugin["mosaico"]?.contains(hexKey) == true)
+        try mosaico.syncToRust(runtime: runtime)
+        XCTAssertEqual(recordingClient.lastRelay, "wss://nip29.f7z.io")
+        XCTAssertEqual(recordingClient.lastNsec, hexKey)
 
-        localStore.set(nil, forKey: SpitiLocalStore.Keys.nostrRelay)
-        try localStore.setSecret(nil, forKey: SpitiLocalStore.Keys.nostrNsec)
-        XCTAssertNil(localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay))
-        XCTAssertFalse(localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec))
-        try mosaico.syncToRust(context: ctx)
-        XCTAssertFalse(ctx.localConfigByPlugin["mosaico"]?.contains("wss://nip29.f7z.io") == true)
-        XCTAssertFalse(ctx.localConfigByPlugin["mosaico"]?.contains(hexKey) == true)
+        localStore.set(nil, forKey: SpitiExtensionPoints.SpitiLocalStore.Keys.nostrRelay)
+        try localStore.setSecret(nil, forKey: SpitiExtensionPoints.SpitiLocalStore.Keys.nostrNsec)
+        XCTAssertNil(localStore.string(forKey: SpitiExtensionPoints.SpitiLocalStore.Keys.nostrRelay))
+        XCTAssertNil(localStore.secret(forKey: SpitiExtensionPoints.SpitiLocalStore.Keys.nostrNsec))
+        try mosaico.syncToRust(runtime: runtime)
+        XCTAssertNil(recordingClient.lastRelay)
+        XCTAssertNil(recordingClient.lastNsec)
 
         // NostrSettingsView mounts as a native grouped Form.
-        let (window, controller) = hostInWindow(NavigationStack { NostrSettingsView(localStore: localStore) })
+        let legacyStore = SpitiPluginKit.SpitiLocalStore(defaults: defaults, secrets: SpitiPluginKit.InMemorySecretStorage())
+        let (window, controller) = hostInWindow(NavigationStack { NostrSettingsView(localStore: legacyStore) })
         defer { window.isHidden = true }
         var stack: [UIView] = [controller.view]
         var hasNativeList = false
@@ -1610,7 +1642,7 @@ final class PluginHostTests: XCTestCase {
             role: "human"
         )
 
-        let question: CommandValue = .object([
+        let question: SpitiPluginKit.CommandValue = .object([
             "body": .string("When should we start the rollout?"),
             "question": .object(["options": .array([
                 .object(["wording": .string("Start Tuesday")]),
@@ -1735,7 +1767,7 @@ final class PluginHostTests: XCTestCase {
         capture(wideWindow, named: "Pad open question and margin dark")
 
         let initialBlock = try XCTUnwrap(store.pluginHost.anchoredBlocks(for: logicalPath).first)
-        let answer: CommandValue = .object(["entries": .array([.object([
+        let answer: SpitiPluginKit.CommandValue = .object(["entries": .array([.object([
             "thread_id": .string(initialBlock.block.id),
             "body": .string("Start Tuesday\n\n- **Checklist** is ready."),
             "answer": .object(["wording": .string("Start Tuesday")]),
@@ -1818,89 +1850,79 @@ final class PluginHostTests: XCTestCase {
 
     func testPadEditorDecorationsStayNonBlockingWhileLoadInFlightAndDiscardStaleResults() async throws {
         @MainActor
-        final class GatedPadNoteDataHost: PluginNoteDataHost {
-            var currentDataRevision: Int = 1
-            let observation = PluginNoteReviewObservation()
+        final class GatedPadStoreClient: PadStoreClient, @unchecked Sendable {
+            let observation = NoteReviewObservation()
             func update(_ revision: UInt64) {
                 guard let document = UUID(uuidString: "414D4DAB-3962-4F25-8220-8AD3707F78F4") else { return }
                 observation.publish(.admitted(.init(document: document, generation: revision)))
             }
 
-            func observeReview(for logicalPath: String) -> PluginNoteReviewObservation { observation }
             func documentRevision(for logicalPath: String) -> Int { Int(observation.revision?.generation ?? 0) }
-            private var pendingContinuations: [(String, CheckedContinuation<String, Error>)] = []
+            private var pendingContinuations: [(String, CheckedContinuation<PadProjectionResponse, Error>)] = []
 
-            func dataRevision(for logicalPath: String) -> Int { currentDataRevision }
-            func changes(for logicalPath: String, pluginID: String?) -> AnyPublisher<PluginNoteDataChange, Never> {
-                Empty(completeImmediately: false).eraseToAnyPublisher()
-            }
-            func documentChanges(for logicalPath: String) -> AnyPublisher<Int, Never> {
-                Empty(completeImmediately: false).eraseToAnyPublisher()
-            }
-
-            func invokeNoteAction<Request: Encodable & Sendable, Response: Decodable & Sendable>(
-                for logicalPath: String,
-                pluginID: String,
-                actionID: String,
-                payload: Request,
+            func reviewProjection(
+                logicalPath: String,
+                request: PadProjectionRequest,
                 author: String,
-                role: String,
-                invocationContext: CommandValue?,
-                returning responseType: Response.Type
-            ) async throws -> Response {
-                let rawJSON: String = try await withCheckedThrowingContinuation { continuation in
+                role: String
+            ) async throws -> PadProjectionResponse {
+                try await withCheckedThrowingContinuation { continuation in
                     pendingContinuations.append((logicalPath, continuation))
                 }
-                return try JSONDecoder().decode(responseType, from: Data(rawJSON.utf8))
             }
+
+            func captureComment(logicalPath: String, request: PadCaptureCommentRequest, author: String, role: String) async throws -> PadCaptureCommentResponse {
+                throw PadStoreError.unavailable("unused")
+            }
+            func commitReview(logicalPath: String, request: PadCommitReviewRequest, author: String, role: String) async throws -> PadCommitReviewResponse {
+                throw PadStoreError.unavailable("unused")
+            }
+            func createThread(logicalPath: String, utf16Start: UInt32, utf16End: UInt32, body: String?, author: String, role: String) async throws -> PadCreateThreadResult {
+                throw PadStoreError.unavailable("unused")
+            }
+            func deleteThread(logicalPath: String, threadID: String, author: String, role: String) async throws {}
 
             var pendingCount: Int { pendingContinuations.count }
 
-            func resumeFirst(with payloadJSON: String) {
+            func resumeFirst(with response: PadProjectionResponse) {
                 guard !pendingContinuations.isEmpty else { return }
                 let (_, cont) = pendingContinuations.removeFirst()
-                cont.resume(returning: payloadJSON)
+                cont.resume(returning: response)
             }
         }
 
         @MainActor
-        final class RecordingEditorHost: PluginEditorHost {
-            var currentSelection: PluginEditorSelection?
+        final class RecordingEditorService: SpitiExtensionPoints.EditorService {
+            var currentSelection: SpitiExtensionPoints.EditorSelection?
             var currentUserName: String = "Tester"
             var invalidatedPaths: [String] = []
-            func editorToolbarMode(for logicalPath: String) -> PluginScopedID? { nil }
-            func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {}
+            func selection(in origin: SpitiExtensionPoints.EditorOrigin, logicalPath: String) -> SpitiExtensionPoints.EditorSelection? { nil }
+            func editorToolbarMode(for logicalPath: String) -> ScopedID? { nil }
+            func setEditorToolbarMode(_ mode: ScopedID?, logicalPath: String) {}
+            func invalidateEditorToolbar() {}
             func invalidateDecorations(for logicalPath: String) {
                 invalidatedPaths.append(logicalPath)
             }
-            func selection(in origin: PluginEditorOrigin, logicalPath: String) -> PluginEditorSelection? { nil }
-            func revealDecoration(_ key: PluginScopedID, range: Range<Int>, in origin: PluginEditorOrigin, logicalPath: String) -> Bool { false }
-            func presentEditorOverlay(
-                _ overlay: PluginEditorOverlay,
-                from selection: PluginEditorSelection,
-                onDismiss: (@MainActor () -> Void)?
-            ) -> Bool {
+            func invalidateAnchoredBlocks(for logicalPath: String) {}
+            func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {}
+            func revealDecoration(_ key: ScopedID, range: Range<Int>, in origin: SpitiExtensionPoints.EditorOrigin, logicalPath: String) -> Bool { false }
+            func focusEditorDecoration(_ key: ScopedID, in origin: SpitiExtensionPoints.EditorOrigin, logicalPath: String) {}
+            func focusAnchoredBlock(_ key: ScopedID, in origin: SpitiExtensionPoints.EditorOrigin, logicalPath: String) -> Bool { false }
+            func presentEditorOverlay(_ overlay: SpitiExtensionPoints.EditorOverlay, from selection: SpitiExtensionPoints.EditorSelection, onDismiss: (@MainActor () -> Void)?) -> Bool {
                 onDismiss?()
                 return false
             }
-            func focusEditorDecoration(_ key: PluginScopedID, in origin: PluginEditorOrigin, logicalPath: String) {}
-            func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String) {}
-            func invalidateEditorToolbar() {}
+            func markdownComposer(text: Binding<String>, placeholder: String, logicalPath: String, session: SpitiExtensionPoints.MarkdownComposerSession, autoFocus: Bool, showsFormattingToolbar: Bool, onFocusChanged: @escaping (Bool) -> Void) -> AnyView {
+                AnyView(EmptyView())
+            }
         }
 
         @MainActor
-        final class ControlledPadContext: PluginHostContext {
-            var selectedLogicalPath: String? = "/note-a"
-            let gatedNoteData = GatedPadNoteDataHost()
-            let recordingEditor = RecordingEditorHost()
-            var noteData: any PluginNoteDataHost { gatedNoteData }
-            var editor: any PluginEditorHost { recordingEditor }
-            func mountPoints(for pluginID: String) -> [PluginMountPoint] { [] }
-            func noteProperties(for logicalPath: String) -> [String: String] { [:] }
-            func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
-                PluginVirtualPage(nodes: [], nextCursor: nil)
-            }
-            func openPath(_ logicalPath: String) {}
+        final class ControlledStoreService: SpitiExtensionPoints.StoreService {
+            let localStore = SpitiExtensionPoints.SpitiLocalStore(secrets: SpitiExtensionPoints.InMemorySecretStorage())
+            let observation: NoteReviewObservation
+            init(observation: NoteReviewObservation) { self.observation = observation }
+            func observeNoteReview(for logicalPath: String) -> NoteReviewObservation { observation }
         }
 
         let dir = FileManager.default.temporaryDirectory
@@ -1910,20 +1932,27 @@ final class PluginHostTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         try store.notes.saveNote(path: "note-a.md", markdown: "# Note A\nInitial text")
 
-        let plugin = PadUIPlugin()
-        let ctx = ControlledPadContext()
-        ctx.gatedNoteData.update(1)
+        let gatedStore = GatedPadStoreClient()
+        let recordingEditor = RecordingEditorService()
+        let extHost = ExtensionHost(
+            services: SpitiServices(
+                editor: recordingEditor,
+                store: ControlledStoreService(observation: gatedStore.observation)
+            )
+        )
+        extHost.register(PadModule(makeStore: { gatedStore }))
+        gatedStore.update(1)
 
         // 1. Cold cache returns immediately (< 10ms) with [] while async load is held open.
         let t0 = ContinuousClock.now
-        let cold = plugin.editorDecorations(for: "/note-a", context: ctx)
+        let cold = extHost.editor.decorations(for: "/note-a")
         let coldElapsed = ContinuousClock.now - t0
         XCTAssertTrue(cold.isEmpty)
         XCTAssertLessThan(coldElapsed, .milliseconds(10), "Cold Pad editorDecorations must return promptly on @MainActor")
 
         // Give the spawned Task a turn to suspend on the gated continuation.
         await Task.yield()
-        XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1)
+        XCTAssertEqual(gatedStore.pendingCount, 1)
 
         // 2. Typing/saving a real note completes while the Pad load is still held open.
         let saveStart = ContinuousClock.now
@@ -1935,95 +1964,124 @@ final class PluginHostTests: XCTestCase {
             savedNotes.first(where: { $0.path == "note-a.md" })?.markdown,
             "# Note A\nTyped while Pad load is suspended"
         )
-        XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1, "Pad load is still suspended while typing/saving finished")
+        XCTAssertEqual(gatedStore.pendingCount, 1, "Pad load is still suspended while typing/saving finished")
 
         // 3. Bumping documentRevision while rev-1 load is in flight: releasing rev-1 must discard stale results and trigger rev-2.
-        ctx.gatedNoteData.update(2)
-        func projectionJSON(id: String, start: Int, end: Int, quote: String) throws -> String {
-            let value: [String: Any] = [
-                "binding": ["workspace": "test", "endpoint": "test", "document": "414D4DAB-3962-4F25-8220-8AD3707F78F4"],
-                "incarnation": "EFB9280F-A225-4BD3-AE06-71FA4C151712",
-                "path": "/note-a",
-                "result": [
-                    "threads": [[
-                        "id": id, "created_at_ms": 1,
-                        "anchor": ["start_cursor": [], "end_cursor": [], "exact": quote,
-                                   "prefix": "", "suffix": "", "hint_utf16_start": start],
-                        "messages": [["id": "m1", "role": "human", "author": "A", "body": quote, "at_ms": 1]]
-                    ]],
-                    "placements": [id: ["status": "resolved", "utf16_start": start, "utf16_end": end, "exact": quote]],
-                    "text_revision": [1], "markdown": "Note Fresh"
-                ]
-            ]
-            return String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+        gatedStore.update(2)
+        func makeProjection(id: String, start: UInt32, end: UInt32, quote: String) -> PadProjectionResponse {
+            let doc = UUID(uuidString: "414D4DAB-3962-4F25-8220-8AD3707F78F4")!
+            let inc = UUID(uuidString: "EFB9280F-A225-4BD3-AE06-71FA4C151712")!
+            return PadProjectionResponse(
+                binding: NoteBinding(workspace: "test", endpoint: "test", document: doc),
+                incarnation: inc,
+                path: "/note-a",
+                threads: [
+                    PadProjectedThread(
+                        id: id,
+                        createdAtMs: 1,
+                        anchor: PadNoteAnchor(startCursor: [], endCursor: [], exact: quote, prefix: "", suffix: "", hintUTF16Start: start),
+                        messages: [PadMessage(id: "m1", role: "human", author: "A", body: quote, atMs: 1, answer: nil)],
+                        question: nil
+                    )
+                ],
+                placements: [id: PadResolvedAnchor(status: "resolved", utf16Start: start, utf16End: end, exact: quote)],
+                textRevision: [1],
+                markdown: "Note Fresh"
+            )
         }
-        let stalePayload = try projectionJSON(id: "t-stale", start: 0, end: 4, quote: "Note")
-        let freshPayload = try projectionJSON(id: "t-fresh", start: 2, end: 8, quote: "Fresh")
+        let stalePayload = makeProjection(id: "t-stale", start: 0, end: 4, quote: "Note")
+        let freshPayload = makeProjection(id: "t-fresh", start: 2, end: 8, quote: "Fresh")
 
-        plugin.onHostAttached(context: ctx)
-        _ = plugin.editorDecorations(for: "/note-a", context: ctx)
+        extHost.notifyWorkspaceAttached(WorkspaceAttachment(groupID: "test"))
+        extHost.editor.decorationsCache.invalidate(for: "/note-a")
+        _ = extHost.editor.decorations(for: "/note-a")
         await Task.yield()
-        XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1, "Reattachment must keep the original native slot occupied")
+        XCTAssertEqual(gatedStore.pendingCount, 1, "Reattachment must keep the original native slot occupied")
 
         // Release stale rev-1 -> must be discarded and loop to request rev-2.
-        ctx.gatedNoteData.resumeFirst(with: stalePayload)
+        gatedStore.resumeFirst(with: stalePayload)
         try await Task.sleep(for: .milliseconds(40))
-        XCTAssertTrue(plugin.editorDecorations(for: "/note-a", context: ctx).isEmpty, "Stale revision result must be discarded")
-        XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1, "Loop should now be awaiting rev-2 load")
+        extHost.editor.decorationsCache.invalidate(for: "/note-a")
+        XCTAssertTrue(extHost.editor.decorations(for: "/note-a").isEmpty, "Stale revision result must be discarded")
+        XCTAssertEqual(gatedStore.pendingCount, 1, "Loop should now be awaiting rev-2 load")
 
         // Release fresh rev-2 -> decorations populate and invalidateDecorations fires.
-        ctx.gatedNoteData.resumeFirst(with: freshPayload)
+        gatedStore.resumeFirst(with: freshPayload)
         try await Task.sleep(for: .milliseconds(60))
-        let loaded = plugin.editorDecorations(for: "/note-a", context: ctx)
+        extHost.editor.decorationsCache.invalidate(for: "/note-a")
+        let loaded = extHost.editor.decorations(for: "/note-a")
         XCTAssertEqual(loaded.map(\.id), ["t-fresh"])
-        XCTAssertEqual(ctx.recordingEditor.invalidatedPaths, ["/note-a"])
+        XCTAssertEqual(recordingEditor.invalidatedPaths, ["/note-a"])
     }
 
     func testMosaicoMentionEntitiesStayNonBlockingOnLargeStaleRosterAndDiscardOldMount() async throws {
         @MainActor
-        final class GatedMosaicoContext: PluginHostContext {
-            var activeMounts: [PluginMountPoint] = [
-                PluginMountPoint(
-                    mountID: "m1",
-                    logicalPath: "/mosaico-a",
-                    parentLogicalPath: "/",
-                    title: "mosaico-a",
-                    pluginID: "mosaico",
-                    available: true
-                )
+        final class GatedMosaicoWorkspace: NoopWorkspaceService {
+            var activeMounts: [MountPoint] = [
+                MountPoint(id: "m1", moduleID: "mosaico", logicalPath: "/mosaico-a", parentLogicalPath: "/", available: true)
             ]
-            private var pendingReads: [(String, CheckedContinuation<Data, Error>)] = []
-
-            func mountPoints(for pluginID: String) -> [PluginMountPoint] {
-                pluginID == "mosaico" ? activeMounts : []
-            }
-            func noteProperties(for logicalPath: String) -> [String: String] { [:] }
-            func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
-                PluginVirtualPage(nodes: [], nextCursor: nil)
-            }
-            func readVirtualResource<T: Decodable & Sendable>(
-                _ type: T.Type,
-                at logicalPath: String
-            ) async throws -> TypedVirtualResource<T> {
-                let bytes: Data = try await withCheckedThrowingContinuation { continuation in
-                    pendingReads.append((logicalPath, continuation))
-                }
-                let decoded = try JSONDecoder().decode(type, from: bytes)
-                return TypedVirtualResource(payload: decoded, cursor: nil)
-            }
-            func openPath(_ logicalPath: String) {}
-
-            var pendingCount: Int { pendingReads.count }
-
-            func resumeFirst(bytes: Data) {
-                guard !pendingReads.isEmpty else { return }
-                let (_, cont) = pendingReads.removeFirst()
-                cont.resume(returning: bytes)
+            override func mountPoints(for moduleID: String) -> [MountPoint] {
+                moduleID == "mosaico" ? activeMounts : []
             }
         }
 
-        // Build a large synthetic roster (500 active sessions + 100 permanent agents).
-        func makeRosterJSON(prefix: String, sessionCount: Int, agentCount: Int) throws -> Data {
+        @MainActor
+        final class GatedMosaicoClient: MosaicoBackendClient, @unchecked Sendable {
+            private var pendingReads: [(String, CheckedContinuation<MosaicoRosterPayload, Error>)] = []
+
+            var pendingCount: Int { pendingReads.count }
+
+            func resumeFirst(roster: MosaicoRosterPayload) {
+                guard !pendingReads.isEmpty else { return }
+                let (_, cont) = pendingReads.removeFirst()
+                cont.resume(returning: roster)
+            }
+
+            func updateLocalConfig(relay: String?, nsec: String?) throws {}
+            func loadCatalog(relay: String?) async throws -> MosaicoCatalog { MosaicoCatalog() }
+            func editMountFilters(filters: MosaicoMountFilters, catalog: MosaicoCatalog, edit: MosaicoMountFilterEdit?) async throws -> MosaicoMountFilterState {
+                MosaicoMountFilterState(selections: MosaicoMountFilterSelections(), rows: [:])
+            }
+            func saveMountOptions(expectedGroupID: String, original: MountBinding?, path: String?, draft: MosaicoMountDraft) async throws -> MountBinding {
+                MountBinding(id: "m", moduleID: "mosaico")
+            }
+            func readRoster(at logicalPath: String) async throws -> MosaicoRosterPayload {
+                try await withCheckedThrowingContinuation { continuation in
+                    pendingReads.append((logicalPath, continuation))
+                }
+            }
+            func readSession(at logicalPath: String) async throws -> MosaicoSessionResource { throw MosaicoBackendError.unavailable("unused") }
+            func readChannelMounted(at logicalPath: String) async throws -> MosaicoChannelResource { throw MosaicoBackendError.unavailable("unused") }
+            func readChannelDirect(channel: String, relay: String?) async throws -> MosaicoChannelResource { throw MosaicoBackendError.unavailable("unused") }
+            func readChannelDeltaDirect(channel: String, relay: String?, sinceCreatedAt: UInt64) async throws -> MosaicoChannelResource { throw MosaicoBackendError.unavailable("unused") }
+            func sendSessionReply(at logicalPath: String, target: String, message: String) async throws -> MosaicoSessionActionResult { MosaicoSessionActionResult() }
+            func answerSessionQuestion(at logicalPath: String, questionEventID: String, answers: [MosaicoQuestionAnswer]) async throws -> MosaicoSessionActionResult { MosaicoSessionActionResult() }
+            func sendChannelReplyMounted(at logicalPath: String, target: String, message: String) async throws -> MosaicoChannelActionResult { MosaicoChannelActionResult() }
+            func answerChannelQuestionMounted(at logicalPath: String, questionEventID: String, answers: [MosaicoQuestionAnswer]) async throws -> MosaicoChannelActionResult { MosaicoChannelActionResult() }
+            func sendChannelReplyDirect(channel: String, relay: String?, target: String, message: String) async throws -> MosaicoChannelActionResult { MosaicoChannelActionResult() }
+            func answerChannelQuestionDirect(channel: String, relay: String?, questionEventID: String, answers: [MosaicoQuestionAnswer]) async throws -> MosaicoChannelActionResult { MosaicoChannelActionResult() }
+            func setNoteEnabled(_ enabled: Bool, at logicalPath: String, author: String) async throws {}
+            func setNoteAgent(_ agent: String?, at logicalPath: String, author: String) async throws {}
+            func sendHeadlessAction(at logicalPath: String, actionID: String, payload: [String: SpitiExtensionPoints.CommandValue], invocationContext: SpitiExtensionPoints.CommandValue?) async throws -> [String: SpitiExtensionPoints.CommandValue] { [:] }
+            func sessionPropertiesDelta(handles: [String], sinceRevision: UInt64, relay: String?) async throws -> MosaicoSessionPropertiesDelta {
+                MosaicoSessionPropertiesDelta(revision: 0, fullSnapshot: true, changed: [:])
+            }
+            func actionsProjectionDelta(sinceRevision: UInt64) async throws -> MosaicoActionProjectionDelta {
+                MosaicoActionProjectionDelta(revision: 0, fullSnapshot: true, actions: [])
+            }
+            func upsertAction(_ action: MosaicoActionDefinition, replacingID: String?) async throws {}
+            func deleteAction(id: String) async throws {}
+            func inspectInvokedAction(id: String, hasSelection: Bool) async throws -> MosaicoActionInspection { throw MosaicoBackendError.unavailable("unused") }
+            func previewAction(prompt: String, path: String, group: String, selection: String?, selectionOffset: Int?, inputs: [String: String]) async throws -> String { "" }
+            func subscribeRoster() -> AsyncThrowingStream<UInt64, Error> { AsyncThrowingStream { $0.finish() } }
+            func subscribeChannelDirect(channel: String, relay: String?) -> AsyncThrowingStream<UInt64, Error> { AsyncThrowingStream { $0.finish() } }
+            func subscribeVirtualPath(_ logicalPath: String) -> AsyncThrowingStream<UInt64, Error> { AsyncThrowingStream { $0.finish() } }
+            func sidecarChanges(for logicalPath: String) -> AnyPublisher<MosaicoSidecarChange, Never> {
+                Empty(completeImmediately: false).eraseToAnyPublisher()
+            }
+        }
+
+        func makeRoster(prefix: String, sessionCount: Int, agentCount: Int) -> MosaicoRosterPayload {
             let sessions = (0..<sessionCount).map { i in
                 MosaicoSessionSummary(
                     handle: "\(prefix)-session-\(i)",
@@ -2039,54 +2097,47 @@ final class PluginHostTests: XCTestCase {
                     useCriteria: "Criteria \(i)"
                 )
             }
-            return try JSONEncoder().encode(
-                MosaicoRosterPayload(workspace: prefix, sessions: sessions, permanentAgents: agents)
-            )
+            return MosaicoRosterPayload(workspace: prefix, sessions: sessions, permanentAgents: agents)
         }
 
-        let largeRosterA = try makeRosterJSON(prefix: "old", sessionCount: 500, agentCount: 100)
-        let largeRosterB = try makeRosterJSON(prefix: "new", sessionCount: 500, agentCount: 100)
+        let largeRosterA = makeRoster(prefix: "old", sessionCount: 500, agentCount: 100)
+        let largeRosterB = makeRoster(prefix: "new", sessionCount: 500, agentCount: 100)
 
-        let plugin = MosaicoUIPlugin()
-        let ctx = GatedMosaicoContext()
+        let workspace = GatedMosaicoWorkspace()
+        let client = GatedMosaicoClient()
+        let extHost = ExtensionHost(services: SpitiServices(workspace: workspace))
+        extHost.register(MosaicoModule(makeClient: { client }))
 
         // 1. First `@` query on cold cache returns immediately (< 10ms) while fetch is suspended.
         let t0 = ContinuousClock.now
-        let cold = plugin.mentionEntities(query: "agent-42", context: ctx)
+        let cold = extHost.editor.mentionEntities(query: "agent-42")
         let coldElapsed = ContinuousClock.now - t0
         XCTAssertTrue(cold.isEmpty)
         XCTAssertLessThan(coldElapsed, .milliseconds(10), "First-@ mentionEntities must return promptly on @MainActor")
         await Task.yield()
-        XCTAssertEqual(ctx.pendingCount, 1)
+        XCTAssertEqual(client.pendingCount, 1)
 
         // 2. Switch mounts while mount A's fetch is still in flight; mount B starts a new fetch.
-        ctx.activeMounts = [
-            PluginMountPoint(
-                mountID: "m2",
-                logicalPath: "/mosaico-b",
-                parentLogicalPath: "/",
-                title: "mosaico-b",
-                pluginID: "mosaico",
-                available: true
-            )
+        workspace.activeMounts = [
+            MountPoint(id: "m2", moduleID: "mosaico", logicalPath: "/mosaico-b", parentLogicalPath: "/", available: true)
         ]
-        _ = plugin.mentionEntities(query: "agent-42", context: ctx)
+        _ = extHost.editor.mentionEntities(query: "agent-42")
         await Task.yield()
-        XCTAssertEqual(ctx.pendingCount, 2)
+        XCTAssertEqual(client.pendingCount, 2)
 
         // Release stale mount A first -> must be discarded!
-        ctx.resumeFirst(bytes: largeRosterA)
+        client.resumeFirst(roster: largeRosterA)
         try await Task.sleep(for: .milliseconds(40))
         XCTAssertTrue(
-            plugin.mentionEntities(query: "old-agent-42", context: ctx).isEmpty,
+            extHost.editor.mentionEntities(query: "old-agent-42").isEmpty,
             "Stale mount roster must not overwrite current mount cache"
         )
 
-        // Release mount B -> decoded off-main and available for fast filtering (< 10ms).
-        ctx.resumeFirst(bytes: largeRosterB)
+        // Release mount B -> available for fast filtering (< 10ms).
+        client.resumeFirst(roster: largeRosterB)
         try await Task.sleep(for: .milliseconds(80))
         let filterStart = ContinuousClock.now
-        let matches = plugin.mentionEntities(query: "new-agent-42", context: ctx)
+        let matches = extHost.editor.mentionEntities(query: "new-agent-42")
         let filterElapsed = ContinuousClock.now - filterStart
         XCTAssertLessThan(filterElapsed, .milliseconds(10), "Filtering 600 cached mention entities must stay < 10ms")
         XCTAssertEqual(matches.map(\.handle), ["new-agent-42"])
@@ -2248,10 +2299,10 @@ final class PluginHostTests: XCTestCase {
                 }
             }
 
-            func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity] {
+            func mentionEntities(query: String, context: any PluginHostContext) -> [SpitiPluginKit.MentionEntity] {
                 mentionQueries.append(query)
                 return [
-                    MentionEntity(
+                    SpitiPluginKit.MentionEntity(
                         pluginID: pluginID,
                         entityID: "e1",
                         handle: "alpha-agent",

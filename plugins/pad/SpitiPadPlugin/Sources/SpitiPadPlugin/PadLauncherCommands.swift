@@ -1,10 +1,10 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
-extension PadUIPlugin {
-    public func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
-        return [
-            PluginLauncherCommand(
+extension PadController {
+    func launcherCommands() -> [LauncherCommand] {
+        [
+            LauncherCommand(
                 id: "comment",
                 title: "Comment Here",
                 subtitle: "Start an anchored comment thread on the current note",
@@ -20,14 +20,14 @@ extension PadUIPlugin {
                     ),
                 ],
                 outputFields: [
-                    PluginCommandOutputField(id: "path", label: "Note Path", semanticType: .path),
-                    PluginCommandOutputField(id: "annotation", label: "Annotation", semanticType: .annotation, mayBeMissing: true),
+                    CommandOutputField(id: "path", label: "Note Path", semanticType: .path),
+                    CommandOutputField(id: "annotation", label: "Annotation", semanticType: .annotation, mayBeMissing: true),
                 ],
                 supportsPipelineExecution: true,
                 requiresInteractiveUI: true,
                 requiresMountedEditor: true,
-                perform: { [weak self, weak context] invocation in
-                    guard let self, let context,
+                perform: { [weak self] invocation in
+                    guard let self,
                           let targetPath = invocation.stringArgument("path") ?? invocation.logicalPath else {
                         throw PadMissingCommandNoteError()
                     }
@@ -35,33 +35,32 @@ extension PadUIPlugin {
                         throw PadMissingCommentSelectionError()
                     }
                     let waiter = SingleShotAction<PadCommentOutcome>()
-                    guard self.presentComment(from: selection, context: context, waiter: waiter) else {
+                    guard self.presentComment(from: selection, waiter: waiter) else {
                         throw PadMissingCommentSelectionError()
                     }
                     switch await waiter.value() {
                     case .saved(let output): return output
-                    case .unavailable: throw PluginNoteTargetUnavailable()
+                    case .unavailable: throw PadStoreError.unavailable("The note is unavailable.")
                     case nil: throw PadCommentCancelledError()
                     }
                 }
             ),
-            PluginLauncherCommand(
+            LauncherCommand(
                 id: "annotations",
                 title: "Annotations",
                 subtitle: "Show or hide the annotation toolbar for this note",
                 systemImage: "highlighter",
                 requiresMountedEditor: true,
-                perform: { [weak self, weak context] invocation in
-                    guard let self, let context, let targetPath = invocation.logicalPath else {
+                perform: { [weak self] invocation in
+                    guard let self, let targetPath = invocation.logicalPath else {
                         throw PadMissingCommandNoteError()
                     }
-                    self.toggleAnnotationToolbar(for: targetPath, context: context)
+                    self.toggleAnnotationToolbar(for: targetPath)
                     return nil
                 }
             ),
         ]
     }
-
 }
 
 private struct PadMissingCommandNoteError: LocalizedError {

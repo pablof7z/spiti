@@ -8,7 +8,10 @@ rust_library(
     crate_name = "spiti_plugin_mosaico",
     edition = crate_edition(),
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = ["//crates/spiti-plugin-api:lib"] + all_crate_deps(normal = True),
+    deps = [
+        "//crates/spiti-extension-core:lib",
+        "//crates/spiti-plugin-api:lib",
+    ] + all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
 )
 
@@ -18,5 +21,8 @@ rust_test(
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     compile_data = ["//plugins/mosaico/tests:uri-conformance.json"],
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
-    deps = ["//crates/spiti-plugin-api:lib"] + all_crate_deps(normal_dev = True),
+    deps = [
+        "//crates/spiti-extension-core:lib",
+        "//crates/spiti-plugin-api:lib",
+    ] + all_crate_deps(normal_dev = True),
 )

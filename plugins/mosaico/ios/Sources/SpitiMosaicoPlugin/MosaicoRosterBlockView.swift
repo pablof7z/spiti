@@ -1,22 +1,22 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Native `GroupBox` live roster card rendered for ```` ```mosaico ```` fenced code blocks.
 public struct MosaicoRosterBlockView: View {
     public let noteLogicalPath: String
-    public let context: any PluginHostContext
+    public let runtime: MosaicoRuntime
     @State private var roster: MosaicoRosterPayload?
     @State private var errorMessage: String?
     @State private var loadedNotePath: String?
 
     public init(
         noteLogicalPath: String,
-        context: any PluginHostContext,
+        runtime: MosaicoRuntime,
         initialRoster: MosaicoRosterPayload? = nil,
         initialError: String? = nil
     ) {
         self.noteLogicalPath = noteLogicalPath
-        self.context = context
+        self.runtime = runtime
         _roster = State(initialValue: initialRoster)
         _errorMessage = State(initialValue: initialError)
         _loadedNotePath = State(initialValue: (initialRoster != nil || initialError != nil) ? noteLogicalPath : nil)
@@ -60,12 +60,12 @@ public struct MosaicoRosterBlockView: View {
 
     @MainActor
     private func reload() async {
-        guard let mount = MosaicoUIPlugin.nearestMount(for: noteLogicalPath, context: context) else {
+        guard let mount = MosaicoModule.nearestMount(for: noteLogicalPath, workspace: runtime.services.workspace) else {
             errorMessage = "No Mosaico mount configured."
             return
         }
         do {
-            roster = try await MosaicoResourceClient.readRoster(at: mount.logicalPath, context: context)
+            roster = try await MosaicoResourceClient.readRoster(at: mount.logicalPath, runtime: runtime)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

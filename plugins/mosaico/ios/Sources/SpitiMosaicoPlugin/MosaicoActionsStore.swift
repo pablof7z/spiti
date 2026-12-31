@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// One configured Mosaico Action stored in synced group plugin settings (`plugins.settings.mosaico`).
 public struct MosaicoActionDefinition: Identifiable, Equatable, Hashable, Codable, Sendable {
@@ -44,6 +44,11 @@ public struct MosaicoAskPromptSpec: Identifiable, Equatable, Hashable, Codable, 
     public var id: String { key }
     public let key: String
     public let question: String
+
+    public init(key: String, question: String) {
+        self.key = key
+        self.question = question
+    }
 }
 
 public struct MosaicoActionInspection: Equatable, Codable, Sendable {
@@ -55,6 +60,12 @@ public struct MosaicoActionInspection: Equatable, Codable, Sendable {
         case action
         case askPrompts = "ask_prompts"
         case usesSelection = "uses_selection"
+    }
+
+    public init(action: MosaicoActionDefinition, askPrompts: [MosaicoAskPromptSpec], usesSelection: Bool) {
+        self.action = action
+        self.askPrompts = askPrompts
+        self.usesSelection = usesSelection
     }
 }
 
@@ -68,64 +79,16 @@ public struct MosaicoActionProjectionDelta: Equatable, Decodable, Sendable {
         case fullSnapshot = "full_snapshot"
         case actions
     }
+
+    public init(revision: UInt64, fullSnapshot: Bool, actions: [MosaicoActionInspection]) {
+        self.revision = revision
+        self.fullSnapshot = fullSnapshot
+        self.actions = actions
+    }
 }
 
 @MainActor
 public enum MosaicoActionsStore {
-    private struct ProjectionDeltaRequest: Encodable, Sendable {
-        let sinceRevision: UInt64
-
-        enum CodingKeys: String, CodingKey {
-            case sinceRevision = "since_revision"
-        }
-    }
-
-    private struct RenameActionRequest: Encodable, Sendable {
-        let oldID: String
-        let action: MosaicoActionDefinition
-
-        enum CodingKeys: String, CodingKey {
-            case oldID = "old_id"
-            case action
-        }
-    }
-
-    private struct DeleteActionRequest: Encodable, Sendable {
-        let id: String
-    }
-
-    private struct InvocationInspectionRequest: Encodable, Sendable {
-        let actionID: String
-        let hasSelection: Bool
-
-        enum CodingKeys: String, CodingKey {
-            case actionID = "action_id"
-            case hasSelection = "has_selection"
-        }
-    }
-
-    private struct PreviewRequest: Encodable, Sendable {
-        let prompt: String
-        let context: RenderContext
-    }
-
-    private struct RenderContext: Encodable, Sendable {
-        let path: String
-        let group: String
-        let selection: String?
-        let selectionOffset: Int?
-        let inputs: [String: String]
-
-        enum CodingKeys: String, CodingKey {
-            case path, group, selection, inputs
-            case selectionOffset = "selection_offset"
-        }
-    }
-
-    private struct PreviewResponse: Decodable, Sendable {
-        let rendered: String
-    }
-
     private struct GroupActionCache {
         var revision: UInt64 = 0
         var inspections: [MosaicoActionInspection] = []
@@ -143,16 +106,12 @@ public enum MosaicoActionsStore {
     }
 
     public static func fetchInspectedActions(
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async -> [MosaicoActionInspection] {
-        let key = cacheKey(for: context.activeGroupID)
+        let key = cacheKey(for: runtime.services.workspace.activeGroupID)
         var entry = cacheByGroupID[key] ?? GroupActionCache()
-        guard let delta = try? await context.queryPlugin(
-            pluginID: "mosaico",
-            queryID: "actions_projection_delta",
-            params: ProjectionDeltaRequest(sinceRevision: entry.revision),
-            as: MosaicoActionProjectionDelta.self
-        ) else {
+        guard let client = runtime.client,
+              let delta = try? await client.actionsProjectionDelta(sinceRevision: entry.revision) else {
             return entry.inspections
         }
         if delta.fullSnapshot {
@@ -170,58 +129,35 @@ public enum MosaicoActionsStore {
     public static func upsertAction(
         _ action: MosaicoActionDefinition,
         replacingID: String?,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async throws {
-        if let replacingID, replacingID.caseInsensitiveCompare(action.id) != .orderedSame {
-            try await context.mutatePluginSettings(
-                pluginID: "mosaico",
-                mutationID: "rename_action",
-                params: RenameActionRequest(oldID: replacingID, action: action)
-            )
-        } else {
-            try await context.mutatePluginSettings(
-                pluginID: "mosaico",
-                mutationID: "upsert_action",
-                params: action
-            )
-        }
-        let key = cacheKey(for: context.activeGroupID)
+        try await runtime.requireClient().upsertAction(action, replacingID: replacingID)
+        let key = cacheKey(for: runtime.services.workspace.activeGroupID)
         cacheByGroupID[key]?.revision = 0
-        _ = await fetchInspectedActions(context: context)
+        _ = await fetchInspectedActions(runtime: runtime)
     }
 
     public static func deleteAction(
         id: String,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async throws {
-        try await context.mutatePluginSettings(
-            pluginID: "mosaico",
-            mutationID: "delete_action",
-            params: DeleteActionRequest(id: id)
-        )
-        let key = cacheKey(for: context.activeGroupID)
+        try await runtime.requireClient().deleteAction(id: id)
+        let key = cacheKey(for: runtime.services.workspace.activeGroupID)
         cacheByGroupID[key]?.revision = 0
-        _ = await fetchInspectedActions(context: context)
+        _ = await fetchInspectedActions(runtime: runtime)
     }
 
     static func inspectInvokedAction(
         id: String,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async -> MosaicoActionInspection? {
-        guard let path = context.selectedLogicalPath, context.workspace.pathExists(path) else { return nil }
-        let selection = context.editor.currentSelection
+        guard let path = runtime.services.workspace.selectedLogicalPath,
+              runtime.services.workspace.pathExists(path),
+              let client = runtime.client else { return nil }
+        let selection = runtime.services.editor.currentSelection
         let hasSelection = selection?.logicalPath == path
             && selection?.selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        let request = InvocationInspectionRequest(
-            actionID: id,
-            hasSelection: hasSelection
-        )
-        return try? await context.queryPlugin(
-            pluginID: "mosaico",
-            queryID: "inspect_invoked_action",
-            params: request,
-            as: MosaicoActionInspection.self
-        )
+        return try? await client.inspectInvokedAction(id: id, hasSelection: hasSelection)
     }
 
     public static func previewAction(
@@ -230,24 +166,16 @@ public enum MosaicoActionsStore {
         selection: String?,
         selectionOffset: Int?,
         inputs: [String: String] = [:],
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async -> String? {
-        let req = PreviewRequest(
+        guard let client = runtime.client else { return nil }
+        return try? await client.previewAction(
             prompt: prompt,
-            context: RenderContext(
-                path: path,
-                group: context.activeGroupID ?? "personal",
-                selection: selection,
-                selectionOffset: selectionOffset,
-                inputs: inputs
-            )
+            path: path,
+            group: runtime.services.workspace.activeGroupID ?? "personal",
+            selection: selection,
+            selectionOffset: selectionOffset,
+            inputs: inputs
         )
-        let response = try? await context.queryPlugin(
-            pluginID: "mosaico",
-            queryID: "preview_action",
-            params: req,
-            as: PreviewResponse.self
-        )
-        return response?.rendered
     }
 }

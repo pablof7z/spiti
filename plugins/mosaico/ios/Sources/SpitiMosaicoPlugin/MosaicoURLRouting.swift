@@ -1,9 +1,11 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Serializable pane descriptor payload for a `mosaico://<channel>/?agent=<handle>` pane.
-public struct MosaicoChannelPanePayload: Codable, Equatable, Hashable, Sendable {
+public struct MosaicoChannelPanePayload: PanePayload {
+    public static let paneKind = "mosaico.channel"
+
     public let channel: String
     public let agent: String?
     public let relay: String?
@@ -18,7 +20,7 @@ public struct MosaicoChannelPanePayload: Codable, Equatable, Hashable, Sendable 
 /// Pure parser for canonical `mosaico://<channel>[/<subchannel>][/?agent=<handle>&relay=<wss>]`.
 public enum MosaicoURLParser {
     public static let scheme = "mosaico"
-    public static let channelPaneKind = "channel"
+    public static let channelPaneKind = "mosaico.channel"
 
     public static func parseChannelURL(_ url: URL) -> MosaicoChannelPanePayload? {
         guard url.scheme?.lowercased() == scheme else { return nil }
@@ -47,7 +49,7 @@ public enum MosaicoURLParser {
         let rawAgent = components.queryItems?
             .first(where: { $0.name.lowercased() == "agent" })?
             .value
-        let normalizedAgent = rawAgent.map(MosaicoUIPlugin.normalizeAgentHandle).flatMap {
+        let normalizedAgent = rawAgent.map(MosaicoModule.normalizeAgentHandle).flatMap {
             $0.isEmpty ? nil : $0
         }
 
@@ -63,8 +65,8 @@ public enum MosaicoURLParser {
     }
 }
 
-extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
-    public func resolveURL(_ url: URL) -> PluginURLResolution {
+extension MosaicoController {
+    func resolveURL(_ url: URL) -> URLResolution {
         guard url.scheme?.lowercased() == MosaicoURLParser.scheme else {
             return .unhandled
         }
@@ -72,59 +74,36 @@ extension MosaicoUIPlugin: PluginURLHandling, PluginPaneProviding {
             return .invalid
         }
         let title = "#\(payload.channel)"
-        let descriptor = PluginPaneDescriptor(
-            pluginID: pluginID,
-            paneKind: MosaicoURLParser.channelPaneKind,
+        guard let descriptor = try? PaneDescriptor(
             payload: payload,
             title: title,
             systemImage: "number"
-        )
+        ) else {
+            return .invalid
+        }
         return .pane(
-            PluginURLPane(
-                descriptor: descriptor,
-                actionTitle: String(localized: "Open Mosaico Channel"),
-                capabilities: .allPaneTargets(default: .currentPane)
-            )
+            descriptor: descriptor,
+            actionTitle: String(localized: "Open Mosaico Channel"),
+            capabilities: .allPaneTargets(default: .currentPane)
         )
     }
 
-    public func makePaneView(
-        paneID: UUID,
-        descriptor: PluginPaneDescriptor,
-        isActive: Bool,
-        context: any PluginHostContext
-    ) -> AnyView? {
-        guard descriptor.pluginID == pluginID,
-              descriptor.paneKind == MosaicoURLParser.channelPaneKind else {
-            return nil
-        }
-        guard let payload = descriptor.decodePayload(MosaicoChannelPanePayload.self) else {
-            return AnyView(
-                ContentUnavailableView(
-                    "Invalid Mosaico Link",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text("This pane is missing a valid Mosaico channel.")
-                )
-            )
-        }
-        return AnyView(
+    func makePaneView(
+        payload: MosaicoChannelPanePayload,
+        context: PaneContext<MosaicoChannelPanePayload>
+    ) -> AnyView {
+        AnyView(
             MosaicoChannelView(
                 source: .direct(channel: payload.channel, relay: payload.relay),
-                context: context,
+                runtime: runtime,
                 initialTargetHandle: payload.agent
             )
         )
     }
 
-    public func panePresentation(
-        paneID: UUID,
-        descriptor: PluginPaneDescriptor,
-        context: any PluginHostContext
-    ) -> PluginPanePresentation {
-        let payload = descriptor.decodePayload(MosaicoChannelPanePayload.self)
-        let subtitle = payload?.agent.map { "@\($0)" }
-        return PluginPanePresentation(
-            subtitle: subtitle,
+    func panePresentation(payload: MosaicoChannelPanePayload) -> PanePresentation {
+        PanePresentation(
+            subtitle: payload.agent.map { "@\($0)" },
             icon: .systemSymbol("number")
         )
     }

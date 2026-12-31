@@ -1,5 +1,7 @@
 import Foundation
 import SpitiExtensionPoints
+import SpitiMosaicoPlugin
+import SpitiPadPlugin
 #if targetEnvironment(macCatalyst) || os(macOS)
 import SpitiTerminalPlugin
 import SpitiTTS29Plugin
@@ -12,7 +14,13 @@ enum SpitiModules {
     /// Process-scoped resource bag shared across workspaces in the running app.
     static let sharedProcessResources = ModuleProcessResources()
 
-    static func registerAll(into host: ExtensionHost) {
+    static func registerAll(
+        into host: ExtensionHost,
+        padStoreProvider: @escaping @MainActor () -> (any PadStoreClient)? = { nil },
+        mosaicoClientProvider: @escaping @MainActor (String) -> (any MosaicoBackendClient)? = { _ in nil }
+    ) {
+        host.register(MosaicoModule(makeClient: { mosaicoClientProvider(MosaicoModule.moduleID) }))
+        host.register(PadModule(makeStore: padStoreProvider))
         #if targetEnvironment(macCatalyst) || os(macOS)
         host.register(TerminalModule())
         host.register(TTS29Module())

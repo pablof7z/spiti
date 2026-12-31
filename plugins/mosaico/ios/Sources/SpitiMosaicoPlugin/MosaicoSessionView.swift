@@ -1,10 +1,10 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Virtual session resource view composing `MosaicoSessionDetailView`.
 public struct MosaicoSessionView: View {
     public let logicalPath: String
-    public let context: any PluginHostContext
+    public let runtime: MosaicoRuntime
     @ObservedObject private var localSettings = MosaicoLocalSettingsStore.shared
     @State private var payload: MosaicoSessionPayload?
     @State private var errorMessage: String?
@@ -15,12 +15,12 @@ public struct MosaicoSessionView: View {
     @MainActor
     public init(
         logicalPath: String,
-        context: any PluginHostContext,
+        runtime: MosaicoRuntime,
         initialPayload: MosaicoSessionPayload? = nil,
         initialError: String? = nil
     ) {
         self.logicalPath = logicalPath
-        self.context = context
+        self.runtime = runtime
         let rev = MosaicoLocalSettingsStore.shared.revision
         _payload = State(initialValue: initialPayload)
         _errorMessage = State(initialValue: initialError)
@@ -42,7 +42,7 @@ public struct MosaicoSessionView: View {
                         reloadNonce &+= 1
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(SpitiPluginTheme.primaryActionTint)
+                    .tint(ExtensionTheme.primaryActionTint)
                 }
             } else {
                 MosaicoSessionDetailView(
@@ -68,13 +68,13 @@ public struct MosaicoSessionView: View {
 
     @MainActor
     private func observeSession(key: String) async {
-        let stream = MosaicoResourceClient.subscribeSession(logicalPath: logicalPath, context: context)
+        let stream = MosaicoResourceClient.subscribeSession(logicalPath: logicalPath, runtime: runtime)
         var receivedRevision = false
         do {
             for try await _ in stream {
                 guard !Task.isCancelled, loadedPath == key else { return }
                 receivedRevision = true
-                let resource = try await MosaicoResourceClient.readSession(at: logicalPath, context: context)
+                let resource = try await MosaicoResourceClient.readSession(at: logicalPath, runtime: runtime)
                 guard !Task.isCancelled, loadedPath == key else { return }
                 payload = resource.payload
                 errorMessage = nil
@@ -87,15 +87,6 @@ public struct MosaicoSessionView: View {
             }
         } catch is CancellationError {
             return
-        } catch let error as PluginTransportError {
-            guard !Task.isCancelled, loadedPath == key else { return }
-            switch error {
-            case .unavailable(let detail), .providerFailure(let detail):
-                errorMessage = detail
-            case .unsupported:
-                errorMessage = error.localizedDescription
-            }
-            isLoading = false
         } catch {
             guard !Task.isCancelled, loadedPath == key else { return }
             errorMessage = error.localizedDescription
@@ -115,7 +106,7 @@ public struct MosaicoSessionView: View {
 
     @MainActor
     private func invoke(_ action: MosaicoResourceAction) async -> String? {
-        let result = await MosaicoResourceClient.invokeSessionAction(action, at: logicalPath, context: context)
+        let result = await MosaicoResourceClient.invokeSessionAction(action, at: logicalPath, runtime: runtime)
         if let updated = result.updated { payload = updated }
         return result.error
     }

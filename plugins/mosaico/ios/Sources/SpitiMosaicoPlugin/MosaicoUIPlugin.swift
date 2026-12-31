@@ -1,117 +1,109 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
-/// Compiled SwiftUI plugin for Mosaico (`plugins/mosaico/ios`).
-@MainActor
-public final class MosaicoUIPlugin:
-    SpitiUIPlugin,
-    PluginResourceProviding,
-    PluginMountEditorProviding,
-    PluginBlockProviding,
-    PluginPathSettingsSectionProviding,
-    PluginMentionProviding,
-    PluginLauncherCommandProviding,
-    PluginComputedPropertyProviding
-{
-    public let pluginID = "mosaico"
-    public let displayName = "Mosaico"
-    public let registeredFenceLanguages: Set<String> = ["mosaico"]
+/// First-party Mosaico feature module (`SpitiModule`).
+/// Pure-Swift package: receives `MosaicoBackendClient` via composition root without importing `NotesPeer`.
+public struct MosaicoModule: SpitiModule {
+    public static let moduleID = "mosaico"
+    public let id = MosaicoModule.moduleID
     public static let unansweredQuestionsPropertyKey = "mosaico:unanswered-questions"
 
-    public var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] {
-        [
-            PluginComputedPropertyDescriptor(
-                key: Self.unansweredQuestionsPropertyKey,
-                label: "Unanswered Questions",
-                kind: .boolean
-            )
-        ]
+    private let makeClient: @MainActor () -> (any MosaicoBackendClient)?
+
+    public init(makeClient: @escaping @MainActor () -> (any MosaicoBackendClient)?) {
+        self.makeClient = makeClient
     }
 
-    private let sessionPropertiesFeed: MosaicoSessionPropertiesFeed
-    private var cachedMountKey: String = ""
-    private var cachedEntities: [MentionEntity] = []
-    private var rosterStreamGeneration: UInt64 = 0
-    private var rosterInitialLoadTask: Task<Void, Never>?
-    private var rosterStreamTask: Task<Void, Never>?
+    @MainActor
+    public func register(into host: ExtensionHost) {
+        let runtime = MosaicoRuntime(
+            services: host.services,
+            navigation: host.navigation,
+            commands: host.commands,
+            makeClient: makeClient
+        )
+        let controller = MosaicoController(runtime: runtime)
 
-    public convenience init() {
-        self.init(sessionPropertiesFeed: MosaicoSessionPropertiesFeed())
-    }
-
-    init(sessionPropertiesFeed: MosaicoSessionPropertiesFeed) {
-        self.sessionPropertiesFeed = sessionPropertiesFeed
-    }
-
-    deinit {
-        rosterInitialLoadTask?.cancel()
-        rosterStreamTask?.cancel()
-        let feed = sessionPropertiesFeed
-        Task { @MainActor [feed] in
-            feed.cancel()
+        host.onWorkspaceAttached { _ in
+            controller.rebindClientAndSyncLocalConfig()
         }
-    }
-
-    public func onHostAttached(context: any PluginHostContext) {
-        try? MosaicoLocalSettingsStore.shared.syncToRust(context: context)
-    }
-
-    public var observedBindingPropertyKeys: Set<String> { ["mosaico-agent"] }
-
-    public func onComputedMetadataEvent(
-        _ event: PluginComputedMetadataEvent,
-        context: any PluginHostContext,
-        sink: PluginMetadataSink
-    ) {
-        switch event {
-        case .deactivated:
-            sessionPropertiesFeed.cancel()
-        case .activated(let bindingsByKey):
-            let rawMap = bindingsByKey["mosaico-agent"] ?? [:]
-            let bindings = rawMap.compactMap { logicalPath, value -> MosaicoSessionNoteBinding? in
-                let normalized = Self.normalizeAgentHandle(value)
-                guard !normalized.isEmpty else { return nil }
-                return MosaicoSessionNoteBinding(logicalPath: logicalPath, handle: normalized)
-            }
-            .sorted { lhs, rhs in
-                if lhs.logicalPath != rhs.logicalPath {
-                    return lhs.logicalPath < rhs.logicalPath
-                }
-                return lhs.handle < rhs.handle
-            }
-            sessionPropertiesFeed.update(
-                bindings: bindings,
-                settingsRevision: MosaicoLocalSettingsStore.shared.revision,
-                context: context,
-                sink: sink
-            )
-        case .bindingsChanged(let propertyKey, let upserts, let removals):
-            guard propertyKey == "mosaico-agent" else { return }
-            let normalizedUpserts = Dictionary(
-                uniqueKeysWithValues: upserts.compactMap { path, value -> (String, String)? in
-                    let normalized = Self.normalizeAgentHandle(value)
-                    return normalized.isEmpty ? nil : (path, normalized)
-                }
-            )
-            var effectiveRemovals = removals
-            for (path, value) in upserts where Self.normalizeAgentHandle(value).isEmpty {
-                effectiveRemovals.insert(path)
-            }
-            sessionPropertiesFeed.applyBindingDelta(
-                upserts: normalizedUpserts,
-                removals: effectiveRemovals,
-                settingsRevision: MosaicoLocalSettingsStore.shared.revision,
-                context: context,
-                sink: sink
-            )
-        case .localConfigChanged:
-            sessionPropertiesFeed.handleLocalConfigChanged(
-                settingsRevision: MosaicoLocalSettingsStore.shared.revision,
-                context: context,
-                sink: sink
-            )
+        host.onShutdown {
+            controller.shutdown()
         }
+
+        host.virtualMounts.register(
+            moduleID: id,
+            resourceKinds: [
+                "mosaico.channel": { logicalPath in
+                    AnyView(MosaicoChannelView(logicalPath: logicalPath, runtime: runtime))
+                },
+                "mosaico.session": { logicalPath in
+                    AnyView(MosaicoSessionView(logicalPath: logicalPath, runtime: runtime))
+                },
+                "mosaico.roster": { logicalPath in
+                    AnyView(MosaicoRosterView(logicalPath: logicalPath, runtime: runtime))
+                },
+                "mosaico.channels_index": { logicalPath in
+                    AnyView(MosaicoIndexListView(logicalPath: logicalPath, title: "Channels", runtime: runtime))
+                },
+                "mosaico.sessions_index": { logicalPath in
+                    AnyView(MosaicoIndexListView(logicalPath: logicalPath, title: "Sessions", runtime: runtime))
+                },
+            ],
+            makeMountEditor: { binding, suggested, onSave, onCancel in
+                AnyView(MosaicoMountEditorView(
+                    binding: binding,
+                    suggestedMountPath: suggested,
+                    runtime: runtime,
+                    onSave: onSave,
+                    onCancel: onCancel
+                ))
+            }
+        )
+
+        host.editor.registerFencedBlock(languages: ["mosaico"]) { input, _ in
+            AnyView(MosaicoRosterBlockView(noteLogicalPath: input.noteLogicalPath, runtime: runtime))
+        }
+        host.editor.registerMentions { query in
+            controller.mentionEntities(query: query)
+        }
+
+        host.chrome.registerComputedProperties(
+            moduleID: id,
+            descriptors: [
+                ComputedPropertyDescriptor(
+                    key: Self.unansweredQuestionsPropertyKey,
+                    label: "Unanswered Questions",
+                    kind: .boolean
+                )
+            ],
+            observedKeys: ["mosaico-agent"],
+            onEvent: { event, sink in
+                controller.handleMetadataEvent(event, sink: sink)
+            }
+        )
+
+        host.urls.register(
+            schemes: [MosaicoURLParser.scheme],
+            resolve: { url in controller.resolveURL(url) }
+        )
+
+        host.panes.register(
+            MosaicoChannelPanePayload.self,
+            presentation: { _, payload, _ in controller.panePresentation(payload: payload) },
+            makeView: { payload, ctx in controller.makePaneView(payload: payload, context: ctx) }
+        )
+
+        host.chrome.registerPathSettings { resourceKind, logicalPath in
+            controller.pathSettingsSections(for: resourceKind, logicalPath: logicalPath)
+        }
+
+        host.chrome.registerAppSettings {
+            controller.appSettingsEntry()
+        }
+
+        host.commands.register(controller.makeCommandProvider())
     }
 
     nonisolated public static func normalizeAgentHandle(_ raw: String) -> String {
@@ -125,8 +117,8 @@ public final class MosaicoUIPlugin:
     public static func metadataFieldsByLogicalPath(
         bindings: [(logicalPath: String, handle: String)],
         sessions: [String: MosaicoSessionPropertyState]
-    ) -> [String: [PluginNoteMetadataField]] {
-        var result: [String: [PluginNoteMetadataField]] = [:]
+    ) -> [String: [NoteMetadataField]] {
+        var result: [String: [NoteMetadataField]] = [:]
         for binding in bindings {
             let handle = normalizeAgentHandle(binding.handle)
             guard let state = sessions[handle],
@@ -135,7 +127,7 @@ public final class MosaicoUIPlugin:
                 continue
             }
             result[binding.logicalPath] = [
-                PluginNoteMetadataField(
+                NoteMetadataField(
                     key: unansweredQuestionsPropertyKey,
                     label: "Unanswered Questions",
                     value: hasUnanswered ? "true" : "false"
@@ -145,24 +137,14 @@ public final class MosaicoUIPlugin:
         return result
     }
 
-    public func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? {
-        PluginAppSettingsEntry(
-            id: pluginID,
-            title: displayName,
-            systemImage: "bubble.left.and.text.bubble.right.fill",
-            badgeTint: .orange,
-            content: AnyView(MosaicoSettingsView(context: context))
-        )
-    }
-
     /// Resolves the nearest configured Mosaico mount for a note path (or first mount if global).
+    @MainActor
     public static func nearestMount(
         for logicalPath: String,
-        context: any PluginHostContext
-    ) -> PluginMountPoint? {
-        let mounts = context.mountPoints(for: "mosaico").filter(\.available)
+        workspace: any WorkspaceService
+    ) -> MountPoint? {
+        let mounts = workspace.mountPoints(for: "mosaico").filter(\.available)
         guard !mounts.isEmpty else { return nil }
-        // Prefer mount sharing the longest directory prefix with `logicalPath`.
         let best = mounts.max { a, b in
             sharedPrefixScore(a.parentLogicalPath, logicalPath)
                 < sharedPrefixScore(b.parentLogicalPath, logicalPath)
@@ -179,82 +161,122 @@ public final class MosaicoUIPlugin:
         }
         return count
     }
+}
 
-    public func makeResourceView(
-        for resourceKind: String,
-        logicalPath: String,
-        context: any PluginHostContext
-    ) -> AnyView? {
-        switch resourceKind {
-        case "mosaico.channel":
-            return AnyView(MosaicoChannelView(logicalPath: logicalPath, context: context))
-        case "mosaico.session":
-            return AnyView(MosaicoSessionView(logicalPath: logicalPath, context: context))
-        case "mosaico.roster":
-            return AnyView(MosaicoRosterView(logicalPath: logicalPath, context: context))
-        case "mosaico.channels_index":
-            return AnyView(
-                MosaicoIndexListView(logicalPath: logicalPath, title: "Channels", context: context)
+/// Workspace-scoped controller for Mosaico virtual mounts, mentions, metadata feed, panes, and commands.
+@MainActor
+final class MosaicoController {
+    let moduleID = "mosaico"
+    let displayName = "Mosaico"
+    let runtime: MosaicoRuntime
+
+    private let sessionPropertiesFeed: MosaicoSessionPropertiesFeed
+    private var cachedMountKey: String = ""
+    private var cachedEntities: [MentionEntity] = []
+    private var rosterStreamGeneration: UInt64 = 0
+    private var rosterInitialLoadTask: Task<Void, Never>?
+    private var rosterStreamTask: Task<Void, Never>?
+
+    init(runtime: MosaicoRuntime, sessionPropertiesFeed: MosaicoSessionPropertiesFeed? = nil) {
+        self.runtime = runtime
+        self.sessionPropertiesFeed = sessionPropertiesFeed ?? MosaicoSessionPropertiesFeed()
+    }
+
+    func rebindClientAndSyncLocalConfig() {
+        runtime.rebindClient()
+        try? MosaicoLocalSettingsStore.shared.syncToRust(runtime: runtime)
+    }
+
+    func shutdown() {
+        rosterInitialLoadTask?.cancel()
+        rosterInitialLoadTask = nil
+        rosterStreamTask?.cancel()
+        rosterStreamTask = nil
+        rosterStreamGeneration &+= 1
+        sessionPropertiesFeed.cancel()
+        runtime.clearClient()
+    }
+
+    func handleMetadataEvent(_ event: ComputedMetadataEvent, sink: MetadataSink) {
+        switch event {
+        case .deactivated:
+            sessionPropertiesFeed.cancel()
+        case .activated(let bindingsByKey):
+            let rawMap = bindingsByKey["mosaico-agent"] ?? [:]
+            let bindings = rawMap.compactMap { logicalPath, value -> MosaicoSessionNoteBinding? in
+                let normalized = MosaicoModule.normalizeAgentHandle(value)
+                guard !normalized.isEmpty else { return nil }
+                return MosaicoSessionNoteBinding(logicalPath: logicalPath, handle: normalized)
+            }
+            .sorted { lhs, rhs in
+                if lhs.logicalPath != rhs.logicalPath {
+                    return lhs.logicalPath < rhs.logicalPath
+                }
+                return lhs.handle < rhs.handle
+            }
+            sessionPropertiesFeed.update(
+                bindings: bindings,
+                settingsRevision: MosaicoLocalSettingsStore.shared.revision,
+                runtime: runtime,
+                sink: sink
             )
-        case "mosaico.sessions_index":
-            return AnyView(
-                MosaicoIndexListView(logicalPath: logicalPath, title: "Sessions", context: context)
+        case .bindingsChanged(let propertyKey, let upserts, let removals):
+            guard propertyKey == "mosaico-agent" else { return }
+            let normalizedUpserts = Dictionary(
+                uniqueKeysWithValues: upserts.compactMap { path, value -> (String, String)? in
+                    let normalized = MosaicoModule.normalizeAgentHandle(value)
+                    return normalized.isEmpty ? nil : (path, normalized)
+                }
             )
-        default:
-            return nil
+            var effectiveRemovals = removals
+            for (path, value) in upserts where MosaicoModule.normalizeAgentHandle(value).isEmpty {
+                effectiveRemovals.insert(path)
+            }
+            sessionPropertiesFeed.applyBindingDelta(
+                upserts: normalizedUpserts,
+                removals: effectiveRemovals,
+                settingsRevision: MosaicoLocalSettingsStore.shared.revision,
+                runtime: runtime,
+                sink: sink
+            )
+        case .localConfigChanged:
+            sessionPropertiesFeed.handleLocalConfigChanged(
+                settingsRevision: MosaicoLocalSettingsStore.shared.revision,
+                runtime: runtime,
+                sink: sink
+            )
         }
     }
 
-    public func makeBlockView(
-        input: PluginBlockInput,
-        actions: PluginBlockActions,
-        context: any PluginHostContext
-    ) -> AnyView? {
-        guard input.language.lowercased() == "mosaico" else { return nil }
-        return AnyView(MosaicoRosterBlockView(noteLogicalPath: input.noteLogicalPath, context: context))
-    }
-
-    public func makeMountEditorView(
-        binding: PluginMountBinding?,
-        suggestedMountPath: String?,
-        context: any PluginHostContext,
-        onSave: @escaping @MainActor (PluginMountBinding) throws -> Void,
-        onCancel: @escaping @MainActor () -> Void
-    ) -> AnyView? {
-        AnyView(
-            MosaicoMountEditorView(
-                binding: binding,
-                suggestedMountPath: suggestedMountPath,
-                context: context,
-                onSave: onSave,
-                onCancel: onCancel
-            )
+    func appSettingsEntry() -> AppSettingsEntry? {
+        AppSettingsEntry(
+            id: moduleID,
+            title: displayName,
+            systemImage: "bubble.left.and.text.bubble.right.fill",
+            badgeTint: .orange,
+            content: AnyView(MosaicoSettingsView(runtime: runtime))
         )
     }
 
-    public func pathSettingsSections(
-        for resourceKind: String,
-        logicalPath: String,
-        context: any PluginHostContext
-    ) -> [PluginPathSettingsSection] {
-        guard resourceKind == PluginResourceKind.note else { return [] }
+    func pathSettingsSections(for resourceKind: ResourceKind, logicalPath: String) -> [PathSettingsSection] {
+        guard resourceKind == .note else { return [] }
         return [
-            PluginPathSettingsSection(
+            PathSettingsSection(
                 id: "mosaico-note-binding",
                 title: "Mosaico",
                 systemImage: "bubble.left.and.text.bubble.right",
                 content: AnyView(
                     MosaicoNoteBindingControlsView(
                         noteLogicalPath: logicalPath,
-                        context: context
+                        runtime: runtime
                     )
                 )
             )
         ]
     }
 
-    public func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity] {
-        let mounts = context.mountPoints(for: pluginID).filter(\.available)
+    func mentionEntities(query: String) -> [MentionEntity] {
+        let mounts = runtime.services.workspace.mountPoints(for: moduleID).filter(\.available)
         let mountKey = mounts.map(\.logicalPath).sorted().joined(separator: "|")
         if mountKey != cachedMountKey {
             rosterInitialLoadTask?.cancel()
@@ -266,7 +288,7 @@ public final class MosaicoUIPlugin:
             cachedEntities = []
         }
         if rosterStreamTask == nil && !mounts.isEmpty {
-            startRosterStream(mounts: mounts, mountKey: mountKey, context: context)
+            startRosterStream(mounts: mounts, mountKey: mountKey)
         }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return cachedEntities }
@@ -276,10 +298,42 @@ public final class MosaicoUIPlugin:
         }
     }
 
-    public func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
-        let mounts = context.mountPoints(for: pluginID).filter(\.available)
-        var commands: [PluginLauncherCommand] = [
-            PluginLauncherCommand(
+    func makeCommandProvider() -> CommandRegistry.Provider {
+        CommandRegistry.Provider(
+            moduleID: moduleID,
+            displayName: displayName,
+            commands: { [weak self] in
+                self?.launcherCommands() ?? []
+            },
+            completeArgument: { [weak self] commandID, parameterID, query, deps in
+                guard let self else { return [] }
+                return await self.completeLauncherArgument(
+                    commandID: commandID,
+                    parameterID: parameterID,
+                    query: query,
+                    dependencyValues: deps
+                )
+            },
+            dynamicParameters: { [weak self] commandID, selectorParameterID, selectorValue in
+                guard let self else {
+                    return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
+                }
+                return await self.dynamicParameters(
+                    for: commandID,
+                    selectorParameterID: selectorParameterID,
+                    selectorValue: selectorValue
+                )
+            },
+            displayTitle: { [weak self] commandID, parameterID, value in
+                self?.displayTitle(for: commandID, parameterID: parameterID, value: value)
+            }
+        )
+    }
+
+    private func launcherCommands() -> [LauncherCommand] {
+        let runtime = self.runtime
+        var commands: [LauncherCommand] = [
+            LauncherCommand(
                 id: "mount-view",
                 title: "Mount Mosaico View",
                 subtitle: "Attach a live Mosaico view at a new path",
@@ -293,8 +347,8 @@ public final class MosaicoUIPlugin:
                     ),
                 ],
                 outputFields: [
-                    PluginCommandOutputField(id: "path", label: "Mount Path", semanticType: .path),
-                    PluginCommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
+                    CommandOutputField(id: "path", label: "Mount Path", semanticType: .path),
+                    CommandOutputField(id: "uri", label: "URI", semanticType: .uri, mayBeMissing: true),
                 ],
                 supportsPipelineExecution: true,
                 requiresInteractiveUI: true,
@@ -302,27 +356,27 @@ public final class MosaicoUIPlugin:
                     guard let path = invocation.stringArgument("path") else {
                         throw MosaicoCommandError(errorDescription: "A mount path is required.")
                     }
-                    let targetPath = try context.canonicalMountPath(path, relativeTo: invocation.logicalPath)
-                    guard !context.workspace.pathExists(targetPath) else {
+                    let targetPath = try runtime.services.workspace.canonicalMountPath(path, relativeTo: invocation.logicalPath)
+                    guard !runtime.services.workspace.pathExists(targetPath) else {
                         throw MosaicoCommandError(errorDescription: "A workspace item already exists at \(targetPath).")
                     }
                     let pending = SingleShotAction<String>()
-                    context.presentSheet(
+                    runtime.navigation.presentSheet(
                         AnyView(
                             NavigationStack {
                                 MosaicoMountEditorView(
                                     binding: nil,
                                     suggestedMountPath: targetPath,
-                                    context: context,
+                                    runtime: runtime,
                                     onSave: { binding in
                                         let savedPath = binding.mountPath ?? targetPath
                                         pending.resolve(savedPath)
-                                        context.dismissSheet()
-                                        context.navigation.openPath(savedPath)
+                                        runtime.navigation.dismissSheet()
+                                        runtime.navigation.openPath(savedPath, disposition: nil)
                                     },
                                     onCancel: {
                                         pending.cancel()
-                                        context.dismissSheet()
+                                        runtime.navigation.dismissSheet()
                                     }
                                 )
                             }
@@ -334,7 +388,7 @@ public final class MosaicoUIPlugin:
                     guard let mountedPath = await pending.value() else {
                         throw MosaicoCommandError(errorDescription: "Mount cancelled.")
                     }
-                    let uri = context.workspace.workspaceURI(forLogicalPath: mountedPath)
+                    let uri = runtime.services.workspace.workspaceURI(forLogicalPath: mountedPath)
                     return .object([
                         "path": .string(mountedPath),
                         "uri": uri.map { .string($0) } ?? .null,
@@ -342,10 +396,10 @@ public final class MosaicoUIPlugin:
                 }
             ),
         ]
-        if let action = context.compiledHeadlessAction(pluginID: pluginID, actionID: "send-action") {
+        if let action = runtime.commands.compiledHeadlessAction(moduleID: moduleID, actionID: "send-action") {
             commands.insert(
-                PluginLauncherCommand(
-                    registration: .headless(action),
+                LauncherCommand(
+                    id: action.actionID,
                     title: "Send Action to Agent",
                     subtitle: "Run a configured Mosaico action on the current note",
                     systemImage: "paperplane",
@@ -354,16 +408,18 @@ public final class MosaicoUIPlugin:
                         CommandParameter(id: "action", placeholder: "action", kind: .entity, definesDynamicParameters: true),
                         CommandParameter(id: "agent", placeholder: "agent", kind: .entity),
                     ],
+                    outputFields: action.outputFields,
+                    headlessAction: action,
                     perform: { [weak self] invocation in
                         guard let self else { return nil }
-                        return try await self.performSendAction(invocation: invocation, action: action, context: context)
+                        return try await self.performSendAction(invocation: invocation, action: action)
                     }
                 ),
                 at: 0
             )
         }
         commands.append(
-            PluginLauncherCommand(
+            LauncherCommand(
                 id: "refresh-roster",
                 title: "Refresh Roster",
                 subtitle: "Reload active agents and channels",
@@ -371,10 +427,10 @@ public final class MosaicoUIPlugin:
                 supportsPipelineExecution: false,
                 perform: { [weak self] _ in
                     guard let self else { return nil }
-                    let currentMounts = context.mountPoints(for: self.pluginID).filter(\.available)
+                    let currentMounts = self.runtime.services.workspace.mountPoints(for: self.moduleID).filter(\.available)
                     let key = currentMounts.map(\.logicalPath).sorted().joined(separator: "|")
                     self.cachedMountKey = key
-                    self.startRosterStream(mounts: currentMounts, mountKey: key, context: context)
+                    self.startRosterStream(mounts: currentMounts, mountKey: key)
                     return nil
                 }
             )
@@ -382,20 +438,19 @@ public final class MosaicoUIPlugin:
         return commands
     }
 
-    public func completeLauncherArgument(
+    private func completeLauncherArgument(
         commandID: String,
         parameterID: String,
         query: String,
-        dependencyValues: [String: CommandValue],
-        context: any PluginHostContext
-    ) async -> [PluginCommandCompletion] {
+        dependencyValues: [String: CommandValue]
+    ) async -> [CommandCompletion] {
         guard commandID == "send-action" else { return [] }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         switch parameterID {
         case "action":
-            let inspectedActions = await MosaicoActionsStore.fetchInspectedActions(context: context)
-            var result: [PluginCommandCompletion] = []
+            let inspectedActions = await MosaicoActionsStore.fetchInspectedActions(runtime: runtime)
+            var result: [CommandCompletion] = []
             for inspected in inspectedActions {
                 let action = inspected.action
                 guard q.isEmpty || action.title.lowercased().contains(q) || action.id.lowercased().contains(q) else {
@@ -403,7 +458,7 @@ public final class MosaicoUIPlugin:
                 }
                 let hasAsk = !inspected.askPrompts.isEmpty
                 result.append(
-                    PluginCommandCompletion(
+                    CommandCompletion(
                         id: action.id,
                         title: action.title,
                         subtitle: action.prompt.replacingOccurrences(of: "\n", with: " "),
@@ -416,15 +471,15 @@ public final class MosaicoUIPlugin:
             return result
 
         case "agent":
-            var entities = mentionEntities(query: query, context: context)
+            var entities = mentionEntities(query: query)
             if entities.isEmpty, let initialTask = rosterInitialLoadTask {
                 await initialTask.value
-                entities = mentionEntities(query: query, context: context)
+                entities = mentionEntities(query: query)
             }
             let permanent = entities
                 .filter { $0.section == .permanent }
                 .map { entity in
-                    PluginCommandCompletion(
+                    CommandCompletion(
                         id: entity.entityID,
                         title: entity.handle,
                         subtitle: entity.statusText,
@@ -436,7 +491,7 @@ public final class MosaicoUIPlugin:
             let ephemeral = entities
                 .filter { $0.section == .activeEphemeral }
                 .map { entity in
-                    PluginCommandCompletion(
+                    CommandCompletion(
                         id: entity.entityID,
                         title: entity.displayName,
                         subtitle: entity.statusText,
@@ -452,11 +507,10 @@ public final class MosaicoUIPlugin:
         }
     }
 
-    public func dynamicParameters(
+    private func dynamicParameters(
         for commandID: String,
         selectorParameterID: String,
-        selectorValue: CommandValue,
-        context: any PluginHostContext
+        selectorValue: CommandValue
     ) async -> DynamicParameterGroup {
         guard commandID == "send-action",
               selectorParameterID == "action",
@@ -464,7 +518,7 @@ public final class MosaicoUIPlugin:
               !actionID.isEmpty else {
             return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
         }
-        guard let inspected = await MosaicoActionsStore.inspectInvokedAction(id: actionID, context: context) else {
+        guard let inspected = await MosaicoActionsStore.inspectInvokedAction(id: actionID, runtime: runtime) else {
             return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: [])
         }
         let params = inspected.askPrompts.map { spec in
@@ -473,16 +527,15 @@ public final class MosaicoUIPlugin:
         return DynamicParameterGroup(parentParameterID: selectorParameterID, parameters: params)
     }
 
-    public func displayTitle(
+    private func displayTitle(
         for commandID: String,
         parameterID: String,
-        value: CommandValue,
-        context: any PluginHostContext
+        value: CommandValue
     ) -> String? {
         guard commandID == "send-action", let raw = value.stringValue else { return nil }
         switch parameterID {
         case "action":
-            return MosaicoActionsStore.cachedTitle(for: raw, groupID: context.activeGroupID) ?? raw
+            return MosaicoActionsStore.cachedTitle(for: raw, groupID: runtime.services.workspace.activeGroupID) ?? raw
         case "agent":
             return raw
         default:
@@ -495,9 +548,8 @@ public final class MosaicoUIPlugin:
     }
 
     private func performSendAction(
-        invocation: PluginCommandInvocation,
-        action: PluginHeadlessAction,
-        context: any PluginHostContext
+        invocation: CommandInvocation,
+        action: HeadlessCommandDescriptor
     ) async throws -> CommandValue? {
         guard let logicalPath = invocation.logicalPath else {
             throw MosaicoCommandError(errorDescription: "No active note selected for Mosaico action.")
@@ -516,18 +568,13 @@ public final class MosaicoUIPlugin:
             actionID: action.actionID,
             payload: payload,
             invocationContext: invocation.invocationContext,
-            context: context
+            runtime: runtime
         )
         let publicFields = Set(action.outputFields.map(\.id))
         return .object(values.filter { publicFields.contains($0.key) })
     }
 
-    @MainActor
-    private func startRosterStream(
-        mounts: [PluginMountPoint],
-        mountKey: String,
-        context: any PluginHostContext
-    ) {
+    private func startRosterStream(mounts: [MountPoint], mountKey: String) {
         rosterInitialLoadTask?.cancel()
         rosterStreamTask?.cancel()
         rosterStreamGeneration &+= 1
@@ -537,13 +584,14 @@ public final class MosaicoUIPlugin:
             rosterStreamTask = nil
             return
         }
+        let runtime = self.runtime
         let initialTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let initial = await MosaicoResourceClient.readRosters(mounts: mounts, context: context)
+            let initial = await MosaicoResourceClient.readRosters(mounts: mounts, runtime: runtime)
             guard !Task.isCancelled, mountKey == self.cachedMountKey, generation == self.rosterStreamGeneration else {
                 return
             }
-            self.cachedEntities = Self.buildMentionEntities(from: initial, pluginID: self.pluginID)
+            self.cachedEntities = Self.buildMentionEntities(from: initial, moduleID: self.moduleID)
         }
         rosterInitialLoadTask = initialTask
         rosterStreamTask = Task { @MainActor [weak self] in
@@ -551,7 +599,8 @@ public final class MosaicoUIPlugin:
             guard let self, !Task.isCancelled, mountKey == self.cachedMountKey, generation == self.rosterStreamGeneration else {
                 return
             }
-            let stream = context.subscribePluginStream(pluginID: self.pluginID, streamID: "session_roster")
+            guard let client = self.runtime.client else { return }
+            let stream = client.subscribeRoster()
             do {
                 for try await _ in stream {
                     guard !Task.isCancelled,
@@ -559,13 +608,13 @@ public final class MosaicoUIPlugin:
                           generation == self.rosterStreamGeneration else {
                         return
                     }
-                    let updated = await MosaicoResourceClient.readRosters(mounts: mounts, context: context)
+                    let updated = await MosaicoResourceClient.readRosters(mounts: mounts, runtime: runtime)
                     guard !Task.isCancelled,
                           mountKey == self.cachedMountKey,
                           generation == self.rosterStreamGeneration else {
                         return
                     }
-                    self.cachedEntities = Self.buildMentionEntities(from: updated, pluginID: self.pluginID)
+                    self.cachedEntities = Self.buildMentionEntities(from: updated, moduleID: self.moduleID)
                 }
             } catch {
                 // Stream ended or failed; cleared below so next mention query can restart.
@@ -578,7 +627,7 @@ public final class MosaicoUIPlugin:
 
     private nonisolated static func buildMentionEntities(
         from rosters: [MosaicoRosterPayload],
-        pluginID: String
+        moduleID: String
     ) -> [MentionEntity] {
         var seenHandles = Set<String>()
         var entities: [MentionEntity] = []
@@ -586,7 +635,7 @@ public final class MosaicoUIPlugin:
             for s in roster.sessions where seenHandles.insert(s.handle).inserted {
                 entities.append(
                     MentionEntity(
-                        pluginID: pluginID,
+                        moduleID: moduleID,
                         entityID: s.handle,
                         handle: s.handle,
                         displayName: "@\(s.handle)",
@@ -599,7 +648,7 @@ public final class MosaicoUIPlugin:
             for a in roster.permanentAgents where seenHandles.insert(a.slug).inserted {
                 entities.append(
                     MentionEntity(
-                        pluginID: pluginID,
+                        moduleID: moduleID,
                         entityID: a.slug,
                         handle: a.slug,
                         displayName: "@\(a.slug)",

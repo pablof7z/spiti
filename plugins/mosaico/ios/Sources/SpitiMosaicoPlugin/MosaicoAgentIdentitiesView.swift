@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Helper for matching and managing stable Spiti+ group member identities for non-session Mosaico agents.
@@ -6,8 +6,8 @@ import SwiftUI
 public enum MosaicoAgentIdentityActions {
     public static func matchingMember(
         for agent: MosaicoPermanentAgent,
-        in members: [PluginGroupMember]
-    ) -> PluginGroupMember? {
+        in members: [GroupMember]
+    ) -> GroupMember? {
         members.first {
             $0.active && !$0.hidden && $0.name.caseInsensitiveCompare(agent.slug) == .orderedSame
         }
@@ -16,9 +16,9 @@ public enum MosaicoAgentIdentityActions {
     @discardableResult
     public static func addIdentity(
         for agent: MosaicoPermanentAgent,
-        context: any PluginHostContext
-    ) throws -> PluginGroupMember {
-        try context.upsertGroupMember(
+        workspace: any WorkspaceService
+    ) throws -> GroupMember {
+        try workspace.upsertGroupMember(
             stableKey: agent.stableIdentityKey,
             name: agent.slug,
             detail: agent.identityDetail
@@ -28,12 +28,12 @@ public enum MosaicoAgentIdentityActions {
     @discardableResult
     public static func addAllMissingIdentities(
         for agents: [MosaicoPermanentAgent],
-        context: any PluginHostContext
-    ) throws -> [PluginGroupMember] {
-        let existing = context.groupMembers
-        var added: [PluginGroupMember] = []
+        workspace: any WorkspaceService
+    ) throws -> [GroupMember] {
+        let existing = workspace.groupMembers
+        var added: [GroupMember] = []
         for agent in agents where matchingMember(for: agent, in: existing) == nil {
-            let member = try addIdentity(for: agent, context: context)
+            let member = try addIdentity(for: agent, workspace: workspace)
             added.append(member)
         }
         return added
@@ -43,9 +43,9 @@ public enum MosaicoAgentIdentityActions {
 /// Reusable native row displaying a non-session Mosaico agent and its group-identity status.
 struct MosaicoPermanentAgentIdentityRow: View {
     let agent: MosaicoPermanentAgent
-    let existingMember: PluginGroupMember?
+    let existingMember: GroupMember?
     let onAdd: () -> Void
-    let onRemove: (PluginGroupMember) -> Void
+    let onRemove: (GroupMember) -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -89,22 +89,22 @@ struct MosaicoPermanentAgentIdentityRow: View {
 /// Native pushed Settings view for adding stable Spiti+ member identities for non-session Mosaico agents.
 public struct MosaicoAgentIdentitiesView: View {
     public let mountLogicalPath: String
-    public let context: any PluginHostContext
+    public let runtime: MosaicoRuntime
 
     @State private var agents: [MosaicoPermanentAgent]
-    @State private var members: [PluginGroupMember]
+    @State private var members: [GroupMember]
     @State private var isLoading: Bool
     @State private var errorMessage: String?
 
     public init(
         mountLogicalPath: String,
-        context: any PluginHostContext,
+        runtime: MosaicoRuntime,
         initialAgents: [MosaicoPermanentAgent]? = nil
     ) {
         self.mountLogicalPath = mountLogicalPath
-        self.context = context
+        self.runtime = runtime
         _agents = State(initialValue: initialAgents ?? [])
-        _members = State(initialValue: context.groupMembers)
+        _members = State(initialValue: runtime.services.workspace.groupMembers)
         _isLoading = State(initialValue: initialAgents == nil)
     }
 
@@ -171,9 +171,9 @@ public struct MosaicoAgentIdentitiesView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let payload = try await MosaicoResourceClient.readRoster(at: mountLogicalPath, context: context)
+            let payload = try await MosaicoResourceClient.readRoster(at: mountLogicalPath, runtime: runtime)
             agents = payload.permanentAgents
-            members = context.groupMembers
+            members = runtime.services.workspace.groupMembers
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -182,8 +182,8 @@ public struct MosaicoAgentIdentitiesView: View {
 
     private func add(_ agent: MosaicoPermanentAgent) {
         do {
-            _ = try MosaicoAgentIdentityActions.addIdentity(for: agent, context: context)
-            members = context.groupMembers
+            _ = try MosaicoAgentIdentityActions.addIdentity(for: agent, workspace: runtime.services.workspace)
+            members = runtime.services.workspace.groupMembers
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -192,18 +192,18 @@ public struct MosaicoAgentIdentitiesView: View {
 
     private func addAll() {
         do {
-            _ = try MosaicoAgentIdentityActions.addAllMissingIdentities(for: agents, context: context)
-            members = context.groupMembers
+            _ = try MosaicoAgentIdentityActions.addAllMissingIdentities(for: agents, workspace: runtime.services.workspace)
+            members = runtime.services.workspace.groupMembers
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    private func remove(_ member: PluginGroupMember) {
+    private func remove(_ member: GroupMember) {
         do {
-            try context.removeGroupMember(id: member.id)
-            members = context.groupMembers
+            try runtime.services.workspace.removeGroupMember(id: member.id)
+            members = runtime.services.workspace.groupMembers
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -214,18 +214,18 @@ public struct MosaicoAgentIdentitiesView: View {
 /// Thin modal wrapper around `MosaicoAgentIdentitiesView` for callers presenting it as a sheet.
 public struct MosaicoAgentIdentitiesSheet: View {
     public let mountLogicalPath: String
-    public let context: any PluginHostContext
+    public let runtime: MosaicoRuntime
     public let onDismiss: @MainActor () -> Void
     private let initialAgents: [MosaicoPermanentAgent]?
 
     public init(
         mountLogicalPath: String,
-        context: any PluginHostContext,
+        runtime: MosaicoRuntime,
         initialAgents: [MosaicoPermanentAgent]? = nil,
         onDismiss: @escaping @MainActor () -> Void
     ) {
         self.mountLogicalPath = mountLogicalPath
-        self.context = context
+        self.runtime = runtime
         self.initialAgents = initialAgents
         self.onDismiss = onDismiss
     }
@@ -234,7 +234,7 @@ public struct MosaicoAgentIdentitiesSheet: View {
         NavigationStack {
             MosaicoAgentIdentitiesView(
                 mountLogicalPath: mountLogicalPath,
-                context: context,
+                runtime: runtime,
                 initialAgents: initialAgents
             )
             .toolbar {

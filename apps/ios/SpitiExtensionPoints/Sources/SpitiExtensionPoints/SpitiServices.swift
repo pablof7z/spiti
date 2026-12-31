@@ -117,32 +117,32 @@ public protocol StoreService: AnyObject {
 // MARK: - Default Noop Implementations (for tests & lightweight previews)
 
 @MainActor
-public final class NoopWorkspaceService: WorkspaceService {
-    public var activeGroupID: String? { nil }
-    public var selectedLogicalPath: String? { nil }
-    public var groupMembers: [GroupMember] { [] }
+open class NoopWorkspaceService: WorkspaceService {
+    open var activeGroupID: String? { nil }
+    open var selectedLogicalPath: String? { nil }
+    open var groupMembers: [GroupMember] { [] }
 
     public init() {}
 
-    public func pathExists(_ logicalPath: String) -> Bool { false }
-    public func workspaceURI(forLogicalPath logicalPath: String) -> String? { nil }
-    public func noteSummary(for logicalPath: String) -> NoteSummary? { nil }
-    public func noteBody(for logicalPath: String) -> String? { nil }
-    public func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] { [] }
-    public func resolveNote(target: String, relativeTo sourceLogicalPath: String) -> NoteSummary? { nil }
-    public func noteIcon(for logicalPath: String) -> ExtensionIcon? { nil }
-    public func searchNotes(query: String, limit: Int) -> [NoteSummary] { [] }
-    public func setNoteProperty(for logicalPath: String, key: String, value: String) throws {}
-    public func removeNoteProperty(for logicalPath: String, key: String) throws {}
-    @discardableResult public func createNote(at logicalPath: String, content: String) throws -> String { logicalPath }
-    public func canArchive(_ logicalPath: String) -> Bool { false }
-    public func setArchived(_ archived: Bool, for logicalPath: String) throws {}
-    public func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> GroupMember {
+    open func pathExists(_ logicalPath: String) -> Bool { false }
+    open func workspaceURI(forLogicalPath logicalPath: String) -> String? { nil }
+    open func noteSummary(for logicalPath: String) -> NoteSummary? { nil }
+    open func noteBody(for logicalPath: String) -> String? { nil }
+    open func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] { [] }
+    open func resolveNote(target: String, relativeTo sourceLogicalPath: String) -> NoteSummary? { nil }
+    open func noteIcon(for logicalPath: String) -> ExtensionIcon? { nil }
+    open func searchNotes(query: String, limit: Int) -> [NoteSummary] { [] }
+    open func setNoteProperty(for logicalPath: String, key: String, value: String) throws {}
+    open func removeNoteProperty(for logicalPath: String, key: String) throws {}
+    @discardableResult open func createNote(at logicalPath: String, content: String) throws -> String { logicalPath }
+    open func canArchive(_ logicalPath: String) -> Bool { false }
+    open func setArchived(_ archived: Bool, for logicalPath: String) throws {}
+    open func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> GroupMember {
         GroupMember(id: stableKey, name: name, detail: detail)
     }
-    public func removeGroupMember(id: String) throws {}
-    public func readGroupModuleSettings<T: Decodable>(_ type: T.Type, moduleID: String) -> T? { nil }
-    public func mutateGroupModuleSettings<T: Codable>(
+    open func removeGroupMember(id: String) throws {}
+    open func readGroupModuleSettings<T: Decodable>(_ type: T.Type, moduleID: String) -> T? { nil }
+    open func mutateGroupModuleSettings<T: Codable>(
         _ type: T.Type,
         moduleID: String,
         defaultValue: @autoclosure () -> T,
@@ -151,13 +151,13 @@ public final class NoopWorkspaceService: WorkspaceService {
         var value = defaultValue()
         mutate(&value)
     }
-    public func mountPoints(for moduleID: String) -> [MountPoint] { [] }
-    public func mountBindings(for moduleID: String) -> [MountBinding] { [] }
-    public func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> VirtualPage {
+    open func mountPoints(for moduleID: String) -> [MountPoint] { [] }
+    open func mountBindings(for moduleID: String) -> [MountBinding] { [] }
+    open func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> VirtualPage {
         VirtualPage()
     }
-    public func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String { path }
-    public func saveMountBinding(_ binding: MountBinding, expectedGroupID: String) async throws -> MountBinding { binding }
+    open func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String { path }
+    open func saveMountBinding(_ binding: MountBinding, expectedGroupID: String) async throws -> MountBinding { binding }
     public func removeMount(id: String) throws {}
     public func invalidateVirtualMounts(for moduleID: String) {}
 }

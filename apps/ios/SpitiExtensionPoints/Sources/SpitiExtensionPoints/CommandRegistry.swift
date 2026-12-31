@@ -80,17 +80,17 @@ public final class CommandRegistry {
 
     private var providers: [Provider] = []
     private var providersByModuleID: [String: Provider] = [:]
-    private var headlessActionsByCanonicalID: [String: HeadlessCommandDescriptor] = [:]
+    private var headlessActionsByKey: [String: HeadlessCommandDescriptor] = [:]
 
     public init() {}
 
     public func registerHeadlessAction(_ descriptor: HeadlessCommandDescriptor) {
-        headlessActionsByCanonicalID[descriptor.canonicalID] = descriptor
+        headlessActionsByKey["\(descriptor.moduleID).\(descriptor.actionID)"] = descriptor
     }
 
     public func compiledHeadlessAction(moduleID: String, actionID: String) -> HeadlessCommandDescriptor? {
-        let canonical = "\(moduleID).\(actionID)"
-        guard let descriptor = headlessActionsByCanonicalID[canonical],
+        let key = "\(moduleID).\(actionID)"
+        guard let descriptor = headlessActionsByKey[key],
               descriptor.moduleID == moduleID,
               descriptor.actionID == actionID else {
             return nil

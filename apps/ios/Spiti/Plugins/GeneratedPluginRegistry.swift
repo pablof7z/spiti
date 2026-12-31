@@ -2,15 +2,10 @@
 
 import Foundation
 import SpitiPluginKit
-import SpitiMosaicoPlugin
-import SpitiPadPlugin
 
 @MainActor
 enum GeneratedPluginRegistry {
     static func compiledUIPlugins() -> [any SpitiUIPlugin] {
-        var plugins: [any SpitiUIPlugin] = []
-        plugins.append(MosaicoUIPlugin())
-        plugins.append(PadUIPlugin())
-        return plugins
+        []
     }
 }

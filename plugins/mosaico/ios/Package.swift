@@ -8,12 +8,12 @@ let package = Package(
         .library(name: "SpitiMosaicoPlugin", targets: ["SpitiMosaicoPlugin"]),
     ],
     dependencies: [
-        .package(path: "../../../apps/ios/SpitiPluginKit"),
+        .package(path: "../../../apps/ios/SpitiExtensionPoints"),
     ],
     targets: [
         .target(
             name: "SpitiMosaicoPlugin",
-            dependencies: ["SpitiPluginKit"],
+            dependencies: ["SpitiExtensionPoints"],
             path: "Sources/SpitiMosaicoPlugin"
         ),
     ]

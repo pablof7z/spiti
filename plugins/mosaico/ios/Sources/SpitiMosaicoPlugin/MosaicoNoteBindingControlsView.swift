@@ -1,11 +1,11 @@
-import SpitiPluginKit
+import Combine
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Native controls for Mosaico-owned per-note metadata (`mosaico` opt-in toggle and `mosaico-agent` binding).
-/// Writes exclusively via `PluginNoteDataHost.invokeNoteAction` into `plugin/<note_uuid>` without touching Markdown.
 public struct MosaicoNoteBindingControlsView: View {
     public let noteLogicalPath: String
-    public let context: any PluginHostContext
+    public let runtime: MosaicoRuntime
 
     @State private var isEnabled = false
     @State private var boundAgent = ""
@@ -15,10 +15,10 @@ public struct MosaicoNoteBindingControlsView: View {
 
     public init(
         noteLogicalPath: String,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) {
         self.noteLogicalPath = noteLogicalPath
-        self.context = context
+        self.runtime = runtime
     }
 
     public var body: some View {
@@ -51,7 +51,7 @@ public struct MosaicoNoteBindingControlsView: View {
                         Task { await saveAgent(agentDraft) }
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(SpitiPluginTheme.primaryActionTint)
+                    .tint(ExtensionTheme.primaryActionTint)
                     .disabled(isSaving)
                     .accessibilityIdentifier("mosaico-note-agent-save")
                 } else if !boundAgent.isEmpty {
@@ -73,20 +73,25 @@ public struct MosaicoNoteBindingControlsView: View {
         }
         .onAppear(perform: syncFromContext)
         .onChange(of: noteLogicalPath) { _, _ in syncFromContext() }
-        .onReceive(context.noteData.changes(for: noteLogicalPath, pluginID: "mosaico")) { _ in
+        .onReceive(sidecarChangesPublisher) { _ in
             syncFromContext()
         }
     }
 
+    private var sidecarChangesPublisher: AnyPublisher<MosaicoSidecarChange, Never> {
+        runtime.client?.sidecarChanges(for: noteLogicalPath)
+            ?? Empty(completeImmediately: false).eraseToAnyPublisher()
+    }
+
     private var normalizedDraft: String {
-        MosaicoUIPlugin.normalizeAgentHandle(agentDraft)
+        MosaicoModule.normalizeAgentHandle(agentDraft)
     }
 
     @MainActor
     private func syncFromContext() {
-        let props = context.workspace.noteSummary(for: noteLogicalPath)?.properties ?? [:]
+        let props = runtime.services.workspace.noteSummary(for: noteLogicalPath)?.properties ?? [:]
         isEnabled = props["mosaico"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true"
-        let currentAgent = MosaicoUIPlugin.normalizeAgentHandle(props["mosaico-agent"] ?? "")
+        let currentAgent = MosaicoModule.normalizeAgentHandle(props["mosaico-agent"] ?? "")
         boundAgent = currentAgent
         agentDraft = currentAgent
     }
@@ -98,7 +103,7 @@ public struct MosaicoNoteBindingControlsView: View {
         let previous = isEnabled
         isEnabled = next
         do {
-            try await MosaicoResourceClient.setNoteEnabled(next, at: noteLogicalPath, context: context)
+            try await MosaicoResourceClient.setNoteEnabled(next, at: noteLogicalPath, runtime: runtime)
             actionError = nil
             syncFromContext()
         } catch {
@@ -111,12 +116,12 @@ public struct MosaicoNoteBindingControlsView: View {
     private func saveAgent(_ raw: String) async {
         isSaving = true
         defer { isSaving = false }
-        let normalized = MosaicoUIPlugin.normalizeAgentHandle(raw)
+        let normalized = MosaicoModule.normalizeAgentHandle(raw)
         do {
             try await MosaicoResourceClient.setNoteAgent(
                 normalized.isEmpty ? nil : normalized,
                 at: noteLogicalPath,
-                context: context
+                runtime: runtime
             )
             actionError = nil
             syncFromContext()

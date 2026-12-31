@@ -1,16 +1,15 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 // MARK: - Anchored Floating Annotation Card
 
 struct PadAnnotationCardView: View {
-    let plugin: PadUIPlugin
+    let controller: PadController
     let threadID: String
-    let state: PadUIPlugin.Route
+    let state: PadController.Route
     let logicalPath: String
     let isFocused: Bool
-    let context: any PluginHostContext
     let onDismiss: @MainActor () -> Void
 
     @State private var isRemoving = false
@@ -45,7 +44,9 @@ struct PadAnnotationCardView: View {
                     Divider()
                     PadReplyComposer(
                         review: state.review,
-                        thread: thread, logicalPath: logicalPath, context: context
+                        thread: thread,
+                        logicalPath: logicalPath,
+                        editor: controller.services.editor
                     )
                     if thread.isHighlight {
                         Button("Remove Highlight", role: .destructive) {
@@ -82,11 +83,11 @@ struct PadAnnotationCardView: View {
         .accessibilityIdentifier("pad-annotation-card-\(threadID)")
     }
 
-    private func removeHighlight(_ thread: PadThreadDTO) {
+    private func removeHighlight(_ thread: PadThread) {
         isRemoving = true
         Task { @MainActor in
             defer { isRemoving = false }
-            if await plugin.deleteThread(threadID: thread.id, logicalPath: logicalPath, context: context) {
+            if await controller.deleteThread(threadID: thread.id, logicalPath: logicalPath) {
                 onDismiss()
             } else {
                 removalFailed = true
@@ -97,9 +98,9 @@ struct PadAnnotationCardView: View {
 
 struct PadReplyComposer: View {
     let review: PadReview
-    let thread: PadThreadDTO
+    let thread: PadThread
     let logicalPath: String
-    let context: any PluginHostContext
+    let editor: any EditorService
     @State private var presentation = UUID()
 
     var body: some View {
@@ -115,7 +116,7 @@ struct PadReplyComposer: View {
                 placeholder: thread.commentPrompt,
                 logicalPath: logicalPath,
                 session: draft.bodySession,
-                context: context,
+                editor: editor,
                 isInputDisabled: review.isSending || review.isUncertain
             )
             .onDisappear { review.release(thread.id, owner: presentation) }
@@ -138,7 +139,7 @@ struct PadNewCommentCardView: View {
     let review: PadReview
     let draft: PadReview.Draft
     let logicalPath: String
-    let context: any PluginHostContext
+    let editor: any EditorService
     let onDismiss: @MainActor () -> Void
 
     @Environment(\.displayScale) private var displayScale
@@ -147,7 +148,7 @@ struct PadNewCommentCardView: View {
     var body: some View {
         PadNewCommentDraftView(
             review: review, draft: draft, logicalPath: logicalPath,
-            context: context, onClose: onDismiss
+            editor: editor, onClose: onDismiss
         )
         .padding(12)
         .background {
@@ -166,7 +167,7 @@ private struct PadNewCommentDraftView: View {
     let review: PadReview
     let draft: PadReview.Draft
     let logicalPath: String
-    let context: any PluginHostContext
+    let editor: any EditorService
     var onClose: (@MainActor () -> Void)?
 
     @State private var presentation = UUID()
@@ -189,7 +190,7 @@ private struct PadNewCommentDraftView: View {
                     placeholder: "Write a comment…",
                     logicalPath: logicalPath,
                     session: draft.bodySession,
-                    context: context,
+                    editor: editor,
                     autoFocus: true
                 )
                 .accessibilityIdentifier("pad-new-comment-field")
@@ -203,7 +204,7 @@ private struct PadNewCommentDraftView: View {
                     else { needsSettlement = true }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(SpitiPluginTheme.primaryActionTint)
+                .tint(ExtensionTheme.primaryActionTint)
                 .disabled(draft.capture == nil || draft.trimmedBody.isEmpty)
                 .accessibilityIdentifier("pad-new-comment-done")
             } else {
@@ -230,10 +231,9 @@ private struct PadNewCommentDraftView: View {
 // MARK: - Annotations Index Popover
 
 struct PadAnnotationsPopoverView: View {
-    let plugin: PadUIPlugin
+    let controller: PadController
     let logicalPath: String
-    let origin: PluginEditorOrigin
-    let context: any PluginHostContext
+    let origin: EditorOrigin
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var width
@@ -242,9 +242,9 @@ struct PadAnnotationsPopoverView: View {
     @State private var presenter = UUID()
     @State private var needsSelection = false
 
-    private var state: PadUIPlugin.Route { plugin.projection(for: logicalPath, context: context) }
+    private var state: PadController.Route { controller.projection(for: logicalPath) }
     private var review: PadReview { state.review }
-    private var threads: [PadThreadDTO] { state.threads }
+    private var threads: [PadThread] { state.threads }
 
     private var stale: [PadReview.Draft] {
         let threadsByID = Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) })
@@ -274,13 +274,13 @@ struct PadAnnotationsPopoverView: View {
                             startNewCommentFromCurrentSelection()
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(SpitiPluginTheme.primaryActionTint)
+                        .tint(ExtensionTheme.primaryActionTint)
                     }
                 } else {
                     List {
                         ForEach(newComments, id: \.id) { draft in
                             PadNewCommentDraftView(
-                                review: review, draft: draft, logicalPath: logicalPath, context: context
+                                review: review, draft: draft, logicalPath: logicalPath, editor: controller.services.editor
                             )
                         }
                         ForEach(stale, id: \.id) { draft in
@@ -310,7 +310,7 @@ struct PadAnnotationsPopoverView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if review.hasPending || review.error != nil {
                     PadSendAccessory(review: review) {
-                        plugin.sendReview(for: logicalPath, context: context)
+                        controller.sendReview(for: logicalPath)
                     }
                 }
             }
@@ -349,7 +349,7 @@ struct PadAnnotationsPopoverView: View {
     }
 
     @ViewBuilder
-    private func sheetThreadRow(_ thread: PadThreadDTO) -> some View {
+    private func sheetThreadRow(_ thread: PadThread) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if width == .compact, thread.question != nil, thread.savedAnswer == nil {
                 if thread.placement == nil { threadHeader(thread) }
@@ -385,7 +385,7 @@ struct PadAnnotationsPopoverView: View {
                     ForEach(thread.messages.dropFirst()) { message in
                         PadMessageBody(text: message.body).font(.callout)
                     }
-                    PadReplyComposer(review: review, thread: thread, logicalPath: logicalPath, context: context)
+                    PadReplyComposer(review: review, thread: thread, logicalPath: logicalPath, editor: controller.services.editor)
                 }
                 if thread.placement != nil {
                     Button("Reveal passage") { jumpAndFocus(thread) }
@@ -396,14 +396,14 @@ struct PadAnnotationsPopoverView: View {
     }
 
     @ViewBuilder
-    private func questionEditor(_ thread: PadThreadDTO, showsPrompt: Bool = true) -> some View {
+    private func questionEditor(_ thread: PadThread, showsPrompt: Bool = true) -> some View {
         PadQuestionView(
             thread: thread, review: review, logicalPath: logicalPath,
-            context: context, allowsEditing: true, showsPrompt: showsPrompt
+            editor: controller.services.editor, allowsEditing: true, showsPrompt: showsPrompt
         )
         if thread.placement != nil {
             Button("Reveal question") {
-                if plugin.revealQuestion(thread, at: logicalPath, origin: origin, context: context) {
+                if controller.revealQuestion(thread, at: logicalPath, origin: origin) {
                     dismiss()
                 }
             }
@@ -411,7 +411,7 @@ struct PadAnnotationsPopoverView: View {
         }
     }
 
-    private func threadHeader(_ thread: PadThreadDTO) -> some View {
+    private func threadHeader(_ thread: PadThread) -> some View {
         HStack(spacing: 6) {
             if thread.isHighlight {
                 Image(systemName: "highlighter")
@@ -437,12 +437,12 @@ struct PadAnnotationsPopoverView: View {
         }
     }
 
-    private func jumpAndFocus(_ thread: PadThreadDTO) {
+    private func jumpAndFocus(_ thread: PadThread) {
         guard let start = thread.resolvedAnchor.utf16Start,
               let end = thread.resolvedAnchor.utf16End else { return }
         let range = Int(start)..<Int(max(start, end))
-        if context.editor.revealDecoration(
-            PluginScopedID(pluginID: plugin.pluginID, id: thread.id),
+        if controller.services.editor.revealDecoration(
+            ScopedID(moduleID: controller.moduleID, id: thread.id),
             range: range,
             in: origin,
             logicalPath: logicalPath
@@ -452,11 +452,11 @@ struct PadAnnotationsPopoverView: View {
     }
 
     private func startNewCommentFromCurrentSelection() {
-        guard let selection = context.editor.selection(in: origin, logicalPath: logicalPath), selection.logicalPath == logicalPath else {
+        guard let selection = controller.services.editor.selection(in: origin, logicalPath: logicalPath), selection.logicalPath == logicalPath else {
             needsSelection = true
             return
         }
-        if plugin.presentComment(from: selection, context: context) { dismiss() }
+        if controller.presentComment(from: selection) { dismiss() }
         else { needsSelection = true }
     }
 

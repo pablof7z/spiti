@@ -109,6 +109,15 @@ def render_swift_registry(plugins: list[dict]) -> str:
                 lines.append("    #endif")
     if any(p.get("swift_process_state_class") for p in swift_plugins):
         lines.append("")
+    if not swift_plugins:
+        lines.extend([
+            "    static func compiledUIPlugins() -> [any SpitiUIPlugin] {",
+            "        []",
+            "    }",
+            "}",
+            "",
+        ])
+        return "\n".join(lines)
     lines.extend([
         "    static func compiledUIPlugins() -> [any SpitiUIPlugin] {",
         "        var plugins: [any SpitiUIPlugin] = []",

@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// The action and message schema shared by mounted and direct Mosaico transports.
 enum MosaicoResourceAction: Sendable {
@@ -14,107 +14,27 @@ enum MosaicoResourceAction: Sendable {
     }
 }
 
-/// Typed resource, streaming, virtual action, and note-binding client for the Mosaico plugin.
+/// Typed resource, streaming, virtual action, and note-binding client for the Mosaico module.
 @MainActor
 enum MosaicoResourceClient {
-    private struct ReplyPayload: Encodable, Sendable {
-        let target: String
-        let message: String
-    }
-
-    private struct AnswerPayload: Encodable, Sendable {
-        let questionEventID: String
-        let answers: [MosaicoQuestionAnswer]
-
-        enum CodingKeys: String, CodingKey {
-            case questionEventID = "question_event_id"
-            case answers
-        }
-    }
-
-    private struct DirectReadChannelParams: Encodable, Sendable {
-        let channel: String
-        let relay: String?
-    }
-
-    private struct DirectReadChannelDeltaParams: Encodable, Sendable {
-        let channel: String
-        let relay: String?
-        let sinceCreatedAt: UInt64
-
-        enum CodingKeys: String, CodingKey {
-            case channel, relay
-            case sinceCreatedAt = "since_created_at"
-        }
-    }
-
-    private struct DirectConversationStreamParams: Encodable, Sendable {
-        let channel: String
-        let relay: String?
-    }
-
-    private struct DirectChannelReplyParams: Encodable, Sendable {
-        let channel: String
-        let relay: String?
-        let target: String
-        let message: String
-    }
-
-    private struct DirectChannelAnswerParams: Encodable, Sendable {
-        let channel: String
-        let relay: String?
-        let questionEventID: String
-        let answers: [MosaicoQuestionAnswer]
-
-        enum CodingKeys: String, CodingKey {
-            case channel, relay, answers
-            case questionEventID = "question_event_id"
-        }
-    }
-
-    private struct DirectReadEnvelope: Decodable, Sendable {
-        let cursor: String?
-        let payload: MosaicoChannelPayload
-    }
-
-    private struct SetEnabledPayload: Encodable, Sendable {
-        let enabled: Bool
-    }
-
-    private struct SetAgentPayload: Encodable, Sendable {
-        let agent: String?
-
-        private enum CodingKeys: String, CodingKey {
-            case agent
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            if let agent {
-                try container.encode(agent, forKey: .agent)
-            } else {
-                try container.encodeNil(forKey: .agent)
-            }
-        }
-    }
-
     static func readRoster(
         at logicalPath: String,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async throws -> MosaicoRosterPayload {
-        try await context.readVirtualResource(MosaicoRosterPayload.self, at: logicalPath).payload
+        try await runtime.requireClient().readRoster(at: logicalPath)
     }
 
     static func readRosters(
-        mounts: [PluginMountPoint],
-        context: any PluginHostContext
+        mounts: [MountPoint],
+        runtime: MosaicoRuntime
     ) async -> [MosaicoRosterPayload] {
+        guard let client = runtime.client else { return [] }
         var rosters: [MosaicoRosterPayload] = []
         rosters.reserveCapacity(mounts.count)
         for mount in mounts {
             guard !Task.isCancelled else { break }
-            if let resource = try? await context.readVirtualResource(MosaicoRosterPayload.self, at: mount.logicalPath) {
-                rosters.append(resource.payload)
+            if let roster = try? await client.readRoster(at: mount.logicalPath) {
+                rosters.append(roster)
             }
         }
         return rosters
@@ -122,58 +42,51 @@ enum MosaicoResourceClient {
 
     static func readSession(
         at logicalPath: String,
-        context: any PluginHostContext
-    ) async throws -> TypedVirtualResource<MosaicoSessionPayload> {
-        try await context.readVirtualResource(MosaicoSessionPayload.self, at: logicalPath)
+        runtime: MosaicoRuntime
+    ) async throws -> MosaicoSessionResource {
+        try await runtime.requireClient().readSession(at: logicalPath)
     }
 
     static func subscribeSession(
         logicalPath: String,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) -> AsyncThrowingStream<UInt64, Error> {
-        context.subscribeVirtualStream(at: logicalPath)
+        guard let client = runtime.client else {
+            return AsyncThrowingStream { $0.finish() }
+        }
+        return client.subscribeVirtualPath(logicalPath)
     }
 
     static func readChannel(
         source: MosaicoChannelSource,
-        context: any PluginHostContext
-    ) async throws -> TypedVirtualResource<MosaicoChannelPayload> {
+        runtime: MosaicoRuntime
+    ) async throws -> MosaicoChannelResource {
+        let client = try runtime.requireClient()
         switch source {
         case .mounted(let logicalPath):
-            return try await context.readVirtualResource(MosaicoChannelPayload.self, at: logicalPath)
+            return try await client.readChannelMounted(at: logicalPath)
         case .direct(let channel, let relay):
-            let envelope = try await context.queryPlugin(
-                pluginID: "mosaico",
-                queryID: "read_channel",
-                params: DirectReadChannelParams(channel: channel, relay: relay),
-                as: DirectReadEnvelope.self
-            )
-            return TypedVirtualResource(payload: envelope.payload, cursor: envelope.cursor)
+            return try await client.readChannelDirect(channel: channel, relay: relay)
         }
     }
 
     static func readChannelDelta(
         source: MosaicoChannelSource,
         existing: MosaicoChannelPayload,
-        context: any PluginHostContext
-    ) async throws -> TypedVirtualResource<MosaicoChannelPayload> {
+        runtime: MosaicoRuntime
+    ) async throws -> MosaicoChannelResource {
         guard case .direct(let channel, let relay) = source,
               let maxTimestamp = existing.messages.map(\.createdAt).max(),
               maxTimestamp > 0 else {
-            return try await readChannel(source: source, context: context)
+            return try await readChannel(source: source, runtime: runtime)
         }
-        let envelope = try await context.queryPlugin(
-            pluginID: "mosaico",
-            queryID: "read_channel_delta",
-            params: DirectReadChannelDeltaParams(
-                channel: channel,
-                relay: relay,
-                sinceCreatedAt: maxTimestamp
-            ),
-            as: DirectReadEnvelope.self
+        let delta = try await runtime.requireClient().readChannelDeltaDirect(
+            channel: channel,
+            relay: relay,
+            sinceCreatedAt: maxTimestamp
         )
-        let merged = Self.mergeChannelDelta(existing: existing, delta: envelope.payload)
-        return TypedVirtualResource(payload: merged, cursor: envelope.cursor)
+        let merged = Self.mergeChannelDelta(existing: existing, delta: delta.payload)
+        return MosaicoChannelResource(payload: merged, cursor: delta.cursor)
     }
 
     static func mergeChannelDelta(
@@ -208,32 +121,33 @@ enum MosaicoResourceClient {
 
     static func subscribeChannel(
         source: MosaicoChannelSource,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) -> AsyncThrowingStream<UInt64, Error> {
+        guard let client = runtime.client else {
+            return AsyncThrowingStream { $0.finish() }
+        }
         switch source {
         case .mounted(let logicalPath):
-            return context.subscribeVirtualStream(at: logicalPath)
+            return client.subscribeVirtualPath(logicalPath)
         case .direct(let channel, let relay):
-            return context.subscribePluginStream(
-                pluginID: "mosaico",
-                streamID: "conversation",
-                params: DirectConversationStreamParams(channel: channel, relay: relay)
-            )
+            return client.subscribeChannelDirect(channel: channel, relay: relay)
         }
     }
 
     static func invokeSessionAction(
         _ action: MosaicoResourceAction,
         at logicalPath: String,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async -> (updated: MosaicoSessionPayload?, cursor: String?, error: String?) {
         do {
-            let result = try await invokeMountedAction(
-                action,
-                at: logicalPath,
-                returning: MosaicoSessionPayload.self,
-                context: context
-            )
+            let client = try runtime.requireClient()
+            let result: MosaicoSessionActionResult
+            switch action {
+            case .reply(let target, let message):
+                result = try await client.sendSessionReply(at: logicalPath, target: target, message: message)
+            case .answer(let eventID, let answers):
+                result = try await client.answerSessionQuestion(at: logicalPath, questionEventID: eventID, answers: answers)
+            }
             return (result.updated, result.cursor, nil)
         } catch {
             return (nil, nil, error.localizedDescription)
@@ -243,44 +157,25 @@ enum MosaicoResourceClient {
     static func invokeChannelAction(
         _ action: MosaicoResourceAction,
         source: MosaicoChannelSource,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async -> (updated: MosaicoChannelPayload?, cursor: String?, error: String?) {
         do {
-            let result: TypedPluginActionResult<MosaicoChannelPayload>
+            let client = try runtime.requireClient()
+            let result: MosaicoChannelActionResult
             switch source {
             case .mounted(let logicalPath):
-                result = try await invokeMountedAction(
-                    action,
-                    at: logicalPath,
-                    returning: MosaicoChannelPayload.self,
-                    context: context
-                )
+                switch action {
+                case .reply(let target, let message):
+                    result = try await client.sendChannelReplyMounted(at: logicalPath, target: target, message: message)
+                case .answer(let eventID, let answers):
+                    result = try await client.answerChannelQuestionMounted(at: logicalPath, questionEventID: eventID, answers: answers)
+                }
             case .direct(let channel, let relay):
                 switch action {
                 case .reply(let target, let message):
-                    result = try await context.invokePluginAction(
-                        pluginID: "mosaico",
-                        actionID: action.id,
-                        params: DirectChannelReplyParams(
-                            channel: channel,
-                            relay: relay,
-                            target: target,
-                            message: message
-                        ),
-                        returning: MosaicoChannelPayload.self
-                    )
+                    result = try await client.sendChannelReplyDirect(channel: channel, relay: relay, target: target, message: message)
                 case .answer(let eventID, let answers):
-                    result = try await context.invokePluginAction(
-                        pluginID: "mosaico",
-                        actionID: action.id,
-                        params: DirectChannelAnswerParams(
-                            channel: channel,
-                            relay: relay,
-                            questionEventID: eventID,
-                            answers: answers
-                        ),
-                        returning: MosaicoChannelPayload.self
-                    )
+                    result = try await client.answerChannelQuestionDirect(channel: channel, relay: relay, questionEventID: eventID, answers: answers)
                 }
             }
             return (result.updated, result.cursor, nil)
@@ -292,30 +187,24 @@ enum MosaicoResourceClient {
     static func setNoteEnabled(
         _ enabled: Bool,
         at logicalPath: String,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async throws {
-        try await context.noteData.invokeNoteAction(
-            for: logicalPath,
-            pluginID: "mosaico",
-            actionID: "set_enabled",
-            payload: SetEnabledPayload(enabled: enabled),
-            author: context.editor.currentUserName,
-            role: "human"
+        try await runtime.requireClient().setNoteEnabled(
+            enabled,
+            at: logicalPath,
+            author: runtime.services.editor.currentUserName
         )
     }
 
     static func setNoteAgent(
         _ agent: String?,
         at logicalPath: String,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async throws {
-        try await context.noteData.invokeNoteAction(
-            for: logicalPath,
-            pluginID: "mosaico",
-            actionID: "set_agent",
-            payload: SetAgentPayload(agent: agent),
-            author: context.editor.currentUserName,
-            role: "human"
+        try await runtime.requireClient().setNoteAgent(
+            agent,
+            at: logicalPath,
+            author: runtime.services.editor.currentUserName
         )
     }
 
@@ -324,45 +213,13 @@ enum MosaicoResourceClient {
         actionID: String,
         payload: [String: CommandValue],
         invocationContext: CommandValue?,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async throws -> [String: CommandValue] {
-        let value = try await context.noteData.invokeNoteAction(
-            for: logicalPath,
-            pluginID: "mosaico",
+        try await runtime.requireClient().sendHeadlessAction(
+            at: logicalPath,
             actionID: actionID,
-            payload: CommandValue.object(payload),
-            author: "",
-            role: "human",
-            invocationContext: invocationContext,
-            returning: CommandValue.self
+            payload: payload,
+            invocationContext: invocationContext
         )
-        guard case .object(let values) = value else {
-            throw PluginTransportError.providerFailure("The action returned an invalid result.")
-        }
-        return values
-    }
-
-    private static func invokeMountedAction<Payload: Decodable & Sendable>(
-        _ action: MosaicoResourceAction,
-        at logicalPath: String,
-        returning responseType: Payload.Type,
-        context: any PluginHostContext
-    ) async throws -> TypedPluginActionResult<Payload> {
-        switch action {
-        case .reply(let target, let message):
-            return try await context.invokeVirtualAction(
-                at: logicalPath,
-                actionID: action.id,
-                payload: ReplyPayload(target: target, message: message),
-                returning: responseType
-            )
-        case .answer(let eventID, let answers):
-            return try await context.invokeVirtualAction(
-                at: logicalPath,
-                actionID: action.id,
-                payload: AnswerPayload(questionEventID: eventID, answers: answers),
-                returning: responseType
-            )
-        }
     }
 }

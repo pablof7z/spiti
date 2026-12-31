@@ -62,4 +62,16 @@ public enum PaneCodec {
         let data = try encoder.encode(payload)
         return String(decoding: data, as: UTF8.self)
     }
+
+    public static func decodeJSON<T: Decodable>(_ type: T.Type, from json: String) throws -> T {
+        let trimmed = json.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = trimmed.isEmpty ? "{}" : trimmed
+        return try JSONDecoder().decode(type, from: Data(source.utf8))
+    }
+}
+
+public extension MountBinding {
+    func decodeOptions<T: Decodable>(_ type: T.Type) throws -> T {
+        try PaneCodec.decodeJSON(type, from: optionsJSON)
+    }
 }

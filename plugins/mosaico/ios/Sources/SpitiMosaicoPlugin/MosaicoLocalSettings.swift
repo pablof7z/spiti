@@ -1,7 +1,7 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
-/// Syncs shared device-local Nostr settings (`relay` and `nsec` from `SpitiLocalStore`) into the Mosaico Rust provider.
+/// Syncs shared device-local Nostr settings (`relay` and `nsec` from `SpitiLocalStore`) into the Mosaico Rust client.
 @MainActor
 public final class MosaicoLocalSettingsStore: ObservableObject {
     public static let shared = MosaicoLocalSettingsStore()
@@ -9,23 +9,20 @@ public final class MosaicoLocalSettingsStore: ObservableObject {
 
     @Published public private(set) var revision: Int = 0
 
-    private struct LocalConfigPayload: Encodable, Sendable {
-        let relay: String?
-        let nsec: String?
-    }
-
     public init() {}
 
-    public func syncToRust(context: any PluginHostContext) throws {
-        let rawRelay = context.localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay)?
+    public func syncToRust(runtime: MosaicoRuntime) throws {
+        guard let client = runtime.client else { return }
+        let localStore = runtime.services.store.localStore
+        let rawRelay = localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawNsec = context.localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec)?
+        let rawNsec = localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let config = LocalConfigPayload(
+        try client.updateLocalConfig(
             relay: rawRelay?.isEmpty == false ? rawRelay : nil,
             nsec: rawNsec?.isEmpty == false ? rawNsec : nil
         )
-        try context.setPluginLocalConfig(config, for: "mosaico")
         revision &+= 1
+        runtime.services.workspace.invalidateVirtualMounts(for: "mosaico")
     }
 }

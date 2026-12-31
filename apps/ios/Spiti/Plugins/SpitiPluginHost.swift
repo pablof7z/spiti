@@ -123,6 +123,7 @@ final class SpitiPluginHost: ObservableObject {
     private var isShutDown: Bool = false
     var isHostShutDown: Bool { isShutDown }
     var registeredUIPlugins: [any SpitiUIPlugin] { uiPlugins }
+    var extensionHostAdapter: ExtensionHostAdapter { extensionAdapter }
     private var extensionAdapter: ExtensionHostAdapter!
     var editorPanes: [UUID: EditorPaneBinding] = [:]
     let editorPaneWaiter = AsyncConditionWaiter()
@@ -164,9 +165,12 @@ final class SpitiPluginHost: ObservableObject {
                 for plugin in self.uiPlugins {
                     plugin.onHostAttached(context: self)
                 }
+                self.extensionAdapter.syncCompiledHeadlessActions(from: self.store?.notes)
+                self.extensionAdapter.notifyWorkspaceAttached(groupID: self.activeGroupID ?? "")
                 self.notifyAnchoredBlockHostsAttached()
                 self.metadataBridge.notifyLocalConfigChanged(
                     plugins: self.uiPlugins,
+                    extensionProviders: self.extensionAdapter.computedPropertyProviders,
                     context: self,
                     store: self.store
                 )
@@ -195,7 +199,12 @@ final class SpitiPluginHost: ObservableObject {
         mountedSidebarObserverCount = 0
         syncSidebarAccessoryLifecycle()
         extensionAdapter.shutdown()
-        metadataBridge.shutdown(plugins: uiPlugins, context: self, store: store)
+        metadataBridge.shutdown(
+            plugins: uiPlugins,
+            extensionProviders: extensionAdapter.computedPropertyProviders,
+            context: self,
+            store: store
+        )
         lastSyncedPeerID = nil
         lastAttachedPeerID = nil
     }
@@ -271,6 +280,7 @@ final class SpitiPluginHost: ObservableObject {
             guard let self else { return }
             self.metadataBridge.notifyBindingsDidChange(
                 plugins: self.uiPlugins,
+                extensionProviders: self.extensionAdapter.computedPropertyProviders,
                 context: self,
                 store: self.store
             )
@@ -294,6 +304,7 @@ final class SpitiPluginHost: ObservableObject {
             notifyAnchoredBlockHostsAttached()
         }
         syncSidebarAccessoryLifecycle()
+        extensionAdapter.syncCompiledHeadlessActions(from: peer)
         if let groupID = store.groupID?.uuidString {
             extensionAdapter.notifyWorkspaceAttached(groupID: groupID)
         }
@@ -468,7 +479,12 @@ final class SpitiPluginHost: ObservableObject {
         if peerChanged || forceInvalidateDecorations {
             emitWildcardNoteDataChange()
         }
-        metadataBridge.syncLifecycle(plugins: uiPlugins, context: self, store: store)
+        metadataBridge.syncLifecycle(
+            plugins: uiPlugins,
+            extensionProviders: extensionAdapter.computedPropertyProviders,
+            context: self,
+            store: store
+        )
     }
 
     func refreshFromStore() {
@@ -485,7 +501,12 @@ final class SpitiPluginHost: ObservableObject {
             metadataBridge.clearAllMetadata(store: store)
             emitWildcardNoteDataChange()
             dismissInvalidEditorToolbarModes(clearAll: true)
-            metadataBridge.syncLifecycle(plugins: uiPlugins, context: self, store: store)
+            metadataBridge.syncLifecycle(
+            plugins: uiPlugins,
+            extensionProviders: extensionAdapter.computedPropertyProviders,
+            context: self,
+            store: store
+        )
             return
         }
         applyHostSnapshot(
@@ -503,6 +524,7 @@ final class SpitiPluginHost: ObservableObject {
         uiPlugins
             .compactMap { $0 as? any PluginComputedPropertyProviding }
             .flatMap(\.computedPropertyDescriptors)
+            + extensionAdapter.computedPropertyDescriptors
     }
 
     func computedPropertyDescriptor(forKey rawKey: String) -> PluginComputedPropertyDescriptor? {
@@ -518,7 +540,7 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     var registeredFenceLanguages: Set<String> {
-        var langs = Set<String>()
+        var langs = extensionAdapter.registeredFenceLanguages
         for plugin in uiPlugins {
             guard let provider = plugin as? any PluginBlockProviding else { continue }
             for lang in provider.registeredFenceLanguages {
@@ -590,6 +612,9 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func makeResourceView(for resourceKind: String, logicalPath: String) -> AnyView? {
+        if let view = extensionAdapter.makeResourceView(for: resourceKind, logicalPath: logicalPath) {
+            return view
+        }
         for plugin in uiPlugins {
             guard let provider = plugin as? any PluginResourceProviding else { continue }
             if let view = provider.makeResourceView(
@@ -674,6 +699,9 @@ final class SpitiPluginHost: ObservableObject {
 
     func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool {
         let lower = language.lowercased()
+        if extensionAdapter.acceptsBlockFocus(language: lower, source: source, allowsEditing: allowsEditing) {
+            return true
+        }
         for plugin in uiPlugins {
             guard let provider = plugin as? any PluginBlockProviding else { continue }
             let matches = provider.registeredFenceLanguages.contains {
@@ -701,6 +729,9 @@ final class SpitiPluginHost: ObservableObject {
             allowsEditing: input.allowsEditing,
             focusRequest: input.focusRequest
         )
+        if let view = extensionAdapter.makeBlockView(input: normalizedInput, actions: actions) {
+            return view
+        }
         for plugin in uiPlugins {
             guard let provider = plugin as? any PluginBlockProviding else { continue }
             let matches = provider.registeredFenceLanguages.contains {
@@ -719,7 +750,7 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func pathOverflowActions(for resourceKind: String, logicalPath: String) -> [PluginPathOverflowAction] {
-        uiPlugins.flatMap { plugin in
+        extensionAdapter.pathOverflowActions(for: resourceKind, logicalPath: logicalPath) + uiPlugins.flatMap { plugin in
             (plugin as? any PluginPathOverflowActionProviding)?.pathOverflowActions(
                 for: resourceKind,
                 logicalPath: logicalPath,
@@ -729,7 +760,7 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func pathSettingsSections(for resourceKind: String, logicalPath: String) -> [PluginPathSettingsSection] {
-        uiPlugins.flatMap { plugin in
+        extensionAdapter.pathSettingsSections(for: resourceKind, logicalPath: logicalPath) + uiPlugins.flatMap { plugin in
             (plugin as? any PluginPathSettingsSectionProviding)?.pathSettingsSections(
                 for: resourceKind,
                 logicalPath: logicalPath,
@@ -739,7 +770,7 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func mentionEntities(query: String) -> [MentionEntity] {
-        uiPlugins.flatMap { plugin in
+        extensionAdapter.mentionEntities(query: query) + uiPlugins.flatMap { plugin in
             (plugin as? any PluginMentionProviding)?.mentionEntities(query: query, context: self) ?? []
         }
     }
@@ -843,6 +874,15 @@ final class SpitiPluginHost: ObservableObject {
         onSave: @escaping @MainActor (PluginMountBinding) throws -> Void,
         onCancel: @escaping @MainActor () -> Void
     ) -> AnyView? {
+        if let view = extensionAdapter.makeMountEditorView(
+            for: pluginID,
+            binding: binding,
+            suggestedMountPath: suggestedMountPath,
+            onSave: onSave,
+            onCancel: onCancel
+        ) {
+            return view
+        }
         guard let plugin = uiPlugins.first(where: { $0.pluginID == pluginID }),
               let provider = plugin as? any PluginMountEditorProviding else {
             return nil
@@ -982,7 +1022,7 @@ final class SpitiPluginHost: ObservableObject {
             blockHostRevision: { self.blockHostRevision },
             storeID: { self.store.map(ObjectIdentifier.init) },
             compute: {
-                var result: [PluginEditorDecoration] = []
+                var result: [PluginEditorDecoration] = self.extensionAdapter.editorDecorations(for: logicalPath)
                 for plugin in self.uiPlugins {
                     guard let provider = plugin as? any PluginEditorDecorationProviding else { continue }
                     result.append(contentsOf: provider.editorDecorations(for: logicalPath, context: self))
@@ -995,6 +1035,12 @@ final class SpitiPluginHost: ObservableObject {
     func handleEditorDecorationTap(
         pluginID: String, decorationID: String, logicalPath: String, origin: PluginEditorOrigin
     ) {
+        extensionAdapter.onEditorDecorationTapped(
+            moduleID: pluginID,
+            decorationID: decorationID,
+            logicalPath: logicalPath,
+            origin: origin
+        )
         guard let plugin = uiPlugins.first(where: { $0.pluginID == pluginID }),
               let provider = plugin as? any PluginEditorDecorationProviding else { return }
         provider.onEditorDecorationTapped(
@@ -1003,7 +1049,7 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func editorSelectionActions(for selection: PluginEditorSelection) -> [PluginEditorSelectionAction] {
-        var result: [PluginEditorSelectionAction] = []
+        var result: [PluginEditorSelectionAction] = extensionAdapter.editorSelectionActions(for: selection)
         for plugin in uiPlugins {
             guard let provider = plugin as? any PluginEditorSelectionActionProviding else { continue }
             result.append(contentsOf: provider.editorSelectionActions(selection: selection, context: self))
@@ -1017,6 +1063,14 @@ final class SpitiPluginHost: ObservableObject {
         isFocused: Bool,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? {
+        if let card = extensionAdapter.editorAnnotationCard(
+            for: key,
+            logicalPath: logicalPath,
+            isFocused: isFocused,
+            onDismiss: onDismiss
+        ) {
+            return card
+        }
         guard let plugin = uiPlugins.first(where: { $0.pluginID == key.pluginID }),
               let provider = plugin as? any PluginEditorDecorationProviding else { return nil }
         return provider.editorAnnotationCard(
@@ -1032,6 +1086,9 @@ final class SpitiPluginHost: ObservableObject {
         for overlay: PluginEditorOverlay,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? {
+        if let view = extensionAdapter.editorOverlayView(for: overlay, onDismiss: onDismiss) {
+            return view
+        }
         guard let plugin = uiPlugins.first(where: { $0.pluginID == overlay.pluginID }),
               let provider = plugin as? any PluginEditorOverlayProviding else { return nil }
         return provider.editorOverlayView(

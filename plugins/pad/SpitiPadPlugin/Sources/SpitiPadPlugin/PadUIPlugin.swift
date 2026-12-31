@@ -1,58 +1,86 @@
 import Combine
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
-/// Highlights and discussions anchored to the text of a note.
-@MainActor
-public final class PadUIPlugin:
-    SpitiUIPlugin,
-    PluginEditorDecorationProviding,
-    PluginAnchoredBlockProviding,
-    PluginEditorAccessoryProviding,
-    PluginEditorOverlayProviding,
-    PluginEditorSelectionActionProviding,
-    PluginEditorToolbarProviding,
-    PluginPathOverflowActionProviding,
-    PluginLauncherCommandProviding
-{
-    public static let id = "pad"
-    public let pluginID = PadUIPlugin.id
-    public let displayName: String = "Pad"
+/// First-party Pad feature module (`SpitiModule`).
+/// Pure-Swift package: receives `PadStoreClient` via composition root without importing `NotesPeer`.
+public struct PadModule: SpitiModule {
+    public static let moduleID = "pad"
+    public let id = PadModule.moduleID
+    private let makeStore: @MainActor () -> (any PadStoreClient)?
 
-    public static let annotateToolbarModeID: String = "annotate"
-
-    private struct CacheKey: Hashable {
-        let contextID: ObjectIdentifier
-        let logicalPath: String
+    public init(makeStore: @escaping @MainActor () -> (any PadStoreClient)?) {
+        self.makeStore = makeStore
     }
+
+    @MainActor
+    public func register(into host: ExtensionHost) {
+        let controller = PadController(
+            services: host.services,
+            navigation: host.navigation,
+            makeStore: makeStore
+        )
+        host.onWorkspaceAttached { _ in
+            controller.rebindStoreAndResetProjections()
+        }
+        host.onShutdown {
+            controller.shutdown()
+        }
+
+        host.editor.registerExtension(controller)
+
+        host.chrome.registerPathOverflow { resourceKind, logicalPath in
+            guard resourceKind == .note else { return [] }
+            return [
+                PathOverflowAction(
+                    id: "pad.comments",
+                    title: "Annotations",
+                    systemImage: "highlighter"
+                ) {
+                    controller.toggleAnnotationToolbar(for: logicalPath)
+                }
+            ]
+        }
+
+        host.commands.register(.init(
+            moduleID: id,
+            displayName: "Pad",
+            commands: {
+                controller.launcherCommands()
+            }
+        ))
+    }
+}
+
+/// Workspace-scoped controller for Pad highlights, anchored discussions, and inline questions.
+@MainActor
+final class PadController: EditorExtension {
+    static let id = "pad"
+    let moduleID = PadController.id
+    static let annotateToolbarModeID = "annotate"
 
     @MainActor
     @Observable
     final class Route {
-        var threads: [PadThreadDTO] = []
+        var threads: [PadThread] = []
         var review = PadReview()
-        var binding: PluginNoteBinding?
+        var binding: NoteBinding?
         var incarnation: UUID?
-        var sourceBasis: PluginEditorSourceBasis?
+        var sourceBasis: EditorSourceBasis?
         var error: String?
         var isLoading = true
 
         @ObservationIgnored var textRevision: [UInt8]?
-        @ObservationIgnored var anchors: [String: PadCapturedComment.Anchor] = [:]
-        @ObservationIgnored var placements: [String: PadResolvedAnchorDTO] = [:]
-        @ObservationIgnored var revision: PluginNoteReviewRevision?
-        @ObservationIgnored var failedRevision: PluginNoteReviewRevision?
+        @ObservationIgnored var anchors: [String: PadNoteAnchor] = [:]
+        @ObservationIgnored var placements: [String: PadResolvedAnchor] = [:]
+        @ObservationIgnored var revision: NoteReviewRevision?
+        @ObservationIgnored var failedRevision: NoteReviewRevision?
         @ObservationIgnored var attachment: UInt64 = 0
         @ObservationIgnored var load: Task<Void, Never>?
         @ObservationIgnored var changes: AnyCancellable?
-        @ObservationIgnored var observation: PluginNoteReviewObservation?
+        @ObservationIgnored var observation: NoteReviewObservation?
         @ObservationIgnored var mounts = 0
-    }
-
-    private struct ReviewKey: Hashable {
-        let contextID: ObjectIdentifier
-        let binding: PluginNoteBinding
     }
 
     private struct AutoHighlightRecord: Equatable {
@@ -60,32 +88,67 @@ public final class PadUIPlugin:
         let range: Range<Int>
     }
 
-    private var anchoredHosts: [ObjectIdentifier: PluginAnchoredBlockHost] = [:]
-    private var routes: [CacheKey: Route] = [:]
-    private var reviews: [ReviewKey: PadReview] = [:]
-    private var projectionFlights: [ObjectIdentifier: [UUID: Task<Void, Never>]] = [:]
-    private var lockedHighlightKeys: Set<CacheKey> = []
-    private var lastAutoHighlightedByKey: [CacheKey: AutoHighlightRecord] = [:]
+    let services: SpitiServices
+    let navigation: any NavigationService
+    private let makeStore: @MainActor () -> (any PadStoreClient)?
+    private var cachedStore: (any PadStoreClient)?
+    private var routes: [String: Route] = [:]
+    private var reviews: [NoteBinding: PadReview] = [:]
+    private var projectionFlights: [UUID: Task<Void, Never>] = [:]
+    private var lockedHighlightPaths: Set<String> = []
+    private var lastAutoHighlightedByPath: [String: AutoHighlightRecord] = [:]
 
-    public init() {}
+    init(
+        services: SpitiServices,
+        navigation: any NavigationService,
+        makeStore: @escaping @MainActor () -> (any PadStoreClient)?
+    ) {
+        self.services = services
+        self.navigation = navigation
+        self.makeStore = makeStore
+    }
 
-    public func onHostAttached(context: any PluginHostContext) {
-        let contextID = ObjectIdentifier(context)
-        for (key, route) in routes where key.contextID == contextID {
+    var store: (any PadStoreClient)? {
+        if let cachedStore { return cachedStore }
+        let resolved = makeStore()
+        cachedStore = resolved
+        return resolved
+    }
+
+    func rebindStoreAndResetProjections() {
+        cachedStore = makeStore()
+        for (_, route) in routes {
             route.attachment &+= 1
             clearProjection(route)
         }
-        lockedHighlightKeys = lockedHighlightKeys.filter { $0.contextID != contextID }
-        lastAutoHighlightedByKey = lastAutoHighlightedByKey.filter { $0.key.contextID != contextID }
+        lockedHighlightPaths.removeAll()
+        lastAutoHighlightedByPath.removeAll()
     }
 
-    public func editorDecorations(
-        for logicalPath: String,
-        context: any PluginHostContext
-    ) -> [PluginEditorDecoration] {
-        let state = projection(for: logicalPath, context: context)
+    func shutdown() {
+        for (_, route) in routes {
+            route.attachment &+= 1
+            route.load?.cancel()
+            route.load = nil
+            route.changes = nil
+            route.observation?.end()
+            route.observation = nil
+            clearProjection(route)
+        }
+        routes.removeAll()
+        projectionFlights.values.forEach { $0.cancel() }
+        projectionFlights.removeAll()
+        lockedHighlightPaths.removeAll()
+        lastAutoHighlightedByPath.removeAll()
+        cachedStore = nil
+    }
+
+    // MARK: - EditorExtension
+
+    func decorations(for logicalPath: String) -> [EditorDecoration] {
+        let state = projection(for: logicalPath)
         let threads = state.threads
-        var decorations: [PluginEditorDecoration] = []
+        var decorations: [EditorDecoration] = []
         decorations.reserveCapacity(threads.count)
         for thread in threads where thread.question == nil {
             guard thread.resolvedAnchor.status != "orphaned",
@@ -95,14 +158,14 @@ public final class PadUIPlugin:
             }
             let s = Int(start)
             let e = Int(max(start, end))
-            let style: PluginEditorDecorationStyle = (s == e)
+            let style: EditorDecorationStyle = (s == e)
                 ? .caretMarker(.secondary)
                 : .highlight(thread.isHighlight ? .yellow : .secondary)
             let label = thread.messages.first.map { "Pad comment: \($0.body)" } ?? "Pad highlight"
             decorations.append(
-                PluginEditorDecoration(
+                EditorDecoration(
                     id: thread.id,
-                    pluginID: pluginID,
+                    moduleID: moduleID,
                     utf16SourceRange: s..<e,
                     style: style,
                     accessibilityLabel: label,
@@ -114,15 +177,11 @@ public final class PadUIPlugin:
         return decorations
     }
 
-    public func onAnchoredBlockHostAttached(_ host: PluginAnchoredBlockHost, context: any PluginHostContext) {
-        anchoredHosts[ObjectIdentifier(context)] = host
-    }
-
-    public func anchoredBlocks(for logicalPath: String, context: any PluginHostContext) -> [PluginAnchoredBlock] {
-        let state = projection(for: logicalPath, context: context)
+    func anchoredBlocks(for logicalPath: String) -> [AnchoredBlock] {
+        let state = projection(for: logicalPath)
         return state.threads.compactMap { thread in
             guard thread.question != nil, let range = thread.placement else { return nil }
-            return PluginAnchoredBlock(
+            return AnchoredBlock(
                 id: thread.id,
                 utf16SourceRange: range,
                 contentVersion: thread.id,
@@ -132,40 +191,48 @@ public final class PadUIPlugin:
         }
     }
 
-    public func makeAnchoredBlockView(
-        input: PluginAnchoredBlockInput,
-        actions: PluginBlockFocusActions,
-        context: any PluginHostContext
+    func makeAnchoredBlockView(
+        input: AnchoredBlockInput,
+        actions: BlockFocusActions
     ) -> AnyView? {
-        let state = projection(for: input.noteLogicalPath, context: context)
+        let state = projection(for: input.noteLogicalPath)
         return AnyView(PadInlineQuestion(
-            state: state, input: input, actions: actions, context: context
+            state: state,
+            input: input,
+            actions: actions,
+            editor: services.editor
         ))
     }
 
-    public func editorAccessory(
-        logicalPath: String, origin: PluginEditorOrigin, surface: PluginEditorAccessorySurface, context: any PluginHostContext
-    ) -> AnyView {
-        let review = review(for: logicalPath, context: context)
+    func editorAccessory(
+        logicalPath: String,
+        origin: EditorOrigin,
+        surface: EditorAccessorySurface
+    ) -> AnyView? {
+        let review = review(for: logicalPath)
         switch surface {
         case .editor:
-            return AnyView(PadEditorReviewAccessory(plugin: self, logicalPath: logicalPath, origin: origin, context: context))
+            return AnyView(PadEditorReviewAccessory(controller: self, logicalPath: logicalPath, origin: origin))
         case .annotation:
-            return AnyView(PadAnnotationReviewAccessory(plugin: self, logicalPath: logicalPath, context: context, review: review))
+            return AnyView(PadAnnotationReviewAccessory(controller: self, logicalPath: logicalPath, review: review))
         }
     }
 
-    func revealQuestion(_ thread: PadThreadDTO, at path: String, origin: PluginEditorOrigin, context: any PluginHostContext) -> Bool {
+    func revealQuestion(_ thread: PadThread, at path: String, origin: EditorOrigin) -> Bool {
         guard thread.placement != nil else { return false }
-        return anchoredHosts[ObjectIdentifier(context)]?.focus(blockID: thread.id, in: origin, logicalPath: path) == true
+        return services.editor.focusAnchoredBlock(
+            ScopedID(moduleID: moduleID, id: thread.id),
+            in: origin,
+            logicalPath: path
+        )
     }
 
-    func review(for logicalPath: String, context: any PluginHostContext) -> PadReview {
-        projection(for: logicalPath, context: context).review
+    func review(for logicalPath: String) -> PadReview {
+        projection(for: logicalPath).review
     }
 
-    func sendReview(for logicalPath: String, context: any PluginHostContext) {
-        let state = projection(for: logicalPath, context: context)
+    func sendReview(for logicalPath: String) {
+        let state = projection(for: logicalPath)
         guard let binding = state.binding, let incarnation = state.incarnation else {
             state.review.error = "The note is unavailable. Open it again to send replies."
             return
@@ -181,193 +248,171 @@ public final class PadUIPlugin:
                 return
             }
         }
+        guard let store = self.store else {
+            state.review.error = "The note is unavailable. Your drafts are still here."
+            return
+        }
         state.review.send(
-            threads: state.threads, logicalPath: logicalPath, binding: binding,
-            incarnation: incarnation, context: context
+            threads: state.threads,
+            logicalPath: logicalPath,
+            binding: binding,
+            incarnation: incarnation,
+            author: services.editor.currentUserName,
+            store: store
         )
     }
 
-    public func onEditorDecorationTapped(
+    func onDecorationTapped(
         decorationID: String,
         logicalPath: String,
-        origin: PluginEditorOrigin,
-        context: any PluginHostContext
+        origin: EditorOrigin
     ) {
-        context.editor.focusEditorDecoration(
-            PluginScopedID(pluginID: pluginID, id: decorationID),
+        services.editor.focusEditorDecoration(
+            ScopedID(moduleID: moduleID, id: decorationID),
             in: origin,
             logicalPath: logicalPath
         )
     }
 
-    public func editorSelectionActions(
-        selection: PluginEditorSelection,
-        context: any PluginHostContext
-    ) -> [PluginEditorSelectionAction] {
+    func selectionActions(for selection: EditorSelection) -> [EditorSelectionAction] {
         let title = selection.isCollapsed ? "Comment Here" : "Comment on Selection"
-        let comment = PluginEditorSelectionAction(
+        let comment = EditorSelectionAction(
             id: "pad.comment-selection",
             title: title,
             systemImage: "text.bubble"
-        ) { [weak self, weak context] in
-            guard let self, let context else { return }
-            if !self.presentComment(from: selection, context: context) {
-                self.promptToSelectPassage(context: context)
+        ) { [weak self] in
+            guard let self else { return }
+            if !self.presentComment(from: selection) {
+                self.promptToSelectPassage()
             }
         }
         guard !selection.isCollapsed else { return [comment] }
-        let highlight = PluginEditorSelectionAction(
+        let highlight = EditorSelectionAction(
             id: "pad.highlight-selection",
             title: "Highlight",
             systemImage: "highlighter"
-        ) { [weak self, weak context] in
-            guard let self, let context else { return }
+        ) { [weak self] in
+            guard let self else { return }
             Task { @MainActor in
                 let saved = await self.createThread(
                     body: nil,
                     range: selection.utf16SourceRange,
-                    logicalPath: selection.logicalPath,
-                    context: context
+                    logicalPath: selection.logicalPath
                 ) != nil
                 if !saved {
-                    context.presentSheet(AnyView(
+                    self.navigation.presentSheet(AnyView(
                         ContentUnavailableView {
                             Label("Couldn’t Save Highlight", systemImage: "highlighter")
                         } description: {
                             Text("Select the text again to retry.")
                         } actions: {
-                            Button("Done") { context.dismissSheet() }
+                            Button("Done") { self.navigation.dismissSheet() }
                         }
-                    ))
+                    ), onDismiss: nil)
                 }
             }
         }
         return [highlight, comment]
     }
 
-    public func pathOverflowActions(
-        for resourceKind: String,
-        logicalPath: String,
-        context: any PluginHostContext
-    ) -> [PluginPathOverflowAction] {
-        guard resourceKind == PluginResourceKind.note else { return [] }
-        return [
-            PluginPathOverflowAction(
-                id: "pad.comments",
-                title: "Annotations",
-                systemImage: "highlighter"
-            ) { [weak self, weak context] in
-                guard let self, let context else { return }
-                self.toggleAnnotationToolbar(for: logicalPath, context: context)
-            }
-        ]
-    }
-
     // MARK: - Modeless Annotation Toolbar
 
-    private var annotateToolbarScopedID: PluginScopedID {
-        PluginScopedID(pluginID: pluginID, id: Self.annotateToolbarModeID)
+    private var annotateToolbarScopedID: ScopedID {
+        ScopedID(moduleID: moduleID, id: Self.annotateToolbarModeID)
     }
 
-    func toggleAnnotationToolbar(for logicalPath: String, context: any PluginHostContext) {
-        if context.editor.editorToolbarMode(for: logicalPath) == annotateToolbarScopedID {
-            context.editor.setEditorToolbarMode(nil, logicalPath: logicalPath)
+    func toggleAnnotationToolbar(for logicalPath: String) {
+        if services.editor.editorToolbarMode(for: logicalPath) == annotateToolbarScopedID {
+            services.editor.setEditorToolbarMode(nil, logicalPath: logicalPath)
         } else {
-            _ = projection(for: logicalPath, context: context)
-            context.editor.setEditorToolbarMode(annotateToolbarScopedID, logicalPath: logicalPath)
+            _ = projection(for: logicalPath)
+            services.editor.setEditorToolbarMode(annotateToolbarScopedID, logicalPath: logicalPath)
         }
     }
 
-    public func editorToolbar(
+    func editorToolbar(
         for modeID: String,
         logicalPath: String,
         hasSelection: Bool,
-        origin: PluginEditorOrigin,
-        context: any PluginHostContext
-    ) -> PluginEditorToolbarDescriptor? {
+        origin: EditorOrigin
+    ) -> EditorToolbarDescriptor? {
         guard modeID == Self.annotateToolbarModeID else { return nil }
-        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
-        let threads = projection(for: logicalPath, context: context).threads
-        let isHighlightLocked = lockedHighlightKeys.contains(key)
+        let threads = projection(for: logicalPath).threads
+        let isHighlightLocked = lockedHighlightPaths.contains(logicalPath)
         let countBadge = threads.isEmpty ? nil : "\(threads.count)"
 
-        let highlightItem = PluginEditorToolbarItem(
+        let highlightItem = EditorToolbarItem(
             id: "pad.toolbar.highlight",
             title: isHighlightLocked ? "Highlight Tool (Active)" : (hasSelection ? "Highlight Selection" : "Highlight Tool"),
             systemImage: "highlighter",
             isSelected: isHighlightLocked,
-            kind: .action { [weak self, weak context] in
-                guard let self, let context else { return }
-                if self.lockedHighlightKeys.contains(key) {
-                    self.lockedHighlightKeys.remove(key)
-                    self.lastAutoHighlightedByKey.removeValue(forKey: key)
-                    context.editor.invalidateEditorToolbar()
-                } else if let selection = context.editor.selection(in: origin, logicalPath: logicalPath),
+            kind: .action { [weak self] in
+                guard let self else { return }
+                if self.lockedHighlightPaths.contains(logicalPath) {
+                    self.lockedHighlightPaths.remove(logicalPath)
+                    self.lastAutoHighlightedByPath.removeValue(forKey: logicalPath)
+                    self.services.editor.invalidateEditorToolbar()
+                } else if let selection = self.services.editor.selection(in: origin, logicalPath: logicalPath),
                           selection.logicalPath == logicalPath,
                           !selection.isCollapsed {
-                    self.createHighlight(for: selection, context: context)
+                    self.createHighlight(for: selection)
                 } else {
-                    self.lockedHighlightKeys.insert(key)
-                    context.editor.invalidateEditorToolbar()
+                    self.lockedHighlightPaths.insert(logicalPath)
+                    self.services.editor.invalidateEditorToolbar()
                 }
             }
         )
 
-        let commentItem = PluginEditorToolbarItem(
+        let commentItem = EditorToolbarItem(
             id: "pad.toolbar.comment",
             title: hasSelection ? "Comment on Selection" : "Comment Here",
             systemImage: "text.bubble",
-            kind: .action { [weak self, weak context] in
-                guard let self, let context else { return }
-                guard let selection = context.editor.selection(in: origin, logicalPath: logicalPath),
+            kind: .action { [weak self] in
+                guard let self else { return }
+                guard let selection = self.services.editor.selection(in: origin, logicalPath: logicalPath),
                       selection.logicalPath == logicalPath,
-                      self.presentComment(from: selection, context: context) else {
-                    self.promptToSelectPassage(context: context)
+                      self.presentComment(from: selection) else {
+                    self.promptToSelectPassage()
                     return
                 }
             }
         )
 
-        let indexItem = PluginEditorToolbarItem(
+        let indexItem = EditorToolbarItem(
             id: "pad.toolbar.index",
             title: "Annotations List",
             systemImage: "list.bullet.rectangle",
             badgeText: countBadge,
-            kind: .popover { [weak self, weak context] in
-                guard let self, let context else { return AnyView(EmptyView()) }
+            kind: .popover { [weak self] in
+                guard let self else { return AnyView(EmptyView()) }
                 return AnyView(
                     PadAnnotationsPopoverView(
-                        plugin: self,
+                        controller: self,
                         logicalPath: logicalPath,
-                        origin: origin,
-                        context: context
+                        origin: origin
                     )
                 )
             }
         )
 
-        return PluginEditorToolbarDescriptor(
+        return EditorToolbarDescriptor(
             id: annotateToolbarScopedID,
             title: "Annotations",
             items: [highlightItem, commentItem, indexItem]
         )
     }
 
-    public func onEditorSelectionSettled(
-        _ selection: PluginEditorSelection,
-        modeID: String,
-        context: any PluginHostContext
-    ) {
+    func onSelectionSettled(_ selection: EditorSelection, modeID: String) {
         guard modeID == Self.annotateToolbarModeID, !selection.isCollapsed else { return }
-        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: selection.logicalPath)
-        guard lockedHighlightKeys.contains(key) else { return }
+        let logicalPath = selection.logicalPath
+        guard lockedHighlightPaths.contains(logicalPath) else { return }
 
-        let docRevision = context.noteData.documentRevision(for: selection.logicalPath)
+        let docRevision = store?.documentRevision(for: logicalPath) ?? 0
         let record = AutoHighlightRecord(documentRevision: docRevision, range: selection.utf16SourceRange)
-        if lastAutoHighlightedByKey[key] == record {
+        if lastAutoHighlightedByPath[logicalPath] == record {
             return
         }
-        let existingThreads = routes[key]?.threads ?? []
+        let existingThreads = routes[logicalPath]?.threads ?? []
         let alreadyHighlighted = existingThreads.contains { thread in
             thread.resolvedAnchor.status != "orphaned"
                 && thread.resolvedAnchor.utf16Start.map(Int.init) == selection.utf16SourceRange.lowerBound
@@ -375,72 +420,63 @@ public final class PadUIPlugin:
         }
         guard !alreadyHighlighted else { return }
 
-        lastAutoHighlightedByKey[key] = record
-        createHighlight(for: selection, context: context)
+        lastAutoHighlightedByPath[logicalPath] = record
+        createHighlight(for: selection)
     }
 
-    public func onEditorToolbarModeDismissed(
-        modeID: String,
-        logicalPath: String,
-        context: any PluginHostContext
-    ) {
+    func onToolbarDismissed(modeID: String, logicalPath: String) {
         guard modeID == Self.annotateToolbarModeID else { return }
-        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
-        lockedHighlightKeys.remove(key)
-        lastAutoHighlightedByKey.removeValue(forKey: key)
+        lockedHighlightPaths.remove(logicalPath)
+        lastAutoHighlightedByPath.removeValue(forKey: logicalPath)
     }
 
-    private func createHighlight(
-        for selection: PluginEditorSelection,
-        context: any PluginHostContext
-    ) {
-        Task { @MainActor [weak self, weak context] in
-            guard let self, let context else { return }
+    private func createHighlight(for selection: EditorSelection) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             _ = await self.createThread(
                 body: nil,
                 range: selection.utf16SourceRange,
-                logicalPath: selection.logicalPath,
-                context: context
+                logicalPath: selection.logicalPath
             )
         }
     }
 
-    public func editorAnnotationCard(
+    func annotationCard(
         for decorationID: String,
         logicalPath: String,
         isFocused: Bool,
-        context: any PluginHostContext,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? {
-        return AnyView(
+        AnyView(
             PadAnnotationCardView(
-                plugin: self,
+                controller: self,
                 threadID: decorationID,
-                state: projection(for: logicalPath, context: context),
+                state: projection(for: logicalPath),
                 logicalPath: logicalPath,
                 isFocused: isFocused,
-                context: context,
                 onDismiss: onDismiss
             )
         )
     }
 
     func presentComment(
-        from selection: PluginEditorSelection,
-        context: any PluginHostContext,
+        from selection: EditorSelection,
         waiter: SingleShotAction<PadCommentOutcome>? = nil
     ) -> Bool {
         let path = selection.logicalPath
-        let overlay = PluginEditorOverlay(
-            id: "pad.new", pluginID: pluginID, logicalPath: path,
-            anchorRange: selection.utf16SourceRange, passagePreview: selection.selectedText
+        let overlay = EditorOverlay(
+            id: "pad.new",
+            moduleID: moduleID,
+            logicalPath: path,
+            anchorRange: selection.utf16SourceRange,
+            passagePreview: selection.selectedText
         )
-        let route = projection(for: path, context: context)
+        let route = projection(for: path)
         guard route.observation?.status != .unavailable else { return false }
         let review = route.review
         let draft = PadReview.Draft(id: overlay.invocationID, passage: selection.selectedText, waiter: waiter)
         guard review.beginComment(draft) else { return false }
-        guard context.editor.presentEditorOverlay(overlay, from: selection) else {
+        guard services.editor.presentEditorOverlay(overlay, from: selection, onDismiss: nil) else {
             review.discard(draft.id)
             return false
         }
@@ -448,104 +484,109 @@ public final class PadUIPlugin:
             draft.captureFailed = true
             return true
         }
-        let request = PadCommentSelection(
-            utf16Start: selection.utf16SourceRange.lowerBound,
-            utf16End: selection.utf16SourceRange.upperBound,
-            bodyOffset: selection.bodyOffsetUTF16,
-            displayedBody: displayedBody
-        )
         let binding = route.binding
         let observation = route.observation
-        Task { @MainActor [weak context, weak draft, weak route] in
-            guard let context, let observation else { return }
+        let author = services.editor.currentUserName
+        Task { @MainActor [weak self, weak draft, weak route] in
+            guard let self, let observation, let store = self.store else {
+                draft?.captureFailed = true
+                return
+            }
             if !observation.isCurrent || observation.revision == nil { await observation.settle() }
             guard let document = observation.revision?.document else {
                 draft?.captureFailed = true
                 return
             }
-            let response = try? await context.noteData.invokeNoteAction(
-                for: path, pluginID: Self.id, actionID: "capture-comment",
-                payload: PluginBoundNoteRequest(payload: request, binding: binding, expectedDocument: document),
-                author: context.editor.currentUserName, role: "human",
-                returning: PluginBoundNoteResult<PadCapturedComment>.self
+            let request = PadCaptureCommentRequest(
+                binding: binding,
+                expectedDocument: document,
+                utf16Start: UInt32(max(0, selection.utf16SourceRange.lowerBound)),
+                utf16End: UInt32(max(0, selection.utf16SourceRange.upperBound)),
+                bodyOffset: UInt32(max(0, selection.bodyOffsetUTF16)),
+                displayedBody: displayedBody
+            )
+            let response = try? await store.captureComment(
+                logicalPath: path,
+                request: request,
+                author: author,
+                role: "human"
             )
             guard let response, response.path == path,
                   route?.binding == nil || route?.binding == response.binding else {
                 draft?.captureFailed = true
                 return
             }
-            draft?.capture = response.result
+            draft?.capture = response.capture
         }
         return true
     }
 
-    private func promptToSelectPassage(context: any PluginHostContext) {
-        context.presentSheet(AnyView(
+    private func promptToSelectPassage() {
+        navigation.presentSheet(AnyView(
             ContentUnavailableView {
                 Label("Select a Passage", systemImage: "text.bubble")
             } description: {
                 Text("Select text or place the caret in this note, then choose Comment Here again.")
             } actions: {
-                Button("Done") { context.dismissSheet() }
+                Button("Done") { self.navigation.dismissSheet() }
             }
-        ))
+        ), onDismiss: nil)
     }
 
-    public func editorOverlayView(
-        for overlay: PluginEditorOverlay,
-        context: any PluginHostContext,
+    func overlayView(
+        for overlay: EditorOverlay,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? {
         guard overlay.id == "pad.new" else { return nil }
-        let review = review(for: overlay.logicalPath, context: context)
+        let review = review(for: overlay.logicalPath)
         guard let draft = review.drafts[overlay.invocationID.uuidString] else { return nil }
         return AnyView(
             PadNewCommentCardView(
-                review: review, draft: draft, logicalPath: overlay.logicalPath,
-                context: context, onDismiss: onDismiss
+                review: review,
+                draft: draft,
+                logicalPath: overlay.logicalPath,
+                editor: services.editor,
+                onDismiss: onDismiss
             )
         )
     }
 
-    func projection(for logicalPath: String, context: any PluginHostContext) -> Route {
-        let contextID = ObjectIdentifier(context)
-        let key = CacheKey(contextID: contextID, logicalPath: logicalPath)
-        let route = routes[key] ?? Route()
-        routes[key] = route
+    func projection(for logicalPath: String) -> Route {
+        let route = routes[logicalPath] ?? Route()
+        routes[logicalPath] = route
         if route.observation == nil {
-            let observation = context.noteData.observeReview(for: logicalPath)
+            let observation = services.store.observeNoteReview(for: logicalPath)
             route.observation = observation
-            route.changes = observation.changes.sink { [weak self, weak context, weak route] status in
-                guard let self, let context, let route else { return }
+            route.changes = observation.changes.sink { [weak self, weak route] status in
+                guard let self, let route else { return }
                 switch status {
                 case .loading, .unavailable:
                     self.clearProjection(route)
                     route.isLoading = status == .loading
                     route.error = status == .unavailable ? "The note is unavailable." : nil
-                    self.invalidatePlacement(for: logicalPath, context: context)
+                    self.invalidatePlacement(for: logicalPath)
                 case .admitted(let revision):
                     if let binding = route.binding, binding.document != revision.document {
                         self.clearProjection(route)
                         route.review = PadReview()
                         route.binding = nil
                         route.incarnation = nil
-                        self.invalidatePlacement(for: logicalPath, context: context)
+                        self.invalidatePlacement(for: logicalPath)
                     }
-                    self.load(route, for: logicalPath, context: context)
+                    self.load(route, for: logicalPath)
                 }
             }
         }
-        load(route, for: logicalPath, context: context)
+        load(route, for: logicalPath)
         return route
     }
 
-    func mountReview(for path: String, context: any PluginHostContext) {
-        projection(for: path, context: context).mounts += 1
+    func mountReview(for path: String) {
+        projection(for: path).mounts += 1
     }
 
-    func unmountReview(for path: String, context: any PluginHostContext) {
-        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: path)
-        guard let route = routes[key], route.mounts > 0 else { return }
+    func unmountReview(for path: String) {
+        guard let route = routes[path], route.mounts > 0 else { return }
         route.mounts -= 1
         guard route.mounts == 0 else { return }
         route.attachment &+= 1
@@ -565,40 +606,47 @@ public final class PadUIPlugin:
         route.anchors = [:]
     }
 
-    private func load(_ route: Route, for path: String, context: any PluginHostContext) {
+    private func load(_ route: Route, for path: String) {
         guard let observation = route.observation, let wanted = observation.revision,
               route.revision != wanted, route.failedRevision != wanted, route.load == nil else { return }
-        let contextID = ObjectIdentifier(context)
         route.isLoading = true
-        route.load = Task { @MainActor [weak self, weak context, weak route] in
+        route.load = Task { @MainActor [weak self, weak route] in
             guard let route else { return }
             defer {
                 route.load = nil
                 route.isLoading = false
             }
-            while let self, let context, let observation = route.observation,
+            while let self, let observation = route.observation,
                   let revision = observation.revision, route.revision != revision,
                   route.failedRevision != revision {
-                if let existing = self.projectionFlights[contextID]?[revision.document] {
+                if let existing = self.projectionFlights[revision.document] {
                     await existing.value
                     continue
                 }
                 let attachment = route.attachment
-                self.projectionFlights[contextID, default: [:]][revision.document] = route.load
-                defer { self.projectionFlights[contextID]?[revision.document] = nil }
-                let basis = PadProjectionBasis(
-                    document: route.binding?.document, textRevision: route.textRevision,
+                self.projectionFlights[revision.document] = route.load
+                defer { self.projectionFlights[revision.document] = nil }
+                guard let store = self.store else {
+                    self.clearProjection(route)
+                    self.invalidatePlacement(for: path)
+                    route.failedRevision = revision
+                    route.error = "The note is unavailable."
+                    return
+                }
+                let request = PadProjectionRequest(
+                    binding: route.binding,
+                    expectedDocument: revision.document,
+                    basisDocument: route.binding?.document,
+                    textRevision: route.textRevision,
                     anchors: route.anchors
                 )
-                let result: Result<PluginBoundNoteResult<PadProjectionResult>, Error>
+                let result: Result<PadProjectionResponse, Error>
                 do {
-                    result = .success(try await context.noteData.invokeNoteAction(
-                        for: path, pluginID: Self.id, actionID: "review-projection",
-                        payload: PluginBoundNoteRequest(
-                            payload: basis, binding: route.binding, expectedDocument: revision.document
-                        ),
-                        author: context.editor.currentUserName, role: "human",
-                        returning: PluginBoundNoteResult<PadProjectionResult>.self
+                    result = .success(try await store.reviewProjection(
+                        logicalPath: path,
+                        request: request,
+                        author: self.services.editor.currentUserName,
+                        role: "human"
                     ))
                 } catch {
                     result = .failure(error)
@@ -608,28 +656,28 @@ public final class PadUIPlugin:
                 }
                 guard attachment == route.attachment, route.observation === observation,
                       revision == observation.revision else { continue }
-                if case .failure(let error) = result, error is PluginNoteResultSuperseded {
+                if case .failure(let error) = result,
+                   case PadStoreError.superseded = error {
                     continue
                 }
                 guard observation.isCurrent else {
                     self.clearProjection(route)
-                    self.invalidatePlacement(for: path, context: context)
+                    self.invalidatePlacement(for: path)
                     return
                 }
                 switch result {
                 case let .success(response):
                     guard response.binding.document == revision.document else {
                         self.clearProjection(route)
-                        self.invalidatePlacement(for: path, context: context)
+                        self.invalidatePlacement(for: path)
                         return
                     }
-                    let key = ReviewKey(contextID: contextID, binding: response.binding)
-                    if let review = self.reviews[key] {
+                    if let review = self.reviews[response.binding] {
                         review.adoptUnboundDrafts(from: route.review, for: response.binding.document)
                         route.review = review
                     } else {
                         if route.binding != nil, route.binding != response.binding { route.review = PadReview() }
-                        self.reviews[key] = route.review
+                        self.reviews[response.binding] = route.review
                     }
                     if route.binding != response.binding || route.incarnation != response.incarnation {
                         route.placements = [:]
@@ -639,30 +687,37 @@ public final class PadUIPlugin:
                     route.incarnation = response.incarnation
                     let oldPlacements = Self.presentationCoordinates(route.threads)
                     let oldMarkdown = route.sourceBasis
-                    let projected = response.result
-                    route.textRevision = projected.textRevision
-                    if let markdown = projected.markdown { route.sourceBasis = PluginEditorSourceBasis(markdown: markdown) }
-                    var placements: [String: PadResolvedAnchorDTO] = [:]
-                    var anchors: [String: PadCapturedComment.Anchor] = [:]
-                    route.threads = projected.threads.compactMap { thread in
-                        guard let resolved = projected.placements[thread.id] ?? route.placements[thread.id] else {
+                    route.textRevision = response.textRevision
+                    if let markdown = response.markdown {
+                        route.sourceBasis = EditorSourceBasis(markdown: markdown)
+                    }
+                    var placements: [String: PadResolvedAnchor] = [:]
+                    var anchors: [String: PadNoteAnchor] = [:]
+                    route.threads = response.threads.compactMap { thread in
+                        guard let resolved = response.placements[thread.id] ?? route.placements[thread.id] else {
                             return nil
                         }
                         placements[thread.id] = resolved
                         anchors[thread.id] = thread.anchor
-                        return thread.resolving(at: resolved)
+                        return PadThread(
+                            id: thread.id,
+                            createdAtMs: thread.createdAtMs,
+                            resolvedAnchor: resolved,
+                            messages: thread.messages,
+                            question: thread.question
+                        )
                     }
                     route.anchors = anchors
                     route.placements = placements
                     route.revision = revision
                     route.error = nil
                     if oldPlacements != Self.presentationCoordinates(route.threads) || oldMarkdown != route.sourceBasis {
-                        self.invalidatePlacement(for: path, context: context)
+                        self.invalidatePlacement(for: path)
                     }
                 case let .failure(error):
-                    if error is PluginNoteTargetUnavailable {
+                    if case PadStoreError.unavailable = error {
                         self.clearProjection(route)
-                        self.invalidatePlacement(for: path, context: context)
+                        self.invalidatePlacement(for: path)
                     }
                     route.failedRevision = revision
                     route.error = error.localizedDescription
@@ -679,203 +734,83 @@ public final class PadUIPlugin:
         let isHighlight: Bool
     }
 
-    private static func presentationCoordinates(_ threads: [PadThreadDTO]) -> [PresentationCoordinates] {
+    private static func presentationCoordinates(_ threads: [PadThread]) -> [PresentationCoordinates] {
         threads.map { .init(id: $0.id, range: $0.placement, isQuestion: $0.question != nil, isHighlight: $0.isHighlight) }
     }
 
-    private func invalidatePlacement(for path: String, context: any PluginHostContext) {
-        context.editor.invalidateDecorations(for: path)
-        anchoredHosts[ObjectIdentifier(context)]?.invalidate(logicalPath: path)
+    private func invalidatePlacement(for path: String) {
+        services.editor.invalidateDecorations(for: path)
+        services.editor.invalidateAnchoredBlocks(for: path)
     }
 
     func createThread(
         body: String?,
         range: Range<Int>,
-        logicalPath: String,
-        context: any PluginHostContext
-    ) async -> PadCreateThreadResponseDTO? {
-        let request = PadCreateRequest(
-            utf16Start: range.lowerBound,
-            utf16End: range.upperBound,
-            body: body
-        )
-        guard let response = try? await context.noteData.invokeNoteAction(
-            for: logicalPath,
-            pluginID: pluginID,
-            actionID: "create",
-            payload: request,
-            author: context.editor.currentUserName,
-            role: "human",
-            returning: PadCreateThreadResponseDTO.self
+        logicalPath: String
+    ) async -> PadCreateThreadResult? {
+        guard let store = self.store else { return nil }
+        guard let response = try? await store.createThread(
+            logicalPath: logicalPath,
+            utf16Start: UInt32(max(0, range.lowerBound)),
+            utf16End: UInt32(max(0, range.upperBound)),
+            body: body,
+            author: services.editor.currentUserName,
+            role: "human"
         ) else {
             return nil
         }
-        _ = projection(for: logicalPath, context: context)
+        _ = projection(for: logicalPath)
         return response
     }
 
     func deleteThread(
         threadID: String,
-        logicalPath: String,
-        context: any PluginHostContext
+        logicalPath: String
     ) async -> Bool {
-        let request = PadDeleteRequest(threadID: threadID)
-        guard (try? await context.noteData.invokeNoteAction(
-            for: logicalPath,
-            pluginID: pluginID,
-            actionID: "delete",
-            payload: request,
-            author: context.editor.currentUserName,
+        guard let store = self.store else { return false }
+        guard (try? await store.deleteThread(
+            logicalPath: logicalPath,
+            threadID: threadID,
+            author: services.editor.currentUserName,
             role: "human"
         )) != nil else {
             return false
         }
-        _ = projection(for: logicalPath, context: context)
+        _ = projection(for: logicalPath)
         return true
-    }
-
-
-}
-
-// MARK: - Wire Models (matches plugins/pad/rust JSON)
-
-struct PadCreateRequest: Encodable, Sendable {
-    let utf16Start: Int
-    let utf16End: Int
-    let body: String?
-
-    enum CodingKeys: String, CodingKey {
-        case utf16Start = "utf16_start"
-        case utf16End = "utf16_end"
-        case body
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(utf16Start, forKey: .utf16Start)
-        try container.encode(utf16End, forKey: .utf16End)
-        try container.encodeIfPresent(body, forKey: .body)
-    }
-}
-
-struct PadCreateThreadResponseDTO: Decodable, Equatable, Sendable {
-    let threadID: String
-
-    enum CodingKeys: String, CodingKey {
-        case threadID = "thread_id"
-    }
-}
-
-struct PadDeleteRequest: Encodable, Sendable {
-    let threadID: String
-
-    enum CodingKeys: String, CodingKey {
-        case threadID = "thread_id"
     }
 }
 
 private struct PadInlineQuestion: View {
-    let state: PadUIPlugin.Route
-    let input: PluginAnchoredBlockInput
-    let actions: PluginBlockFocusActions
-    let context: any PluginHostContext
+    let state: PadController.Route
+    let input: AnchoredBlockInput
+    let actions: BlockFocusActions
+    let editor: any EditorService
 
     var body: some View {
         if let thread = state.threads.first(where: { $0.id == input.blockID }) {
             PadQuestionView(
-                thread: thread, review: state.review, logicalPath: input.noteLogicalPath,
-                context: context, allowsEditing: input.allowsEditing, focusActions: actions,
-                focusRequest: input.focusRequest, isBlockFocused: input.isFocused
+                thread: thread,
+                review: state.review,
+                logicalPath: input.noteLogicalPath,
+                editor: editor,
+                allowsEditing: input.allowsEditing,
+                focusActions: actions,
+                focusRequest: input.focusRequest,
+                isBlockFocused: input.isFocused
             )
         }
     }
 }
 
-private struct PadProjectionBasis: Encodable, Sendable {
-    let document: UUID?
-    let textRevision: [UInt8]?
-    let anchors: [String: PadCapturedComment.Anchor]
-
-    enum CodingKeys: String, CodingKey {
-        case document, anchors
-        case textRevision = "text_revision"
-    }
-}
-
-private struct PadProjectionResult: Decodable, Sendable {
-    let threads: [Thread]
-    let placements: [String: PadResolvedAnchorDTO]
-    let textRevision: [UInt8]?
-    let markdown: String?
-
-    enum CodingKeys: String, CodingKey {
-        case threads, placements, markdown
-        case textRevision = "text_revision"
-    }
-
-    struct Thread: Decodable, Sendable {
-        let id: String
-        let createdAtMs: Int64
-        let anchor: PadCapturedComment.Anchor
-        let messages: [PadMessageDTO]
-        let question: PadQuestionDTO?
-
-        enum CodingKeys: String, CodingKey {
-            case id, anchor, messages, question
-            case createdAtMs = "created_at_ms"
-        }
-
-        func resolving(at anchor: PadResolvedAnchorDTO) -> PadThreadDTO {
-            .init(id: id, createdAtMs: createdAtMs, resolvedAnchor: anchor, messages: messages, question: question)
-        }
-    }
-}
-
-struct PadMessageDTO: Identifiable, Codable, Hashable, Sendable {
-    let id: String
-    let role: String
-    let author: String
-    let body: String
-    let atMs: Int64
-    let answer: PadAnswerDTO?
-
-    enum CodingKeys: String, CodingKey {
-        case id, role, author, body, answer
-        case atMs = "at_ms"
-    }
-}
-
-struct PadResolvedAnchorDTO: Codable, Hashable, Sendable {
-    let status: String
-    let utf16Start: UInt32?
-    let utf16End: UInt32?
-    let exact: String
-
-    enum CodingKeys: String, CodingKey {
-        case status, exact
-        case utf16Start = "utf16_start"
-        case utf16End = "utf16_end"
-    }
-}
-
-struct PadQuestionDTO: Decodable, Hashable, Sendable {
-    struct Option: Identifiable, Decodable, Hashable, Sendable {
-        let id: String
-        let wording: String
-    }
-
-    let options: [Option]
-}
-
-struct PadThreadDTO: Identifiable, Decodable, Hashable, Sendable {
+struct PadThread: Identifiable, Hashable, Sendable {
     let id: String
     let createdAtMs: Int64
-    let resolvedAnchor: PadResolvedAnchorDTO
-    let messages: [PadMessageDTO]
+    let resolvedAnchor: PadResolvedAnchor
+    let messages: [PadMessage]
+    let question: PadQuestion?
 
-    let question: PadQuestionDTO?
-
-    var savedAnswer: PadMessageDTO? { messages.first { $0.answer != nil } }
+    var savedAnswer: PadMessage? { messages.first { $0.answer != nil } }
     var placement: Range<Int>? {
         guard resolvedAnchor.status != "orphaned",
               let start = resolvedAnchor.utf16Start,
@@ -884,10 +819,4 @@ struct PadThreadDTO: Identifiable, Decodable, Hashable, Sendable {
     }
     var isHighlight: Bool { messages.isEmpty }
     var commentPrompt: String { isHighlight ? "Comment…" : "Reply…" }
-
-    enum CodingKeys: String, CodingKey {
-        case id, messages, question
-        case createdAtMs = "created_at_ms"
-        case resolvedAnchor = "resolved_anchor"
-    }
 }

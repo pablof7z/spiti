@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 struct MosaicoSessionNoteBinding: Equatable {
     let logicalPath: String
@@ -8,15 +8,12 @@ struct MosaicoSessionNoteBinding: Equatable {
 
 @MainActor
 final class MosaicoSessionPropertiesFeed {
-    private static let pluginID = "mosaico"
-    private static let streamID = "session_roster"
-
     private struct Registration {
-        weak var context: (any PluginHostContext)?
+        weak var runtime: MosaicoRuntime?
         var bindingsByLogicalPath: [String: String]
         var settingsRevision: Int
-        var sink: PluginMetadataSink
-        var publishedFieldsByLogicalPath: [String: [PluginNoteMetadataField]]
+        var sink: MetadataSink
+        var publishedFieldsByLogicalPath: [String: [NoteMetadataField]]
         var latestSessions: [String: MosaicoSessionPropertyState]
 
         var sortedHandles: [String] {
@@ -32,16 +29,6 @@ final class MosaicoSessionPropertiesFeed {
         }
     }
 
-    private struct SessionPropertiesDeltaRequest: Encodable, Sendable {
-        let handles: [String]
-        let sinceRevision: UInt64
-
-        enum CodingKeys: String, CodingKey {
-            case handles
-            case sinceRevision = "since_revision"
-        }
-    }
-
     private var registration: Registration?
     private var generation: UInt64 = 0
     private var streamTask: Task<Void, Never>?
@@ -52,15 +39,15 @@ final class MosaicoSessionPropertiesFeed {
     func update(
         bindings: [MosaicoSessionNoteBinding],
         settingsRevision: Int,
-        context: any PluginHostContext,
-        sink: PluginMetadataSink
+        runtime: MosaicoRuntime,
+        sink: MetadataSink
     ) {
         let nextMap = Dictionary(
             bindings.map { ($0.logicalPath, $0.handle) },
             uniquingKeysWith: { first, _ in first }
         )
         if var current = registration,
-           current.context.map({ ($0 as AnyObject) === (context as AnyObject) }) == true,
+           current.runtime === runtime,
            current.bindingsByLogicalPath == nextMap,
            current.settingsRevision == settingsRevision {
             current.sink = sink
@@ -74,8 +61,8 @@ final class MosaicoSessionPropertiesFeed {
         let nextHandles = Array(Set(nextMap.values)).sorted()
         let handlesChanged = previousHandles != nextHandles
 
-        var retained: [String: [PluginNoteMetadataField]] = [:]
-        var upserts: [String: [PluginNoteMetadataField]] = [:]
+        var retained: [String: [NoteMetadataField]] = [:]
+        var upserts: [String: [NoteMetadataField]] = [:]
         var removals = Set<String>()
 
         let previousPublished = previous?.publishedFieldsByLogicalPath ?? [:]
@@ -102,12 +89,12 @@ final class MosaicoSessionPropertiesFeed {
         }
 
         let needsRestart = previous == nil
-            || previous?.context.map({ ($0 as AnyObject) === (context as AnyObject) }) != true
+            || previous?.runtime !== runtime
             || settingsChanged
             || handlesChanged
 
         registration = Registration(
-            context: context,
+            runtime: runtime,
             bindingsByLogicalPath: nextMap,
             settingsRevision: settingsRevision,
             sink: sink,
@@ -124,13 +111,12 @@ final class MosaicoSessionPropertiesFeed {
         upserts: [String: String],
         removals: Set<String>,
         settingsRevision: Int,
-        context: any PluginHostContext,
-        sink: PluginMetadataSink
+        runtime: MosaicoRuntime,
+        sink: MetadataSink
     ) {
-        guard var current = registration,
-              current.context.map({ ($0 as AnyObject) === (context as AnyObject) }) == true else {
+        guard var current = registration, current.runtime === runtime else {
             let bindings = upserts.map { MosaicoSessionNoteBinding(logicalPath: $0.key, handle: $0.value) }
-            update(bindings: bindings, settingsRevision: settingsRevision, context: context, sink: sink)
+            update(bindings: bindings, settingsRevision: settingsRevision, runtime: runtime, sink: sink)
             return
         }
 
@@ -139,7 +125,7 @@ final class MosaicoSessionPropertiesFeed {
         current.sink = sink
         current.settingsRevision = settingsRevision
 
-        var metadataUpserts: [String: [PluginNoteMetadataField]] = [:]
+        var metadataUpserts: [String: [NoteMetadataField]] = [:]
         var metadataRemovals = Set<String>()
 
         for path in removals where upserts[path] == nil {
@@ -183,14 +169,14 @@ final class MosaicoSessionPropertiesFeed {
 
     func handleLocalConfigChanged(
         settingsRevision: Int,
-        context: any PluginHostContext,
-        sink: PluginMetadataSink
+        runtime: MosaicoRuntime,
+        sink: MetadataSink
     ) {
         guard let current = registration else { return }
         update(
             bindings: current.sortedBindings,
             settingsRevision: settingsRevision,
-            context: context,
+            runtime: runtime,
             sink: sink
         )
     }
@@ -251,30 +237,27 @@ final class MosaicoSessionPropertiesFeed {
         }
 
         while !Task.isCancelled, generation == activeGeneration {
-            guard let context = registration?.context else { return }
+            guard let runtime = registration?.runtime, let client = runtime.client else { return }
             do {
-                let initial = try await fetchDelta(
-                    context: context,
+                let initial = try await client.sessionPropertiesDelta(
                     handles: handles,
-                    sinceRevision: appliedRevision
+                    sinceRevision: appliedRevision,
+                    relay: nil
                 )
                 guard !Task.isCancelled, generation == activeGeneration else { return }
                 apply(initial)
 
-                let stream = context.subscribePluginStream(
-                    pluginID: Self.pluginID,
-                    streamID: Self.streamID
-                )
+                let stream = client.subscribeRoster()
                 for try await nextRev in stream {
                     guard !Task.isCancelled, generation == activeGeneration else { return }
-                    guard let liveContext = registration?.context else { return }
+                    guard let liveClient = registration?.runtime?.client else { return }
                     if nextRev == appliedRevision {
                         continue
                     }
-                    let delta = try await fetchDelta(
-                        context: liveContext,
+                    let delta = try await liveClient.sessionPropertiesDelta(
                         handles: handles,
-                        sinceRevision: appliedRevision
+                        sinceRevision: appliedRevision,
+                        relay: nil
                     )
                     guard !Task.isCancelled, generation == activeGeneration else { return }
                     apply(delta)
@@ -288,23 +271,10 @@ final class MosaicoSessionPropertiesFeed {
         }
     }
 
-    private func fetchDelta(
-        context: any PluginHostContext,
-        handles: [String],
-        sinceRevision: UInt64
-    ) async throws -> MosaicoSessionPropertiesDelta {
-        try await context.queryPlugin(
-            pluginID: Self.pluginID,
-            queryID: "session_properties_delta",
-            params: SessionPropertiesDeltaRequest(handles: handles, sinceRevision: sinceRevision),
-            as: MosaicoSessionPropertiesDelta.self
-        )
-    }
-
     private func publishFull(sessions: [String: MosaicoSessionPropertyState]) {
         guard var current = registration else { return }
         current.latestSessions = sessions
-        let fields = MosaicoUIPlugin.metadataFieldsByLogicalPath(
+        let fields = MosaicoModule.metadataFieldsByLogicalPath(
             bindings: current.sortedBindings.map { ($0.logicalPath, $0.handle) },
             sessions: sessions
         )
@@ -319,7 +289,7 @@ final class MosaicoSessionPropertiesFeed {
     ) {
         guard var current = registration else { return }
         current.latestSessions = sessions
-        var upserts: [String: [PluginNoteMetadataField]] = [:]
+        var upserts: [String: [NoteMetadataField]] = [:]
         var removals = Set<String>()
 
         for (logicalPath, handle) in current.bindingsByLogicalPath where changedHandles.contains(handle) {
@@ -341,16 +311,16 @@ final class MosaicoSessionPropertiesFeed {
     private static func fieldsForBinding(
         handle: String,
         sessions: [String: MosaicoSessionPropertyState]
-    ) -> [PluginNoteMetadataField]? {
-        let normalized = MosaicoUIPlugin.normalizeAgentHandle(handle)
+    ) -> [NoteMetadataField]? {
+        let normalized = MosaicoModule.normalizeAgentHandle(handle)
         guard let state = sessions[normalized],
               state.complete,
               let hasUnanswered = state.unansweredQuestions else {
             return nil
         }
         return [
-            PluginNoteMetadataField(
-                key: MosaicoUIPlugin.unansweredQuestionsPropertyKey,
+            NoteMetadataField(
+                key: MosaicoModule.unansweredQuestionsPropertyKey,
                 label: "Unanswered Questions",
                 value: hasUnanswered ? "true" : "false"
             )

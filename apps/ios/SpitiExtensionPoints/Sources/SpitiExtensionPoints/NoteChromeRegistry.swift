@@ -6,12 +6,14 @@ public struct AppSettingsEntry: Identifiable {
     public let id: String
     public let title: String
     public let systemImage: String
+    public let badgeTint: Color?
     public let content: AnyView
 
-    public init(id: String, title: String, systemImage: String, content: AnyView) {
+    public init(id: String, title: String, systemImage: String, badgeTint: Color? = nil, content: AnyView) {
         self.id = id
         self.title = title
         self.systemImage = systemImage
+        self.badgeTint = badgeTint
         self.content = content
     }
 }
@@ -41,11 +43,13 @@ public struct PathOverflowAction: Identifiable {
 public struct PathSettingsSection: Identifiable {
     public let id: String
     public let title: String
+    public let systemImage: String?
     public let content: AnyView
 
-    public init(id: String, title: String, content: AnyView) {
+    public init(id: String, title: String, systemImage: String? = nil, content: AnyView) {
         self.id = id
         self.title = title
+        self.systemImage = systemImage
         self.content = content
     }
 }
@@ -145,22 +149,31 @@ public struct ComputedPropertyDescriptor: Identifiable, Equatable, Hashable, Sen
 }
 
 public enum ComputedMetadataEvent: Equatable, Sendable {
-    case attached
-    case bindingsChanged
+    case activated(bindingsByKey: [String: [String: String]])
+    case bindingsChanged(propertyKey: String, upserts: [String: String], removals: Set<String>)
     case localConfigChanged
-    case shutdown
+    case deactivated
+}
+
+public enum MetadataSinkUpdate: Equatable, Sendable {
+    case replace([String: [NoteMetadataField]])
+    case patch(upserts: [String: [NoteMetadataField]], removals: Set<String>)
 }
 
 @MainActor
 public struct MetadataSink {
-    private let emit: @MainActor (_ logicalPath: String, _ values: [String: CommandValue]) -> Void
+    private let emit: @MainActor (MetadataSinkUpdate) -> Void
 
-    public init(emit: @escaping @MainActor (_ logicalPath: String, _ values: [String: CommandValue]) -> Void) {
+    public init(emit: @escaping @MainActor (MetadataSinkUpdate) -> Void) {
         self.emit = emit
     }
 
-    public func publish(logicalPath: String, values: [String: CommandValue]) {
-        emit(logicalPath, values)
+    public func replaceMetadata(byLogicalPath: [String: [NoteMetadataField]]) {
+        emit(.replace(byLogicalPath))
+    }
+
+    public func patchMetadata(upserts: [String: [NoteMetadataField]], removals: Set<String>) {
+        emit(.patch(upserts: upserts, removals: removals))
     }
 }
 
@@ -308,8 +321,26 @@ public final class ChromeRegistry {
         ))
     }
 
+    public struct ComputedPropertyProvider {
+        public let moduleID: String
+        public let descriptors: [ComputedPropertyDescriptor]
+        public let observedKeys: Set<String>
+        public let onEvent: @MainActor (ComputedMetadataEvent, MetadataSink) -> Void
+    }
+
     public var computedPropertyDescriptors: [ComputedPropertyDescriptor] {
         computedPropertyRegistrations.flatMap(\.descriptors)
+    }
+
+    public var computedPropertyProviders: [ComputedPropertyProvider] {
+        computedPropertyRegistrations.map {
+            ComputedPropertyProvider(
+                moduleID: $0.moduleID,
+                descriptors: $0.descriptors,
+                observedKeys: $0.observedKeys,
+                onEvent: $0.onEvent
+            )
+        }
     }
 
     public func dispatchComputedMetadataEvent(_ event: ComputedMetadataEvent, sink: MetadataSink) {

@@ -3137,6 +3137,7 @@ dependencies = [
  "secp256k1",
  "serde",
  "serde_json",
+ "spiti-extension-core",
  "spiti-plugin-api",
  "spiti-plugin-mosaico",
  "spiti-plugin-pad",
@@ -4532,6 +4533,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "spiti-extension-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "spiti-host"
 version = "0.1.0"
 dependencies = [
@@ -4586,6 +4596,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
+ "spiti-extension-core",
  "spiti-plugin-api",
  "tempfile",
  "tokio",
@@ -4597,6 +4608,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "spiti-extension-core",
  "spiti-plugin-api",
  "uuid",
 ]

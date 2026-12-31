@@ -274,10 +274,9 @@ public struct PluginMountBinding: Identifiable, Hashable, Sendable {
     public let pluginID: String
     public let mountPath: String?
     public let pattern: String?
-    private let optionsJSON: String
+    public let optionsJSON: String
     public let sourceToken: String?
 
-    @_spi(SpitiHostTransport)
     public init(
         id: String,
         pluginID: String,

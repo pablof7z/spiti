@@ -22,11 +22,12 @@ extension SpitiPluginHost {
     func editorAccessories(
         logicalPath: String, origin: PluginEditorOrigin, surface: PluginEditorAccessorySurface
     ) -> [AnyView] {
-        registeredUIPlugins.compactMap { plugin in
-            (plugin as? any PluginEditorAccessoryProviding)?.editorAccessory(
-                logicalPath: logicalPath, origin: origin, surface: surface, context: self
-            )
-        }
+        extensionHostAdapter.editorAccessories(logicalPath: logicalPath, origin: origin, surface: surface)
+            + registeredUIPlugins.compactMap { plugin in
+                (plugin as? any PluginEditorAccessoryProviding)?.editorAccessory(
+                    logicalPath: logicalPath, origin: origin, surface: surface, context: self
+                )
+            }
     }
 
     func makeAnchoredBlockHost(for pluginID: String) -> PluginAnchoredBlockHost {
@@ -55,7 +56,7 @@ extension SpitiPluginHost {
             blockHostRevision: { self.blockHostRevision },
             storeID: { self.hostStore.map(ObjectIdentifier.init) },
             compute: {
-                var result: [HostAnchoredBlock] = []
+                var result: [HostAnchoredBlock] = self.extensionHostAdapter.anchoredBlocks(for: logicalPath)
                 for plugin in self.registeredUIPlugins {
                     guard let provider = plugin as? any PluginAnchoredBlockProviding else { continue }
                     for block in provider.anchoredBlocks(for: logicalPath, context: self) {
@@ -75,6 +76,13 @@ extension SpitiPluginHost {
         input: PluginAnchoredBlockInput,
         actions: PluginBlockFocusActions
     ) -> AnyView? {
+        if let view = extensionHostAdapter.makeAnchoredBlockView(
+            moduleID: pluginID,
+            input: input,
+            actions: actions
+        ) {
+            return view
+        }
         guard let plugin = registeredUIPlugins.first(where: { $0.pluginID == pluginID }),
               let provider = plugin as? any PluginAnchoredBlockProviding else {
             return nil

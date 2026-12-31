@@ -1,13 +1,13 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Native `List` container index view for `mosaico.channels_index` and `mosaico.sessions_index`.
 public struct MosaicoIndexListView: View {
     public let logicalPath: String
     public let title: String
-    public let context: any PluginHostContext
-    @Environment(\.pluginNavigation) private var pluginNavigation
-    @State private var nodes: [PluginVirtualNode]?
+    public let runtime: MosaicoRuntime
+    @Environment(\.extensionNavigation) private var extensionNavigation
+    @State private var nodes: [VirtualNode]?
     @State private var errorMessage: String?
     @State private var isLoading: Bool
     @State private var loadedPath: String?
@@ -15,13 +15,13 @@ public struct MosaicoIndexListView: View {
     public init(
         logicalPath: String,
         title: String,
-        context: any PluginHostContext,
-        initialNodes: [PluginVirtualNode]? = nil,
+        runtime: MosaicoRuntime,
+        initialNodes: [VirtualNode]? = nil,
         initialError: String? = nil
     ) {
         self.logicalPath = logicalPath
         self.title = title
-        self.context = context
+        self.runtime = runtime
         _nodes = State(initialValue: initialNodes)
         _errorMessage = State(initialValue: initialError)
         _isLoading = State(initialValue: initialNodes == nil && initialError == nil)
@@ -35,7 +35,7 @@ public struct MosaicoIndexListView: View {
                     Section(title) {
                         ForEach(nodes) { node in
                             Button {
-                                pluginNavigation.openPath(node.logicalPath)
+                                extensionNavigation.openPath(node.logicalPath, disposition: nil)
                             } label: {
                                 LabeledContent(node.title, value: node.badgeText ?? "")
                             }
@@ -68,7 +68,7 @@ public struct MosaicoIndexListView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let page = try await context.listVirtualChildren(at: logicalPath, cursor: nil, limit: 100)
+            let page = try await runtime.services.workspace.listVirtualChildren(at: logicalPath, cursor: nil, limit: 100)
             nodes = page.nodes
             errorMessage = nil
         } catch {

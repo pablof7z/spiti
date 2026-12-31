@@ -1088,6 +1088,242 @@ fn prepare_delete(snapshot: &dyn PluginNoteSnapshot, id: &str) -> (PluginNotePat
     )
 }
 
+fn map_plugin_error(error: PluginError) -> spiti_extension_core::ExtensionError {
+    match error {
+        PluginError::NotFound(detail) => spiti_extension_core::ExtensionError::NotFound(detail),
+        PluginError::CapabilityDenied(detail) => {
+            spiti_extension_core::ExtensionError::CapabilityDenied(detail)
+        }
+        PluginError::InvalidConfig(detail) => {
+            spiti_extension_core::ExtensionError::InvalidConfig(detail)
+        }
+        PluginError::InvalidAction(detail) => {
+            spiti_extension_core::ExtensionError::InvalidInput(detail)
+        }
+        PluginError::ProviderFailure(detail) => {
+            spiti_extension_core::ExtensionError::ProviderFailure(detail)
+        }
+    }
+}
+
+fn map_extension_error(error: spiti_extension_core::ExtensionError) -> PluginError {
+    match error {
+        spiti_extension_core::ExtensionError::NotFound(detail) => PluginError::NotFound(detail),
+        spiti_extension_core::ExtensionError::CapabilityDenied(detail) => {
+            PluginError::CapabilityDenied(detail)
+        }
+        spiti_extension_core::ExtensionError::InvalidConfig(detail) => {
+            PluginError::InvalidConfig(detail)
+        }
+        spiti_extension_core::ExtensionError::InvalidInput(detail) => {
+            PluginError::InvalidAction(detail)
+        }
+        spiti_extension_core::ExtensionError::ProviderFailure(detail) => {
+            PluginError::ProviderFailure(detail)
+        }
+    }
+}
+
+struct SidecarNoteStoreAdapter<'a> {
+    logical_path: String,
+    inner: std::sync::Mutex<&'a mut dyn spiti_extension_core::NoteSidecarStore>,
+}
+
+impl PluginNoteStore for SidecarNoteStoreAdapter<'_> {
+    fn note_logical_path(&self) -> &str {
+        &self.logical_path
+    }
+
+    fn read_entries(&self, plugin_id: &str) -> Result<Vec<PluginNoteEntry>, PluginError> {
+        let store = self
+            .inner
+            .lock()
+            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
+        let entries = store.list(plugin_id).map_err(map_extension_error)?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| PluginNoteEntry {
+                key: entry.key,
+                value_json: entry.value_json,
+            })
+            .collect())
+    }
+
+    fn read_entry(&self, plugin_id: &str, key: &str) -> Result<Option<String>, PluginError> {
+        let store = self
+            .inner
+            .lock()
+            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
+        store.get(plugin_id, key).map_err(map_extension_error)
+    }
+
+    fn upsert_entries(
+        &self,
+        plugin_id: &str,
+        entries: &[PluginNoteEntry],
+    ) -> Result<(), PluginError> {
+        let mut store = self
+            .inner
+            .lock()
+            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
+        for entry in entries {
+            store
+                .upsert(plugin_id, &entry.key, &entry.value_json)
+                .map_err(map_extension_error)?;
+        }
+        Ok(())
+    }
+
+    fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, PluginError> {
+        let mut store = self
+            .inner
+            .lock()
+            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
+        let existed = store
+            .get(plugin_id, key)
+            .map_err(map_extension_error)?
+            .is_some();
+        store.delete(plugin_id, key).map_err(map_extension_error)?;
+        Ok(existed)
+    }
+
+    fn create_text_anchor(
+        &self,
+        utf16_start: u32,
+        utf16_end: u32,
+    ) -> Result<TextAnchor, PluginError> {
+        let store = self
+            .inner
+            .lock()
+            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
+        let anchor = store
+            .create_anchor(utf16_start, utf16_end)
+            .map_err(map_extension_error)?;
+        Ok(TextAnchor {
+            start_cursor: anchor.start_cursor,
+            end_cursor: anchor.end_cursor,
+            exact: anchor.exact,
+            prefix: anchor.prefix,
+            suffix: anchor.suffix,
+            hint_utf16_start: anchor.hint_utf16_start,
+        })
+    }
+
+    fn resolve_text_anchors(
+        &self,
+        anchors: &[TextAnchor],
+    ) -> Result<Vec<ResolvedTextAnchor>, PluginError> {
+        let store = self
+            .inner
+            .lock()
+            .map_err(|_| PluginError::ProviderFailure("sidecar store lock poisoned".into()))?;
+        let mut out = Vec::with_capacity(anchors.len());
+        for anchor in anchors {
+            let core_anchor = spiti_extension_core::TextAnchor {
+                start_cursor: anchor.start_cursor.clone(),
+                end_cursor: anchor.end_cursor.clone(),
+                exact: anchor.exact.clone(),
+                prefix: anchor.prefix.clone(),
+                suffix: anchor.suffix.clone(),
+                hint_utf16_start: anchor.hint_utf16_start,
+            };
+            let resolved = store
+                .resolve_anchor(&core_anchor)
+                .map_err(map_extension_error)?;
+            out.push(ResolvedTextAnchor {
+                status: match resolved.status {
+                    spiti_extension_core::AnchorStatus::Exact => {
+                        spiti_plugin_api::ResolvedAnchorStatus::Resolved
+                    }
+                    spiti_extension_core::AnchorStatus::Fuzzy => {
+                        spiti_plugin_api::ResolvedAnchorStatus::Fallback
+                    }
+                    spiti_extension_core::AnchorStatus::Orphaned => {
+                        spiti_plugin_api::ResolvedAnchorStatus::Orphaned
+                    }
+                },
+                utf16_start: resolved.utf16_start,
+                utf16_end: resolved.utf16_end,
+                exact: resolved.exact,
+            });
+        }
+        Ok(out)
+    }
+}
+
+impl spiti_extension_core::HeadlessCommandHandler for PadPlugin {
+    fn descriptors(&self) -> Vec<spiti_extension_core::CommandDescriptor> {
+        self.note_action_descriptors()
+            .into_iter()
+            .map(|desc| spiti_extension_core::CommandDescriptor {
+                id: format!("plugin.{PAD_PLUGIN_ID}.{}", desc.action_id),
+                title: desc.title,
+                description: desc.description,
+                scope: match desc.scope {
+                    CommandScope::App => spiti_extension_core::CommandScope::App,
+                    CommandScope::Window => spiti_extension_core::CommandScope::Window,
+                    CommandScope::Path => spiti_extension_core::CommandScope::Path,
+                },
+                execution_mode: match desc.execution_mode {
+                    CommandExecutionMode::Headless => {
+                        spiti_extension_core::CommandExecutionMode::Headless
+                    }
+                    CommandExecutionMode::Ui => spiti_extension_core::CommandExecutionMode::Ui,
+                },
+                input_schema: desc.input_schema,
+                produces_output: desc.produces_output,
+                output_fields: desc
+                    .output_fields
+                    .into_iter()
+                    .map(|field| spiti_extension_core::CommandOutputField {
+                        id: field.id,
+                        label: field.label,
+                        semantic_type: field.semantic_type,
+                        may_be_missing: field.may_be_missing,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn execute(
+        &self,
+        command_id: &str,
+        ctx: &spiti_extension_core::HeadlessCommandContext,
+        store: Option<&mut dyn spiti_extension_core::NoteSidecarStore>,
+        args: &BTreeMap<String, spiti_extension_core::CommandValue>,
+    ) -> Result<spiti_extension_core::CommandValue, spiti_extension_core::ExtensionError> {
+        let store = store.ok_or_else(|| {
+            spiti_extension_core::ExtensionError::InvalidInput(
+                "pad headless commands require a note sidecar store".into(),
+            )
+        })?;
+        let action_id = command_id
+            .strip_prefix("plugin.pad.")
+            .or_else(|| command_id.strip_prefix("pad."))
+            .unwrap_or(command_id);
+        let payload = serde_json::to_value(args)
+            .map_err(|e| spiti_extension_core::ExtensionError::InvalidInput(e.to_string()))?;
+        let note_ctx = PluginNoteActionContext {
+            group_id: ctx.group_id.clone(),
+            logical_path: ctx.logical_path.clone().unwrap_or_default(),
+            author: ctx.author.clone(),
+            role: ctx.role.clone(),
+            group_settings: None,
+            invocation_context: None,
+        };
+        let adapter = SidecarNoteStoreAdapter {
+            logical_path: note_ctx.logical_path.clone(),
+            inner: std::sync::Mutex::new(store),
+        };
+        let result = self
+            .invoke_note_action(&note_ctx, &adapter, action_id, &payload)
+            .map_err(map_plugin_error)?;
+        serde_json::from_value(result)
+            .map_err(|e| spiti_extension_core::ExtensionError::ProviderFailure(e.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

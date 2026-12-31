@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 public enum MosaicoQuestionKind: String, Hashable, Codable, Sendable {
     case singleChoice = "single_choice"
@@ -485,7 +485,7 @@ public struct MosaicoMountOptions: Hashable, Codable, Sendable {
     }
 }
 
-enum MosaicoMountFilter: String, CaseIterable, Sendable {
+public enum MosaicoMountFilter: String, CaseIterable, Sendable {
     case includeWorkspaces = "include_workspaces"
     case excludeWorkspaces = "exclude_workspaces"
     case includeChannels = "include_channels"
@@ -510,9 +510,14 @@ enum MosaicoMountFilter: String, CaseIterable, Sendable {
     }
 }
 
-struct MosaicoMountFilterEdit: Sendable {
-    let filter: MosaicoMountFilter
-    let value: String?
+public struct MosaicoMountFilterEdit: Equatable, Hashable, Sendable {
+    public let filter: MosaicoMountFilter
+    public let value: String?
+
+    public init(filter: MosaicoMountFilter, value: String?) {
+        self.filter = filter
+        self.value = value
+    }
 }
 
 public struct MosaicoPickerItem: Identifiable, Hashable, Codable, Sendable {

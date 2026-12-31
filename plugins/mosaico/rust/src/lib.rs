@@ -875,6 +875,504 @@ impl SpitiRustPlugin for MosaicoPlugin {
     }
 }
 
+fn map_plugin_error(error: PluginError) -> spiti_extension_core::ExtensionError {
+    match error {
+        PluginError::NotFound(detail) => spiti_extension_core::ExtensionError::NotFound(detail),
+        PluginError::CapabilityDenied(detail) => {
+            spiti_extension_core::ExtensionError::CapabilityDenied(detail)
+        }
+        PluginError::InvalidConfig(detail) => {
+            spiti_extension_core::ExtensionError::InvalidConfig(detail)
+        }
+        PluginError::InvalidAction(detail) => {
+            spiti_extension_core::ExtensionError::InvalidInput(detail)
+        }
+        PluginError::ProviderFailure(detail) => {
+            spiti_extension_core::ExtensionError::ProviderFailure(detail)
+        }
+    }
+}
+
+impl MosaicoPlugin {
+    pub fn update_local_config_typed(
+        &self,
+        relay: Option<String>,
+        nsec: Option<String>,
+    ) -> Result<(), spiti_extension_core::ExtensionError> {
+        let normalized = MosaicoLocalConfig { relay, nsec }.normalized();
+        if let Some(relay) = normalized.relay.as_deref() {
+            fava_primitives::RelayUrl::parse(relay).map_err(|e| {
+                spiti_extension_core::ExtensionError::InvalidConfig(format!(
+                    "Invalid Mosaico relay URL `{relay}`: {e}"
+                ))
+            })?;
+        }
+        if let Some(nsec) = normalized.nsec.as_deref() {
+            crate::signer::parse_local_signer(nsec).map_err(map_plugin_error)?;
+        }
+        self.provider.update_local_config(normalized);
+        Ok(())
+    }
+
+    pub fn load_catalog_typed(
+        &self,
+        relay: Option<&str>,
+    ) -> Result<crate::provider::MosaicoCatalogDto, spiti_extension_core::ExtensionError> {
+        let relay_override = relay.map(str::trim).filter(|s| !s.is_empty());
+        self.provider
+            .load_catalog(relay_override)
+            .map_err(map_plugin_error)
+    }
+
+    pub fn read_direct_channel_typed(
+        &self,
+        channel: &str,
+        relay: Option<&str>,
+    ) -> Result<
+        (crate::provider::MosaicoChannelPayloadDto, String),
+        spiti_extension_core::ExtensionError,
+    > {
+        self.provider
+            .read_direct_channel(channel, relay)
+            .map_err(map_plugin_error)
+    }
+
+    pub fn read_direct_channel_delta_typed(
+        &self,
+        channel: &str,
+        relay: Option<&str>,
+        since_created_at: u64,
+    ) -> Result<
+        (crate::provider::MosaicoChannelPayloadDto, String),
+        spiti_extension_core::ExtensionError,
+    > {
+        self.provider
+            .read_direct_channel_delta(channel, relay, since_created_at)
+            .map_err(map_plugin_error)
+    }
+
+    pub fn session_properties_delta_typed(
+        &self,
+        handles: &[String],
+        since_revision: u64,
+        relay: Option<&str>,
+    ) -> crate::roster::MosaicoSessionPropertiesDeltaDto {
+        let relay = relay.map(str::trim).filter(|s| !s.is_empty());
+        self.provider
+            .session_properties_delta(handles, since_revision, relay)
+    }
+
+    pub fn actions_projection_delta_typed(
+        &self,
+        since_revision: u64,
+    ) -> Result<crate::actions::MosaicoActionProjectionDeltaDto, spiti_extension_core::ExtensionError>
+    {
+        Ok(self
+            .action_projection
+            .lock()
+            .map_err(|_| {
+                spiti_extension_core::ExtensionError::ProviderFailure(
+                    "action projection lock poisoned".into(),
+                )
+            })?
+            .delta(since_revision))
+    }
+
+    pub fn inspect_invoked_action_typed(
+        &self,
+        action_id: &str,
+        has_selection: bool,
+    ) -> Result<crate::actions::ActionInspection, spiti_extension_core::ExtensionError> {
+        let action = self
+            .action_projection
+            .lock()
+            .map_err(|_| {
+                spiti_extension_core::ExtensionError::ProviderFailure(
+                    "action projection lock poisoned".into(),
+                )
+            })?
+            .resolve_action(action_id)
+            .ok_or_else(|| spiti_extension_core::ExtensionError::NotFound(action_id.to_string()))?;
+        crate::actions::inspect_invoked_action(action, has_selection).map_err(map_plugin_error)
+    }
+
+    pub fn preview_action_typed(
+        &self,
+        prompt: &str,
+        path: &str,
+        group: &str,
+        selection: Option<String>,
+        selection_offset: Option<usize>,
+        inputs: BTreeMap<String, String>,
+    ) -> Result<String, spiti_extension_core::ExtensionError> {
+        let ctx = crate::actions::ActionRenderContext {
+            path: path.to_string(),
+            group: group.to_string(),
+            selection: selection.clone(),
+            selection_offset,
+            invocation_context: Some(spiti_plugin_api::CommandInvocationContext::Editor {
+                selection,
+                cursor_offset: selection_offset,
+            }),
+            inputs,
+        };
+        crate::actions::render_action_prompt(prompt, &ctx).map_err(map_plugin_error)
+    }
+
+    pub fn open_session_roster_stream(&self) -> Box<dyn PluginRevisionStream> {
+        Box::new(SessionRosterStream {
+            rx: self.provider.subscribe_roster(),
+        })
+    }
+
+    pub fn open_direct_channel_stream(
+        &self,
+        channel: &str,
+        relay: Option<&str>,
+    ) -> Result<Box<dyn PluginRevisionStream>, spiti_extension_core::ExtensionError> {
+        let relay = relay.map(str::trim).filter(|s| !s.is_empty());
+        self.provider
+            .open_direct_channel_stream(channel, relay)
+            .map_err(map_plugin_error)
+    }
+
+    pub fn invoke_direct_channel_typed(
+        &self,
+        action_id: &str,
+        params_json: &str,
+    ) -> Result<spiti_plugin_api::ProviderActionResult, spiti_extension_core::ExtensionError> {
+        self.provider
+            .invoke_direct_channel(action_id, params_json)
+            .map_err(map_plugin_error)
+    }
+
+    pub fn edit_mount_filters_json(
+        &self,
+        params_json: &str,
+    ) -> Result<Vec<u8>, spiti_extension_core::ExtensionError> {
+        crate::mount_filters::edit_mount_filters(params_json).map_err(map_plugin_error)
+    }
+}
+
+static MOSAICO_PROPERTY_DESCRIPTORS: &[spiti_extension_core::SidecarPropertyDescriptor] = &[
+    spiti_extension_core::SidecarPropertyDescriptor {
+        key: MOSAICO_ENABLED_PROP,
+        label: "Mosaico",
+        property_type: spiti_extension_core::PropertyType::Boolean,
+        live_only: false,
+    },
+    spiti_extension_core::SidecarPropertyDescriptor {
+        key: MOSAICO_AGENT_PROP,
+        label: "Mosaico Agent",
+        property_type: spiti_extension_core::PropertyType::Text,
+        live_only: false,
+    },
+    spiti_extension_core::SidecarPropertyDescriptor {
+        key: "mosaico:unanswered-questions",
+        label: "Unanswered Questions",
+        property_type: spiti_extension_core::PropertyType::Boolean,
+        live_only: true,
+    },
+];
+
+impl spiti_extension_core::SidecarPropertyExtractor for MosaicoPlugin {
+    fn module_id(&self) -> &'static str {
+        "mosaico"
+    }
+
+    fn property_descriptors(&self) -> &'static [spiti_extension_core::SidecarPropertyDescriptor] {
+        MOSAICO_PROPERTY_DESCRIPTORS
+    }
+
+    fn extract_properties(
+        &self,
+        sidecar: &spiti_extension_core::SidecarSnapshot,
+    ) -> Vec<(String, String)> {
+        let entries: Vec<PluginNoteEntry> = sidecar
+            .entries
+            .iter()
+            .map(|e| PluginNoteEntry {
+                key: e.key.clone(),
+                value_json: e.value_json.clone(),
+            })
+            .collect();
+        self.extract_note_properties(&entries)
+    }
+
+    fn set_property(
+        &self,
+        store: &mut dyn spiti_extension_core::NoteSidecarStore,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<(), spiti_extension_core::ExtensionError> {
+        let normalized = key.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            MOSAICO_ENABLED_PROP => {
+                let enabled = match value {
+                    None => false,
+                    Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+                        "" | "false" | "0" | "no" => false,
+                        "true" | "1" | "yes" => true,
+                        other => {
+                            return Err(spiti_extension_core::ExtensionError::InvalidInput(
+                                format!(
+                                    "invalid boolean value `{other}` for `{MOSAICO_ENABLED_PROP}`"
+                                ),
+                            ));
+                        }
+                    },
+                };
+                if enabled {
+                    store.upsert("mosaico", MOSAICO_ENABLED_ENTRY_KEY, "true")?;
+                } else {
+                    store.delete("mosaico", MOSAICO_ENABLED_ENTRY_KEY)?;
+                }
+                Ok(())
+            }
+            MOSAICO_AGENT_PROP => {
+                let handle = match value {
+                    None => None,
+                    Some(raw) => normalize_agent_handle(raw).map_err(map_plugin_error)?,
+                };
+                if let Some(handle) = handle {
+                    let encoded = serde_json::to_string(&handle).map_err(|e| {
+                        spiti_extension_core::ExtensionError::ProviderFailure(e.to_string())
+                    })?;
+                    store.upsert("mosaico", MOSAICO_AGENT_ENTRY_KEY, &encoded)?;
+                } else {
+                    store.delete("mosaico", MOSAICO_AGENT_ENTRY_KEY)?;
+                }
+                Ok(())
+            }
+            other => Err(spiti_extension_core::ExtensionError::NotFound(format!(
+                "unsupported Mosaico property: {other}"
+            ))),
+        }
+    }
+}
+
+impl spiti_extension_core::VirtualMountProvider for MosaicoPlugin {
+    fn module_id(&self) -> &'static str {
+        "mosaico"
+    }
+
+    fn list_children(
+        &self,
+        ctx: &spiti_extension_core::MountContext,
+        rel_path: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<spiti_extension_core::VirtualPage, spiti_extension_core::ExtensionError> {
+        let options = JsonObject::from_json_str(&ctx.options_json).map_err(map_plugin_error)?;
+        let provider_ctx = spiti_plugin_api::ProviderContext {
+            group_id: ctx.group_id.clone(),
+            mount_id: ctx.mount_id.clone(),
+            options,
+        };
+        let page = self
+            .provider
+            .list_children(&provider_ctx, rel_path, cursor, limit)
+            .map_err(map_plugin_error)?;
+        Ok(spiti_extension_core::VirtualPage {
+            nodes: page
+                .nodes
+                .into_iter()
+                .map(|node| spiti_extension_core::VirtualNode {
+                    rel_path: node.rel_path,
+                    title: node.title,
+                    resource_kind: node.resource_kind,
+                    is_container: node.is_container,
+                    icon: node.icon,
+                    badge_text: node.badge_text,
+                    status_tone: node.status_tone.map(|t| match t {
+                        spiti_plugin_api::StatusTone::Neutral => {
+                            spiti_extension_core::StatusTone::Neutral
+                        }
+                        spiti_plugin_api::StatusTone::Active => {
+                            spiti_extension_core::StatusTone::Active
+                        }
+                        spiti_plugin_api::StatusTone::Warning => {
+                            spiti_extension_core::StatusTone::Warning
+                        }
+                        spiti_plugin_api::StatusTone::Error => {
+                            spiti_extension_core::StatusTone::Error
+                        }
+                    }),
+                })
+                .collect(),
+            next_cursor: page.next_cursor,
+            stale: false,
+        })
+    }
+
+    fn stat(
+        &self,
+        ctx: &spiti_extension_core::MountContext,
+        rel_path: &str,
+    ) -> Result<spiti_extension_core::VirtualNode, spiti_extension_core::ExtensionError> {
+        let options = JsonObject::from_json_str(&ctx.options_json).map_err(map_plugin_error)?;
+        let provider_ctx = spiti_plugin_api::ProviderContext {
+            group_id: ctx.group_id.clone(),
+            mount_id: ctx.mount_id.clone(),
+            options,
+        };
+        let node = self
+            .provider
+            .stat(&provider_ctx, rel_path)
+            .map_err(map_plugin_error)?;
+        Ok(spiti_extension_core::VirtualNode {
+            rel_path: node.rel_path,
+            title: node.title,
+            resource_kind: node.resource_kind,
+            is_container: node.is_container,
+            icon: node.icon,
+            badge_text: node.badge_text,
+            status_tone: node.status_tone.map(|t| match t {
+                spiti_plugin_api::StatusTone::Neutral => spiti_extension_core::StatusTone::Neutral,
+                spiti_plugin_api::StatusTone::Active => spiti_extension_core::StatusTone::Active,
+                spiti_plugin_api::StatusTone::Warning => spiti_extension_core::StatusTone::Warning,
+                spiti_plugin_api::StatusTone::Error => spiti_extension_core::StatusTone::Error,
+            }),
+        })
+    }
+}
+
+impl spiti_extension_core::HeadlessCommandHandler for MosaicoPlugin {
+    fn descriptors(&self) -> Vec<spiti_extension_core::CommandDescriptor> {
+        self.note_action_descriptors()
+            .into_iter()
+            .map(|desc| spiti_extension_core::CommandDescriptor {
+                id: format!("plugin.mosaico.{}", desc.action_id),
+                title: desc.title,
+                description: desc.description,
+                scope: match desc.scope {
+                    CommandScope::App => spiti_extension_core::CommandScope::App,
+                    CommandScope::Window => spiti_extension_core::CommandScope::Window,
+                    CommandScope::Path => spiti_extension_core::CommandScope::Path,
+                },
+                execution_mode: match desc.execution_mode {
+                    CommandExecutionMode::Headless => {
+                        spiti_extension_core::CommandExecutionMode::Headless
+                    }
+                    CommandExecutionMode::Ui => spiti_extension_core::CommandExecutionMode::Ui,
+                },
+                input_schema: desc.input_schema,
+                produces_output: desc.produces_output,
+                output_fields: desc
+                    .output_fields
+                    .into_iter()
+                    .map(|field| spiti_extension_core::CommandOutputField {
+                        id: field.id,
+                        label: field.label,
+                        semantic_type: field.semantic_type,
+                        may_be_missing: field.may_be_missing,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn execute(
+        &self,
+        command_id: &str,
+        ctx: &spiti_extension_core::HeadlessCommandContext,
+        store: Option<&mut dyn spiti_extension_core::NoteSidecarStore>,
+        args: &BTreeMap<String, spiti_extension_core::CommandValue>,
+    ) -> Result<spiti_extension_core::CommandValue, spiti_extension_core::ExtensionError> {
+        let action_id = command_id
+            .strip_prefix("plugin.mosaico.")
+            .or_else(|| command_id.strip_prefix("mosaico."))
+            .unwrap_or(command_id);
+        if action_id == "set_property" {
+            let store = store.ok_or_else(|| {
+                spiti_extension_core::ExtensionError::InvalidInput(
+                    "set_property requires a note sidecar store".into(),
+                )
+            })?;
+            let key = args
+                .get("key")
+                .and_then(spiti_extension_core::CommandValue::as_str)
+                .ok_or_else(|| {
+                    spiti_extension_core::ExtensionError::InvalidInput(
+                        "missing required `key` argument".into(),
+                    )
+                })?;
+            let val = args
+                .get("value")
+                .and_then(spiti_extension_core::CommandValue::as_str);
+            <Self as spiti_extension_core::SidecarPropertyExtractor>::set_property(
+                self, store, key, val,
+            )?;
+            return Ok(spiti_extension_core::CommandValue::Object(BTreeMap::new()));
+        }
+        let group_settings = ctx
+            .group_settings
+            .get("mosaico")
+            .and_then(|raw| JsonObject::from_json_str(raw).ok());
+        let note_ctx = PluginNoteActionContext {
+            group_id: ctx.group_id.clone(),
+            logical_path: ctx.logical_path.clone().unwrap_or_default(),
+            author: ctx.author.clone(),
+            role: ctx.role.clone(),
+            group_settings,
+            invocation_context: None,
+        };
+        let payload = serde_json::to_value(args)
+            .map_err(|e| spiti_extension_core::ExtensionError::InvalidInput(e.to_string()))?;
+        let noop_store = NoopNoteStore;
+        let result = self
+            .invoke_note_action(&note_ctx, &noop_store, action_id, &payload)
+            .map_err(map_plugin_error)?;
+        serde_json::from_value(result)
+            .map_err(|e| spiti_extension_core::ExtensionError::ProviderFailure(e.to_string()))
+    }
+}
+
+struct NoopNoteStore;
+
+impl PluginNoteStore for NoopNoteStore {
+    fn note_logical_path(&self) -> &str {
+        ""
+    }
+    fn read_entries(&self, _plugin_id: &str) -> Result<Vec<PluginNoteEntry>, PluginError> {
+        Ok(Vec::new())
+    }
+    fn read_entry(&self, _plugin_id: &str, _key: &str) -> Result<Option<String>, PluginError> {
+        Ok(None)
+    }
+    fn upsert_entries(
+        &self,
+        _plugin_id: &str,
+        _entries: &[PluginNoteEntry],
+    ) -> Result<(), PluginError> {
+        Err(PluginError::InvalidAction(
+            "sidecar store unavailable".into(),
+        ))
+    }
+    fn delete_entry(&self, _plugin_id: &str, _key: &str) -> Result<bool, PluginError> {
+        Err(PluginError::InvalidAction(
+            "sidecar store unavailable".into(),
+        ))
+    }
+    fn create_text_anchor(
+        &self,
+        _utf16_start: u32,
+        _utf16_end: u32,
+    ) -> Result<spiti_plugin_api::TextAnchor, PluginError> {
+        Err(PluginError::InvalidAction(
+            "sidecar store unavailable".into(),
+        ))
+    }
+    fn resolve_text_anchors(
+        &self,
+        _anchors: &[spiti_plugin_api::TextAnchor],
+    ) -> Result<Vec<spiti_plugin_api::ResolvedTextAnchor>, PluginError> {
+        Err(PluginError::InvalidAction(
+            "sidecar store unavailable".into(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

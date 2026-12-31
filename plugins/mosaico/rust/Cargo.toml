@@ -25,6 +25,7 @@ nip29-questions = { git = "https://github.com/pablof7z/mosaico.git", branch = "m
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+spiti-extension-core = { path = "../../../crates/spiti-extension-core" }
 spiti-plugin-api = { path = "../../../crates/spiti-plugin-api" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 

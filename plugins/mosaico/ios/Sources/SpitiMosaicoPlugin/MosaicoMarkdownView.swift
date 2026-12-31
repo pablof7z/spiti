@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -216,7 +216,7 @@ public enum MosaicoMarkdownInline {
         }
 
         let codeBg: Color = isOnTint ? Color.white.opacity(0.18) : Color(.tertiarySystemFill)
-        let linkColor: Color = isOnTint ? .white : SpitiPluginTheme.primaryActionTint
+        let linkColor: Color = isOnTint ? .white : ExtensionTheme.primaryActionTint
 
         for run in result.runs {
             if let intent = run.inlinePresentationIntent, intent.contains(.code) {
@@ -240,7 +240,7 @@ public enum MosaicoMarkdownInline {
         let matches = regex.matches(in: plain, options: [], range: nsRange)
         guard !matches.isEmpty else { return }
 
-        let mentionColor: Color = isOnTint ? .white : SpitiPluginTheme.primaryActionTint
+        let mentionColor: Color = isOnTint ? .white : ExtensionTheme.primaryActionTint
         for match in matches {
             guard let swiftRange = Range(match.range, in: plain) else { continue }
             guard let lower = AttributedString.Index(swiftRange.lowerBound, within: attributed),

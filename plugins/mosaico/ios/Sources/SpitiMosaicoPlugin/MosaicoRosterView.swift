@@ -1,13 +1,13 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Native `List` view for the Mosaico mount root (`mosaico.roster`).
 public struct MosaicoRosterView: View {
     public let logicalPath: String
-    public let context: any PluginHostContext
-    @Environment(\.pluginNavigation) private var pluginNavigation
+    public let runtime: MosaicoRuntime
+    @Environment(\.extensionNavigation) private var extensionNavigation
     @State private var roster: MosaicoRosterPayload?
-    @State private var members: [PluginGroupMember]
+    @State private var members: [GroupMember]
     @State private var errorMessage: String?
     @State private var identityError: String?
     @State private var isLoading: Bool
@@ -15,14 +15,14 @@ public struct MosaicoRosterView: View {
 
     public init(
         logicalPath: String,
-        context: any PluginHostContext,
+        runtime: MosaicoRuntime,
         initialRoster: MosaicoRosterPayload? = nil,
         initialError: String? = nil
     ) {
         self.logicalPath = logicalPath
-        self.context = context
+        self.runtime = runtime
         _roster = State(initialValue: initialRoster)
-        _members = State(initialValue: context.groupMembers)
+        _members = State(initialValue: runtime.services.workspace.groupMembers)
         _errorMessage = State(initialValue: initialError)
         _isLoading = State(initialValue: initialRoster == nil && initialError == nil)
         _loadedPath = State(initialValue: (initialRoster != nil || initialError != nil) ? logicalPath : nil)
@@ -45,7 +45,7 @@ public struct MosaicoRosterView: View {
                         Section("Active Sessions") {
                             ForEach(roster.sessions) { s in
                                 Button {
-                                    pluginNavigation.openPath("\(logicalPath)/sessions/\(s.handle)")
+                                    extensionNavigation.openPath("\(logicalPath)/sessions/\(s.handle)", disposition: nil)
                                 } label: {
                                     LabeledContent("@\(s.handle)", value: s.state)
                                 }
@@ -95,7 +95,7 @@ public struct MosaicoRosterView: View {
         }
         .navigationTitle("Mosaico")
         .task(id: logicalPath) {
-            members = context.groupMembers
+            members = runtime.services.workspace.groupMembers
             guard loadedPath != logicalPath else { return }
             loadedPath = logicalPath
             roster = nil
@@ -109,8 +109,8 @@ public struct MosaicoRosterView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            roster = try await MosaicoResourceClient.readRoster(at: logicalPath, context: context)
-            members = context.groupMembers
+            roster = try await MosaicoResourceClient.readRoster(at: logicalPath, runtime: runtime)
+            members = runtime.services.workspace.groupMembers
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -119,8 +119,8 @@ public struct MosaicoRosterView: View {
 
     private func addIdentity(for agent: MosaicoPermanentAgent) {
         do {
-            _ = try MosaicoAgentIdentityActions.addIdentity(for: agent, context: context)
-            members = context.groupMembers
+            _ = try MosaicoAgentIdentityActions.addIdentity(for: agent, workspace: runtime.services.workspace)
+            members = runtime.services.workspace.groupMembers
             identityError = nil
         } catch {
             identityError = error.localizedDescription
@@ -129,18 +129,18 @@ public struct MosaicoRosterView: View {
 
     private func addAllIdentities(_ agents: [MosaicoPermanentAgent]) {
         do {
-            _ = try MosaicoAgentIdentityActions.addAllMissingIdentities(for: agents, context: context)
-            members = context.groupMembers
+            _ = try MosaicoAgentIdentityActions.addAllMissingIdentities(for: agents, workspace: runtime.services.workspace)
+            members = runtime.services.workspace.groupMembers
             identityError = nil
         } catch {
             identityError = error.localizedDescription
         }
     }
 
-    private func removeIdentity(_ member: PluginGroupMember) {
+    private func removeIdentity(_ member: GroupMember) {
         do {
-            try context.removeGroupMember(id: member.id)
-            members = context.groupMembers
+            try runtime.services.workspace.removeGroupMember(id: member.id)
+            members = runtime.services.workspace.groupMembers
             identityError = nil
         } catch {
             identityError = error.localizedDescription

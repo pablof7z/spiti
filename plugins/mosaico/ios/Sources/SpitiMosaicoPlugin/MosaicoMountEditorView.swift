@@ -1,11 +1,11 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
-/// Native SwiftUI form owned by the Mosaico plugin for creating and editing mount bindings.
+/// Native SwiftUI form owned by the Mosaico module for creating and editing mount bindings.
 public struct MosaicoMountEditorView: View {
-    public let existingBinding: PluginMountBinding?
-    public let context: any PluginHostContext
-    public let onSave: @MainActor (PluginMountBinding) throws -> Void
+    public let existingBinding: MountBinding?
+    public let runtime: MosaicoRuntime
+    public let onSave: @MainActor (MountBinding) throws -> Void
     public let onCancel: @MainActor () -> Void
     public let onRemove: (@MainActor () throws -> Void)?
 
@@ -26,15 +26,15 @@ public struct MosaicoMountEditorView: View {
     @State private var catalogError: String?
 
     public init(
-        binding: PluginMountBinding?,
+        binding: MountBinding?,
         suggestedMountPath: String?,
-        context: any PluginHostContext,
-        onSave: @escaping @MainActor (PluginMountBinding) throws -> Void,
+        runtime: MosaicoRuntime,
+        onSave: @escaping @MainActor (MountBinding) throws -> Void,
         onCancel: @escaping @MainActor () -> Void,
         onRemove: (@MainActor () throws -> Void)? = nil
     ) {
         self.existingBinding = binding
-        self.context = context
+        self.runtime = runtime
         self.onSave = onSave
         self.onCancel = onCancel
         self.onRemove = onRemove
@@ -54,7 +54,7 @@ public struct MosaicoMountEditorView: View {
             initialFilterError = error
         }
 
-        _editingGroupID = State(initialValue: context.activeGroupID)
+        _editingGroupID = State(initialValue: runtime.services.workspace.activeGroupID)
         _mountPath = State(initialValue: initialPath)
         _viewMode = State(initialValue: opts.view)
         _includeStoppedSessions = State(initialValue: opts.includeStoppedSessions)
@@ -205,7 +205,7 @@ public struct MosaicoMountEditorView: View {
                     saving = true
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(SpitiPluginTheme.primaryActionTint)
+                .tint(ExtensionTheme.primaryActionTint)
                 .disabled(filters == nil || isLoadingFilters || saving)
             }
         }
@@ -236,7 +236,7 @@ public struct MosaicoMountEditorView: View {
                 filters: input,
                 catalog: catalog,
                 edit: filter.map { MosaicoMountFilterEdit(filter: $0, value: value) },
-                context: context
+                runtime: runtime
             )
             filterError = nil
         } catch {
@@ -253,7 +253,7 @@ public struct MosaicoMountEditorView: View {
         do {
             catalog = try await MosaicoMountStore.loadCatalog(
                 relay: originalOpts.relay,
-                context: context
+                runtime: runtime
             )
             catalogError = nil
             await loadFilters()
@@ -268,7 +268,7 @@ public struct MosaicoMountEditorView: View {
         guard let filters else { return }
         do {
             let saved = try await MosaicoMountStore.saveMount(
-                context: context,
+                runtime: runtime,
                 original: existingBinding,
                 newPath: mountPath,
                 draft: MosaicoMountDraft(

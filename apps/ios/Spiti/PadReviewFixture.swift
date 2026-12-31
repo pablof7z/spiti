@@ -8,7 +8,7 @@ import UIKit
 @MainActor
 enum PadReviewFixture {
     static func seed(in store: WorkspaceStore) async {
-        let padID = PadUIPlugin.id
+        let padID = PadModule.moduleID
         let keyboardReview = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_PAD_KEYBOARD"] == "1"
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_PAD_MARKED_WORDING"] == "1" {
             installMarkedWordingFixture()
@@ -148,7 +148,7 @@ enum PadReviewFixture {
         ])
         try? await store.pluginHost.noteData.invokeNoteAction(
             for: store.pathCatalog.logicalPath(forStorage: storagePath),
-            pluginID: PadUIPlugin.id, actionID: "create",
+            pluginID: PadModule.moduleID, actionID: "create",
             payload: question, author: "Reviewer", role: "agent"
         )
     }

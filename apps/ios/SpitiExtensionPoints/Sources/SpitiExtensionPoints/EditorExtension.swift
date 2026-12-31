@@ -187,4 +187,67 @@ public final class EditorExtensionRegistry {
     public func selectionActions(for selection: EditorSelection) -> [EditorSelectionAction] {
         extensions.flatMap { $0.selectionActions(for: selection) }
     }
+
+    public func onDecorationTapped(moduleID: String, decorationID: String, logicalPath: String, origin: EditorOrigin) {
+        extensions.first(where: { $0.moduleID == moduleID })?
+            .onDecorationTapped(decorationID: decorationID, logicalPath: logicalPath, origin: origin)
+    }
+
+    public func annotationCard(
+        moduleID: String,
+        decorationID: String,
+        logicalPath: String,
+        isFocused: Bool,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> AnyView? {
+        extensions.first(where: { $0.moduleID == moduleID })?
+            .annotationCard(for: decorationID, logicalPath: logicalPath, isFocused: isFocused, onDismiss: onDismiss)
+    }
+
+    public func makeAnchoredBlockView(
+        moduleID: String,
+        input: AnchoredBlockInput,
+        actions: BlockFocusActions
+    ) -> AnyView? {
+        extensions.first(where: { $0.moduleID == moduleID })?
+            .makeAnchoredBlockView(input: input, actions: actions)
+    }
+
+    public func editorToolbar(
+        for mode: ScopedID,
+        logicalPath: String,
+        hasSelection: Bool,
+        origin: EditorOrigin
+    ) -> EditorToolbarDescriptor? {
+        extensions.first(where: { $0.moduleID == mode.moduleID })?
+            .editorToolbar(for: mode.id, logicalPath: logicalPath, hasSelection: hasSelection, origin: origin)
+    }
+
+    public func onSelectionSettled(_ selection: EditorSelection, mode: ScopedID) {
+        extensions.first(where: { $0.moduleID == mode.moduleID })?
+            .onSelectionSettled(selection, modeID: mode.id)
+    }
+
+    public func onToolbarDismissed(mode: ScopedID, logicalPath: String) {
+        extensions.first(where: { $0.moduleID == mode.moduleID })?
+            .onToolbarDismissed(modeID: mode.id, logicalPath: logicalPath)
+    }
+
+    public func overlayView(
+        for overlay: EditorOverlay,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> AnyView? {
+        extensions.first(where: { $0.moduleID == overlay.moduleID })?
+            .overlayView(for: overlay, onDismiss: onDismiss)
+    }
+
+    public func editorAccessories(
+        logicalPath: String,
+        origin: EditorOrigin,
+        surface: EditorAccessorySurface
+    ) -> [AnyView] {
+        extensions.compactMap {
+            $0.editorAccessory(logicalPath: logicalPath, origin: origin, surface: surface)
+        }
+    }
 }

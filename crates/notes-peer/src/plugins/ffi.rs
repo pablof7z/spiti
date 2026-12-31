@@ -1337,7 +1337,7 @@ impl LocalNotes {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn execute_plugin_note_action(
+    pub(crate) fn execute_plugin_note_action(
         &self,
         logical_path: &str,
         plugin_id: &str,

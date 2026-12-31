@@ -1,15 +1,15 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 struct PadQuestionView: View {
-    let thread: PadThreadDTO
+    let thread: PadThread
     let review: PadReview
     let logicalPath: String
-    let context: any PluginHostContext
+    let editor: any EditorService
     let allowsEditing: Bool
     var showsPrompt = true
-    var focusActions: PluginBlockFocusActions?
-    var focusRequest: PluginBlockFocusRequest?
+    var focusActions: BlockFocusActions?
+    var focusRequest: BlockFocusRequest?
     var isBlockFocused = false
 
     private struct EditingViewport: Equatable, Sendable {
@@ -95,7 +95,7 @@ struct PadQuestionView: View {
                         placeholder: placeholder,
                         logicalPath: logicalPath,
                         session: draft.bodySession,
-                        context: context,
+                        editor: editor,
                         autoFocus: showWrittenAnswer,
                         isInputDisabled: !mayEdit
                     )
@@ -155,7 +155,7 @@ struct PadQuestionView: View {
     }
 
     @ViewBuilder
-    private func optionRow(_ option: PadQuestionDTO.Option) -> some View {
+    private func optionRow(_ option: PadQuestion.Option) -> some View {
         let selected = draft?.optionID == option.id
         if let draft, draft.owner == presentation, selected, draft.optionEditor != nil {
             PadReviewField(
@@ -163,7 +163,7 @@ struct PadQuestionView: View {
                 placeholder: "Option wording",
                 logicalPath: logicalPath,
                 session: draft.wordingSession,
-                context: context,
+                editor: editor,
                 autoFocus: true,
                 showsFormattingToolbar: draft.optionEditor != .inlinePhone,
                 isInputDisabled: !mayEdit,
@@ -232,7 +232,7 @@ struct PadQuestionView: View {
         activeOptionBounds = nil
     }
 
-    private func choose(_ option: PadQuestionDTO.Option, editing: Bool) {
+    private func choose(_ option: PadQuestion.Option, editing: Bool) {
         guard let draft = review.acquire(thread, isAnswer: true, owner: presentation),
               draft.wordingSession.settleIfMounted() else { return }
         if draft.optionID != option.id || !editing {

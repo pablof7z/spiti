@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Shared native session status header + chat timeline + `MosaicoReplyComposer`

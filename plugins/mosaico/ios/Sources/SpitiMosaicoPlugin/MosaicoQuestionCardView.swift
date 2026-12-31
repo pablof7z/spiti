@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Native SwiftUI structured-question card supporting:
@@ -69,7 +69,7 @@ public struct MosaicoQuestionCardView: View {
                             optionButtonLabel(option)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(SpitiPluginTheme.primaryActionTint)
+                        .tint(ExtensionTheme.primaryActionTint)
                         .disabled(isSubmitting || onAnswer == nil)
                     } else {
                         Button {
@@ -179,7 +179,7 @@ public struct MosaicoQuestionCardView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(SpitiPluginTheme.primaryActionTint)
+                .tint(ExtensionTheme.primaryActionTint)
                 .disabled(isSubmitting || onAnswer == nil || collectedAnswers.isEmpty)
 
                 Spacer()
@@ -245,7 +245,7 @@ public struct MosaicoQuestionCardView: View {
     ) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: systemImage)
-                .foregroundStyle(isSelected ? SpitiPluginTheme.primaryActionTint : .secondary)
+                .foregroundStyle(isSelected ? ExtensionTheme.primaryActionTint : .secondary)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(option.title)

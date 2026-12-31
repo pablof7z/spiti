@@ -4,10 +4,6 @@ plugins:
   - id: mosaico
     rust_crate: plugins/mosaico/rust
     rust_ident: spiti_plugin_mosaico::MosaicoPlugin
-    swift_package: plugins/mosaico/ios
-    swift_module: SpitiMosaicoPlugin
-    swift_class: MosaicoUIPlugin
-    swift_tests: plugins/mosaico/ios/Tests/SpitiMosaicoPluginTests
     android_project: ":plugin-mosaico"
     android_gradle_dir: plugins/mosaico/android
     android_class: io.f7z.spiti.plugin.mosaico.MosaicoUIPlugin
@@ -20,9 +16,6 @@ plugins:
   - id: pad
     rust_crate: plugins/pad/rust
     rust_ident: spiti_plugin_pad::PadPlugin
-    swift_package: plugins/pad/SpitiPadPlugin
-    swift_module: SpitiPadPlugin
-    swift_class: PadUIPlugin
     android_project: ":plugin-pad"
     android_gradle_dir: plugins/pad/android
     android_class: io.f7z.spiti.plugin.pad.PadUIPlugin

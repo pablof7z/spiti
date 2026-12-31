@@ -1,10 +1,10 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Native chat timeline + `MosaicoReplyComposer` for mounted and `mosaico://` channels.
 public struct MosaicoChannelView: View {
     public let source: MosaicoChannelSource
-    public let context: any PluginHostContext
+    public let runtime: MosaicoRuntime
     public let initialTargetHandle: String?
     @ObservedObject private var localSettings = MosaicoLocalSettingsStore.shared
     @State private var payload: MosaicoChannelPayload?
@@ -17,14 +17,14 @@ public struct MosaicoChannelView: View {
     @MainActor
     public init(
         logicalPath: String,
-        context: any PluginHostContext,
+        runtime: MosaicoRuntime,
         initialPayload: MosaicoChannelPayload? = nil,
         initialError: String? = nil,
         initialTargetHandle: String? = nil
     ) {
         self.init(
             source: .mounted(logicalPath: logicalPath),
-            context: context,
+            runtime: runtime,
             initialPayload: initialPayload,
             initialError: initialError,
             initialTargetHandle: initialTargetHandle
@@ -34,15 +34,15 @@ public struct MosaicoChannelView: View {
     @MainActor
     public init(
         source: MosaicoChannelSource,
-        context: any PluginHostContext,
+        runtime: MosaicoRuntime,
         initialPayload: MosaicoChannelPayload? = nil,
         initialError: String? = nil,
         initialTargetHandle: String? = nil
     ) {
         self.source = source
-        self.context = context
+        self.runtime = runtime
         let normalizedInitial = initialTargetHandle
-            .map(MosaicoUIPlugin.normalizeAgentHandle)
+            .map(MosaicoModule.normalizeAgentHandle)
             .flatMap { $0.isEmpty ? nil : $0 }
         self.initialTargetHandle = normalizedInitial
         let rev = MosaicoLocalSettingsStore.shared.revision
@@ -133,7 +133,7 @@ public struct MosaicoChannelView: View {
                         reloadNonce &+= 1
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(SpitiPluginTheme.primaryActionTint)
+                    .tint(ExtensionTheme.primaryActionTint)
                 }
             }
         }
@@ -155,21 +155,21 @@ public struct MosaicoChannelView: View {
 
     @MainActor
     private func observeChannel(key: String) async {
-        let stream = MosaicoResourceClient.subscribeChannel(source: source, context: context)
+        let stream = MosaicoResourceClient.subscribeChannel(source: source, runtime: runtime)
         var receivedRevision = false
         do {
             for try await _ in stream {
                 guard !Task.isCancelled, loadedKey == key else { return }
                 receivedRevision = true
-                let loaded: TypedVirtualResource<MosaicoChannelPayload>
+                let loaded: MosaicoChannelResource
                 if let existing = payload {
                     loaded = try await MosaicoResourceClient.readChannelDelta(
                         source: source,
                         existing: existing,
-                        context: context
+                        runtime: runtime
                     )
                 } else {
-                    loaded = try await MosaicoResourceClient.readChannel(source: source, context: context)
+                    loaded = try await MosaicoResourceClient.readChannel(source: source, runtime: runtime)
                 }
                 guard !Task.isCancelled, loadedKey == key else { return }
                 payload = loaded.payload
@@ -186,15 +186,6 @@ public struct MosaicoChannelView: View {
             }
         } catch is CancellationError {
             return
-        } catch let error as PluginTransportError {
-            guard !Task.isCancelled, loadedKey == key else { return }
-            switch error {
-            case .unavailable(let detail), .providerFailure(let detail):
-                errorMessage = detail
-            case .unsupported:
-                errorMessage = error.localizedDescription
-            }
-            isLoading = false
         } catch {
             guard !Task.isCancelled, loadedKey == key else { return }
             errorMessage = error.localizedDescription
@@ -207,7 +198,7 @@ public struct MosaicoChannelView: View {
         let res = await MosaicoResourceClient.invokeChannelAction(
             .reply(target: target, message: message),
             source: source,
-            context: context
+            runtime: runtime
         )
         if let updated = res.updated {
             payload = updated
@@ -223,7 +214,7 @@ public struct MosaicoChannelView: View {
         let res = await MosaicoResourceClient.invokeChannelAction(
             .answer(questionEventID: questionEventID, answers: answers),
             source: source,
-            context: context
+            runtime: runtime
         )
         if let updated = res.updated {
             payload = updated

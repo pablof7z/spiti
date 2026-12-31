@@ -51,6 +51,14 @@ extension SpitiPluginHost {
         hasSelection: Bool,
         origin: PluginEditorOrigin
     ) -> PluginEditorToolbarDescriptor? {
+        if let desc = extensionHostAdapter.editorToolbarDescriptor(
+            for: mode,
+            logicalPath: logicalPath,
+            hasSelection: hasSelection,
+            origin: origin
+        ) {
+            return desc
+        }
         guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
               let provider = plugin as? any PluginEditorToolbarProviding else { return nil }
         return provider.editorToolbar(
@@ -66,6 +74,7 @@ extension SpitiPluginHost {
         _ selection: PluginEditorSelection,
         mode: PluginScopedID
     ) {
+        extensionHostAdapter.notifyEditorSelectionSettled(selection, mode: mode)
         guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
               let provider = plugin as? any PluginEditorToolbarProviding else { return }
         provider.onEditorSelectionSettled(selection, modeID: mode.id, context: self)
@@ -75,6 +84,7 @@ extension SpitiPluginHost {
         _ mode: PluginScopedID,
         logicalPath: String
     ) {
+        extensionHostAdapter.notifyEditorToolbarModeDismissed(mode, logicalPath: logicalPath)
         guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
               let provider = plugin as? any PluginEditorToolbarProviding else { return }
         provider.onEditorToolbarModeDismissed(

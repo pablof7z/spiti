@@ -129,6 +129,13 @@ public final class InMemorySecretStorage: SpitiSecretStorage {
 /// Local device-only store for non-synced module settings and Keychain secrets.
 @MainActor
 public final class SpitiLocalStore {
+    public static let didChangeNotification = Notification.Name("SpitiPluginLocalConfigDidChange")
+
+    public enum Keys {
+        public static let nostrNsec = "nostr.nsec"
+        public static let nostrRelay = "nostr.relay"
+    }
+
     public let secrets: any SpitiSecretStorage
     private let defaults: UserDefaults
     private let keyPrefix: String
@@ -143,8 +150,20 @@ public final class SpitiLocalStore {
         self.keyPrefix = keyPrefix
     }
 
+    public convenience init(
+        defaults: UserDefaults,
+        secrets: (any SpitiSecretStorage)? = nil,
+        keyPrefix: String = "spiti.local."
+    ) {
+        self.init(secrets: secrets, defaults: defaults, keyPrefix: keyPrefix)
+    }
+
     public func string(forKey key: String) -> String? {
         defaults.string(forKey: keyPrefix + key)
+    }
+
+    public func set(_ value: String?, forKey key: String) {
+        setString(value, forKey: key)
     }
 
     public func setString(_ value: String?, forKey key: String) {
@@ -153,5 +172,19 @@ public final class SpitiLocalStore {
         } else {
             defaults.removeObject(forKey: keyPrefix + key)
         }
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    public func secret(forKey key: String) -> String? {
+        secrets.load(forKey: key)
+    }
+
+    public func setSecret(_ value: String?, forKey key: String) {
+        if let value, !value.isEmpty {
+            try? secrets.save(value, forKey: key)
+        } else {
+            try? secrets.delete(forKey: key)
+        }
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 }

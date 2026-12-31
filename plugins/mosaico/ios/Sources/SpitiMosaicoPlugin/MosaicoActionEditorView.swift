@@ -1,11 +1,11 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Native grouped editor for one Mosaico Action.
 public struct MosaicoActionEditorView: View {
     public let originalAction: MosaicoActionDefinition?
     public let existingIDs: Set<String>
-    public let context: any PluginHostContext
+    public let runtime: MosaicoRuntime
     public let onSave: @MainActor (MosaicoActionDefinition) async throws -> Void
     public let onCancel: (() -> Void)?
     public let onDelete: (@MainActor () async throws -> Void)?
@@ -21,14 +21,14 @@ public struct MosaicoActionEditorView: View {
     public init(
         action: MosaicoActionDefinition?,
         existingIDs: Set<String>,
-        context: any PluginHostContext,
+        runtime: MosaicoRuntime,
         onSave: @escaping @MainActor (MosaicoActionDefinition) async throws -> Void,
         onCancel: (() -> Void)? = nil,
         onDelete: (@MainActor () async throws -> Void)? = nil
     ) {
         self.originalAction = action
         self.existingIDs = existingIDs
-        self.context = context
+        self.runtime = runtime
         self.onSave = onSave
         self.onCancel = onCancel
         self.onDelete = onDelete
@@ -166,7 +166,7 @@ public struct MosaicoActionEditorView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(SpitiPluginTheme.primaryActionTint)
+                .tint(ExtensionTheme.primaryActionTint)
                 .disabled(!canSave)
                 .accessibilityIdentifier("mosaico-action-save-button")
             }

@@ -1,4 +1,5 @@
 import Foundation
+import SpitiExtensionPoints
 import SpitiPluginKit
 
 /// Owns computed-property plugin lifecycles, incremental binding diffs, and `PluginMetadataSink` routing.
@@ -63,12 +64,52 @@ final class PluginMetadataBridge {
         }
     }
 
+    func makeExtensionSink(for moduleID: String, store: WorkspaceStore?) -> MetadataSink {
+        let pluginSink = makeSink(for: moduleID, store: store)
+        return MetadataSink { update in
+            switch update {
+            case .replace(let byLogicalPath):
+                let mapped = byLogicalPath.mapValues { fields in
+                    fields.map { PluginNoteMetadataField(key: $0.key, label: $0.label, value: $0.value) }
+                }
+                pluginSink.replaceMetadata(byLogicalPath: mapped)
+            case .patch(let upserts, let removals):
+                let mapped = upserts.mapValues { fields in
+                    fields.map { PluginNoteMetadataField(key: $0.key, label: $0.label, value: $0.value) }
+                }
+                pluginSink.patchMetadata(upserts: mapped, removals: removals)
+            }
+        }
+    }
+
     func syncLifecycle(
         plugins: [any SpitiUIPlugin],
+        extensionProviders: [ChromeRegistry.ComputedPropertyProvider] = [],
         context: any PluginHostContext,
         store: WorkspaceStore?
     ) {
         let isEnabled = store?.notes != nil
+        for provider in extensionProviders {
+            let moduleID = provider.moduleID
+            let wasActive = activePluginIDs.contains(moduleID)
+            let sink = makeExtensionSink(for: moduleID, store: store)
+            if isEnabled {
+                guard !wasActive else { continue }
+                activePluginIDs.insert(moduleID)
+                var bindingsByKey: [String: [String: String]] = [:]
+                for key in provider.observedKeys {
+                    bindingsByKey[key] = bindingsMap(propertyKey: key, context: context)
+                }
+                lastBindingsByPluginKey[moduleID] = bindingsByKey
+                provider.onEvent(.activated(bindingsByKey: bindingsByKey), sink)
+            } else if wasActive {
+                activePluginIDs.remove(moduleID)
+                lastBindingsByPluginKey.removeValue(forKey: moduleID)
+                provider.onEvent(.deactivated, sink)
+                metadataByPlugin.removeValue(forKey: moduleID)
+                store?.replacePluginMetadata(pluginID: moduleID, byStoragePath: [:])
+            }
+        }
         for plugin in plugins {
             guard let provider = plugin as? any PluginComputedPropertyProviding else { continue }
             let pluginID = plugin.pluginID
@@ -97,12 +138,47 @@ final class PluginMetadataBridge {
 
     func notifyBindingsDidChange(
         plugins: [any SpitiUIPlugin],
+        extensionProviders: [ChromeRegistry.ComputedPropertyProvider] = [],
         context: any PluginHostContext,
         store: WorkspaceStore?
     ) {
         guard store?.notes != nil else {
-            syncLifecycle(plugins: plugins, context: context, store: store)
+            syncLifecycle(plugins: plugins, extensionProviders: extensionProviders, context: context, store: store)
             return
+        }
+
+        for provider in extensionProviders {
+            let moduleID = provider.moduleID
+            let sink = makeExtensionSink(for: moduleID, store: store)
+            if !activePluginIDs.contains(moduleID) {
+                activePluginIDs.insert(moduleID)
+                var bindingsByKey: [String: [String: String]] = [:]
+                for key in provider.observedKeys {
+                    bindingsByKey[key] = bindingsMap(propertyKey: key, context: context)
+                }
+                lastBindingsByPluginKey[moduleID] = bindingsByKey
+                provider.onEvent(.activated(bindingsByKey: bindingsByKey), sink)
+                continue
+            }
+            let watchedKeys = provider.observedKeys
+            guard !watchedKeys.isEmpty else { continue }
+            var previousByKey = lastBindingsByPluginKey[moduleID] ?? [:]
+            for key in watchedKeys.sorted() {
+                let nextMap = bindingsMap(propertyKey: key, context: context)
+                let prevMap = previousByKey[key] ?? [:]
+                guard nextMap != prevMap else { continue }
+                var upserts: [String: String] = [:]
+                var removals = Set<String>()
+                for (path, value) in nextMap where prevMap[path] != value {
+                    upserts[path] = value
+                }
+                for path in prevMap.keys where nextMap[path] == nil {
+                    removals.insert(path)
+                }
+                previousByKey[key] = nextMap
+                lastBindingsByPluginKey[moduleID] = previousByKey
+                provider.onEvent(.bindingsChanged(propertyKey: key, upserts: upserts, removals: removals), sink)
+            }
         }
 
         for plugin in plugins {
@@ -152,10 +228,15 @@ final class PluginMetadataBridge {
 
     func notifyLocalConfigChanged(
         plugins: [any SpitiUIPlugin],
+        extensionProviders: [ChromeRegistry.ComputedPropertyProvider] = [],
         context: any PluginHostContext,
         store: WorkspaceStore?
     ) {
         guard store?.notes != nil else { return }
+        for provider in extensionProviders {
+            guard activePluginIDs.contains(provider.moduleID) else { continue }
+            provider.onEvent(.localConfigChanged, makeExtensionSink(for: provider.moduleID, store: store))
+        }
         for plugin in plugins {
             guard let provider = plugin as? any PluginComputedPropertyProviding else { continue }
             let pluginID = plugin.pluginID
@@ -174,9 +255,15 @@ final class PluginMetadataBridge {
 
     func shutdown(
         plugins: [any SpitiUIPlugin],
+        extensionProviders: [ChromeRegistry.ComputedPropertyProvider] = [],
         context: any PluginHostContext,
         store: WorkspaceStore?
     ) {
+        for provider in extensionProviders {
+            if activePluginIDs.remove(provider.moduleID) != nil {
+                provider.onEvent(.deactivated, makeExtensionSink(for: provider.moduleID, store: store))
+            }
+        }
         for plugin in plugins {
             guard let provider = plugin as? any PluginComputedPropertyProviding else { continue }
             let pluginID = plugin.pluginID

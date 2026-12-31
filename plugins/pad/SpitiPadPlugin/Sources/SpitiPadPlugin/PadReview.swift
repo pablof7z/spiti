@@ -1,87 +1,6 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
-
-struct PadReviewRequest: Encodable, Sendable {
-    let entries: [Entry]
-    let comments: [NewComment]
-
-    struct NewComment: Encodable, Equatable, Sendable {
-        let draftID: String
-        let body: String
-        let capture: PadCapturedComment
-
-        enum CodingKeys: String, CodingKey {
-            case draftID = "draft_id"
-            case body, capture
-        }
-    }
-
-    struct Entry: Encodable, Equatable, Sendable {
-        let threadID: String
-        let body: String
-        let answer: PadAnswerDTO?
-
-        enum CodingKeys: String, CodingKey {
-            case threadID = "thread_id"
-            case body, answer
-        }
-    }
-}
-
-struct PadCommentSelection: Encodable, Sendable {
-    let utf16Start: Int
-    let utf16End: Int
-    let bodyOffset: Int
-    let displayedBody: String
-
-    enum CodingKeys: String, CodingKey {
-        case utf16Start = "utf16_start"
-        case utf16End = "utf16_end"
-        case bodyOffset = "body_offset"
-        case displayedBody = "displayed_body"
-    }
-}
-
-struct PadCapturedComment: Codable, Equatable, Sendable {
-    let documentID: String
-    let anchor: Anchor
-
-    struct Anchor: Codable, Equatable, Sendable {
-        let startCursor: [UInt8]
-        let endCursor: [UInt8]
-        let exact: String
-        let prefix: String
-        let suffix: String
-        let hintUTF16Start: UInt32
-
-        enum CodingKeys: String, CodingKey {
-            case startCursor = "start_cursor"
-            case endCursor = "end_cursor"
-            case exact, prefix, suffix
-            case hintUTF16Start = "hint_utf16_start"
-        }
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case documentID = "document_id"
-        case anchor
-    }
-}
-
-struct PadReviewResponse: Decodable, Sendable {
-    let created: [String: String]
-}
-
-struct PadAnswerDTO: Codable, Hashable, Sendable {
-    let wording: String
-    let optionID: String?
-
-    enum CodingKeys: String, CodingKey {
-        case wording
-        case optionID = "option_id"
-    }
-}
 
 enum PadCommentOutcome: Sendable {
     case saved(CommandValue)
@@ -109,10 +28,10 @@ final class PadReview {
         var capture: PadCapturedComment?
         var captureFailed = false
         var staged = false
-        let bodySession = PluginMarkdownComposerSession()
-        let wordingSession = PluginMarkdownComposerSession()
+        let bodySession = MarkdownComposerSession()
+        let wordingSession = MarkdownComposerSession()
 
-        init(thread: PadThreadDTO, isAnswer: Bool) {
+        init(thread: PadThread, isAnswer: Bool) {
             id = thread.id
             title = thread.messages.first?.body ?? "Highlight"
             self.isAnswer = isAnswer
@@ -130,48 +49,52 @@ final class PadReview {
 
         var trimmedBody: String { body.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-        var newComment: PadReviewRequest.NewComment? {
+        var newComment: PadReviewNewComment? {
             guard isNewComment, staged, let capture, !trimmedBody.isEmpty else { return nil }
-            return .init(draftID: id, body: trimmedBody, capture: capture)
+            return PadReviewNewComment(draftID: id, body: trimmedBody, capture: capture)
         }
 
         var hasRecovery: Bool { bodySession.recovery != nil || wordingSession.recovery != nil }
 
-        var entry: PadReviewRequest.Entry? {
+        var entry: PadReviewEntry? {
             guard !isNewComment else { return nil }
             let markdown = trimmedBody
             guard isAnswer else {
-                return markdown.isEmpty ? nil : .init(threadID: id, body: markdown, answer: nil)
+                return markdown.isEmpty ? nil : PadReviewEntry(threadID: id, body: markdown, answer: nil)
             }
             let decision = optionID == nil ? markdown : wording.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !decision.isEmpty else { return nil }
             let fullBody = optionID == nil || markdown.isEmpty ? decision : decision + "\n\n" + markdown
-            return .init(threadID: id, body: fullBody, answer: .init(wording: decision, optionID: optionID))
+            return PadReviewEntry(
+                threadID: id,
+                body: fullBody,
+                answer: PadAnswer(wording: decision, optionID: optionID)
+            )
         }
     }
 
     private(set) var drafts: [String: Draft] = [:]
     private(set) var isSending = false
     private struct Submission {
-        let request: PluginBoundNoteRequest<PadReviewRequest>
-        let entries: [PadReviewRequest.Entry]
-        let comments: [PadReviewRequest.NewComment]
+        let request: PadCommitReviewRequest
+        let entries: [PadReviewEntry]
+        let comments: [PadReviewNewComment]
     }
 
     private var submission: Submission?
     var isUncertain: Bool { submission != nil && !isSending }
     var error: String?
-    private var annotations: [PluginEditorOrigin: UUID] = [:]
+    private var annotations: [EditorOrigin: UUID] = [:]
 
-    func presentAnnotations(_ presenter: UUID, from origin: PluginEditorOrigin) {
+    func presentAnnotations(_ presenter: UUID, from origin: EditorOrigin) {
         annotations[origin] = presenter
     }
 
-    func dismissAnnotations(_ presenter: UUID, from origin: PluginEditorOrigin) {
+    func dismissAnnotations(_ presenter: UUID, from origin: EditorOrigin) {
         if annotations[origin] == presenter { annotations.removeValue(forKey: origin) }
     }
 
-    func showsAnnotations(from origin: PluginEditorOrigin) -> Bool {
+    func showsAnnotations(from origin: EditorOrigin) -> Bool {
         annotations[origin] != nil
     }
 
@@ -188,7 +111,7 @@ final class PadReview {
         !pending.isEmpty
     }
 
-    func acquire(_ thread: PadThreadDTO, isAnswer: Bool, owner: UUID) -> Draft? {
+    func acquire(_ thread: PadThread, isAnswer: Bool, owner: UUID) -> Draft? {
         guard !isSending, !isUncertain else { return nil }
         let draft = drafts[thread.id] ?? Draft(thread: thread, isAnswer: isAnswer)
         guard draft.owner == nil || draft.owner == owner else { return nil }
@@ -245,15 +168,16 @@ final class PadReview {
     }
 
     func send(
-        threads: [PadThreadDTO],
+        threads: [PadThread],
         logicalPath: String,
-        binding: PluginNoteBinding,
+        binding: NoteBinding,
         incarnation: UUID,
-        context: any PluginHostContext
+        author: String,
+        store: any PadStoreClient
     ) {
         guard !isSending else { return }
         if let submission {
-            dispatch(submission, logicalPath: logicalPath, context: context)
+            dispatch(submission, logicalPath: logicalPath, author: author, store: store)
             return
         }
         for draft in drafts.values where
@@ -292,33 +216,34 @@ final class PadReview {
         let entries = pending.compactMap(\.entry)
         let comments = pending.compactMap(\.newComment)
         guard !entries.isEmpty || !comments.isEmpty else { return }
-        let request = PluginBoundNoteRequest(
-            payload: PadReviewRequest(entries: entries, comments: comments),
-            binding: binding, incarnation: incarnation, attempt: UUID()
+        let request = PadCommitReviewRequest(
+            binding: binding,
+            incarnation: incarnation,
+            attempt: UUID(),
+            entries: entries,
+            comments: comments
         )
         let frozen = Submission(request: request, entries: entries, comments: comments)
         submission = frozen
-        dispatch(frozen, logicalPath: logicalPath, context: context)
+        dispatch(frozen, logicalPath: logicalPath, author: author, store: store)
     }
 
     private func dispatch(
         _ frozen: Submission,
         logicalPath: String,
-        context: any PluginHostContext
+        author: String,
+        store: any PadStoreClient
     ) {
         isSending = true
         error = nil
         Task { @MainActor in
             defer { isSending = false }
             do {
-                let response = try await context.noteData.invokeNoteAction(
-                    for: logicalPath,
-                    pluginID: "pad",
-                    actionID: "commit-review",
-                    payload: frozen.request,
-                    author: context.editor.currentUserName,
-                    role: "human",
-                    returning: PluginBoundNoteResult<PadReviewResponse>.self
+                let response = try await store.commitReview(
+                    logicalPath: logicalPath,
+                    request: frozen.request,
+                    author: author,
+                    role: "human"
                 )
                 for entry in frozen.entries where drafts[entry.threadID]?.entry == entry {
                     drafts.removeValue(forKey: entry.threadID)
@@ -328,7 +253,7 @@ final class PadReview {
                     if draft?.newComment == comment {
                         drafts.removeValue(forKey: comment.draftID)
                     }
-                    if let threadID = response.result.created[comment.draftID] {
+                    if let threadID = response.created[comment.draftID] {
                         draft?.waiter?.resolve(.saved(.object([
                             "path": .string(response.path),
                             "annotation": .string(threadID),
@@ -338,33 +263,36 @@ final class PadReview {
                     }
                 }
                 submission = nil
-            } catch let rejection as PluginNoteActionRejection {
-                submission = nil
-                self.error = rejection.detail
-            } catch is PluginNoteTargetUnavailable {
-                self.error = "The note is unavailable. Your drafts are still here."
-                for comment in frozen.comments {
-                    drafts[comment.draftID]?.waiter?.resolve(.unavailable)
+            } catch let padError as PadStoreError {
+                switch padError {
+                case .rejected(let detail), .invalidInput(let detail):
+                    submission = nil
+                    self.error = detail
+                case .unavailable:
+                    self.error = "The note is unavailable. Your drafts are still here."
+                    for comment in frozen.comments {
+                        drafts[comment.draftID]?.waiter?.resolve(.unavailable)
+                    }
+                case .notFound, .superseded, .providerFailure:
+                    self.error = "Send could not be confirmed. Your drafts are still here."
                 }
             } catch {
                 self.error = "Send could not be confirmed. Your drafts are still here."
             }
         }
     }
-
 }
 
 struct PadEditorReviewAccessory: View {
-    let plugin: PadUIPlugin
+    let controller: PadController
     let logicalPath: String
-    let origin: PluginEditorOrigin
-    let context: any PluginHostContext
+    let origin: EditorOrigin
 
     @State private var showsAnnotations = false
     @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
-        let review = plugin.review(for: logicalPath, context: context)
+        let review = controller.review(for: logicalPath)
         Group {
             if width == .compact {
                 accessory(review)
@@ -374,11 +302,11 @@ struct PadEditorReviewAccessory: View {
                     .popover(isPresented: $showsAnnotations) { annotations }
             }
         }
-        .onAppear { plugin.mountReview(for: logicalPath, context: context) }
-        .onDisappear { plugin.unmountReview(for: logicalPath, context: context) }
+        .onAppear { controller.mountReview(for: logicalPath) }
+        .onDisappear { controller.unmountReview(for: logicalPath) }
         .onChange(of: logicalPath) { previous, current in
-            plugin.unmountReview(for: previous, context: context)
-            plugin.mountReview(for: current, context: context)
+            controller.unmountReview(for: previous)
+            controller.mountReview(for: current)
         }
     }
 
@@ -391,27 +319,26 @@ struct PadEditorReviewAccessory: View {
                 Color.clear.frame(height: 44).accessibilityHidden(true)
             } else if review.hasPending || review.error != nil {
                 PadSendAccessory(review: review, annotations: { showsAnnotations = true }) {
-                    plugin.sendReview(for: logicalPath, context: context)
+                    controller.sendReview(for: logicalPath)
                 }
             }
         }
     }
 
     private var annotations: some View {
-        PadAnnotationsPopoverView(plugin: plugin, logicalPath: logicalPath, origin: origin, context: context)
+        PadAnnotationsPopoverView(controller: controller, logicalPath: logicalPath, origin: origin)
     }
 }
 
 struct PadAnnotationReviewAccessory: View {
-    let plugin: PadUIPlugin
+    let controller: PadController
     let logicalPath: String
-    let context: any PluginHostContext
     let review: PadReview
 
     var body: some View {
         if review.hasPending || review.error != nil {
             PadSendAccessory(review: review) {
-                plugin.sendReview(for: logicalPath, context: context)
+                controller.sendReview(for: logicalPath)
             }
         }
     }
@@ -444,7 +371,7 @@ struct PadSendAccessory: View {
                 if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 Button(review.isSending ? "Sending…" : review.isUncertain ? "Check Send" : review.error == nil ? "Send replies" : "Retry Send replies", action: send)
                     .buttonStyle(.borderedProminent)
-                    .tint(SpitiPluginTheme.primaryActionTint)
+                    .tint(ExtensionTheme.primaryActionTint)
                     .disabled(review.isSending || !review.hasPending)
             }
         }
@@ -459,8 +386,8 @@ struct PadReviewField: View {
     @Binding var text: String
     let placeholder: String
     let logicalPath: String
-    let session: PluginMarkdownComposerSession
-    let context: any PluginHostContext
+    let session: MarkdownComposerSession
+    let editor: any EditorService
     var autoFocus = false
     var showsFormattingToolbar = true
     var isInputDisabled = false
@@ -471,7 +398,7 @@ struct PadReviewField: View {
             PadRecoveredInput(text: $text, session: session, recovery: recovery)
                 .disabled(isInputDisabled)
         } else {
-            context.editor.markdownComposer(
+            editor.markdownComposer(
                 text: $text,
                 placeholder: placeholder,
                 logicalPath: logicalPath,
@@ -487,8 +414,8 @@ struct PadReviewField: View {
 
 struct PadRecoveredInput: View {
     @Binding var text: String
-    let session: PluginMarkdownComposerSession
-    let recovery: PluginMarkdownComposerSession.Recovery
+    let session: MarkdownComposerSession
+    let recovery: MarkdownComposerSession.Recovery
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

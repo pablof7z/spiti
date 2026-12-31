@@ -259,7 +259,7 @@ public struct PluginEditorDecoration: Identifiable, Equatable, Sendable {
 
 /// Capability for one live editor registration, retired with its mount.
 public struct PluginEditorOrigin: Equatable, Hashable, Sendable {
-    private let registrationID: UUID
+    public let registrationID: UUID
 
     public init(registrationID: UUID) {
         self.registrationID = registrationID

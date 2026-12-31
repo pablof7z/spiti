@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Shared native chat composer reused across `MosaicoChannelView`
@@ -90,7 +90,7 @@ public struct MosaicoReplyComposer: View {
                             .symbolRenderingMode(.hierarchical)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(canSend ? SpitiPluginTheme.primaryActionTint : Color(.tertiaryLabel))
+                    .foregroundStyle(canSend ? ExtensionTheme.primaryActionTint : Color(.tertiaryLabel))
                     .disabled(!canSend)
                     .padding(.trailing, 5)
                     .padding(.bottom, 4)

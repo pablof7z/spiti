@@ -1,12 +1,12 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Native Apple-style Settings pane rendered at **Settings → Mosaico**.
 public struct MosaicoSettingsView: View {
-    public let context: any PluginHostContext
+    public let runtime: MosaicoRuntime
 
     @State private var groupError: String?
-    @State private var editingMount: PluginMountBinding?
+    @State private var editingMount: MountBinding?
     @State private var showingCreateMount = false
     @State private var actions: [MosaicoActionDefinition] = []
     @State private var showingCreateAction = false
@@ -14,15 +14,15 @@ public struct MosaicoSettingsView: View {
 
     @MainActor
     public init(
-        context: any PluginHostContext,
+        runtime: MosaicoRuntime,
         settings: MosaicoLocalSettingsStore? = nil
     ) {
         _ = settings
-        self.context = context
+        self.runtime = runtime
     }
 
-    private var mounts: [PluginMountBinding] {
-        context.mountBindings(for: "mosaico")
+    private var mounts: [MountBinding] {
+        runtime.services.workspace.mountBindings(for: "mosaico")
     }
 
     public var body: some View {
@@ -35,12 +35,12 @@ public struct MosaicoSettingsView: View {
                 }
             }
 
-            if let primaryMount = context.mountPoints(for: "mosaico").first(where: \.available) {
+            if let primaryMount = runtime.services.workspace.mountPoints(for: "mosaico").first(where: \.available) {
                 Section {
                     NavigationLink {
                         MosaicoAgentIdentitiesView(
                             mountLogicalPath: primaryMount.logicalPath,
-                            context: context
+                            runtime: runtime
                         )
                     } label: {
                         Label("Agent Identities", systemImage: "person.badge.plus")
@@ -124,14 +124,14 @@ public struct MosaicoSettingsView: View {
         .navigationTitle("Mosaico")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            actions = await MosaicoActionsStore.fetchInspectedActions(context: context).map(\.action)
+            actions = await MosaicoActionsStore.fetchInspectedActions(runtime: runtime).map(\.action)
         }
         .sheet(isPresented: $showingCreateAction) {
             NavigationStack {
                 MosaicoActionEditorView(
                     action: nil,
                     existingIDs: Set(actions.map(\.id)),
-                    context: context,
+                    runtime: runtime,
                     onSave: { created in
                         try await upsertAction(created, replacingID: nil)
                         showingCreateAction = false
@@ -147,7 +147,7 @@ public struct MosaicoSettingsView: View {
                 MosaicoActionEditorView(
                     action: action,
                     existingIDs: Set(actions.map(\.id)).subtracting([action.id]),
-                    context: context,
+                    runtime: runtime,
                     onSave: { updated in
                         try await upsertAction(updated, replacingID: action.id)
                         editingAction = nil
@@ -167,7 +167,7 @@ public struct MosaicoSettingsView: View {
                 MosaicoMountEditorView(
                     binding: nil,
                     suggestedMountPath: "/mosaico",
-                    context: context,
+                    runtime: runtime,
                     onSave: { _ in
                         showingCreateMount = false
                         groupError = nil
@@ -183,7 +183,7 @@ public struct MosaicoSettingsView: View {
                 MosaicoMountEditorView(
                     binding: binding,
                     suggestedMountPath: binding.mountPath,
-                    context: context,
+                    runtime: runtime,
                     onSave: { _ in
                         editingMount = nil
                         groupError = nil
@@ -192,7 +192,7 @@ public struct MosaicoSettingsView: View {
                         editingMount = nil
                     },
                     onRemove: {
-                        try context.removeMount(id: binding.id)
+                        try runtime.services.workspace.removeMount(id: binding.id)
                         editingMount = nil
                         groupError = nil
                     }
@@ -201,7 +201,7 @@ public struct MosaicoSettingsView: View {
         }
     }
 
-    private func mountSummary(for binding: PluginMountBinding) -> String {
+    private func mountSummary(for binding: MountBinding) -> String {
         switch MosaicoMountStore.loadMountOptions(from: binding) {
         case .valid(let opts):
             return opts.view.title
@@ -212,7 +212,7 @@ public struct MosaicoSettingsView: View {
 
     private func removeMount(id: String) {
         do {
-            try context.removeMount(id: id)
+            try runtime.services.workspace.removeMount(id: id)
             groupError = nil
         } catch {
             groupError = error.localizedDescription
@@ -220,14 +220,14 @@ public struct MosaicoSettingsView: View {
     }
 
     private func upsertAction(_ updated: MosaicoActionDefinition, replacingID: String?) async throws {
-        try await MosaicoActionsStore.upsertAction(updated, replacingID: replacingID, context: context)
-        actions = await MosaicoActionsStore.fetchInspectedActions(context: context).map(\.action)
+        try await MosaicoActionsStore.upsertAction(updated, replacingID: replacingID, runtime: runtime)
+        actions = await MosaicoActionsStore.fetchInspectedActions(runtime: runtime).map(\.action)
         groupError = nil
     }
 
     private func deleteActionThrowing(id: String) async throws {
-        try await MosaicoActionsStore.deleteAction(id: id, context: context)
-        actions = await MosaicoActionsStore.fetchInspectedActions(context: context).map(\.action)
+        try await MosaicoActionsStore.deleteAction(id: id, runtime: runtime)
+        actions = await MosaicoActionsStore.fetchInspectedActions(runtime: runtime).map(\.action)
         groupError = nil
     }
 

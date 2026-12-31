@@ -1,4 +1,4 @@
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Deterministic visual identity (initials + semantic tint) for a Mosaico sender handle.
@@ -285,7 +285,7 @@ public struct MosaicoMessageRow: View {
                 .padding(.vertical, 9)
                 .background(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(SpitiPluginTheme.primaryActionTint)
+                        .fill(ExtensionTheme.primaryActionTint)
                 )
                 .frame(maxWidth: 600, alignment: .trailing)
 

@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
 /// Canonical 4-key filter selections used by `FilterResponse.selections` and `MosaicoMountDraft.selections`.
 public struct MosaicoMountFilterSelections: Codable, Equatable, Hashable, Sendable {
@@ -98,22 +98,6 @@ public enum LoadedMountOptions: Equatable, Hashable, Sendable {
     case invalid(error: String)
 }
 
-struct MosaicoMountFilterState: Decodable, Sendable {
-    let selections: MosaicoMountFilterSelections
-    let rows: [String: [MosaicoPickerItem]]
-}
-
-struct MosaicoMountDraft: Encodable, Sendable {
-    let view: MosaicoViewMode
-    let includeStoppedSessions: Bool
-    let selections: MosaicoMountFilterSelections
-
-    enum CodingKeys: String, CodingKey {
-        case view, selections
-        case includeStoppedSessions = "include_stopped_sessions"
-    }
-}
-
 /// Stateless mount options decoder, relay catalog/filter query client, and mount save coordinator.
 @MainActor
 public enum MosaicoMountStore {
@@ -125,36 +109,7 @@ public enum MosaicoMountStore {
         }
     }
 
-    private struct CatalogRequest: Encodable, Sendable {
-        let relay: String?
-    }
-
-    private struct FilterEditPayload: Encodable, Sendable {
-        let filter: String
-        let value: String?
-
-        private enum CodingKeys: String, CodingKey {
-            case filter, value
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(filter, forKey: .filter)
-            if let value {
-                try container.encode(value, forKey: .value)
-            } else {
-                try container.encodeNil(forKey: .value)
-            }
-        }
-    }
-
-    private struct FilterRequest: Encodable, Sendable {
-        let filters: MosaicoMountFilters
-        let catalog: MosaicoCatalog
-        let edit: FilterEditPayload?
-    }
-
-    public static func loadMountOptions(from binding: PluginMountBinding?) -> LoadedMountOptions {
+    public static func loadMountOptions(from binding: MountBinding?) -> LoadedMountOptions {
         guard let binding else {
             return .valid(MosaicoMountOptions())
         }
@@ -167,49 +122,37 @@ public enum MosaicoMountStore {
 
     static func loadCatalog(
         relay: String?,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async throws -> MosaicoCatalog {
-        try await context.queryPlugin(
-            pluginID: "mosaico",
-            queryID: "catalog",
-            params: CatalogRequest(relay: relay),
-            as: MosaicoCatalog.self
-        )
+        try await runtime.requireClient().loadCatalog(relay: relay)
     }
 
     static func loadFilters(
         filters: MosaicoMountFilters,
         catalog: MosaicoCatalog,
         edit: MosaicoMountFilterEdit?,
-        context: any PluginHostContext
+        runtime: MosaicoRuntime
     ) async throws -> MosaicoMountFilterState {
-        let request = FilterRequest(
+        try await runtime.requireClient().editMountFilters(
             filters: filters,
             catalog: catalog,
-            edit: edit.map { FilterEditPayload(filter: $0.filter.rawValue, value: $0.value) }
-        )
-        return try await context.queryPlugin(
-            pluginID: "mosaico",
-            queryID: "mount_filters",
-            params: request,
-            as: MosaicoMountFilterState.self
+            edit: edit
         )
     }
 
     static func saveMount(
-        context: any PluginHostContext,
-        original: PluginMountBinding?,
+        runtime: MosaicoRuntime,
+        original: MountBinding?,
         newPath: String,
         draft: MosaicoMountDraft,
         expectedGroupID: String?
-    ) async throws -> PluginMountBinding {
+    ) async throws -> MountBinding {
         guard let expectedGroupID else { throw SaveError.groupUnavailable }
-        return try await context.saveMountOptions(
+        return try await runtime.requireClient().saveMountOptions(
             expectedGroupID: expectedGroupID,
-            pluginID: "mosaico",
             original: original,
             path: original == nil ? newPath : nil,
-            edits: draft
+            draft: draft
         )
     }
 }
