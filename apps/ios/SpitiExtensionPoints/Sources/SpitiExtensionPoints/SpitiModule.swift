@@ -100,6 +100,15 @@ public final class ExtensionSceneRegistry<Value> {
         return nil
     }
 
+    public var activeOrFirstBinding: (id: String, token: UUID, value: Value)? {
+        for id in order {
+            if let slot = slotsByID[id] {
+                return (id, slot.token, slot.value)
+            }
+        }
+        return nil
+    }
+
     public var allValues: [Value] {
         order.compactMap { slotsByID[$0]?.value }
     }
@@ -195,17 +204,32 @@ public final class ExtensionHost {
     }
 
     public func sceneRouter(for id: String? = nil) -> SceneRouter? {
+        resolvedSceneBinding(for: id)?.router
+    }
+
+    fileprivate func resolvedSceneBinding(for id: String? = nil) -> (id: String, token: UUID, router: SceneRouter)? {
         if let explicitID = id {
-            return sceneRegistry.value(for: explicitID)
+            guard let token = sceneRegistry.token(for: explicitID),
+                  let router = sceneRegistry.value(for: explicitID) else {
+                return nil
+            }
+            return (explicitID, token, router)
         }
         if let binding = Self.activeCommandSceneBinding {
             guard let boundToken = binding.token,
-                  sceneRegistry.token(for: binding.id) == boundToken else {
+                  sceneRegistry.token(for: binding.id) == boundToken,
+                  let router = sceneRegistry.value(for: binding.id) else {
                 return nil
             }
-            return sceneRegistry.value(for: binding.id)
+            return (binding.id, boundToken, router)
         }
-        return sceneRegistry.activeOrFirst
+        guard let active = sceneRegistry.activeOrFirstBinding else { return nil }
+        return (active.id, active.token, active.value)
+    }
+
+    fileprivate func sceneRouter(id: String, token: UUID) -> SceneRouter? {
+        guard sceneRegistry.token(for: id) == token else { return nil }
+        return sceneRegistry.value(for: id)
     }
 
     public func sceneRouter(owningPane paneID: UUID) -> SceneRouter? {
@@ -263,6 +287,7 @@ public final class ExtensionHost {
 @MainActor
 private final class HostSceneNavigationService: NavigationService {
     private weak var host: ExtensionHost?
+    private var presentedSheetScene: (id: String, token: UUID)?
 
     init(host: ExtensionHost) {
         self.host = host
@@ -287,14 +312,31 @@ private final class HostSceneNavigationService: NavigationService {
     }
 
     func presentSheet(_ view: AnyView, onDismiss: (@MainActor () -> Void)?) {
-        if let router = host?.sceneRouter() {
-            router.presentSheet(view, onDismiss)
-        } else {
+        guard let binding = host?.resolvedSceneBinding() else {
+            onDismiss?()
+            return
+        }
+        let sceneID = binding.id
+        let sceneToken = binding.token
+        presentedSheetScene = (id: sceneID, token: sceneToken)
+        binding.router.presentSheet(view) { [weak self] in
+            if let current = self?.presentedSheetScene,
+               current.id == sceneID,
+               current.token == sceneToken {
+                self?.presentedSheetScene = nil
+            }
             onDismiss?()
         }
     }
 
     func dismissSheet() {
+        if let presented = presentedSheetScene {
+            presentedSheetScene = nil
+            if let router = host?.sceneRouter(id: presented.id, token: presented.token) {
+                router.dismissSheet()
+                return
+            }
+        }
         host?.sceneRouter()?.dismissSheet()
     }
 }

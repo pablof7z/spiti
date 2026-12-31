@@ -1524,7 +1524,7 @@ def check_no_hardcoded_plugin_ids_in_core(root: pathlib.Path) -> list[str]:
     if spiti_dir.is_dir():
         for swift_file in sorted(spiti_dir.rglob("*.swift")):
             rel_name = swift_file.relative_to(spiti_dir).as_posix()
-            if rel_name in {"SpitiReviewFixtures.swift", "Plugins/GeneratedPluginRegistry.swift", "SpitiModules.swift"}:
+            if rel_name in {"SpitiReviewFixtures.swift", "SpitiModules.swift"}:
                 continue
             targets.append(swift_file)
     plugin_literal_re = re.compile(r'"(?:tts29|mosaico|terminal|pad)(?::(?:///?)?)?"', re.IGNORECASE)

@@ -279,4 +279,51 @@ final class SpitiExtensionPointsTests: XCTestCase {
         XCTAssertTrue(openedByAReplacement.isEmpty)
         XCTAssertTrue(openedByB.isEmpty)
     }
+
+    func testPresentSheetInCommandSceneDismissesSameSceneAfterCommandReturns() {
+        let host = ExtensionHost()
+        var presentedInA = 0
+        var dismissedInA = 0
+        var dismissedInB = 0
+        var onDismissCalls = 0
+        var capturedDismissA: (@MainActor () -> Void)?
+
+        _ = host.registerScene(
+            id: "scene-a",
+            router: SceneRouter(
+                presentSheet: { _, onDismiss in
+                    presentedInA += 1
+                    capturedDismissA = onDismiss
+                },
+                dismissSheet: {
+                    dismissedInA += 1
+                    let cb = capturedDismissA
+                    capturedDismissA = nil
+                    cb?()
+                }
+            )
+        )
+        // Register scene-b second so scene-b is the most-recently-active scene.
+        _ = host.registerScene(
+            id: "scene-b",
+            router: SceneRouter(
+                dismissSheet: {
+                    dismissedInB += 1
+                }
+            )
+        )
+
+        host.withCommandScene("scene-a") {
+            host.navigation.presentSheet(AnyView(EmptyView())) {
+                onDismissCalls += 1
+            }
+        }
+        XCTAssertEqual(presentedInA, 1)
+
+        // After withCommandScene returns, scene-b is most-recent, but dismissSheet() must dismiss scene-a.
+        host.navigation.dismissSheet()
+        XCTAssertEqual(dismissedInA, 1)
+        XCTAssertEqual(dismissedInB, 0)
+        XCTAssertEqual(onDismissCalls, 1)
+    }
 }

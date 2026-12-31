@@ -114,7 +114,6 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     @TaskLocal private static var commandContexts: [ObjectIdentifier: CommandContext] = [:]
-    private var presentedSheetScene: SceneBinding?
     private var noteIndexCancellable: AnyCancellable?
     private var lastSyncedPeerID: ObjectIdentifier?
     private var lastAttachedPeerID: ObjectIdentifier?
@@ -267,10 +266,10 @@ final class SpitiPluginHost: ObservableObject {
             )
         } else if lastAttachedPeerID != peerID {
             lastAttachedPeerID = peerID
+            syncCompiledHeadlessActions(from: peer)
+            extensionHost.notifyWorkspaceAttached(WorkspaceAttachment(groupID: store.groupID?.uuidString ?? ""))
         }
         syncSidebarAccessoryLifecycle()
-        syncCompiledHeadlessActions(from: peer)
-        extensionHost.notifyWorkspaceAttached(WorkspaceAttachment(groupID: store.groupID?.uuidString ?? ""))
     }
 
     @discardableResult
@@ -766,29 +765,6 @@ final class SpitiPluginHost: ObservableObject {
 
     func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
         try canonicalPluginMountPath(path: path, relativeTo: relativeTo)
-    }
-
-    func presentSheet(_ view: AnyView, onDismiss: (@MainActor () -> Void)?) {
-        let binding = commandSceneBinding ?? sceneRegistry.activeSceneID.map { id in
-            SceneBinding(id: id, token: sceneRegistry.token(for: id))
-        }
-        guard let binding, let router = registeredRouter(for: binding) else {
-            onDismiss?()
-            return
-        }
-        presentedSheetScene = binding
-        router.presentSheet(IdentifiedPluginSheet(view: view, onDismiss: onDismiss))
-    }
-
-    func dismissSheet() {
-        if let binding = commandSceneBinding ?? presentedSheetScene {
-            if binding == presentedSheetScene { presentedSheetScene = nil }
-            registeredRouter(for: binding)?.dismissSheet()
-            return
-        }
-        for router in sceneRegistry.allEntries {
-            router.dismissSheet()
-        }
     }
 
     func propertyValue(_ observation: PropertyObservation) -> String? {

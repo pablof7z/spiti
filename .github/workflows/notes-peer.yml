@@ -42,7 +42,7 @@ on:
       - apps/backend/scripts/build-search-engine.sh
       - apps/backend/deploy/**
       - apps/ios/Spiti/**
-      - apps/ios/SpitiPluginKit/**
+      - apps/ios/SpitiExtensionPoints/**
       - apps/ios/SpitiTests/**
       - apps/ios/SpitiUIReviewTests/**
       - apps/ios/DESIGN.md
