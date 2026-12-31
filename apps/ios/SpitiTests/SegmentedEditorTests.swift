@@ -5084,4 +5084,114 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertTrue(tv.tokenizer is FastMacTextInputTokenizer)
         #endif
     }
+
+    func testFastMacTextInputTokenizerGraphemesNFDNonBMPAndCRLF() throws {
+        let tv = MarkdownInputTextView()
+        let tokenizer = FastMacTextInputTokenizer(
+            textInput: tv,
+            fallback: UITextInputStringTokenizer(textInput: tv)
+        )
+
+        func pos(_ offset: Int) throws -> UITextPosition {
+            try XCTUnwrap(tv.position(from: tv.beginningOfDocument, offset: offset))
+        }
+        func textIn(_ range: UITextRange?) -> String? {
+            range.flatMap { tv.text(in: $0) }
+        }
+        func offsetOf(_ position: UITextPosition?) -> Int? {
+            position.map { tv.offset(from: tv.beginningOfDocument, to: $0) }
+        }
+
+        // 1. Multi-scalar emoji grapheme clusters (variation selector & ZWJ sequence)
+        let emojiText = "A❤️B👨‍👩‍👧‍👦C"
+        tv.text = emojiText
+        let heartRange = (emojiText as NSString).range(of: "❤️")
+        let familyRange = (emojiText as NSString).range(of: "👨‍👩‍👧‍👦")
+        XCTAssertEqual(heartRange.length, 2)
+        XCTAssertEqual(familyRange.length, 11)
+
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(heartRange.location), with: .character, inDirection: .storage(.forward))),
+            "❤️"
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(heartRange.location), toBoundary: .character, inDirection: .storage(.forward))),
+            NSMaxRange(heartRange)
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(NSMaxRange(heartRange)), toBoundary: .character, inDirection: .storage(.backward))),
+            heartRange.location
+        )
+        XCTAssertFalse(tokenizer.isPosition(try pos(heartRange.location + 1), atBoundary: .character, inDirection: .storage(.forward)))
+
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(familyRange.location), with: .character, inDirection: .storage(.forward))),
+            "👨‍👩‍👧‍👦"
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(familyRange.location), toBoundary: .character, inDirection: .storage(.forward))),
+            NSMaxRange(familyRange)
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(NSMaxRange(familyRange)), toBoundary: .character, inDirection: .storage(.backward))),
+            familyRange.location
+        )
+        XCTAssertFalse(tokenizer.isPosition(try pos(familyRange.location + 2), atBoundary: .character, inDirection: .storage(.forward)))
+
+        // 2. NFD combining mark word ("cafe\u{0301}s") and non-BMP letters ("𝐀𝐁")
+        let wordText = "cafe\u{0301}s 𝐀𝐁!"
+        tv.text = wordText
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(1), with: .word, inDirection: .storage(.forward))),
+            "cafe\u{0301}s"
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(0), toBoundary: .word, inDirection: .storage(.forward))),
+            6
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(6), toBoundary: .word, inDirection: .storage(.backward))),
+            0
+        )
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(7), with: .word, inDirection: .storage(.forward))),
+            "𝐀𝐁"
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(7), toBoundary: .word, inDirection: .storage(.forward))),
+            11
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(11), toBoundary: .word, inDirection: .storage(.backward))),
+            7
+        )
+
+        // 3. Sentence trailing horizontal spaces before newline ("Hello   \nWorld")
+        tv.text = "Hello   \nWorld"
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(5), toBoundary: .sentence, inDirection: .storage(.forward))),
+            8
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(8), toBoundary: .sentence, inDirection: .storage(.forward))),
+            14
+        )
+
+        // 4. CRLF sentence boundaries ("Hello.\r\nWorld.")
+        tv.text = "Hello.\r\nWorld."
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(2), with: .sentence, inDirection: .storage(.forward))),
+            "Hello."
+        )
+        XCTAssertNil(tokenizer.rangeEnclosingPosition(try pos(6), with: .sentence, inDirection: .storage(.forward)))
+        XCTAssertNil(tokenizer.rangeEnclosingPosition(try pos(7), with: .sentence, inDirection: .storage(.forward)))
+        XCTAssertEqual(
+            textIn(tokenizer.rangeEnclosingPosition(try pos(8), with: .sentence, inDirection: .storage(.forward))),
+            "World."
+        )
+        XCTAssertEqual(
+            offsetOf(tokenizer.position(from: try pos(6), toBoundary: .sentence, inDirection: .storage(.forward))),
+            14
+        )
+    }
 }

@@ -28,7 +28,6 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
     private struct CachedPill {
         var range: NSRange
         let color: UIColor
-        let font: UIFont
         let lineSpacing: CGFloat
         let hasLeadingIcon: Bool
         let precededByWhitespace: Bool
@@ -108,6 +107,10 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
     }
 
     private func shiftOrInvalidateBackgroundCache(newCharRange: NSRange, delta: Int) {
+        guard newCharRange.location != NSNotFound else {
+            backgroundCacheDirty = true
+            return
+        }
         let editStart = newCharRange.location
         let oldEditEnd = editStart + newCharRange.length - delta
 
@@ -208,7 +211,6 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
                     CachedPill(
                         range: range,
                         color: color,
-                        font: font,
                         lineSpacing: lineSpacing,
                         hasLeadingIcon: hasLeadingIcon,
                         precededByWhitespace: precededByWhitespace,
@@ -306,7 +308,11 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         for cachedPill: CachedPill,
         at origin: CGPoint
     ) -> [PillFragmentGeometry] {
-        pillFragments(
+        guard let storage = textStorage,
+              cachedPill.range.location >= 0,
+              cachedPill.range.length > 0,
+              NSMaxRange(cachedPill.range) <= storage.length else { return [] }
+        return pillFragments(
             forCharacterRange: cachedPill.range,
             lineSpacing: cachedPill.lineSpacing,
             precededByWhitespace: cachedPill.precededByWhitespace,
@@ -588,7 +594,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
                 if let ctx, fragment.isFirstFragment && fragment.isLastFragment {
                     guard fragment.rect.width > 0, fragment.rect.height > 0 else { continue }
                     let radius = max(0, min(fragment.cornerRadius, fragment.rect.width / 2, fragment.rect.height / 2))
-                    let cgPath = CGPath(
+                    let fillPath = CGPath(
                         roundedRect: fragment.rect,
                         cornerWidth: radius,
                         cornerHeight: radius,
@@ -600,8 +606,26 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
                         ctx.setLineWidth(surface.strokeWidth)
                         appliedSurfaceKey = surfaceKey
                     }
-                    ctx.addPath(cgPath)
-                    ctx.drawPath(using: .fillStroke)
+                    ctx.beginPath()
+                    ctx.addPath(fillPath)
+                    ctx.fillPath()
+
+                    let insetRect = fragment.rect.insetBy(dx: surface.strokeWidth / 2, dy: surface.strokeWidth / 2)
+                    if insetRect.width > 0, insetRect.height > 0 {
+                        let insetRadius = max(
+                            0,
+                            min(fragment.cornerRadius - surface.strokeWidth / 2, insetRect.width / 2, insetRect.height / 2)
+                        )
+                        let strokePath = CGPath(
+                            roundedRect: insetRect,
+                            cornerWidth: insetRadius,
+                            cornerHeight: insetRadius,
+                            transform: nil
+                        )
+                        ctx.beginPath()
+                        ctx.addPath(strokePath)
+                        ctx.strokePath()
+                    }
                 } else {
                     let fillPath = fragment.metrics.fillPath(
                         in: fragment.rect,

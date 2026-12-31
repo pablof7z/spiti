@@ -375,12 +375,30 @@ def run_benchmark(args: argparse.Namespace, mode: str) -> int:
         if m1_ok:
             print(f"[bench] M1-laptop.local is ready ({m1_reason}); dispatching to M1 via sira...", flush=True)
             subcmd = "omnibar" if mode == "omnibar" else "typing"
+            opts: list[str] = []
+            if build_config != "Debug-O":
+                opts.append(f"config={build_config}")
+            if args.notes != 200:
+                opts.append(f"notes={args.notes}")
+            if args.chars != 120:
+                opts.append(f"chars={args.chars}")
+            if args.warmup != 10:
+                opts.append(f"warmup={args.warmup}")
+            if args.cadence_ms != 65.0:
+                opts.append(f"cadence_ms={args.cadence_ms}")
+            if args.hover_stride != 5:
+                opts.append(f"hover_stride={args.hover_stride}")
+            if args.no_live_presence:
+                opts.append("no_live_presence=1")
+            remote_cmd = ["tools/bench-mac", subcmd, args.scenario, args.label]
+            if opts:
+                remote_cmd.append(",".join(opts))
             cmd = [
                 "sira", "run", "--host", "m1",
                 "--task", "Spiti Mac Benchmark",
                 "--action", f"Run {subcmd} {args.scenario} on M1",
                 "--",
-                "tools/bench-mac", subcmd, args.scenario, args.label,
+                *remote_cmd,
             ]
             res = subprocess.run(cmd, cwd=REPO_ROOT)
             return res.returncode

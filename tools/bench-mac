@@ -2,7 +2,11 @@
 """Tracked entrypoint for running Spiti+ Mac macrobenchmarks (including remote Sira runs on M1).
 
 Usage:
-    tools/bench-mac <typing|omnibar> <scenario> [label]
+    tools/bench-mac <typing|omnibar> <scenario> [label] [opts]
+
+Optional 5th token `opts` is a comma-separated list of key=value overrides
+(config, notes, chars, warmup, cadence_ms, hover_stride, no_live_presence=1)
+so remote Sira invocations stay within Sira's 5-token command limit.
 """
 
 from __future__ import annotations
@@ -191,15 +195,52 @@ def print_sample_hotspots(evidence_dir: Path) -> None:
             print(f"  {cnt:5d} ({pct:5.1f}%)  {sym}", flush=True)
 
 
+def _parse_opts(raw: str) -> tuple[str, list[str]]:
+    build_config = "Debug-O"
+    extra_args: list[str] = []
+    flag_map = {
+        "notes": "--notes",
+        "chars": "--chars",
+        "warmup": "--warmup",
+        "cadence_ms": "--cadence-ms",
+        "hover_stride": "--hover-stride",
+    }
+    for token in raw.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        if "=" not in token:
+            raise ValueError(f"invalid option (expected key=value): {token!r}")
+        key, value = token.split("=", 1)
+        if key == "config":
+            build_config = value
+        elif key in flag_map:
+            extra_args.extend([flag_map[key], value])
+        elif key == "no_live_presence":
+            if value.lower() in ("1", "true", "yes"):
+                extra_args.append("--no-live-presence")
+            elif value.lower() not in ("0", "false", "no"):
+                raise ValueError(f"invalid boolean for no_live_presence: {value!r}")
+        else:
+            raise ValueError(f"unknown bench option: {key!r}")
+    return build_config, extra_args
+
+
 def main() -> int:
     _ensure_tool_path()
-    if len(sys.argv) < 3 or len(sys.argv) > 4 or sys.argv[1] not in VALID_MODES:
-        print("Usage: tools/bench-mac <typing|omnibar> <scenario> [label]", file=sys.stderr)
+    if len(sys.argv) < 3 or len(sys.argv) > 5 or sys.argv[1] not in VALID_MODES:
+        print("Usage: tools/bench-mac <typing|omnibar> <scenario> [label] [opts]", file=sys.stderr)
         return 2
 
     mode = sys.argv[1]
     scenario = sys.argv[2]
-    label = sys.argv[3] if len(sys.argv) == 4 else "run"
+    label = sys.argv[3] if len(sys.argv) >= 4 else "run"
+    raw_opts = sys.argv[4] if len(sys.argv) == 5 else ""
+    try:
+        build_config, extra_args = _parse_opts(raw_opts)
+    except ValueError as err:
+        print(f"[bench-mac] ERROR: {err}", file=sys.stderr)
+        return 2
 
     notes_peer_pkg = REPO_ROOT / "build/notes-peer/NotesPeer/Package.swift"
     if not notes_peer_pkg.is_file():
@@ -219,12 +260,13 @@ def main() -> int:
         str(REPO_ROOT / "tools/verify-harness/spiti-mac-harness"),
         mode,
         "--scenario", scenario,
-        "--config", "Debug-O",
+        "--config", build_config,
         "--host", "local",
         "--no-hud",
         "--countdown", "0",
-        "--label", label,
+        f"--label={label}",
         "--out", str(evidence_dir),
+        *extra_args,
     ]
     res = subprocess.run(cmd, cwd=REPO_ROOT)
     print_sample_hotspots(evidence_dir)
