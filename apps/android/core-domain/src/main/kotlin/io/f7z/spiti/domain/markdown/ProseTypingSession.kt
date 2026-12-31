@@ -13,13 +13,16 @@ class ProseTypingSession {
         nextSelection: Utf16Range,
     ): MarkdownEdit? {
         val offset = selection.start
-        val typed = next.getOrNull(offset)?.takeIf {
-            nextSelection == caret(offset + 1) &&
-                next.length == source.length - selection.length + 1 &&
-                next.regionMatches(0, source, 0, offset) &&
-                next.regionMatches(offset + 1, source, selection.endExclusive, source.length - selection.endExclusive)
-        }
-        if (typed != null) {
+        val insertedLength = next.length - (source.length - selection.length)
+        if (insertedLength > 0 && nextSelection == caret(offset + insertedLength) &&
+            next.regionMatches(0, source, 0, offset) &&
+            next.regionMatches(offset + insertedLength, source, selection.endExclusive, source.length - selection.endExclusive)
+        ) {
+            if (insertedLength > 1) {
+                shiftClosers(selection, insertedLength)
+                return null
+            }
+            val typed = next[offset]
             if (typed == '`' || typed == '~' || typed == '\n') {
                 CodeFenceInput.typed(source, selection, typed)?.let {
                     reset()

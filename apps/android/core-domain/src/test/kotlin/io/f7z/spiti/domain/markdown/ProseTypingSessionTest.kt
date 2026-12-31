@@ -24,6 +24,16 @@ class ProseTypingSessionTest {
     }
 
     @Test
+    fun keepsTheTrackedCloserWhenTheImeCommitsAWord() {
+        val session = ProseTypingSession()
+        val open = requireNotNull(session.edit("", caret(0), "(", caret(1)))
+        assertNull(session.edit("()", open.selection, "(tent)", caret(5)))
+        val close = requireNotNull(session.edit("(tent)", caret(5), "(tent))", caret(6)))
+        assertEquals("(tent)", close.applyTo("(tent)"))
+        assertEquals(caret(6), close.selection)
+    }
+
+    @Test
     fun wrapsUtf16SelectionAndDeletesEmptyPairs() {
         val session = ProseTypingSession()
         val wrap = requireNotNull(session.edit("a🧺b", Utf16Range(1, 3), "a[b", caret(2)))
