@@ -7,6 +7,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     logical_path::LogicalPath,
+    markdown::DocumentKind,
     property_schema::normalize_property_key_str,
     search_types::{QueryTypeOperand, query_type_operand},
     view_engine::filter::{FilterField, FilterGroup, FilterMatchMode, FilterNode, FilterOperator},
@@ -163,7 +164,7 @@ fn plan_node(
                                 out.extend(query_rooms_with_todo(db)?);
                             }
                             QueryTypeOperand::Document { kind } => {
-                                out.extend(query_rooms_by_document_kind(db, kind.as_str())?);
+                                out.extend(query_rooms_by_document_kind(db, kind)?);
                             }
                             QueryTypeOperand::Calendar | QueryTypeOperand::Custom => {
                                 return None;
@@ -244,17 +245,31 @@ fn query_rooms_by_path_prefixes(db: &Connection, prefixes: &[String]) -> Option<
     Some(out)
 }
 
-fn query_rooms_by_document_kind(db: &Connection, kind: &str) -> Option<HashSet<String>> {
-    let mut stmt = db
-        .prepare_cached("SELECT room FROM search_note WHERE document_kind = ?1")
-        .ok()?;
-    let rows = stmt
-        .query_map(params![kind], |row| row.get::<_, String>(0))
-        .ok()?;
+fn query_rooms_by_document_kind(db: &Connection, kind: DocumentKind) -> Option<HashSet<String>> {
     let mut out = HashSet::new();
-    for r in rows {
-        if let Ok(room) = r {
-            out.insert(room);
+    if kind == DocumentKind::Note {
+        let mut stmt = db
+            .prepare_cached(
+                "SELECT room FROM search_note WHERE document_kind IN ('note', 'uncertain')",
+            )
+            .ok()?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).ok()?;
+        for r in rows {
+            if let Ok(room) = r {
+                out.insert(room);
+            }
+        }
+    } else {
+        let mut stmt = db
+            .prepare_cached("SELECT room FROM search_note WHERE document_kind = ?1")
+            .ok()?;
+        let rows = stmt
+            .query_map(params![kind.as_str()], |row| row.get::<_, String>(0))
+            .ok()?;
+        for r in rows {
+            if let Ok(room) = r {
+                out.insert(room);
+            }
         }
     }
     Some(out)

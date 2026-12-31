@@ -451,7 +451,7 @@ impl<'a> FrontmatterSource<'a> {
         assemble_body(prefix, separator, body)
     }
 
-    fn body_envelope(&self) -> (&'a str, &'a str, &'a str) {
+    pub(crate) fn body_envelope(&self) -> (&'a str, &'a str, &'a str) {
         if !self.has_frontmatter() {
             return (self.bom, "", self.body);
         }
@@ -477,7 +477,7 @@ impl<'a> FrontmatterSource<'a> {
         (prefix, separator, body)
     }
 
-    fn semantic_properties(&self) -> Option<Vec<FrontmatterProperty>> {
+    pub(crate) fn semantic_properties(&self) -> Option<Vec<FrontmatterProperty>> {
         let properties = self.properties().ok()?;
         properties
             .iter()

@@ -841,3 +841,89 @@ fn local_notes_ffi_methods_extends_errors_live_props_and_sticky_retention() -> R
     let _ = FfiKanbanChildNotesMode::Grouped;
     Ok(())
 }
+
+#[test]
+fn todo_line_location_matches_editor_frontmatter_body_after_blank_lines() -> Result<()> {
+    let md = "---\nstatus: active\n---\n\n# Tasks\n- [ ] Item\n";
+    let editor_body = match notes_peer::markdown::editor_frontmatter(md.to_owned()) {
+        notes_peer::markdown::EditorFrontmatter::Parsed { body, .. } => body,
+        _ => panic!("expected Parsed editor_frontmatter"),
+    };
+    let expected_byte_offset = editor_body
+        .find("- [ ] Item")
+        .expect("checklist line in editor_frontmatter body");
+    let expected_utf16_offset = editor_body[..expected_byte_offset].encode_utf16().count() as u32;
+
+    let ws = build_fixture_workspace(
+        &[("tasks.md", md)],
+        HashMap::new(),
+        Vec::new(),
+        None,
+        HashMap::new(),
+        1_750_000_000_000,
+        Tz::UTC,
+    );
+    let view = view_engine::execution_query_from_payload(parse_block_payload_json(
+        &json!({"viewAs": "todos"}),
+        true,
+        false,
+    )?)?;
+    let res = ws.evaluate(&view, "", None);
+    assert_eq!(res.todo_groups.len(), 1);
+    let item = &res.todo_groups[0].items[0];
+    assert_eq!(item.line_location, expected_utf16_offset);
+    assert_eq!(item.id, format!("tasks.md#{expected_utf16_offset}"));
+    Ok(())
+}
+
+#[test]
+fn planner_type_note_pushdown_includes_uncertain_document_kind() -> Result<()> {
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let local = LocalNotes::open(db.to_string_lossy().into_owned())?;
+
+    local.save_note("plain.md".into(), "# Plain Note\n".into())?;
+    local.save_note(
+        "uncertain.md".into(),
+        "---\n: broken: [yaml\n---\n# Uncertain Note\n".into(),
+    )?;
+    local.save_note(
+        "contact.md".into(),
+        "---\ntype: contact\n---\n# Contact\n".into(),
+    )?;
+
+    // Verify `uncertain.md` is genuinely indexed as `document_kind = 'uncertain'` in SQLite.
+    let conn = rusqlite::Connection::open(&db)?;
+    let kind: String = conn.query_row(
+        "SELECT document_kind FROM search_note WHERE path = 'uncertain.md'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(kind, "uncertain");
+
+    let view = view_engine::parse_inline_view_block(
+        r#"{"viewAs":"notes","where":["type","=","note"]}"#.into(),
+        true,
+    )?;
+    let ffi_res = local.evaluate_view(
+        view,
+        FfiViewEvalOptions {
+            uses_sort: true,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        ffi_res.matching_note_paths,
+        vec!["plain.md", "uncertain.md"]
+    );
+
+    let host_res = local.evaluate_search_request(view_engine::SearchEvaluateRequest {
+        view_json: Some(json!({"viewAs": "notes", "where": ["type", "=", "note"]})),
+        ..Default::default()
+    })?;
+    assert_eq!(
+        host_res.evaluation.matching_note_paths,
+        vec!["plain.md", "uncertain.md"]
+    );
+    Ok(())
+}

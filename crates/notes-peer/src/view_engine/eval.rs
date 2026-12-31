@@ -326,6 +326,7 @@ impl EvalWorkspace {
             let searchable_text = searchable_parts.join("\n");
 
             if !excludes_from_content(doc_kind) {
+                let todo_body = editor_body_slice(&note.markdown);
                 let todo_note = TodoExtractionNote {
                     storage_path: &note.storage_path,
                     logical_path: &logical_path,
@@ -334,7 +335,7 @@ impl EvalWorkspace {
                     document_kind: doc_kind,
                     directory_label: directory_label.as_deref(),
                     updated_at_ms: note.updated_at_ms,
-                    body: meta.body,
+                    body: todo_body,
                     frontmatter_properties: &fm_props,
                 };
                 if let Some(group) = extract_todo_page_group(&todo_note, &handle_lookup) {
@@ -2417,6 +2418,21 @@ fn explicitly_targets_hidden_path(group: &FilterGroup, hidden_prefixes: &[String
         false
     }
     visit(group, &hidden_norm)
+}
+
+fn editor_body_slice(markdown: &str) -> &str {
+    let Ok(header) = crate::markdown::parse_frontmatter(markdown) else {
+        return markdown;
+    };
+    let (prefix, _, body) = header.body_envelope();
+    if !header.has_frontmatter() {
+        return if prefix.is_empty() { markdown } else { body };
+    }
+    if header.semantic_properties().is_some() {
+        body
+    } else {
+        markdown
+    }
 }
 
 fn extract_body_mentions_excluding_fences(body: &str, lookup: &HandleLookup) -> Vec<String> {
