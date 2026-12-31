@@ -904,15 +904,11 @@ private fun LiveDocumentContent(
                                     value = fieldValue,
                                     onValueChange = { next ->
                                         val range = Utf16Range(fieldValue.selection.min, fieldValue.selection.max)
-                                        val typingEdit = if (fieldValue.composition == null && next.composition == null) {
-                                            typingSession.edit(
-                                                fieldValue.text, range, next.text,
-                                                Utf16Range(next.selection.min, next.selection.max),
-                                            )
-                                        } else {
-                                            typingSession.reset()
-                                            null
-                                        }
+                                        val typingEdit = typingSession.edit(
+                                            fieldValue.text, range, next.text,
+                                            Utf16Range(next.selection.min, next.selection.max),
+                                            allowFormatting = fieldValue.composition == null && next.composition == null,
+                                        )
                                         val decision = if (typingEdit == null && next.composition == null) {
                                             SmartUrlPasteHelper.detectFromSplice(fieldValue, next)
                                         } else {

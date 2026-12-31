@@ -34,6 +34,18 @@ class ProseTypingSessionTest {
     }
 
     @Test
+    fun keepsTheTrackedCloserAcrossCompositionAndSelectionUpdates() {
+        val session = ProseTypingSession()
+        val open = requireNotNull(session.edit("", caret(0), "(", caret(1)))
+        assertNull(session.edit("()", open.selection, "(ten)", caret(4), allowFormatting = false))
+        assertNull(session.edit("(ten)", caret(4), "(tent)", caret(5), allowFormatting = false))
+        assertNull(session.edit("(tent)", caret(5), "(tent)", caret(1)))
+        assertNull(session.edit("(tent)", caret(1), "(tent)", caret(5)))
+        val close = requireNotNull(session.edit("(tent)", caret(5), "(tent))", caret(6)))
+        assertEquals("(tent)", close.applyTo("(tent)"))
+    }
+
+    @Test
     fun wrapsUtf16SelectionAndDeletesEmptyPairs() {
         val session = ProseTypingSession()
         val wrap = requireNotNull(session.edit("a🧺b", Utf16Range(1, 3), "a[b", caret(2)))

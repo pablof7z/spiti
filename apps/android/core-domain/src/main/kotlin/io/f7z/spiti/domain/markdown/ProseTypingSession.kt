@@ -11,7 +11,12 @@ class ProseTypingSession {
         selection: Utf16Range,
         next: String,
         nextSelection: Utf16Range,
+        allowFormatting: Boolean = true,
     ): MarkdownEdit? {
+        if (!allowFormatting) {
+            trackSplice(source, next)
+            return null
+        }
         val offset = selection.start
         val insertedLength = next.length - (source.length - selection.length)
         if (insertedLength > 0 && nextSelection == caret(offset + insertedLength) &&
@@ -43,10 +48,16 @@ class ProseTypingSession {
                 return MarkdownEdit(range, "", caret(offset - 1))
             }
             shiftClosers(Utf16Range(offset - 1, offset), 0)
-        } else if (source != next || selection != nextSelection) {
-            reset()
+        } else {
+            trackSplice(source, next)
         }
         return null
+    }
+
+    private fun trackSplice(source: String, next: String) {
+        if (closers.isEmpty()) return
+        val splice = TextSplice.diff(source, next) ?: return
+        shiftClosers(Utf16Range.ofLength(splice.start, splice.removed), splice.inserted)
     }
 
     private fun type(source: String, selection: Utf16Range, char: Char): MarkdownEdit? {
