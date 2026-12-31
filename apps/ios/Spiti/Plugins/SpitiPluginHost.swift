@@ -305,9 +305,7 @@ final class SpitiPluginHost: ObservableObject {
         }
         syncSidebarAccessoryLifecycle()
         extensionAdapter.syncCompiledHeadlessActions(from: peer)
-        if let groupID = store.groupID?.uuidString {
-            extensionAdapter.notifyWorkspaceAttached(groupID: groupID)
-        }
+        extensionAdapter.notifyWorkspaceAttached(groupID: store.groupID?.uuidString ?? "")
     }
 
     @discardableResult
@@ -462,6 +460,8 @@ final class SpitiPluginHost: ObservableObject {
             for plugin in uiPlugins {
                 plugin.onHostAttached(context: self)
             }
+            extensionAdapter.syncCompiledHeadlessActions(from: peer)
+            extensionAdapter.notifyWorkspaceAttached(groupID: activeGroupID ?? "")
             notifyAnchoredBlockHostsAttached()
         }
         dismissInvalidEditorToolbarModes(clearAll: peerChanged)
@@ -470,6 +470,7 @@ final class SpitiPluginHost: ObservableObject {
         }
         // Eagerly warm plugin mention caches so the first `@` keystroke has entities ready.
         if !mountPoints.isEmpty {
+            _ = extensionAdapter.mentionEntities(query: "")
             for plugin in uiPlugins {
                 if let provider = plugin as? any PluginMentionProviding {
                     _ = provider.mentionEntities(query: "", context: self)

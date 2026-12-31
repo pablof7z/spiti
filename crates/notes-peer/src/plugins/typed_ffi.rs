@@ -92,10 +92,16 @@ impl LocalNotes {
             Some(raw) => Some(JsonObject::from_json_str(&raw)?),
         };
 
-        let mut committed = false;
-        self.mutate_root_settings_map(
-            |e| FfiPluginError::ProviderFailure {
-                detail: e.to_string(),
+        enum CasOutcome {
+            Mismatch,
+            Ffi(FfiPluginError),
+        }
+
+        let result = self.mutate_root_settings_map(
+            |e| {
+                CasOutcome::Ffi(FfiPluginError::ProviderFailure {
+                    detail: e.to_string(),
+                })
             },
             |existing| {
                 let current_value = existing
@@ -104,19 +110,24 @@ impl LocalNotes {
                     .and_then(|p| p.get("settings"))
                     .and_then(|v| v.as_object())
                     .and_then(|s| s.get(&module_id))
+                    .filter(|v| v.is_object())
                     .cloned();
                 if current_value != expected_value {
-                    return Ok(());
+                    return Err(CasOutcome::Mismatch);
                 }
-                set_plugin_settings_in_root_map(existing, &module_id, next_obj.clone())?;
-                committed = true;
+                set_plugin_settings_in_root_map(existing, &module_id, next_obj.clone())
+                    .map_err(|e| CasOutcome::Ffi(e.into()))?;
                 Ok(())
             },
-        )?;
-        if committed {
-            let _ = self.ensure_local_settings_hydrated();
+        );
+        match result {
+            Ok(()) => {
+                let _ = self.ensure_local_settings_hydrated();
+                Ok(true)
+            }
+            Err(CasOutcome::Mismatch) => Ok(false),
+            Err(CasOutcome::Ffi(err)) => Err(err),
         }
-        Ok(committed)
     }
 }
 
