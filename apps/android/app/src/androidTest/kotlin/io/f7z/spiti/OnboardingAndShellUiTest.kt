@@ -386,7 +386,9 @@ class OnboardingAndShellUiTest {
         composeRule.onNodeWithTag("toolbar-done").performClick()
 
         composeRule.waitUntil(10_000) {
-            store.uiState.value.notesMap[path]?.contains("(tent) and lantern") == true
+            val state = store.uiState.value
+            assertNull("Saving the delimiter fixture failed", state.editorSaveIssue)
+            state.notesMap[path]?.contains("(tent) and lantern") == true
         }
         composeRule.onNodeWithText("(tent) and lantern").assertIsDisplayed()
     }
