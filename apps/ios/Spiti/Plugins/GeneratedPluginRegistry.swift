@@ -4,32 +4,13 @@ import Foundation
 import SpitiPluginKit
 import SpitiMosaicoPlugin
 import SpitiPadPlugin
-#if targetEnvironment(macCatalyst) || os(macOS)
-import SpitiTerminalPlugin
-#endif
-#if targetEnvironment(macCatalyst) || os(macOS)
-import SpitiTTS29Plugin
-#endif
 
 @MainActor
 enum GeneratedPluginRegistry {
-    #if targetEnvironment(macCatalyst) || os(macOS)
-    private static let processState2 = TerminalUIPlugin.ProcessState()
-    #endif
-    #if targetEnvironment(macCatalyst) || os(macOS)
-    private static let processState3 = TTS29UIPlugin.ProcessState()
-    #endif
-
     static func compiledUIPlugins() -> [any SpitiUIPlugin] {
         var plugins: [any SpitiUIPlugin] = []
         plugins.append(MosaicoUIPlugin())
         plugins.append(PadUIPlugin())
-        #if targetEnvironment(macCatalyst) || os(macOS)
-        plugins.append(TerminalUIPlugin(processState: processState2))
-        #endif
-        #if targetEnvironment(macCatalyst) || os(macOS)
-        plugins.append(TTS29UIPlugin(processState: processState3))
-        #endif
         return plugins
     }
 }

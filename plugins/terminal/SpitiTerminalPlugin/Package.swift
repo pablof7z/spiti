@@ -3,19 +3,19 @@ import PackageDescription
 
 let package = Package(
     name: "SpitiTerminalPlugin",
-    platforms: [.iOS("17.5"), .macCatalyst("17.5")],
+    platforms: [.iOS("17.5"), .macCatalyst("17.5"), .macOS(.v14)],
     products: [
         .library(name: "SpitiTerminalPlugin", targets: ["SpitiTerminalPlugin"]),
     ],
     dependencies: [
-        .package(path: "../../../apps/ios/SpitiPluginKit"),
+        .package(path: "../../../apps/ios/SpitiExtensionPoints"),
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.5.1"),
     ],
     targets: [
         .target(
             name: "SpitiTerminalPlugin",
             dependencies: [
-                "SpitiPluginKit",
+                "SpitiExtensionPoints",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
             path: "Sources/SpitiTerminalPlugin"
@@ -24,7 +24,7 @@ let package = Package(
             name: "SpitiTerminalPluginTests",
             dependencies: [
                 "SpitiTerminalPlugin",
-                "SpitiPluginKit",
+                "SpitiExtensionPoints",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
             path: "Tests/SpitiTerminalPluginTests"

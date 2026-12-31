@@ -1,7 +1,9 @@
 import Foundation
+import SpitiExtensionPoints
 
 /// Serializable payload for a pinned TTS29 player pane tab inside Spiti+.
-public struct TTS29PanePayload: Codable, Hashable, Sendable {
+public struct TTS29PanePayload: PanePayload {
+    public static let paneKind = "tts29.player"
     public let itemID: String
 
     private enum CodingKeys: String, CodingKey {

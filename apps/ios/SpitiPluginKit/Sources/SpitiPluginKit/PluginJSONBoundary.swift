@@ -178,6 +178,22 @@ public struct PluginPaneDescriptor: Codable, Equatable, Hashable, Sendable {
     public let title: String
     public let systemImage: String
 
+    public var encodedPayloadJSON: String { payloadJSON }
+
+    public init(
+        pluginID: String,
+        paneKind: String,
+        encodedPayloadJSON: String,
+        title: String,
+        systemImage: String = "puzzlepiece.extension"
+    ) {
+        self.pluginID = pluginID
+        self.paneKind = paneKind
+        self.payloadJSON = encodedPayloadJSON
+        self.title = title
+        self.systemImage = systemImage
+    }
+
     private enum CodingKeys: String, CodingKey {
         case pluginID
         case paneKind

@@ -24,10 +24,10 @@ func resolveLocalTTS29Path(from dir: URL) -> String? {
 let localTTS29RelativePath = resolveLocalTTS29Path(from: packageDir)
 
 var packageDependencies: [Package.Dependency] = [
-    .package(path: "../../../apps/ios/SpitiPluginKit"),
+    .package(path: "../../../apps/ios/SpitiExtensionPoints"),
 ]
 var targetDependencies: [Target.Dependency] = [
-    "SpitiPluginKit",
+    "SpitiExtensionPoints",
 ]
 
 if let localTTS29RelativePath {
@@ -38,7 +38,7 @@ if let localTTS29RelativePath {
 
 let package = Package(
     name: "SpitiTTS29Plugin",
-    platforms: [.iOS("17.5"), .macCatalyst("17.5")],
+    platforms: [.iOS("17.5"), .macCatalyst("17.5"), .macOS(.v14)],
     products: [
         .library(name: "SpitiTTS29Plugin", targets: ["SpitiTTS29Plugin"]),
     ],
@@ -51,7 +51,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SpitiTTS29PluginTests",
-            dependencies: ["SpitiTTS29Plugin", "SpitiPluginKit"],
+            dependencies: ["SpitiTTS29Plugin", "SpitiExtensionPoints"],
             path: "Tests/SpitiTTS29PluginTests"
         ),
     ]

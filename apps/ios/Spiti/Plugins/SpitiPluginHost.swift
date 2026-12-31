@@ -123,6 +123,7 @@ final class SpitiPluginHost: ObservableObject {
     private var isShutDown: Bool = false
     var isHostShutDown: Bool { isShutDown }
     var registeredUIPlugins: [any SpitiUIPlugin] { uiPlugins }
+    private var extensionAdapter: ExtensionHostAdapter!
     var editorPanes: [UUID: EditorPaneBinding] = [:]
     let editorPaneWaiter = AsyncConditionWaiter()
 
@@ -144,6 +145,14 @@ final class SpitiPluginHost: ObservableObject {
         self.store = store
         self.uiPlugins = uiPlugins ?? GeneratedPluginRegistry.compiledUIPlugins()
         self.sidebarAccessoriesEnabled = sidebarAccessoriesEnabled
+        self.extensionAdapter = ExtensionHostAdapter(
+            pluginHost: self,
+            sidebarAccessoriesEnabled: sidebarAccessoriesEnabled,
+            registerCompiledModules: uiPlugins == nil
+        )
+        self.extensionAdapter.onSidebarAccessoriesChanged = { [weak self] in
+            self?.publishMergedSidebarAccessories()
+        }
         self.localConfigObserver = NotificationCenter.default.addObserver(
             forName: Notification.Name("SpitiPluginLocalConfigDidChange"),
             object: nil,
@@ -185,6 +194,7 @@ final class SpitiPluginHost: ObservableObject {
         }
         mountedSidebarObserverCount = 0
         syncSidebarAccessoryLifecycle()
+        extensionAdapter.shutdown()
         metadataBridge.shutdown(plugins: uiPlugins, context: self, store: store)
         lastSyncedPeerID = nil
         lastAttachedPeerID = nil
@@ -193,11 +203,13 @@ final class SpitiPluginHost: ObservableObject {
     func acquireSidebarAccessoryObserver() {
         guard !isShutDown else { return }
         mountedSidebarObserverCount += 1
+        extensionAdapter.acquireSidebarAccessoryObserver()
         syncSidebarAccessoryLifecycle()
     }
 
     func releaseSidebarAccessoryObserver() {
         mountedSidebarObserverCount = max(0, mountedSidebarObserverCount - 1)
+        extensionAdapter.releaseSidebarAccessoryObserver()
         syncSidebarAccessoryLifecycle()
     }
 
@@ -221,7 +233,7 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     private func publishMergedSidebarAccessories() {
-        var merged: [HostSidebarAccessory] = []
+        var merged: [HostSidebarAccessory] = extensionAdapter.sidebarAccessories
         for plugin in uiPlugins {
             if let slice = sidebarAccessoriesByPlugin[plugin.pluginID] {
                 merged.append(contentsOf: slice)
@@ -281,15 +293,24 @@ final class SpitiPluginHost: ObservableObject {
             notifyAnchoredBlockHostsAttached()
         }
         syncSidebarAccessoryLifecycle()
+        if let groupID = store.groupID?.uuidString {
+            extensionAdapter.notifyWorkspaceAttached(groupID: groupID)
+        }
     }
 
     @discardableResult
     func registerScene(sceneID: String, router: ScenePluginRouter, token: UUID = UUID()) -> UUID {
-        sceneRegistry.register(sceneID: sceneID, entry: router, token: token)
+        let assigned = sceneRegistry.register(sceneID: sceneID, entry: router, token: token)
+        extensionAdapter.registerScene(id: sceneID, router: router, token: assigned)
+        return assigned
     }
 
     func unregisterScene(sceneID: String, token: UUID? = nil) {
+        let effectiveToken = token ?? sceneRegistry.token(for: sceneID)
         sceneRegistry.unregister(sceneID: sceneID, token: token)
+        if let effectiveToken {
+            extensionAdapter.unregisterScene(id: sceneID, token: effectiveToken)
+        }
     }
 
     private func bindingCommandScene(_ sceneID: String) -> [ObjectIdentifier: SceneBinding] {
@@ -299,11 +320,15 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func withActiveScene<T>(_ sceneID: String, perform body: () throws -> T) rethrows -> T {
-        try Self.$commandSceneBindings.withValue(bindingCommandScene(sceneID), operation: body)
+        try Self.$commandSceneBindings.withValue(bindingCommandScene(sceneID)) {
+            try extensionAdapter.withCommandScene(sceneID, perform: body)
+        }
     }
 
     func withActiveScene<T>(_ sceneID: String, perform body: () async throws -> T) async rethrows -> T {
-        try await Self.$commandSceneBindings.withValue(bindingCommandScene(sceneID), operation: body)
+        try await Self.$commandSceneBindings.withValue(bindingCommandScene(sceneID)) {
+            try await extensionAdapter.withCommandScene(sceneID, perform: body)
+        }
     }
 
     func withCommandContext<T>(path: String?, selection: PluginEditorSelection?, perform body: () -> T) -> T {
@@ -503,7 +528,7 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func appSettingsEntries() -> [PluginAppSettingsEntry] {
-        uiPlugins.compactMap { $0.appSettingsEntry(context: self) }
+        uiPlugins.compactMap { $0.appSettingsEntry(context: self) } + extensionAdapter.appSettingsEntries()
     }
 
     func removeMount(id: String) throws {
@@ -578,6 +603,9 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func makePaneView(paneID: UUID, descriptor: PluginPaneDescriptor, isActive: Bool) -> AnyView? {
+        if let view = extensionAdapter.makePaneView(paneID: paneID, descriptor: descriptor, isActive: isActive) {
+            return view
+        }
         guard let plugin = uiPlugins.first(where: { $0.pluginID == descriptor.pluginID }),
               let provider = plugin as? any PluginPaneProviding else {
             return nil
@@ -586,6 +614,9 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func panePresentation(paneID: UUID, descriptor: PluginPaneDescriptor) -> PluginPanePresentation {
+        if let presentation = extensionAdapter.panePresentation(paneID: paneID, descriptor: descriptor) {
+            return presentation
+        }
         guard let plugin = uiPlugins.first(where: { $0.pluginID == descriptor.pluginID }),
               let provider = plugin as? any PluginPaneProviding else {
             return PluginPanePresentation(subtitle: nil, icon: .systemSymbol(descriptor.systemImage))
@@ -594,6 +625,9 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func duplicateDescriptorForSplit(sourcePaneID: UUID, descriptor: PluginPaneDescriptor) -> PluginPaneDescriptor? {
+        if let duplicated = extensionAdapter.duplicateDescriptorForSplit(sourcePaneID: sourcePaneID, descriptor: descriptor) {
+            return duplicated
+        }
         guard let plugin = uiPlugins.first(where: { $0.pluginID == descriptor.pluginID }),
               let provider = plugin as? any PluginPaneProviding else {
             return nil
@@ -603,12 +637,15 @@ final class SpitiPluginHost: ObservableObject {
 
     func notifyPanesClosed(_ paneIDs: [UUID]) {
         guard !paneIDs.isEmpty else { return }
+        extensionAdapter.notifyPanesClosed(paneIDs)
         for plugin in uiPlugins {
             (plugin as? any PluginPaneProviding)?.onPanesClosed(paneIDs)
         }
     }
 
     func resolvePluginURL(_ url: URL) -> PluginURLResolution {
+        let extResolution = extensionAdapter.resolveURL(url)
+        if extResolution != .unhandled { return extResolution }
         for plugin in uiPlugins {
             guard let handler = plugin as? any PluginURLHandling else { continue }
             let resolution = handler.resolveURL(url)
@@ -618,6 +655,9 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func linkPresentation(for url: URL) -> PluginLinkPresentation? {
+        if let presentation = extensionAdapter.linkPresentation(for: url) {
+            return presentation
+        }
         for plugin in uiPlugins {
             guard let provider = plugin as? any PluginLinkPresentationProviding else { continue }
             if let presentation = provider.linkPresentation(for: url, context: self) {
@@ -704,7 +744,7 @@ final class SpitiPluginHost: ObservableObject {
     }
 
     func validatedLauncherCommands() throws -> [PluginLauncherRegistration] {
-        try Self.validatedLauncherCommands(for: uiPlugins, context: self)
+        try Self.validatedLauncherCommands(for: uiPlugins, context: self) + extensionAdapter.validatedLauncherRegistrations()
     }
 
     static func validatedLauncherCommands(
@@ -717,7 +757,7 @@ final class SpitiPluginHost: ObservableObject {
     func launcherCommands() -> [PluginLauncherRegistration] {
         PluginLauncherRegistration.collect(from: uiPlugins, context: self) { error in
             NSLog("Invalid plugin launcher registration: %@", error.localizedDescription)
-        }
+        } + extensionAdapter.launcherRegistrations()
     }
 
     private func resolveLauncherProvider(canonicalCommandID: String) -> PluginLauncherRegistration? {

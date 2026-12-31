@@ -1,80 +1,172 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
-/// Mac-only Spiti+ plugin providing interactive tmux-backed terminal panes.
+/// Process-scoped pool of live terminal pane sessions owned by `ModuleProcessResources`.
 @MainActor
-public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginLauncherCommandProviding {
-    public static let id = "terminal"
-    public static let paneKind = "terminal"
+public final class TerminalSessionPool {
+    #if targetEnvironment(macCatalyst)
+    var sessions: [UUID: TerminalPaneSession] = [:]
+    #endif
 
-    @MainActor
-    public final class ProcessState {
+    public init() {}
+
+    #if targetEnvironment(macCatalyst)
+    func session(
+        for paneID: UUID,
+        payload: TerminalPanePayload,
+        preferences: TerminalPreferences,
+        context: PaneContext<TerminalPanePayload>
+    ) -> TerminalPaneSession {
+        if let existing = sessions[paneID] {
+            existing.onTitleChange = { nextTitle in
+                context.updateTitle(nextTitle)
+            }
+            existing.onSessionExit = { [weak self] in
+                self?.sessions.removeValue(forKey: paneID)
+                context.close()
+            }
+            return existing
+        }
+        let session = TerminalPaneSession(
+            paneID: paneID,
+            payload: payload,
+            preferences: preferences
+        )
+        session.onTitleChange = { nextTitle in
+            context.updateTitle(nextTitle)
+        }
+        session.onSessionExit = { [weak self] in
+            self?.sessions.removeValue(forKey: paneID)
+            context.close()
+        }
+        sessions[paneID] = session
+        return session
+    }
+    #endif
+
+    public func closeAndKill(_ paneIDs: [UUID]) {
         #if targetEnvironment(macCatalyst)
-        var sessions: [UUID: TerminalPaneSession] = [:]
+        for paneID in paneIDs {
+            if let session = sessions.removeValue(forKey: paneID) {
+                session.closeAndKillSession()
+            }
+        }
         #endif
-
-        public init() {}
     }
 
-    public let pluginID = TerminalUIPlugin.id
-    public let displayName = "Terminal"
+    public func closeAll() {
+        #if targetEnvironment(macCatalyst)
+        for session in sessions.values {
+            session.detachClient()
+        }
+        sessions.removeAll()
+        #endif
+    }
+}
 
-    private let processState: ProcessState
+/// Mac-only Spiti+ feature module providing interactive tmux-backed terminal panes.
+public struct TerminalModule: SpitiModule {
+    public static let moduleID = "terminal"
+    public let id = TerminalModule.moduleID
+
     private let preferences: TerminalPreferences
 
-    public init(
-        processState: ProcessState? = nil,
-        preferences: TerminalPreferences? = nil
-    ) {
-        self.processState = processState ?? ProcessState()
+    @MainActor
+    public init(preferences: TerminalPreferences? = nil) {
         self.preferences = preferences ?? .shared
     }
 
-    public func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? {
-        PluginAppSettingsEntry(
-            id: pluginID,
-            title: displayName,
-            systemImage: "terminal",
-            content: AnyView(
-                TerminalSettingsView(
-                    pluginID: pluginID,
-                    displayName: displayName,
-                    context: context,
-                    preferences: preferences
-                )
-            )
+    @MainActor
+    public func register(into host: ExtensionHost) {
+        let sessions = host.processResources.resource(
+            TerminalSessionPool.self,
+            make: { TerminalSessionPool() },
+            onTeardown: { $0.closeAll() }
         )
-    }
+        let prefs = preferences
 
-    // MARK: - PluginLauncherCommandProviding
+        host.panes.register(
+            TerminalPanePayload.self,
+            presentation: { _, payload, desc in
+                let displayCwd = Self.abbreviateHome(payload.workingDirectory)
+                return PanePresentation(
+                    subtitle: displayCwd != desc.title ? displayCwd : nil,
+                    icon: .systemSymbol(desc.systemImage)
+                )
+            },
+            duplicateForSplit: { _, payload, _ in
+                TerminalPanePayload(
+                    sessionName: TerminalPanePayload.makeSessionName(),
+                    workingDirectory: payload.workingDirectory
+                )
+            },
+            onClose: { paneIDs in
+                sessions.closeAndKill(paneIDs)
+            },
+            makeView: { [weak host] payload, ctx in
+                #if targetEnvironment(macCatalyst)
+                let session = sessions.session(for: ctx.paneID, payload: payload, preferences: prefs, context: ctx)
+                return AnyView(
+                    TerminalPaneView(
+                        session: session,
+                        preferences: prefs,
+                        isActive: ctx.isActive
+                    )
+                    .environment(\.extensionNavigation, host?.navigation ?? NoopNavigationService())
+                )
+                #else
+                return nil
+                #endif
+            }
+        )
 
-    public func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
-        [
-            PluginLauncherCommand(
-                id: "new",
-                title: "New Terminal",
-                subtitle: "Open a persistent terminal in the active project directory",
+        host.commands.register(.init(
+            moduleID: id,
+            displayName: "Terminal",
+            commands: { [weak host] in
+                guard let host else { return [] }
+                return [
+                    LauncherCommand(
+                        id: "new",
+                        title: "New Terminal",
+                        subtitle: "Open a persistent terminal in the active project directory",
+                        systemImage: "terminal",
+                        parameters: [
+                            .disposition(capabilities: .allPaneTargets(default: .newTab)),
+                        ],
+                        outputFields: [
+                            CommandOutputField(id: "pane", label: "Pane Target", semanticType: .pane, mayBeMissing: true),
+                            CommandOutputField(id: "cwd", label: "Working Directory", semanticType: .string),
+                        ],
+                        perform: { [weak host] invocation in
+                            guard let host else { return nil }
+                            return Self.openTerminal(host: host, invocation: invocation, preferences: prefs)
+                        }
+                    ),
+                ]
+            }
+        ))
+
+        host.chrome.registerAppSettings {
+            AppSettingsEntry(
+                id: id,
+                title: "Terminal",
                 systemImage: "terminal",
-                parameters: [
-                    .disposition(capabilities: .allPaneTargets(default: .newTab)),
-                ],
-                outputFields: [
-                    PluginCommandOutputField(id: "pane", label: "Pane Target", semanticType: .pane, mayBeMissing: true),
-                    PluginCommandOutputField(id: "cwd", label: "Working Directory", semanticType: .string),
-                ],
-                perform: { [weak self] _ in
-                    guard let self else { return nil }
-                    return self.openTerminal(context: context)
-                }
-            ),
-        ]
+                content: AnyView(TerminalSettingsView(displayName: "Terminal", preferences: prefs))
+            )
+        }
     }
 
-    private func openTerminal(context: any PluginHostContext) -> CommandValue {
+    @MainActor
+    private static func openTerminal(
+        host: ExtensionHost,
+        invocation: CommandInvocation,
+        preferences: TerminalPreferences
+    ) -> CommandValue {
         let cwd = TerminalCwdResolver.resolve(
-            selectedLogicalPath: context.selectedLogicalPath,
-            context: context,
+            selectedLogicalPath: invocation.logicalPath ?? host.services.workspace.selectedLogicalPath,
+            workspace: host.services.workspace,
             fallbackDirectory: preferences.fallbackDirectory
         )
         let payload = TerminalPanePayload(
@@ -89,19 +181,13 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
             let folderName = URL(fileURLWithPath: cwd).lastPathComponent
             title = folderName.isEmpty ? "Terminal" : folderName
         }
-        let descriptor = PluginPaneDescriptor(
-            pluginID: pluginID,
-            paneKind: Self.paneKind,
-            payload: payload,
-            title: title,
-            systemImage: "terminal"
-        )
-        let paneHandle = context.navigation.openPluginTarget(
-            PluginNavigationTarget(
-                descriptor: descriptor,
-                capabilities: .allPaneTargets(default: .newTab)
-            ),
-            disposition: nil,
+        let descriptor = (try? PaneDescriptor(payload: payload, title: title, systemImage: "terminal"))
+            ?? PaneDescriptor(kind: TerminalPanePayload.paneKind, title: title, systemImage: "terminal", payloadJSON: "{}")
+        let disposition = Disposition(wireValue: invocation.arguments[CommandParameterID.disposition]?.stringValue)
+        let paneHandle = host.navigation.openPane(
+            descriptor,
+            capabilities: .allPaneTargets(default: .newTab),
+            disposition: disposition,
             revealIfOpen: false
         )
         return .object([
@@ -110,128 +196,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
         ])
     }
 
-    // MARK: - PluginPaneProviding
-
-    public func makePaneView(
-        paneID: UUID,
-        descriptor: PluginPaneDescriptor,
-        isActive: Bool,
-        context: any PluginHostContext
-    ) -> AnyView? {
-        guard descriptor.pluginID == pluginID, descriptor.paneKind == Self.paneKind else {
-            return nil
-        }
-        #if targetEnvironment(macCatalyst)
-        let session = sessionForPane(paneID: paneID, descriptor: descriptor, context: context)
-        return AnyView(
-            TerminalPaneView(
-                session: session,
-                preferences: preferences,
-                isActive: isActive
-            )
-        )
-        #else
-        return nil
-        #endif
-    }
-
-    public func panePresentation(
-        paneID: UUID,
-        descriptor: PluginPaneDescriptor,
-        context: any PluginHostContext
-    ) -> PluginPanePresentation {
-        let payload = descriptor.decodePayload(TerminalPanePayload.self)
-        let displayCwd = payload.map { abbreviateHome($0.workingDirectory) }
-        return PluginPanePresentation(
-            subtitle: displayCwd != descriptor.title ? displayCwd : nil,
-            icon: .systemSymbol(descriptor.systemImage)
-        )
-    }
-
-    public func duplicateDescriptorForSplit(
-        sourcePaneID: UUID,
-        descriptor: PluginPaneDescriptor,
-        context: any PluginHostContext
-    ) -> PluginPaneDescriptor? {
-        guard descriptor.pluginID == pluginID, descriptor.paneKind == Self.paneKind else {
-            return nil
-        }
-        let cwd: String
-        if let decoded = descriptor.decodePayload(TerminalPanePayload.self) {
-            cwd = decoded.workingDirectory
-        } else {
-            cwd = TerminalCwdResolver.resolve(
-                selectedLogicalPath: context.selectedLogicalPath,
-                context: context,
-                fallbackDirectory: preferences.fallbackDirectory
-            )
-        }
-        let payload = TerminalPanePayload(
-            sessionName: TerminalPanePayload.makeSessionName(),
-            workingDirectory: cwd
-        )
-        return PluginPaneDescriptor(
-            pluginID: pluginID,
-            paneKind: Self.paneKind,
-            payload: payload,
-            title: descriptor.title,
-            systemImage: "terminal"
-        )
-    }
-
-    public func onPanesClosed(_ paneIDs: [UUID]) {
-        #if targetEnvironment(macCatalyst)
-        for paneID in paneIDs {
-            if let session = processState.sessions.removeValue(forKey: paneID) {
-                session.closeAndKillSession()
-            }
-        }
-        #endif
-    }
-
-    #if targetEnvironment(macCatalyst)
-    private func sessionForPane(
-        paneID: UUID,
-        descriptor: PluginPaneDescriptor,
-        context: any PluginHostContext
-    ) -> TerminalPaneSession {
-        if let existing = processState.sessions[paneID] {
-            existing.onTitleChange = { [weak context] nextTitle in
-                context?.updatePluginPane(paneID: paneID, title: nextTitle)
-            }
-            existing.onSessionExit = { [weak self, weak context] in
-                self?.processState.sessions.removeValue(forKey: paneID)
-                context?.closePluginPane(paneID: paneID)
-            }
-            return existing
-        }
-        let payload = descriptor.decodePayload(TerminalPanePayload.self)
-            ?? TerminalPanePayload(
-                sessionName: TerminalPanePayload.makeSessionName(),
-                workingDirectory: TerminalCwdResolver.resolve(
-                    selectedLogicalPath: context.selectedLogicalPath,
-                    context: context,
-                    fallbackDirectory: preferences.fallbackDirectory
-                )
-            )
-        let session = TerminalPaneSession(
-            paneID: paneID,
-            payload: payload,
-            preferences: preferences
-        )
-        session.onTitleChange = { [weak context] nextTitle in
-            context?.updatePluginPane(paneID: paneID, title: nextTitle)
-        }
-        session.onSessionExit = { [weak self, weak context] in
-            self?.processState.sessions.removeValue(forKey: paneID)
-            context?.closePluginPane(paneID: paneID)
-        }
-        processState.sessions[paneID] = session
-        return session
-    }
-    #endif
-
-    private func abbreviateHome(_ path: String) -> String {
+    private static func abbreviateHome(_ path: String) -> String {
         let home = NSHomeDirectory()
         if path == home { return "~" }
         if path.hasPrefix(home + "/") {

@@ -1,11 +1,13 @@
-#if targetEnvironment(macCatalyst)
+#if targetEnvironment(macCatalyst) || os(macOS)
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
+import XCTest
+@testable import SpitiTerminalPlugin
+#if targetEnvironment(macCatalyst)
 import SwiftTerm
 import UIKit
 import UniformTypeIdentifiers
-import XCTest
-@testable import SpitiTerminalPlugin
+#endif
 
 @MainActor
 final class TerminalPluginTests: XCTestCase {
@@ -64,51 +66,71 @@ final class TerminalPluginTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let plugin = TerminalUIPlugin(
-            processState: TerminalUIPlugin.ProcessState(),
-            preferences: TerminalPreferences(defaults: defaults)
-        )
-        let context = FakeTerminalHostContext()
+        let resources = ModuleProcessResources()
+        let host = ExtensionHost(processResources: resources)
+        var openedPanes: [(descriptor: PaneDescriptor, disposition: Disposition?)] = []
+        host.registerScene(id: "test-scene", router: SceneRouter(
+            openPane: { descriptor, _, disposition, _ in
+                openedPanes.append((descriptor, disposition))
+                return "pane:test"
+            }
+        ))
+        host.register(TerminalModule(preferences: TerminalPreferences(defaults: defaults)))
 
-        let commands = plugin.launcherCommands(context: context)
-        XCTAssertEqual(commands.map(\.id), ["new"])
-        XCTAssertEqual(commands[0].title, "New Terminal")
-        let dispParam = try XCTUnwrap(commands[0].parameters.first(where: { $0.semanticType == .disposition }))
+        let registered = try host.commands.validatedCommands()
+        XCTAssertEqual(registered.map(\.canonicalCommandID), ["terminal.new"])
+        XCTAssertEqual(registered[0].displayTitle, "Terminal: New Terminal")
+        let dispParam = try XCTUnwrap(registered[0].command.parameters.first(where: { $0.semanticType == .disposition }))
         XCTAssertEqual(dispParam.defaultValue, .string(Disposition.newTab.wireValue))
 
-        _ = try await commands[0].perform(PluginCommandInvocation())
-        _ = try await commands[0].perform(PluginCommandInvocation(arguments: [CommandParameterID.disposition: .string(Disposition.splitRight.wireValue)]))
-        _ = try await commands[0].perform(PluginCommandInvocation(arguments: [CommandParameterID.disposition: .string(Disposition.splitDown.wireValue)]))
-        _ = try await commands[0].perform(PluginCommandInvocation(arguments: [CommandParameterID.disposition: .string(Disposition.newWindow.wireValue)]))
+        _ = try await registered[0].command.perform(CommandInvocation())
+        _ = try await registered[0].command.perform(CommandInvocation(arguments: [CommandParameterID.disposition: .string(Disposition.splitRight.wireValue)]))
+        _ = try await registered[0].command.perform(CommandInvocation(arguments: [CommandParameterID.disposition: .string(Disposition.splitDown.wireValue)]))
+        _ = try await registered[0].command.perform(CommandInvocation(arguments: [CommandParameterID.disposition: .string(Disposition.newWindow.wireValue)]))
 
-        XCTAssertEqual(context.openedPanes.count, 4)
-        let payloads = context.openedPanes.compactMap { $0.descriptor.decodePayload(TerminalPanePayload.self) }
+        XCTAssertEqual(openedPanes.count, 4)
+        let payloads = openedPanes.compactMap { try? $0.descriptor.decodePayload(TerminalPanePayload.self) }
         XCTAssertEqual(payloads.count, 4)
         XCTAssertEqual(Set(payloads.map(\.sessionName)).count, 4)
     }
 
-    func testDuplicateDescriptorForSplitCreatesFreshSessionInSameDirectory() {
-        let plugin = TerminalUIPlugin()
-        let context = FakeTerminalHostContext()
+    func testDuplicateDescriptorForSplitCreatesFreshSessionInSameDirectory() throws {
+        let suiteName = "TerminalSplitTest-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let host = ExtensionHost()
+        host.register(TerminalModule(preferences: TerminalPreferences(defaults: defaults)))
         let originalPayload = TerminalPanePayload(sessionName: "spiti-11111111", workingDirectory: "/Users/test/Work/household")
-        let original = PluginPaneDescriptor(
-            pluginID: TerminalUIPlugin.id,
-            paneKind: TerminalUIPlugin.paneKind,
+        let original = try PaneDescriptor(
             payload: originalPayload,
             title: "household",
             systemImage: "terminal"
         )
 
-        let duplicated = plugin.duplicateDescriptorForSplit(
+        let duplicated = host.panes.duplicateForSplit(
             sourcePaneID: UUID(),
-            descriptor: original,
-            context: context
+            descriptor: original
         )
         XCTAssertNotNil(duplicated)
-        let dupPayload = duplicated.flatMap { $0.decodePayload(TerminalPanePayload.self) }
+        let dupPayload = duplicated.flatMap { try? $0.decodePayload(TerminalPanePayload.self) }
         XCTAssertEqual(dupPayload?.workingDirectory, "/Users/test/Work/household")
         XCTAssertNotEqual(dupPayload?.sessionName, originalPayload.sessionName)
     }
+
+    func testAppSettingsEntryRegistersCleanly() {
+        let suiteName = "TerminalSettingsTest-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let host = ExtensionHost()
+        host.register(TerminalModule(preferences: TerminalPreferences(defaults: defaults)))
+        let entries = host.chrome.appSettingsEntries()
+        XCTAssertEqual(entries.map(\.id), ["terminal"])
+        XCTAssertEqual(entries.map(\.title), ["Terminal"])
+    }
+
+    #if targetEnvironment(macCatalyst)
 
     func testLiveTmuxSessionPersistsAcrossDetachAndTerminatesOnClose() throws {
         let suiteName = "TerminalLiveTmuxTest-\(UUID().uuidString)"
@@ -352,35 +374,39 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertTrue(downSeq.hasPrefix("\u{1b}[<65;"), "Expected SGR wheel-down (button 65), got \(downSeq.debugDescription)")
     }
 
-    func testSessionExitClosesPluginPaneWithoutShowingSessionEndedOverlay() {
+    func testSessionExitClosesPluginPaneWithoutShowingSessionEndedOverlay() throws {
         let suiteName = "TerminalExitCloseTest-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let processState = TerminalUIPlugin.ProcessState()
-        let plugin = TerminalUIPlugin(
-            processState: processState,
-            preferences: TerminalPreferences(defaults: defaults)
-        )
-        let context = FakeTerminalHostContext()
+        let resources = ModuleProcessResources()
+        let host = ExtensionHost(processResources: resources)
+        host.register(TerminalModule(preferences: TerminalPreferences(defaults: defaults)))
+
+        var closedPaneIDs: [UUID] = []
         let paneID = UUID()
-        let descriptor = PluginPaneDescriptor(
-            pluginID: TerminalUIPlugin.id,
-            paneKind: TerminalUIPlugin.paneKind,
+        let descriptor = try PaneDescriptor(
             payload: TerminalPanePayload(sessionName: "spiti-exit-test", workingDirectory: "/tmp"),
             title: "tmp",
             systemImage: "terminal"
         )
 
-        _ = plugin.makePaneView(paneID: paneID, descriptor: descriptor, isActive: true, context: context)
-        let session = try? XCTUnwrap(processState.sessions[paneID])
-        XCTAssertNotNil(session)
+        _ = host.panes.makeView(
+            descriptor: descriptor,
+            rawContext: RawPaneContext(
+                paneID: paneID,
+                isActive: true,
+                close: { closedPaneIDs.append(paneID) }
+            )
+        )
+        let pool = try XCTUnwrap(resources.existingResource(TerminalSessionPool.self))
+        let session = try XCTUnwrap(pool.sessions[paneID])
 
-        session?.handleProcessEOF()
+        session.handleProcessEOF()
 
-        XCTAssertEqual(context.closedPaneIDs, [paneID])
-        XCTAssertNil(processState.sessions[paneID])
-        XCTAssertNil(session?.exitMessage)
+        XCTAssertEqual(closedPaneIDs, [paneID])
+        XCTAssertNil(pool.sessions[paneID])
+        XCTAssertNil(session.exitMessage)
     }
 
     func testTransferFormatterShellEscapesPaths() {
@@ -652,42 +678,10 @@ final class TerminalPluginTests: XCTestCase {
         waitpid(pid, &status, 0)
         return (status & 0x7f) == 0 && ((status >> 8) & 0xff) == 0
     }
+    #endif
 }
 
-@MainActor
-private final class FakeTerminalNavigationHost: PluginNavigationHost {
-    var openedPanes: [(descriptor: PluginPaneDescriptor, disposition: Disposition?)] = []
-    var openedURLs: [URL] = []
-
-    func openPath(_ logicalPath: String, disposition: Disposition?) {}
-    func openURL(_ url: URL) { openedURLs.append(url) }
-    @discardableResult
-    func openPluginTarget(_ target: PluginNavigationTarget, disposition: Disposition?, revealIfOpen: Bool) -> String? {
-        openedPanes.append((target.descriptor, disposition))
-        return "pane:test"
-    }
-}
-
-@MainActor
-private final class FakeTerminalHostContext: PluginHostContext {
-    let fakeNavigation = FakeTerminalNavigationHost()
-    var navigation: any PluginNavigationHost { fakeNavigation }
-    var openedPanes: [(descriptor: PluginPaneDescriptor, disposition: Disposition?)] {
-        fakeNavigation.openedPanes
-    }
-
-    var closedPaneIDs: [UUID] = []
-
-    func closePluginPane(paneID: UUID) {
-        closedPaneIDs.append(paneID)
-    }
-
-    func mountPoints(for pluginID: String) -> [PluginMountPoint] { [] }
-    func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
-        PluginVirtualPage(nodes: [])
-    }
-}
-
+#if targetEnvironment(macCatalyst)
 private final class CapturingTerminalDelegate: NSObject, TerminalViewDelegate {
     var sent: [[UInt8]] = []
     var lastSentString: String? {
@@ -704,4 +698,5 @@ private final class CapturingTerminalDelegate: NSObject, TerminalViewDelegate {
     func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
+#endif
 #endif

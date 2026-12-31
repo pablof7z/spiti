@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 /// Local Mac-only preferences for `SpitiTerminalPlugin`.
@@ -74,21 +74,15 @@ public final class TerminalPreferences: ObservableObject {
 }
 
 struct TerminalSettingsView: View {
-    let pluginID: String
     let displayName: String
-    let context: any PluginHostContext
     @ObservedObject var preferences: TerminalPreferences
 
     @MainActor
     init(
-        pluginID: String,
-        displayName: String,
-        context: any PluginHostContext,
-        preferences: TerminalPreferences = .shared
+        displayName: String = "Terminal",
+        preferences: TerminalPreferences
     ) {
-        self.pluginID = pluginID
         self.displayName = displayName
-        self.context = context
         self.preferences = preferences
     }
 
@@ -135,6 +129,8 @@ struct TerminalSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle(displayName)
+        #if !os(macOS)
         .navigationBarTitleDisplayMode(.inline)
+        #endif
     }
 }

@@ -1,8 +1,9 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 
-/// Persisted payload inside `PluginPaneDescriptor.payloadJSON` for a terminal pane.
-public struct TerminalPanePayload: Codable, Equatable, Sendable {
+/// Persisted payload inside `PaneDescriptor.payloadJSON` for a terminal pane.
+public struct TerminalPanePayload: PanePayload {
+    public static let paneKind = "terminal"
     public let sessionName: String
     public let workingDirectory: String
 
@@ -60,15 +61,15 @@ public enum TerminalCwdResolver {
     @MainActor
     public static func resolve(
         selectedLogicalPath: String?,
-        context: any PluginHostContext,
+        workspace: any WorkspaceService,
         fallbackDirectory: String,
         homeDirectory: String = NSHomeDirectory(),
         directoryExists: (String) -> Bool = Self.defaultDirectoryExists
     ) -> String {
         resolve(
             selectedLogicalPath: selectedLogicalPath,
-            propertiesProvider: { context.workspace.noteSummary(for: $0)?.properties ?? [:] },
-            bodyProvider: { context.workspace.noteBody(for: $0) },
+            propertiesProvider: { workspace.noteSummary(for: $0)?.properties ?? [:] },
+            bodyProvider: { workspace.noteBody(for: $0) },
             fallbackDirectory: fallbackDirectory,
             homeDirectory: homeDirectory,
             directoryExists: directoryExists

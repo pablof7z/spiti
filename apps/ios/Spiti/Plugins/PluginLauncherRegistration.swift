@@ -40,6 +40,20 @@ struct PluginLauncherRegistration {
         return registrations
     }
 
+    init(
+        pluginID: String,
+        pluginDisplayName: String,
+        canonicalCommandID: String,
+        command: PluginLauncherCommand,
+        provider: any PluginLauncherCommandProviding
+    ) {
+        self.pluginID = pluginID
+        self.pluginDisplayName = pluginDisplayName
+        self.canonicalCommandID = canonicalCommandID
+        self.command = command
+        self.provider = provider
+    }
+
     private init(
         command: PluginLauncherCommand, provider: any PluginLauncherCommandProviding, context: any PluginHostContext
     ) throws {

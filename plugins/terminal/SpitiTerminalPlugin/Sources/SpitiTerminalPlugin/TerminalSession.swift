@@ -1,5 +1,5 @@
 import Foundation
-import SpitiPluginKit
+import SpitiExtensionPoints
 import SwiftUI
 
 #if targetEnvironment(macCatalyst)
@@ -943,12 +943,12 @@ struct TerminalPaneView: View {
     @ObservedObject var session: TerminalPaneSession
     @ObservedObject var preferences: TerminalPreferences
     let isActive: Bool
-    @Environment(\.pluginNavigation) private var pluginNavigation
+    @Environment(\.extensionNavigation) private var extensionNavigation
 
     var body: some View {
         let _ = {
             session.onOpenURL = { url in
-                pluginNavigation.openURL(url)
+                extensionNavigation.openURL(url)
             }
         }()
         ZStack {
@@ -973,7 +973,7 @@ struct TerminalPaneView: View {
                         session.startIfNeeded()
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(SpitiPluginTheme.primaryActionTint)
+                    .tint(ExtensionTheme.primaryActionTint)
                 }
                 .background(.regularMaterial)
             }
