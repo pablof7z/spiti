@@ -1015,7 +1015,7 @@ final class CommandPipelineTests: XCTestCase {
         )
         let path = "/notes/private"
         let selection = SpitiExtensionPoints.EditorSelection(logicalPath: path, utf16SourceRange: 0..<7, selectedText: "private")
-        store.pluginHost.editorPanes[UUID()] = SpitiPluginHost.EditorPaneBinding(
+        store.pluginHost.editorPanes[UUID()] = SpitiExtensionHost.EditorPaneBinding(
             sceneID: "default", paneID: workspace.layoutController.activePaneID,
             logicalPath: path, isActivePane: true, selectionProvider: { selection },
             toolbarModeProvider: { nil }, handleCommand: { _ in true }

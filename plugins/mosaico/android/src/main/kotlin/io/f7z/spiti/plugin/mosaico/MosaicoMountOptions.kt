@@ -1,6 +1,6 @@
 package io.f7z.spiti.plugin.mosaico
 
-import io.f7z.spiti.pluginkit.PluginMountBinding
+import io.f7z.spiti.extensionpoints.PluginMountBinding
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject

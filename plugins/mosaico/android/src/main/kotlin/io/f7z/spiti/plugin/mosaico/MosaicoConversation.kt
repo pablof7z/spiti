@@ -46,8 +46,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.f7z.spiti.pluginkit.PluginTransportException
-import io.f7z.spiti.pluginkit.SpitiPluginTheme
+import io.f7z.spiti.extensionpoints.PluginTransportException
+import io.f7z.spiti.extensionpoints.SpitiPluginTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow

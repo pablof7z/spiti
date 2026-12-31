@@ -69,7 +69,7 @@ final class ParameterizedCommandCatalog {
         return command.title
     }
 
-    static func descriptor(id: String, pluginHost: SpitiPluginHost?) -> ExecutableCommandDescriptor? {
+    static func descriptor(id: String, pluginHost: SpitiExtensionHost?) -> ExecutableCommandDescriptor? {
         let id = CommandID.normalize(id)
         return BuiltInExecutableCommands.descriptor(for: id)
             ?? pluginHost?.pluginExecutableCommandDescriptors().first { $0.id == id }
@@ -112,7 +112,7 @@ final class ParameterizedCommandCatalog {
     }
 
     static func completeCommandArgument(
-        pluginHost: SpitiPluginHost,
+        pluginHost: SpitiExtensionHost,
         canonicalCommandID: String,
         parameter: CommandParameter,
         query: String,
@@ -332,13 +332,13 @@ final class ParameterizedCommandCatalog {
         }
     }
 
-    static func commandParameters(id: String, pluginHost: SpitiPluginHost?) -> [CommandParameter] {
+    static func commandParameters(id: String, pluginHost: SpitiExtensionHost?) -> [CommandParameter] {
         let id = CommandID.normalize(id)
         return descriptor(id: id, pluginHost: pluginHost)?.parameters ?? []
     }
 
     static func resolvedCommandParameters(
-        id: String, pluginHost: SpitiPluginHost, boundArguments: [String: CommandValue]
+        id: String, pluginHost: SpitiExtensionHost, boundArguments: [String: CommandValue]
     ) async -> [CommandParameter] {
         let id = CommandID.normalize(id)
         func lookup(_ commandID: String) -> ExecutableCommandDescriptor? {
@@ -357,7 +357,7 @@ final class ParameterizedCommandCatalog {
 
     static func resolvedPipelineStepSchemas(
         for steps: [CommandPipelineStep],
-        pluginHost: SpitiPluginHost,
+        pluginHost: SpitiExtensionHost,
         descriptor: (String) -> ExecutableCommandDescriptor?,
         implicitArguments: (ExecutableCommandDescriptor) -> [String: CommandValue] = { _ in [:] }
     ) async -> [UUID: [CommandParameter]] {
@@ -382,7 +382,7 @@ final class ParameterizedCommandCatalog {
     }
 
     private static func resolveStepSchemas(
-        _ inputs: [CommandPipelineStep.SchemaInput], pluginHost: SpitiPluginHost?
+        _ inputs: [CommandPipelineStep.SchemaInput], pluginHost: SpitiExtensionHost?
     ) async -> PipelineSchemaSnapshot {
         var schemas: [CommandPipelineStep.SchemaInput: PipelineSchemaSnapshot.Schema] = [:]
         for input in inputs {
@@ -393,7 +393,7 @@ final class ParameterizedCommandCatalog {
     }
 
     private static func resolveStepSchema(
-        _ input: CommandPipelineStep.SchemaInput, pluginHost: SpitiPluginHost?
+        _ input: CommandPipelineStep.SchemaInput, pluginHost: SpitiExtensionHost?
     ) async -> PipelineSchemaSnapshot.Schema {
         guard !input.isDeferred else { return .deferred }
         guard let pluginHost else { return .resolved([]) }
@@ -412,7 +412,7 @@ final class ParameterizedCommandCatalog {
     }
 
     private static func resolveCommandSchema(
-        id: String, parameters: [CommandParameter], arguments: [String: CommandValue], pluginHost: SpitiPluginHost?
+        id: String, parameters: [CommandParameter], arguments: [String: CommandValue], pluginHost: SpitiExtensionHost?
     ) async -> PipelineSchemaSnapshot.Schema {
         let step = CommandPipelineStep(commandID: id, arguments: arguments.mapValues(CommandStepArgument.literal))
         return await resolveStepSchema(step.schemaInput(for: parameters), pluginHost: pluginHost)
@@ -427,7 +427,7 @@ final class ParameterizedCommandCatalog {
 
     static func openURICapabilities(
         forURI rawURI: String?,
-        pluginHost: SpitiPluginHost?,
+        pluginHost: SpitiExtensionHost?,
         surface: NavigationSurface = .launcher
     ) -> OpenTargetCapabilities {
         let defaultWorkspace: OpenTargetCapabilities = {

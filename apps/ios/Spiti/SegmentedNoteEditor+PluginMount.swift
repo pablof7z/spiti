@@ -75,7 +75,7 @@ extension SegmentedNoteEditor {
         selectionBox.logicalPath = logicalNotePath; selectionBox.bodyOffset = bodySourceOffsetUTF16
         store.pluginHost.registerEditorPane(
             id: selectionBox.registrationID,
-            binding: SpitiPluginHost.EditorPaneBinding(
+            binding: SpitiExtensionHost.EditorPaneBinding(
                 sceneID: ActiveSceneTracker.registrationID(for: workspaceWindowSceneID),
                 paneID: workspacePaneID,
                 logicalPath: logicalNotePath, isActivePane: isActivePane,

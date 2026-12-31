@@ -12,7 +12,7 @@ struct AnchoredVirtualPluginBlockRow: View {
     let allowsEditing: Bool
     let hostRevision: Int
     let session: SegmentedEditorSession
-    let pluginHost: SpitiPluginHost
+    let pluginHost: SpitiExtensionHost
     let pluginBlockBoxRegistry: PluginBlockBoxRegistry
     let onFocusChange: (Bool) -> Void
     let reveal: (UnitPoint) -> Void
@@ -25,7 +25,7 @@ struct AnchoredVirtualPluginBlockRow: View {
         allowsEditing: Bool,
         hostRevision: Int,
         session: SegmentedEditorSession,
-        pluginHost: SpitiPluginHost,
+        pluginHost: SpitiExtensionHost,
         pluginBlockBoxRegistry: PluginBlockBoxRegistry,
         onFocusChange: @escaping (Bool) -> Void,
         reveal: @escaping (UnitPoint) -> Void

@@ -793,14 +793,14 @@ enum WorkspaceNavigator {
     static func resolveURL(
         _ address: String,
         inferring browserAddress: WorkspaceWebAddress? = nil,
-        pluginHost: SpitiPluginHost
+        pluginHost: SpitiExtensionHost
     ) -> ResolvedWorkspaceURL? {
         resolveAddress(OpenableWorkspaceAddress.parse(address), inferring: browserAddress) {
             pluginHost.resolvePluginURL($0)
         }
     }
 
-    static func resolveURIURL(_ address: WorkspaceURIAddress, pluginHost: SpitiPluginHost?) -> ResolvedWorkspaceURL? {
+    static func resolveURIURL(_ address: WorkspaceURIAddress, pluginHost: SpitiExtensionHost?) -> ResolvedWorkspaceURL? {
         guard case .url(let url) = address.destination else { return nil }
         return resolveAddress(url) { url in
             pluginHost?.resolvePluginURL(url) ?? .unhandled
@@ -878,7 +878,7 @@ enum WorkspaceNavigator {
         }
     }
 
-    private static func classifyExternalURL(_ url: URL, pluginHost: SpitiPluginHost) -> WorkspaceClassifiedLink? {
+    private static func classifyExternalURL(_ url: URL, pluginHost: SpitiExtensionHost) -> WorkspaceClassifiedLink? {
         guard let resolved = resolveURL(url.absoluteString, pluginHost: pluginHost) else { return nil }
         switch resolved.destination {
         case .plugin(let pane):
@@ -909,7 +909,7 @@ enum WorkspaceNavigator {
         _ url: URL,
         surface: NavigationSurface = .note,
         disposition: Disposition? = nil,
-        pluginHost: SpitiPluginHost? = nil,
+        pluginHost: SpitiExtensionHost? = nil,
         pluginNavigation: (any NavigationService)? = nil,
         openURL: OpenURLAction,
         openWebLink: ((URL, Disposition) -> Void)? = nil

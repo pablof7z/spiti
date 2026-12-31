@@ -68,12 +68,12 @@ import io.f7z.spiti.peer.LocalStorageLayout
 import io.f7z.spiti.peer.UserProfile
 import io.f7z.spiti.peer.WorkspaceSyncCoordinator
 import io.f7z.spiti.peer.notesPeerRevisionFlow
-import io.f7z.spiti.pluginkit.PluginComputedPropertyKind
-import io.f7z.spiti.pluginkit.PluginGroupMember
-import io.f7z.spiti.pluginkit.PluginNoteMetadataField
-import io.f7z.spiti.pluginkit.SpitiLocalStore
-import io.f7z.spiti.plugins.PluginHostStoreAdapter
-import io.f7z.spiti.plugins.SpitiPluginHost
+import io.f7z.spiti.extensionpoints.PluginComputedPropertyKind
+import io.f7z.spiti.extensionpoints.PluginGroupMember
+import io.f7z.spiti.extensionpoints.PluginNoteMetadataField
+import io.f7z.spiti.extensionpoints.SpitiLocalStore
+import io.f7z.spiti.extensions.PluginHostStoreAdapter
+import io.f7z.spiti.extensions.SpitiExtensionHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -392,7 +392,7 @@ class WorkspaceStore(
     private var indexCache = WorkspaceIndex.PageCache()
 
     val localStore: SpitiLocalStore = SpitiLocalStore.forContext(context)
-    val pluginHost: SpitiPluginHost = SpitiPluginHost(localStore = localStore, scope = scope)
+    val pluginHost: SpitiExtensionHost = SpitiExtensionHost(localStore = localStore, scope = scope)
 
     private val _uiState = MutableStateFlow(WorkspaceUiState())
     val uiState: StateFlow<WorkspaceUiState> = _uiState.asStateFlow()

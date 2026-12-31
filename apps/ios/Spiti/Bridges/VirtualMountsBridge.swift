@@ -12,7 +12,7 @@ struct PluginHostSnapshot: Sendable {
     nonisolated static func fetch(from peer: LocalNotes) -> PluginHostSnapshot {
         let compiled = peer.compiledPlugins()
         let ownedProps = peer.pluginOwnedPropertyDescriptors()
-        let mounts = ((try? peer.pluginMounts()) ?? []).map(SpitiPluginHost.mapBinding)
+        let mounts = ((try? peer.pluginMounts()) ?? []).map(SpitiExtensionHost.mapBinding)
         let mountPoints = ((try? peer.workspaceMountPoints()) ?? []).map {
             MountPoint(
                 id: $0.mountId,
@@ -66,7 +66,7 @@ enum VirtualMountTransportError: LocalizedError, Sendable {
     }
 }
 
-extension SpitiPluginHost {
+extension SpitiExtensionHost {
     func syncCompiledHeadlessActions(from peer: LocalNotes?) {
         guard let peer else { return }
         for desc in peer.compiledPlugins() {

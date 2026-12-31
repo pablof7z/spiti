@@ -340,7 +340,7 @@ final class WorkspaceStore {
     private var cachedIndexPropertyRegistry: PropertyRegistry?
     private(set) var pathMetadata = PathMetadataStore()
 
-    let pluginHost: SpitiPluginHost
+    let pluginHost: SpitiExtensionHost
 
     func setPropertyType(_ type: PropertyType?, forKey key: String) throws {
         let normalized = PropertySchema.normalizeKey(key)
@@ -546,7 +546,7 @@ final class WorkspaceStore {
         preopenedNotes: LocalNotes? = nil,
         modules: [any SpitiModule]? = nil
     ) throws {
-        self.pluginHost = SpitiPluginHost(
+        self.pluginHost = SpitiExtensionHost(
             modules: modules,
             sidebarAccessoriesEnabled: WorkspaceStore.defaultSidebarAccessoriesEnabled
         )

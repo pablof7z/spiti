@@ -47,7 +47,7 @@ android {
 dependencies {
     implementation(project(":core-domain"))
     implementation(project(":core-peer"))
-    implementation(project(":spiti-plugin-kit"))
+    implementation(project(":spiti-extension-points"))
     implementation(project(":plugin-mosaico"))
     implementation(project(":plugin-pad"))
 

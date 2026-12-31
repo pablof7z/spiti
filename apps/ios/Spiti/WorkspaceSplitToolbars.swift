@@ -180,11 +180,11 @@ struct MacDetailLeadingToolbarModifier: ViewModifier {
     }
 }
 
-/// Isolated leaf view subscribing to `SpitiPluginHost.sidebarAccessoriesSubject` (non-`@Published`)
+/// Isolated leaf view subscribing to `SpitiExtensionHost.sidebarAccessoriesSubject` (non-`@Published`)
 /// so high-frequency updates (such as audio playback progress) never re-render `WorkspaceSplitView`
 /// or note editors.
 struct SidebarAccessoriesHostView: View {
-    let pluginHost: SpitiPluginHost
+    let pluginHost: SpitiExtensionHost
     let onHeightChange: (CGFloat) -> Void
 
     @Environment(\.extensionNavigation) private var extensionNavigation

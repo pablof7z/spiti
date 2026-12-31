@@ -36,7 +36,7 @@ import io.f7z.spiti.domain.views.SortClause
 import io.f7z.spiti.domain.views.SortDirection
 import io.f7z.spiti.domain.views.SortKey
 import io.f7z.spiti.domain.views.SortSpec
-import io.f7z.spiti.pluginkit.PluginComputedPropertyDescriptor
+import io.f7z.spiti.extensionpoints.PluginComputedPropertyDescriptor
 import uniffi.notes_peer.FfiPluginPropertyDescriptor
 
 internal fun buildSortFields(

@@ -5,7 +5,7 @@ Bridges the macOS App Sandbox + TCC boundary cleanly:
 - External state lives in ~/.spiti/mac-restart/ (never inside ~/Library/Containers/).
 - Changelogs are real Spiti+ notes (e.g. /projects/spiti/changelog/YYYY-MM/DD-<slug> in Personal);
   this helper tracks only their logical paths in pending.json / applied.json.
-- Spiti+.app (via SpitiMacRelauncherPlugin) communicates over 127.0.0.1 loopback HTTP.
+- Spiti+.app (via MacRelauncherClient) communicates over 127.0.0.1 loopback HTTP.
 - Deploy notifications use Darwin notifications (/usr/bin/notifyutil -p) for zero polling.
 - Bundle swaps use macOS renamex_np(..., RENAME_SWAP) under flock serialization.
 """

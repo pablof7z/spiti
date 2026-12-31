@@ -38,7 +38,7 @@ struct EditorAnnotationCardSlotView: View, Equatable {
     let isFocused: Bool
     let decorationsRevision: Int
     let overlay: EditorOverlay?
-    let pluginHost: SpitiPluginHost
+    let pluginHost: SpitiExtensionHost
     let onDismiss: @MainActor () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -84,7 +84,7 @@ struct EditorMarginRailView: View {
     let annotationFocus: EditorAnnotationFocus
     let anchorRects: [EditorAnchorKey: CGRect]
     let decorationsRevision: Int
-    let pluginHost: SpitiPluginHost
+    let pluginHost: SpitiExtensionHost
     let onFocusDecoration: (ScopedID) -> Void
     let onDismissAnnotation: @MainActor () -> Void
 
@@ -198,7 +198,7 @@ struct EditorAnchoredPopoverHostView: View {
     let annotationFocus: EditorAnnotationFocus
     let anchorRects: [EditorAnchorKey: CGRect]
     let decorationsRevision: Int
-    let pluginHost: SpitiPluginHost
+    let pluginHost: SpitiExtensionHost
     let onDismissAnnotation: @MainActor () -> Void
 
     private struct PopoverItem: Identifiable, Equatable {

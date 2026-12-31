@@ -48,7 +48,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.domain.workspace.WorkspaceScope
-import io.f7z.spiti.pluginkit.PluginLauncherPrompt
+import io.f7z.spiti.extensionpoints.PluginLauncherPrompt
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
 import io.f7z.spiti.ui.commands.LauncherMode

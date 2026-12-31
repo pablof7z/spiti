@@ -29,7 +29,7 @@ android {
 }
 
 dependencies {
-    implementation(project(":spiti-plugin-kit"))
+    implementation(project(":spiti-extension-points"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)

@@ -2018,7 +2018,7 @@ final class LauncherTests: XCTestCase {
             }
         }
 
-        let pluginHost = SpitiPluginHost(store: store, modules: [TextParamModule()])
+        let pluginHost = SpitiExtensionHost(store: store, modules: [TextParamModule()])
         let pluginCommandID = CommandID.plugin(pluginID: "textparam", commandID: "draft")
         let descriptor = try XCTUnwrap(ParameterizedCommandCatalog.descriptor(id: pluginCommandID, pluginHost: pluginHost))
         XCTAssertEqual(descriptor.launcherTextParameterID, "headline")

@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""Lightweight CPU-triggered sampler & hitch watcher for Spiti+ on macOS.
+"""Lightweight CPU-triggered sampler for Spiti+ on macOS.
 
-Polls the installed Spiti+.app process every few seconds with negligible overhead
-and watches in-app hitch reports from MainThreadHitchWatchdog.
+Polls the installed Spiti+.app process every few seconds with negligible overhead.
 
 When sustained CPU usage exceeds the threshold (default: >=40% for 2 consecutive
 polls / ~6s, or a single >=75% spike, after a 15s launch warmup), runs
 `/usr/bin/sample <pid> 5 2` with a cooldown and saves the symbolicated report +
 metadata under `~/.spiti/diagnostics/cpu-samples/`.
 
-When a new CPU sample or in-app hitch report appears, notifies the permanent
-Mosaico agent `spiti-perf` (configured with `perSessionKey: false` and `agy`
-harness) so a running session receives the alert directly and an offline session
-is woken without ever spawning a storm of sessions.
+When a new CPU sample is captured, notifies the permanent Mosaico agent
+`spiti-perf` (configured with `perSessionKey: false` and `agy` harness) so a
+running session receives the alert directly and an offline session is woken
+without ever spawning a storm of sessions.
 """
 
 from __future__ import annotations
@@ -32,39 +31,12 @@ from typing import Optional
 
 DEFAULT_DIAG_DIR = pathlib.Path.home() / ".spiti" / "diagnostics"
 DEFAULT_OUTPUT_DIR = DEFAULT_DIAG_DIR / "cpu-samples"
-DEFAULT_STATE_FILE = DEFAULT_DIAG_DIR / "notified-state.json"
 DEFAULT_NSEC_FILE = pathlib.Path.home() / ".spiti" / "daemon" / "mosaico-dispatch.nsec"
 DEFAULT_AGENT_SLUG = "spiti-perf"
 DEFAULT_CHANNEL = "#household"
 MOSAICO_HOME = pathlib.Path.home() / ".mosaico"
 MOSAICO_PROTOCOL_VERSION = 72
-
-UNSANDBOXED_HITCH_DIR = pathlib.Path.home() / "Library" / "Logs" / "SpitiHitches"
-CONTAINER_HITCH_DIR = (
-    pathlib.Path.home()
-    / "Library"
-    / "Containers"
-    / "app.pfer.spiti"
-    / "Data"
-    / "Library"
-    / "Logs"
-    / "SpitiHitches"
-)
-IN_APP_HITCH_DIRS = (UNSANDBOXED_HITCH_DIR, CONTAINER_HITCH_DIR)
 APP_EXECUTABLE_SUFFIX = "Spiti+.app/Contents/MacOS/Spiti"
-
-
-def scan_hitch_files(
-    dirs: tuple[pathlib.Path, ...] = IN_APP_HITCH_DIRS,
-) -> list[pathlib.Path]:
-    """Return deduplicated `hitch-*.json` files across all watched hitch directories."""
-    by_name: dict[str, pathlib.Path] = {}
-    for directory in dirs:
-        if not directory.exists():
-            continue
-        for hitch_path in directory.glob("hitch-*.json"):
-            by_name.setdefault(hitch_path.name, hitch_path)
-    return [by_name[name] for name in sorted(by_name)]
 
 
 def parse_etime_seconds(etime: str) -> int:
@@ -302,57 +274,12 @@ def notify_mosaico_agent(
         return False
 
 
-def _load_seen_hitches(state_file: pathlib.Path) -> set[str]:
-    if not state_file.exists():
-        return set()
-    try:
-        data = json.loads(state_file.read_text(encoding="utf-8"))
-        return set(data.get("seenHitches") or [])
-    except (OSError, json.JSONDecodeError):
-        return set()
-
-
-def _save_seen_hitches(state_file: pathlib.Path, seen: set[str]) -> None:
-    state_file.parent.mkdir(parents=True, exist_ok=True)
-    # Keep bounded history of the newest 200 hitch filenames.
-    trimmed = sorted(seen)[-200:]
-    state_file.write_text(
-        json.dumps({"seenHitches": trimmed}, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-
-def _format_alert(
-    cpu_sample: Optional[pathlib.Path],
-    cpu_pct: Optional[float],
-    new_hitches: list[pathlib.Path],
-) -> str:
-    parts: list[str] = ["Spiti+ perf alert:"]
-    if cpu_sample is not None:
-        parts.append(f"CPU spike ({cpu_pct:.0f}%): {cpu_sample}")
-    if new_hitches:
-        newest = new_hitches[-1]
-        max_ms = 0
-        top_frame = ""
-        for p in new_hitches:
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-                ms = int(data.get("durationMs") or 0)
-                if ms >= max_ms:
-                    max_ms = ms
-                    frames = data.get("frames") or []
-                    top_frame = frames[0].strip() if frames else ""
-            except (OSError, json.JSONDecodeError, ValueError):
-                continue
-        parts.append(
-            f"{len(new_hitches)} main-thread hitch(es), max {max_ms}ms "
-            f"(latest: {newest.name}; top: {top_frame[:90]})"
-        )
-    parts.append(
+def _format_alert(cpu_sample: pathlib.Path, cpu_pct: float) -> str:
+    return (
+        f"Spiti+ perf alert: CPU spike ({cpu_pct:.0f}%): {cpu_sample} "
         "Inspect with `python3 ~/.spiti/diagnostics/spiti-cpu-sampler.py --list`, "
         "triage root cause, check projects/spiti/work, and fix or report."
     )
-    return " ".join(parts)
 
 
 def list_diagnostics(output_dir: pathlib.Path, limit: int = 10) -> int:
@@ -370,23 +297,6 @@ def list_diagnostics(output_dir: pathlib.Path, limit: int = 10) -> int:
                 )
             except (OSError, json.JSONDecodeError):
                 print(f"  {meta_path}")
-
-    watched = ", ".join(str(d) for d in IN_APP_HITCH_DIRS)
-    print(f"\nIn-app main-thread hitches ({watched}):")
-    hitches = list(reversed(scan_hitch_files()))[:limit]
-    if not hitches:
-        print("  (none)")
-    else:
-        for hitch_path in hitches:
-            try:
-                data = json.loads(hitch_path.read_text(encoding="utf-8"))
-                top_frame = (data.get("frames") or ["<no frames>"])[0]
-                print(
-                    f"  {data.get('timestamp')}  {data.get('durationMs')}ms  "
-                    f"{top_frame}  ({hitch_path.name})"
-                )
-            except (OSError, json.JSONDecodeError):
-                print(f"  {hitch_path}")
     return 0
 
 
@@ -404,16 +314,6 @@ def run_daemon(args: argparse.Namespace) -> int:
     last_pid: Optional[int] = None
     last_capture_monotonic = 0.0
     last_notify_monotonic = 0.0
-
-    seen_hitches = _load_seen_hitches(args.state_file)
-    if not seen_hitches:
-        existing_hitches = scan_hitch_files()
-        if existing_hitches:
-            # Seed existing hitch files on first run so we only alert on newly captured hitches.
-            seen_hitches = {p.name for p in existing_hitches}
-            _save_seen_hitches(args.state_file, seen_hitches)
-
-    pending_hitches: list[pathlib.Path] = []
 
     print(
         f"[{dt.datetime.now(dt.timezone.utc).isoformat()}] spiti-cpu-sampler started "
@@ -467,25 +367,15 @@ def run_daemon(args: argparse.Namespace) -> int:
                 )
                 captured_cpu = cpu
 
-        # Watch for newly written in-app main-thread hitch reports across unsandboxed & container dirs.
-        current_hitches = scan_hitch_files()
-        if current_hitches:
-            newly_seen = [p for p in current_hitches if p.name not in seen_hitches]
-            if newly_seen:
-                for p in newly_seen:
-                    seen_hitches.add(p.name)
-                _save_seen_hitches(args.state_file, seen_hitches)
-                pending_hitches.extend(newly_seen)
-
-        # Deliver coalesced alert to permanent Mosaico agent if enabled and cooldown allows.
-        if args.notify_agent and (captured_sample is not None or pending_hitches):
+        # Deliver alert to permanent Mosaico agent if enabled and cooldown allows.
+        if args.notify_agent and captured_sample is not None and captured_cpu is not None:
             now_mono = time.monotonic()
             notify_ok = (
                 last_notify_monotonic == 0.0
                 or (now_mono - last_notify_monotonic) >= args.notify_cooldown
             )
             if notify_ok:
-                msg = _format_alert(captured_sample, captured_cpu, pending_hitches)
+                msg = _format_alert(captured_sample, captured_cpu)
                 if notify_mosaico_agent(
                     agent_slug=args.notify_agent,
                     channel=args.notify_channel,
@@ -493,7 +383,6 @@ def run_daemon(args: argparse.Namespace) -> int:
                     message=msg,
                 ):
                     last_notify_monotonic = now_mono
-                    pending_hitches.clear()
 
         if args.once:
             break
@@ -504,14 +393,13 @@ def run_daemon(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="CPU-triggered sampler and hitch watcher for Spiti+ on macOS."
+        description="CPU-triggered sampler for Spiti+ on macOS."
     )
     parser.add_argument(
         "--output-dir",
         type=pathlib.Path,
         default=pathlib.Path(os.environ.get("SPITI_CPU_SAMPLER_OUT", str(DEFAULT_OUTPUT_DIR))),
     )
-    parser.add_argument("--state-file", type=pathlib.Path, default=DEFAULT_STATE_FILE)
     parser.add_argument("--poll-interval", type=float, default=3.0)
     parser.add_argument("--cpu-threshold", type=float, default=40.0)
     parser.add_argument("--spike-threshold", type=float, default=75.0)
@@ -531,7 +419,7 @@ def main() -> int:
     parser.add_argument("--nsec-file", type=pathlib.Path, default=DEFAULT_NSEC_FILE)
     parser.add_argument("--once", action="store_true", help="Run one poll cycle and exit.")
     parser.add_argument("--sample-now", action="store_true", help="Capture one sample immediately.")
-    parser.add_argument("--list", action="store_true", help="List recent CPU samples and in-app hitches.")
+    parser.add_argument("--list", action="store_true", help="List recent CPU samples.")
     parser.add_argument("--notify-now", metavar="MESSAGE", help="Send a test/manual alert to the permanent Mosaico agent.")
     args = parser.parse_args()
 

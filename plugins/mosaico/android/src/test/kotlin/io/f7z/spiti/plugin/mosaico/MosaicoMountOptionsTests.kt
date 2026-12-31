@@ -1,6 +1,6 @@
 package io.f7z.spiti.plugin.mosaico
 
-import io.f7z.spiti.pluginkit.PluginMountBinding
+import io.f7z.spiti.extensionpoints.PluginMountBinding
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest

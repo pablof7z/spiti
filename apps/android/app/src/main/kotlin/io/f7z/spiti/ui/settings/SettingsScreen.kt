@@ -93,8 +93,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.f7z.spiti.domain.workspace.HouseholdMember
-import io.f7z.spiti.pluginkit.PluginAppSettingsEntry
-import io.f7z.spiti.pluginkit.SpitiLocalStore
+import io.f7z.spiti.extensionpoints.PluginAppSettingsEntry
+import io.f7z.spiti.extensionpoints.SpitiLocalStore
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
 import io.f7z.spiti.ui.commands.WorkspaceHotkeySettings

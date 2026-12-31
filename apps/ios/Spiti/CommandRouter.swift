@@ -225,11 +225,11 @@ struct AppCommandDescriptor: Codable, Equatable, Sendable {
 @MainActor
 protocol CommandTargetCatalog: AnyObject {
     func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo
-    var commandPluginHost: SpitiPluginHost? { get }
+    var commandPluginHost: SpitiExtensionHost? { get }
 }
 
 extension CommandTargetCatalog {
-    var commandPluginHost: SpitiPluginHost? { nil }
+    var commandPluginHost: SpitiExtensionHost? { nil }
 }
 
 @MainActor
@@ -728,11 +728,11 @@ final class WorkspaceCommandRouter: ObservableObject {
         return .unavailable(reason: "No active workspace window")
     }
 
-    func commandPipelineCatalog(pluginHost: SpitiPluginHost) -> [ExecutableCommandDescriptor] {
+    func commandPipelineCatalog(pluginHost: SpitiExtensionHost) -> [ExecutableCommandDescriptor] {
         CommandDiscovery.composable(appCommands: appCommands, plugins: pluginHost.pluginExecutableCommandDescriptors())
     }
 
-    func saveableCommandCatalog(pluginHost: SpitiPluginHost) -> [ExecutableCommandDescriptor] {
+    func saveableCommandCatalog(pluginHost: SpitiExtensionHost) -> [ExecutableCommandDescriptor] {
         CommandDiscovery.saveable(appCommands: appCommands, plugins: pluginHost.pluginExecutableCommandDescriptors())
     }
 

@@ -42,8 +42,8 @@ Enforces architectural and UX invariants learned from repeated corrections:
   38. no-per-group-plugin-enablement: compiled plugins are active app-wide (55eab5cd); never re-introduce per-group "Enable ... in this Group" toggles, `enabledInGroup`, `enabledPluginIDs`, `enabledUIPlugins`, `PluginGroupConfig`, `FfiUnavailableReason`, `PluginDefaultSettingsView`, or `PadSettingsView`.
   39. no-duplicate-nostr-plugin-settings: Nostr relay and signing key settings live exclusively in Settings → Nostr (`apps/ios/Spiti/AppSettingsSubpages.swift`); never duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.
   40. no-hardcoded-plugin-ids-in-core: core path, link, and shell files must not hardcode specific plugin IDs or URL schemes; route through SpitiExtensionPoints registries and generic `is_external_url`.
-  41. no-published-high-freq-plugin-host: do not mark sidebar accessories, link presentations, noteData*, or editorDecorations* `@Published` on `SpitiPluginHost`.
-  42. no-plugin-env-isolation-leak: do not read test/benchmark environment flags inside `SpitiPluginHost` or `plugins/`.
+  41. no-published-high-freq-plugin-host: do not mark sidebar accessories, link presentations, noteData*, or editorDecorations* `@Published` on `SpitiExtensionHost`.
+  42. no-plugin-env-isolation-leak: do not read test/benchmark environment flags inside `SpitiExtensionHost` or `plugins/`.
   43. swift-file-line-ceiling: Swift files under `apps/ios/Spiti/`, `apps/ios/SpitiExtensionPoints/`, and `plugins/*/ios/Sources/` are capped at 1,000 non-comment code lines; existing monoliths have a per-file ceiling ratchet that blocks further growth so new work extracts cohesive single-owner files.
   44. no-nonstatic-heavy-formatter-or-regex: do not allocate `DateFormatter()`, `ISO8601DateFormatter()`, `NumberFormatter()`, `ByteCountFormatter()`, `DateComponentsFormatter()`, `RelativeDateTimeFormatter()`, `DateIntervalFormatter()`, or `NSRegularExpression(...)` outside `static let`/`static var` initializers (per-file ratchet for remaining cold sites).
   45. no-expensive-work-in-sort-comparator: do not call FFI/path-parsing/date-parsing/formatter/regex work (`parseLogicalPathIdentity`, `logicalPathComparisonKey`, `pathTarget`, `pathCatalog.*`, `WorkspacePath.*`, `parseISODate`, `parseFlexibleDate`, `DateFormatter`, `ISO8601DateFormatter`, `NSRegularExpression`) inside `.sorted {` / `.sort {` comparators; precompute sort keys in O(N) before sorting (Schwartzian transform).
@@ -666,7 +666,7 @@ def _check_extract_linked_paths_in_plugin_views(root: pathlib.Path, today: datet
         rel = swift_file.relative_to(root)
         rel_str = rel.as_posix()
         is_plugin_file = (
-            rel_str.startswith(("apps/ios/Spiti/Plugins/", "apps/ios/SpitiExtensionPoints/", "plugins/"))
+            rel_str.startswith(("apps/ios/Spiti/Extensions/", "apps/ios/SpitiExtensionPoints/", "plugins/"))
             or "Plugin" in swift_file.name
         )
         raw_lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -1545,11 +1545,11 @@ def check_no_hardcoded_plugin_ids_in_core(root: pathlib.Path) -> list[str]:
 
 
 def check_plugin_host_perf_and_isolation(root: pathlib.Path) -> list[str]:
-    """Rules 41-42 (/correct): prevent high-frequency @Published invalidation storms on SpitiPluginHost and env-var isolation leaks in SpitiPluginHost/plugins."""
+    """Rules 41-42 (/correct): prevent high-frequency @Published invalidation storms on SpitiExtensionHost and env-var isolation leaks in SpitiExtensionHost/plugins."""
     today = datetime.date.today()
     errors: list[str] = []
 
-    host_file = root / "apps" / "ios" / "Spiti" / "Plugins" / "SpitiPluginHost.swift"
+    host_file = root / "apps" / "ios" / "Spiti" / "Extensions" / "SpitiExtensionHost.swift"
     high_freq_prop_re = re.compile(
         r"\bvar\s+(?:sidebarAccessor\w*|linkPresentation\w*|noteData\w*|editorDecorations\w*)\b",
         re.IGNORECASE,
@@ -1571,7 +1571,7 @@ def check_plugin_host_perf_and_isolation(root: pathlib.Path) -> list[str]:
                     lineno,
                     line,
                     "no-published-high-freq-plugin-host",
-                    "Do not mark sidebar accessories, link presentations, noteData*, or editorDecorations* @Published on SpitiPluginHost; use a non-@Published scoped PassthroughSubject/CurrentValueSubject or @Observable invalidator observed strictly in an isolated leaf view.",
+                    "Do not mark sidebar accessories, link presentations, noteData*, or editorDecorations* @Published on SpitiExtensionHost; use a non-@Published scoped PassthroughSubject/CurrentValueSubject or @Observable invalidator observed strictly in an isolated leaf view.",
                     today,
                     errors,
                 )
@@ -1587,7 +1587,7 @@ def check_plugin_host_perf_and_isolation(root: pathlib.Path) -> list[str]:
                     lineno,
                     line,
                     "no-plugin-env-isolation-leak",
-                    "Do not read test/benchmark environment flags inside SpitiPluginHost; inject an explicit Bool flag (e.g. sidebarAccessoriesEnabled) from the WorkspaceStore/SpitiApp composition boundary.",
+                    "Do not read test/benchmark environment flags inside SpitiExtensionHost; inject an explicit Bool flag (e.g. sidebarAccessoriesEnabled) from the WorkspaceStore/SpitiApp composition boundary.",
                     today,
                     errors,
                 )
@@ -2051,7 +2051,7 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/ParameterizedCommandCatalog.swift": 1,
     "apps/ios/Spiti/PathAppearanceSheet.swift": 1,
     "apps/ios/Spiti/PathQuickActionsSettingsView.swift": 1,
-    "apps/ios/Spiti/Plugins/SpitiPluginHost.swift": 4,
+    "apps/ios/Spiti/Extensions/SpitiExtensionHost.swift": 4,
     "apps/ios/Spiti/SegmentedDocumentCodec.swift": 9,
     "apps/ios/Spiti/SegmentedEditorNavigation.swift": 1,
     "apps/ios/Spiti/SegmentedEditorSession.swift": 4,

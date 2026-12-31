@@ -1,10 +1,10 @@
 package io.f7z.spiti.plugin.pad
 
-import io.f7z.spiti.pluginkit.NoopPluginEditorHost
-import io.f7z.spiti.pluginkit.NoopPluginNoteDataHost
-import io.f7z.spiti.pluginkit.PluginEditorSelection
-import io.f7z.spiti.pluginkit.PluginNoteDataHost
-import io.f7z.spiti.pluginkit.SpitiServices
+import io.f7z.spiti.extensionpoints.NoopPluginEditorHost
+import io.f7z.spiti.extensionpoints.NoopPluginNoteDataHost
+import io.f7z.spiti.extensionpoints.PluginEditorSelection
+import io.f7z.spiti.extensionpoints.PluginNoteDataHost
+import io.f7z.spiti.extensionpoints.SpitiServices
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest

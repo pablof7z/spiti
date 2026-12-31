@@ -46,7 +46,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.views.CommandPalette
 import io.f7z.spiti.domain.views.CommandSearchItem
-import io.f7z.spiti.pluginkit.PluginCommandOutcome
+import io.f7z.spiti.extensionpoints.PluginCommandOutcome
 
 internal data class WorkspaceCommand(
     val target: LauncherTarget,

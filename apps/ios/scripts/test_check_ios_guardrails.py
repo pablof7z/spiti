@@ -247,10 +247,10 @@ class GuardrailsTests(unittest.TestCase):
     def test_plugin_host_forbids_published_note_data_and_editor_decorations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            host = root / "apps" / "ios" / "Spiti" / "Plugins" / "SpitiPluginHost.swift"
+            host = root / "apps" / "ios" / "Spiti" / "Extensions" / "SpitiExtensionHost.swift"
             host.parent.mkdir(parents=True)
             host.write_text(
-                "final class SpitiPluginHost: ObservableObject {\n"
+                "final class SpitiExtensionHost: ObservableObject {\n"
                 "    @Published private(set) var noteDataRevision: Int = 0\n"
                 "    @Published private(set) var editorDecorationsRevision: Int = 0\n"
                 "}\n",

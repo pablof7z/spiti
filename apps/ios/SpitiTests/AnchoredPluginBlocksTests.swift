@@ -319,7 +319,7 @@ final class AnchoredPluginBlocksTests: XCTestCase {
         let paneID = UUID()
         host.registerEditorPane(
             id: paneID,
-            binding: SpitiPluginHost.EditorPaneBinding(
+            binding: SpitiExtensionHost.EditorPaneBinding(
                 sceneID: "scene-1",
                 logicalPath: "/notes/a",
                 isActivePane: true,

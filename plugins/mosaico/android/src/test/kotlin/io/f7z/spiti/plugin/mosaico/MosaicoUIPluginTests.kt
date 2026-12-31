@@ -1,10 +1,10 @@
 package io.f7z.spiti.plugin.mosaico
 
-import io.f7z.spiti.pluginkit.ExtensionHost
-import io.f7z.spiti.pluginkit.PluginMountBinding
-import io.f7z.spiti.pluginkit.PluginMountPoint
-import io.f7z.spiti.pluginkit.SpitiLocalStore
-import io.f7z.spiti.pluginkit.SpitiServices
+import io.f7z.spiti.extensionpoints.ExtensionHost
+import io.f7z.spiti.extensionpoints.PluginMountBinding
+import io.f7z.spiti.extensionpoints.PluginMountPoint
+import io.f7z.spiti.extensionpoints.SpitiLocalStore
+import io.f7z.spiti.extensionpoints.SpitiServices
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals

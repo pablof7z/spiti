@@ -169,7 +169,7 @@ final class PathShellTests: XCTestCase {
         }
 
         let module = SyntheticModule { actionFired = true }
-        let host = SpitiPluginHost(store: store, modules: [module])
+        let host = SpitiExtensionHost(store: store, modules: [module])
 
         let actions = host.pathOverflowActions(for: .virtual("synthetic.board"), logicalPath: "/synthetic/board")
         XCTAssertEqual(actions.map(\.id), ["toggle-compact"])

@@ -17,7 +17,7 @@ dependencyResolutionManagement {
 rootProject.name = "SpitiAndroid"
 include(":core-peer")
 include(":core-domain")
-include(":spiti-plugin-kit")
+include(":spiti-extension-points")
 include(":plugin-mosaico")
 project(":plugin-mosaico").projectDir = file("../../plugins/mosaico/android")
 include(":plugin-pad")

@@ -97,7 +97,7 @@ struct PluginBlockShell: View, Equatable {
     let input: PluginBlockShellInput
     let hostRevision: Int
     let callbackBox: PluginBlockCallbackBox
-    let pluginHost: SpitiPluginHost
+    let pluginHost: SpitiExtensionHost
 
     static func == (lhs: PluginBlockShell, rhs: PluginBlockShell) -> Bool {
         lhs.input == rhs.input

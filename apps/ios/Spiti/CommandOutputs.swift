@@ -274,7 +274,7 @@ enum CommandAdmission {
     static func modeUnavailableReason(
         forCommandID rawID: String,
         mode: CommandInvocationMode,
-        pluginHost: SpitiPluginHost?
+        pluginHost: SpitiExtensionHost?
     ) -> String? {
         guard mode == .programmatic else { return nil }
         let id = CommandID.normalize(rawID)
@@ -299,7 +299,7 @@ enum CommandAdmission {
     static func modeUnavailableReason(
         for target: CommandTarget,
         mode: CommandInvocationMode,
-        pluginHost: SpitiPluginHost?
+        pluginHost: SpitiExtensionHost?
     ) -> String? {
         guard mode == .programmatic else { return nil }
         switch target {
@@ -315,7 +315,7 @@ enum CommandAdmission {
     static func modeUnavailableReason(
         forPipeline pipeline: CommandPipeline,
         mode: CommandInvocationMode,
-        pluginHost: SpitiPluginHost?
+        pluginHost: SpitiExtensionHost?
     ) -> String? {
         guard mode == .programmatic else { return nil }
         for step in pipeline.steps {

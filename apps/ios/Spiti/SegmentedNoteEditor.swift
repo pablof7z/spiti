@@ -2122,7 +2122,7 @@ final class EditorToolbarModeState {
 /// so typing in prose blocks does not re-evaluate the toolbar or trigger Mac Catalyst `NSToolbar` / `NSMenu` rebuilds.
 struct SegmentedEditorToolbarModifier: ViewModifier {
     let session: SegmentedEditorSession
-    let pluginHost: SpitiPluginHost?
+    let pluginHost: SpitiExtensionHost?
     let toolbarModeState: EditorToolbarModeState?
     let origin: EditorOrigin?
     let logicalNotePath: String
@@ -2137,7 +2137,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
 
     init(
         session: SegmentedEditorSession,
-        pluginHost: SpitiPluginHost? = nil,
+        pluginHost: SpitiExtensionHost? = nil,
         toolbarModeState: EditorToolbarModeState? = nil,
         origin: EditorOrigin? = nil,
         logicalNotePath: String = "",
@@ -2159,7 +2159,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
     #else
     init(
         session: SegmentedEditorSession,
-        pluginHost: SpitiPluginHost? = nil,
+        pluginHost: SpitiExtensionHost? = nil,
         toolbarModeState: EditorToolbarModeState? = nil,
         origin: EditorOrigin? = nil,
         logicalNotePath: String = "",

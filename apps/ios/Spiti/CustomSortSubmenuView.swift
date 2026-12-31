@@ -11,7 +11,7 @@ struct CustomSortKeyOption: Identifiable, Hashable {
     @MainActor
     static func availableOptions(
         index: WorkspaceIndex,
-        pluginHost: SpitiPluginHost
+        pluginHost: SpitiExtensionHost
     ) -> [CustomSortKeyOption] {
         var seen = Set<String>()
         var options: [CustomSortKeyOption] = []

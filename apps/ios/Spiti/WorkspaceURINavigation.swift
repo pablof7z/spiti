@@ -201,7 +201,7 @@ extension WorkspaceNavigator {
     static func macAppURIDestination(
         _ address: WorkspaceURIAddress,
         hasWindow: Bool,
-        windowlessPluginHost: () async -> SpitiPluginHost?
+        windowlessPluginHost: () async -> SpitiExtensionHost?
     ) async -> MacAppURIDestination {
         switch address.destination {
         case .workspace(let route):

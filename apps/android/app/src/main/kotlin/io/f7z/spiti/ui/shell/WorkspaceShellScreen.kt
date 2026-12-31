@@ -76,9 +76,9 @@ import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.domain.workspace.WorkspaceScope
-import io.f7z.spiti.pluginkit.PluginCommandOutcome
-import io.f7z.spiti.pluginkit.PluginEditorSelection
-import io.f7z.spiti.plugins.WorkspacePluginContentView
+import io.f7z.spiti.extensionpoints.PluginCommandOutcome
+import io.f7z.spiti.extensionpoints.PluginEditorSelection
+import io.f7z.spiti.extensions.WorkspacePluginContentView
 import io.f7z.spiti.state.SyncStatus
 import io.f7z.spiti.state.WorkspaceDestination
 import io.f7z.spiti.state.WorkspaceStore

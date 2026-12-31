@@ -34,7 +34,7 @@
     "compiled-plugin-host": {
       "status": "implemented",
       "spec": "specs/054-plugin-architecture",
-      "rationale": "Full Kotlin SpitiPluginKit (12 opt-in capability interfaces), SpitiPluginHost, UnavailablePlugin fallback, per-group Settings, and Pad + Mosaico compiled plugins."
+      "rationale": "Full Kotlin SpitiExtensionPoints (12 opt-in capability interfaces), SpitiExtensionHost, UnavailablePlugin fallback, and Pad + Mosaico compiled extensions."
     },
     "inlined-spiti-view-blocks": {
       "status": "deferred-wave-2",

@@ -2,13 +2,13 @@ import Foundation
 import SpitiExtensionPoints
 import SwiftUI
 
-/// Stable reference bridge registered on `WorkspaceCommandRouter.shared` and `SpitiPluginHost` per scene.
+/// Stable reference bridge registered on `WorkspaceCommandRouter.shared` and `SpitiExtensionHost` per scene.
 @MainActor
 final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTargetCatalog {
     var dispatchHandler: ((CommandTarget, CommandInvocationInput) async -> CommandDispatchResult)?
     weak var launcherSession: LauncherSessionController?
     var catalogHandler: ((CommandTarget) -> ResolvedCommandTargetInfo)?
-    weak var commandPluginHost: SpitiPluginHost?
+    weak var commandPluginHost: SpitiExtensionHost?
     var registeredSceneID: String?
     var commandToken: UUID = UUID()
     var pluginToken: UUID = UUID()

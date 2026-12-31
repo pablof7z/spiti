@@ -3,7 +3,7 @@ package io.f7z.spiti.ui.shell
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.workspace.WorkspacePath
-import io.f7z.spiti.pluginkit.PluginCommandOutcome
+import io.f7z.spiti.extensionpoints.PluginCommandOutcome
 import io.f7z.spiti.state.WorkspaceDestination
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState

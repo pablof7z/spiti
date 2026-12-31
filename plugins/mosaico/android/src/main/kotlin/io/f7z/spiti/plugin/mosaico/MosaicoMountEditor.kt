@@ -37,9 +37,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import io.f7z.spiti.pluginkit.SpitiServices
-import io.f7z.spiti.pluginkit.PluginMountBinding
-import io.f7z.spiti.pluginkit.SpitiPluginTheme
+import io.f7z.spiti.extensionpoints.SpitiServices
+import io.f7z.spiti.extensionpoints.PluginMountBinding
+import io.f7z.spiti.extensionpoints.SpitiPluginTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex

@@ -33,9 +33,9 @@ final class PadStoreBridge: PadStoreClient, @unchecked Sendable {
     }
     #endif
     private let store: PadStore
-    private weak var host: SpitiPluginHost?
+    private weak var host: SpitiExtensionHost?
 
-    init(store: PadStore, host: SpitiPluginHost?) {
+    init(store: PadStore, host: SpitiExtensionHost?) {
         self.store = store
         self.host = host
     }

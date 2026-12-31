@@ -7,10 +7,10 @@ import SpitiMosaicoPlugin
 /// Thin bridge adapting UniFFI `NotesPeer.MosaicoClient` to `SpitiMosaicoPlugin.MosaicoBackendClient`.
 final class MosaicoClientBridge: MosaicoBackendClient, @unchecked Sendable {
     private let client: MosaicoClient
-    private weak var host: SpitiPluginHost?
+    private weak var host: SpitiExtensionHost?
     private let moduleID: String
 
-    init(client: MosaicoClient, host: SpitiPluginHost?, moduleID: String) {
+    init(client: MosaicoClient, host: SpitiExtensionHost?, moduleID: String) {
         self.client = client
         self.host = host
         self.moduleID = moduleID

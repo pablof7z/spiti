@@ -7,7 +7,7 @@ import SpitiExtensionPoints
 /// `notes-peer::note_observation` off `@MainActor`.
 @MainActor
 final class NoteObservationBridge {
-    private weak var host: SpitiPluginHost?
+    private weak var host: SpitiExtensionHost?
     private weak var observedPeer: LocalNotes?
     private var subscription: Task<Void, Never>?
     private var drain: Task<Void, Never>?
@@ -34,7 +34,7 @@ final class NoteObservationBridge {
 
     private var observations: [String: Observation] = [:]
 
-    init(host: SpitiPluginHost) {
+    init(host: SpitiExtensionHost) {
         self.host = host
     }
 
