@@ -1,0 +1,80 @@
+name: omnibar-focus-and-query
+feature: Omnibar & Command Launcher
+description: Pressing Cmd+P opens the Omnibar, auto-focuses the search field deterministically, filters notes within budget, and dismisses cleanly on Escape.
+tags: [omnibar, perf, smoke]
+given:
+  - an isolated Spiti+ workspace opened on the pinned-hoist-showcase fixture
+when:
+  - the user presses Cmd+P and waits deterministically for launcher-input focus
+  - the user types a query at 75ms cadence
+  - the user presses Escape to dismiss the Omnibar
+then:
+  - launcher-input gains focus without any blind sleep delay
+  - omnibar.query records measured interactions within the 120ms INP p95 budget
+  - launcher-modal disappears cleanly on Escape
+app:
+  bundle_path: /Users/pablofernandez/Work/household/build/dist/Spiti-mac.app
+  bundle_id: app.pfer.spiti
+  env:
+    SPITI_BENCHMARK_ISOLATED: "1"
+    SPITI_BENCHMARK_SUITE_ID: "tzami-omnibar-query"
+    SPITI_BENCHMARK_STORAGE_DIR: "/tmp/spiti-tzami-omnibar-query"
+    SPITI_UI_REVIEW_SCENARIO: "pinned-hoist-showcase"
+  launch: true
+  new_instance: true
+  terminate_on_exit: true
+  allow_bundle_ids: [app.pfer.spiti]
+window:
+  min_width: 600
+  min_height: 400
+  allowed_layers: [0]
+  enforce_frontmost: true
+  wait_timeout_ms: 12000
+safety:
+  abort_on_human_input: true
+  countdown_s: 3
+  min_idle_s: 0
+  allow_snooze: true
+capture:
+  record_video: false
+  contact_sheet: false
+probe:
+  enabled: true
+  warmup_count: 1
+  budgets:
+    omnibar.query:
+      inp_p95_ms: 120.0
+steps:
+  - label: wait-window-ready
+    action: wait_ax
+    locator: { id: sidebar-layout-switcher-button }
+    timeout_ms: 10000
+  - label: open-omnibar
+    action: key
+    key: p
+    modifiers: [cmd]
+  - label: wait-omnibar-input-focused
+    action: wait_ax
+    locator: { id: launcher-input }
+    focused: true
+    timeout_ms: 5000
+  - label: type-omnibar-query
+    action: open_loop_type
+    text: "spiti"
+    cadence_ms: 75.0
+    post_mode: pid
+  - label: verify-query-text
+    action: assert_ax
+    locator: { id: launcher-input }
+    value_contains: "spiti"
+    timeout_ms: 3000
+  - label: omnibar-results-shot
+    action: screenshot
+  - label: dismiss-omnibar
+    action: key
+    key: escape
+  - label: wait-omnibar-dismissed
+    action: wait_ax
+    locator: { id: launcher-modal }
+    absent: true
+    timeout_ms: 4000

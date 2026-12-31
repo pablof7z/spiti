@@ -1,0 +1,65 @@
+name: checklist-keyboard-continuity
+feature: Checklist Editor
+description: Pressing Return in a checklist item creates a new item and immediately focuses it so subsequent typing lands in the new item without manual clicking.
+tags: [editor, checklist, smoke]
+given:
+  - an isolated Spiti+ workspace opened on the checklist-quick-add fixture
+when:
+  - the user focuses the checklist title editor, presses Return, and immediately types new item text
+then:
+  - the new checklist item automatically receives focus and captures the typed text
+app:
+  bundle_path: /Users/pablofernandez/Work/household/build/dist/Spiti-mac.app
+  bundle_id: app.pfer.spiti
+  env:
+    SPITI_BENCHMARK_ISOLATED: "1"
+    SPITI_BENCHMARK_SUITE_ID: "tzami-checklist-continuity"
+    SPITI_BENCHMARK_STORAGE_DIR: "/tmp/spiti-tzami-checklist"
+    SPITI_UI_REVIEW_SCENARIO: "checklist-quick-add"
+  launch: true
+  new_instance: true
+  terminate_on_exit: true
+  allow_bundle_ids: [app.pfer.spiti]
+window:
+  min_width: 600
+  min_height: 400
+  allowed_layers: [0]
+  enforce_frontmost: true
+  wait_timeout_ms: 12000
+safety:
+  abort_on_human_input: true
+  countdown_s: 3
+  min_idle_s: 0
+  allow_snooze: true
+capture:
+  record_video: false
+  contact_sheet: false
+steps:
+  - label: open-packing-list
+    action: click
+    locator: { text_contains: "Packing list" }
+    timeout_ms: 10000
+  - label: click-pack-socks
+    action: click
+    locator: { text_contains: "Pack socks" }
+    timeout_ms: 6000
+  - label: wait-checklist-editor
+    action: wait_ax
+    locator: { id: checklist-title-editor, index: 0 }
+    timeout_ms: 4000
+  - label: focus-checklist-editor
+    action: focus
+    locator: { id: checklist-title-editor, index: 0 }
+    timeout_ms: 4000
+  - label: press-return-new-item
+    action: key
+    key: return
+  - label: type-into-new-item
+    action: type
+    text: "Tzami auto-focus check"
+  - label: assert-new-item-captured-text
+    action: assert_ax
+    locator: { text_contains: "Tzami auto-focus check" }
+    timeout_ms: 4000
+  - label: checklist-after-shot
+    action: screenshot

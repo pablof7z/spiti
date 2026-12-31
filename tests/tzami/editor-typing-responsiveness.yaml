@@ -1,0 +1,59 @@
+name: editor-typing-responsiveness
+feature: Editor Responsiveness
+description: Typing in a long link-list note under live presence stays responsive with zero dropped keystrokes.
+tags: [perf, editor, smoke]
+given:
+  - an isolated Spiti+ workspace opened on the typing-perf-linklist fixture with live presence enabled
+when:
+  - the user focuses the prose editor and types a sustained open-loop burst at 65ms cadence
+then:
+  - at least 90% of keystrokes are observed by TzamiProbe
+  - editor.type INP p95 stays within the 120ms budget
+  - external HID-to-render delay is correlated honestly on Mac Catalyst
+app:
+  bundle_path: /Users/pablofernandez/Work/household/build/dist/Spiti-mac.app
+  bundle_id: app.pfer.spiti
+  env:
+    SPITI_BENCHMARK_ISOLATED: "1"
+    SPITI_BENCHMARK_SUITE_ID: "tzami-editor-typing"
+    SPITI_BENCHMARK_STORAGE_DIR: "/tmp/spiti-tzami-editor-typing"
+    SPITI_UI_REVIEW_SCENARIO: "typing-perf-linklist"
+    SPITI_PERF_LIVE_PRESENCE: "1"
+  launch: true
+  new_instance: true
+  terminate_on_exit: true
+  allow_bundle_ids: [app.pfer.spiti]
+window:
+  min_width: 600
+  min_height: 400
+  allowed_layers: [0]
+  enforce_frontmost: true
+  wait_timeout_ms: 12000
+safety:
+  abort_on_human_input: true
+  countdown_s: 3
+  min_idle_s: 0
+  allow_snooze: true
+capture:
+  record_video: false
+  contact_sheet: false
+probe:
+  enabled: true
+  warmup_count: 5
+  budgets:
+    editor.type:
+      inp_p95_ms: 120.0
+steps:
+  - label: wait-editor
+    action: wait_ax
+    locator: { role: AXTextArea, index: 0 }
+    timeout_ms: 10000
+  - label: focus-editor
+    action: focus
+    locator: { role: AXTextArea, index: 0 }
+    timeout_ms: 5000
+  - label: open-loop-typing
+    action: open_loop_type
+    text: "testing live tzami probe typing responsiveness in spiti"
+    cadence_ms: 65.0
+    post_mode: pid
