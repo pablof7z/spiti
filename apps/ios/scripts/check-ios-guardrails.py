@@ -536,7 +536,7 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
                 "without it AppKit Writing Tools walks the responder chain on every Mac Catalyst keystroke (~47% Main Thread)."
             )
 
-    notes_folder = spiti_dir / "NotesFolder.swift"
+    notes_folder = root / "apps" / "ios" / "SpitiKit" / "Sources" / "SpitiCore" / "Models" / "NotesFolder.swift"
     if notes_folder.is_file():
         folder_code = "\n".join(
             strip_line_comment(l)
@@ -544,7 +544,7 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
         )
         if "FSEventStreamCreate" not in folder_code:
             errors.append(
-                "apps/ios/Spiti/NotesFolder.swift: [mac-catalyst-typing-perf-guards] "
+                "apps/ios/SpitiKit/Sources/SpitiCore/Models/NotesFolder.swift: [mac-catalyst-typing-perf-guards] "
                 "FolderWatcher must use CoreServices FSEventStreamCreate on Mac Catalyst (#if targetEnvironment(macCatalyst)) "
                 "instead of DispatchSource/polling fallback loops (f4c7f64)."
             )
@@ -761,7 +761,7 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
                     )
 
     theme_files = [
-        root / "apps" / "ios" / "Spiti" / "SpitiTheme.swift",
+        root / "apps" / "ios" / "SpitiKit" / "Sources" / "SpitiDesignSystem" / "Theme" / "SpitiTheme.swift",
         root / "apps" / "ios" / "SpitiExtensionPoints" / "Sources" / "SpitiExtensionPoints" / "ExtensionTheme.swift",
     ]
     for theme_file in theme_files:
@@ -1005,7 +1005,7 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     # In `var body: some View`, `.inspector(isPresented:)` may only appear inside `NavigationSplitView`'s
     # `detail: { ... }` block (never on the outer Group wrapping NavigationSplitView [f387845] and never
     # on `splitDetailContent` in the sidebar-free `else` branch outside NavigationStack [224b3f1]).
-    split_view_file = root / "apps" / "ios" / "Spiti" / "WorkspaceSplitView.swift"
+    split_view_file = root / "apps" / "ios" / "Spiti" / "Shell" / "WorkspaceSplitView.swift"
     if split_view_file.is_file():
         rel = split_view_file.relative_to(root)
         raw_lines = split_view_file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -1519,13 +1519,13 @@ def check_no_hardcoded_plugin_ids_in_core(root: pathlib.Path) -> list[str]:
         root / "crates" / "spiti-host" / "src" / "cli_path.rs",
         root / "apps" / "android" / "core-domain" / "src" / "main" / "kotlin" / "io" / "f7z" / "spiti" / "domain" / "workspace" / "WorkspacePath.kt",
     ]
-    spiti_dir = root / "apps" / "ios" / "Spiti"
-    if spiti_dir.is_dir():
-        for swift_file in sorted(spiti_dir.rglob("*.swift")):
-            rel_name = swift_file.relative_to(spiti_dir).as_posix()
-            if rel_name in {"SpitiReviewFixtures.swift", "SpitiModules.swift"}:
-                continue
-            targets.append(swift_file)
+    for spiti_root in (root / "apps" / "ios" / "Spiti", root / "apps" / "ios" / "SpitiKit" / "Sources"):
+        if spiti_root.is_dir():
+            for swift_file in sorted(spiti_root.rglob("*.swift")):
+                rel_name = swift_file.relative_to(spiti_root).as_posix()
+                if rel_name in {"App/SpitiReviewFixtures.swift", "App/SpitiModules.swift"}:
+                    continue
+                targets.append(swift_file)
     plugin_literal_re = re.compile(r'"(?:tts29|mosaico|terminal|pad)(?::(?:///?)?)?"', re.IGNORECASE)
     guidance = (
         "Do not hardcode plugin IDs or URL schemes in core path, navigation, or shell files; "
@@ -1856,7 +1856,7 @@ def check_workspace_store_published_ratchet(root: pathlib.Path) -> list[str]:
     """
     today = datetime.date.today()
     errors: list[str] = []
-    store_file = root / "apps" / "ios" / "Spiti" / "WorkspaceStore.swift"
+    store_file = root / "apps" / "ios" / "Spiti" / "Store" / "WorkspaceStore.swift"
     if not store_file.is_file():
         return errors
 
@@ -2263,13 +2263,13 @@ TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/ios/SpitiKit/Sources/SpitiDesignSystem/Platform/AudioPlaybackCoordinator.swift": 2,
     "apps/ios/Spiti/Commands/CommandParameterBindingEngine.swift": 1,
     "apps/ios/Spiti/Features/ContactImporter.swift": 1,
-    "apps/ios/Spiti/DocumentPickerPresenter.swift": 1,
+    "apps/ios/SpitiKit/Sources/SpitiDesignSystem/Platform/DocumentPickerPresenter.swift": 1,
     "apps/ios/Spiti/Editor/EditorAnnotationsOverlay.swift": 1,
-    "apps/ios/Spiti/IdleRenderReview.swift": 1,
+    "apps/ios/SpitiKit/Sources/SpitiCore/Models/IdleRenderReview.swift": 1,
     "apps/ios/Spiti/Store/LiveCollaboration.swift": 3,
     "apps/ios/Spiti/Editor/MarkdownInlineTextView.swift": 1,
     "apps/ios/Spiti/Editor/NoteIconEditor.swift": 1,
-    "apps/ios/Spiti/NotesFolder.swift": 1,
+    "apps/ios/SpitiKit/Sources/SpitiCore/Models/NotesFolder.swift": 1,
     "apps/ios/Spiti/Editor/SegmentedChecklistSection.swift": 1,
     "apps/ios/Spiti/Editor/SegmentedEditorSession.swift": 2,
     "apps/ios/Spiti/Editor/SegmentedLinkListSection.swift": 2,
@@ -2566,6 +2566,7 @@ def check_no_unannotated_timers_or_sleeps(root: pathlib.Path) -> list[str]:
     """Forbid new unannotated timer/sleep calls across production Swift, Rust, and Python code."""
     scan_roots = [
         ("apps/ios/Spiti", ".swift"),
+        ("apps/ios/SpitiKit/Sources", ".swift"),
         ("apps/ios/SpitiExtensionPoints/Sources", ".swift"),
         ("apps/ios/SpitiCaptureKit", ".swift"),
         ("apps/ios/SpitiMacBridge", ".swift"),
@@ -2652,6 +2653,7 @@ def check_no_composite_command_ui_jargon(root: pathlib.Path) -> list[str]:
     ]
     roots = [
         root / "apps" / "ios" / "Spiti",
+        root / "apps" / "ios" / "SpitiKit" / "Sources",
         root / "apps" / "ios" / "SpitiExtensionPoints",
         root / "plugins",
     ]
@@ -2785,6 +2787,7 @@ def check_no_manual_spiti_uri_codec(root: pathlib.Path) -> list[str]:
     }
     scan_roots = [
         root / "apps/ios/Spiti",
+        root / "apps/ios/SpitiKit/Sources",
         root / "apps/ios/SpitiExtensionPoints/Sources",
         root / "crates",
         root / "apps/backend/src",
@@ -2861,6 +2864,7 @@ def check_no_deleted_omnibar_placement_abstractions(root: pathlib.Path) -> list[
 
     scan_roots: list[pathlib.Path] = [
         root / "apps" / "ios" / "Spiti",
+        root / "apps" / "ios" / "SpitiKit" / "Sources",
         root / "apps" / "ios" / "SpitiExtensionPoints",
         root / "apps" / "ios" / "SpitiTests",
         root / "apps" / "ios" / "SpitiUIReviewTests",
@@ -3247,7 +3251,7 @@ def check_no_readme_special_casing(root: pathlib.Path) -> list[str]:
 
 def check_no_sync_coordinator_store_reload(root: pathlib.Path) -> list[str]:
     """Ensure WorkspaceSyncCoordinator never triggers store.reload() or store.reconcileFolderAsync()."""
-    coord_path = root / "apps" / "ios" / "Spiti" / "WorkspaceSyncCoordinator.swift"
+    coord_path = root / "apps" / "ios" / "Spiti" / "Store" / "WorkspaceSyncCoordinator.swift"
     if not coord_path.is_file():
         return []
     raw_text = coord_path.read_text(encoding="utf-8", errors="replace")

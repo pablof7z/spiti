@@ -68,7 +68,7 @@ class GuardrailsTests(unittest.TestCase):
     def test_workspace_store_published_ratchet_blocks_all_bypasses_and_ignores_comments_strings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            store = root / "apps" / "ios" / "Spiti" / "WorkspaceStore.swift"
+            store = root / "apps" / "ios" / "Spiti" / "Store" / "WorkspaceStore.swift"
             store.parent.mkdir(parents=True)
             store.write_text(
                 "final class WorkspaceStore {\n"
@@ -454,7 +454,7 @@ class GuardrailsTests(unittest.TestCase):
     def test_no_sync_coordinator_store_reload(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            coord = root / "apps" / "ios" / "Spiti" / "WorkspaceSyncCoordinator.swift"
+            coord = root / "apps" / "ios" / "Spiti" / "Store" / "WorkspaceSyncCoordinator.swift"
             coord.parent.mkdir(parents=True)
             coord.write_text(
                 "import Foundation\n"
