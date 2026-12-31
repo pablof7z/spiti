@@ -41,6 +41,7 @@ import uniffi.notes_peer.FfiMosaicoQuestionAnswer
 import uniffi.notes_peer.FfiMosaicoRosterPayload
 import uniffi.notes_peer.FfiMosaicoSessionPayload
 import uniffi.notes_peer.FfiMosaicoSessionSummary
+import uniffi.notes_peer.FfiPluginException
 import uniffi.notes_peer.MosaicoClient
 import uniffi.notes_peer.MosaicoException
 
@@ -341,6 +342,12 @@ class MosaicoClientBridge(
         is MosaicoException.InvalidConfig -> PluginTransportException.ProviderFailure(error.detail, error)
         is MosaicoException.InvalidInput -> PluginTransportException.ProviderFailure(error.detail, error)
         is MosaicoException.ProviderFailure -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginException.NotFound -> PluginTransportException.Unavailable(error.detail, error)
+        is FfiPluginException.Conflict -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginException.CapabilityDenied -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginException.InvalidConfig -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginException.InvalidAction -> PluginTransportException.ProviderFailure(error.detail, error)
+        is FfiPluginException.ProviderFailure -> PluginTransportException.ProviderFailure(error.detail, error)
         else -> error
     }
 }

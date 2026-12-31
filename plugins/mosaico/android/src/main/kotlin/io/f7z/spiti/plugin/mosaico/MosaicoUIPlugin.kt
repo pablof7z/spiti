@@ -168,20 +168,24 @@ class MosaicoUIPlugin(
     val localConfigRevision: StateFlow<Int> = _localConfigRevision.asStateFlow()
 
     @Volatile
+    private var boundClient: MosaicoBackendClient? = null
+    @Volatile
     private var cachedMentions: List<MentionEntity> = emptyList()
     private var rosterJob: Job? = null
     private var metadataJob: Job? = null
 
-    fun activeClient(): MosaicoBackendClient? = makeClient()
+    fun activeClient(): MosaicoBackendClient? = boundClient ?: makeClient()
 
     fun syncLocalConfig() {
+        boundClient = makeClient()
         val relay = services.localStore.string(SpitiLocalStore.Keys.NOSTR_RELAY)
         val nsec = services.localStore.secret(SpitiLocalStore.Keys.NOSTR_NSEC)
-        runCatching { activeClient()?.updateLocalConfig(relay = relay, nsec = nsec) }
+        runCatching { boundClient?.updateLocalConfig(relay = relay, nsec = nsec) }
         _localConfigRevision.update { it + 1 }
     }
 
     fun shutdown() {
+        boundClient = null
         rosterJob?.cancel()
         rosterJob = null
         metadataJob?.cancel()

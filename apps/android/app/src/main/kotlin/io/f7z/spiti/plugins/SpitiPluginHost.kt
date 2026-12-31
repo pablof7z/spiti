@@ -156,7 +156,10 @@ class SpitiPluginHost(
 
     private var adapter: PluginHostStoreAdapter? = null
     private var lastPeerIdentity: Int? = null
-    private val activeComputedMetadataPluginIds = mutableSetOf<String>()
+    @Volatile private var cachedPeer: LocalNotes? = null
+    @Volatile private var cachedMosaicoBridge: MosaicoClientBridge? = null
+    @Volatile private var cachedPadBridge: PadStoreBridge? = null
+    private val activeComputedMetadataPeerByPlugin = mutableMapOf<String, Int>()
 
     var editorSelectionProvider: (() -> PluginEditorSelection?)? = null
     var scrollToSourceRangeHandler: ((String, Int, Int, Boolean) -> Unit)? = null
@@ -165,11 +168,42 @@ class SpitiPluginHost(
 
     init {
         val resolvedModules = modules ?: SpitiModules.defaultModules(
-            peerProvider = { adapter?.activePeer },
-            documentRevisionProvider = ::documentRevision,
+            mosaicoClientProvider = ::resolveMosaicoBridge,
+            padStoreProvider = ::resolvePadBridge,
             scope = scope,
         )
         SpitiModules.registerAll(extensionHost, resolvedModules)
+    }
+
+    private fun resolveMosaicoBridge(): MosaicoClientBridge? {
+        val peer = adapter?.activePeer ?: return null
+        if (peer !== cachedPeer) {
+            rebindPeerBridges(peer)
+        }
+        return cachedMosaicoBridge
+    }
+
+    private fun resolvePadBridge(): PadStoreBridge? {
+        val peer = adapter?.activePeer ?: return null
+        if (peer !== cachedPeer) {
+            rebindPeerBridges(peer)
+        }
+        return cachedPadBridge
+    }
+
+    private fun rebindPeerBridges(peer: LocalNotes?) {
+        if (peer == null) {
+            cachedPeer = null
+            cachedMosaicoBridge = null
+            cachedPadBridge = null
+            return
+        }
+        if (peer === cachedPeer && cachedMosaicoBridge != null && cachedPadBridge != null) {
+            return
+        }
+        cachedPeer = peer
+        cachedMosaicoBridge = MosaicoClientBridge(peer.mosaicoClient())
+        cachedPadBridge = PadStoreBridge(peer.padStore(), ::documentRevision)
     }
 
     private fun allocateRevision(): Int = nextRevision.incrementAndGet()
@@ -256,8 +290,13 @@ class SpitiPluginHost(
     fun refreshFromPeer() {
         val peer = adapter?.activePeer
         if (peer == null) {
+            val hadPeer = lastPeerIdentity != null
             lastPeerIdentity = null
+            rebindPeerBridges(null)
             reconcileComputedMetadataLifecycles(peer = null)
+            if (hadPeer) {
+                extensionHost.notifyWorkspaceAttached()
+            }
             _state.update {
                 it.copy(
                     compiledPluginIds = emptySet(),
@@ -270,6 +309,7 @@ class SpitiPluginHost(
             return
         }
 
+        rebindPeerBridges(peer)
         val descriptors = runCatching { peer.compiledPlugins() }.getOrDefault(emptyList())
         val compiledIds = descriptors.map { it.id }.toSet()
         val displayNames = descriptors.associate { it.id to it.displayName }
@@ -300,6 +340,13 @@ class SpitiPluginHost(
             extensionHost.notifyWorkspaceAttached()
         }
         reconcileComputedMetadataLifecycles(peer)
+    }
+
+    fun shutdown() {
+        lastPeerIdentity = null
+        rebindPeerBridges(null)
+        reconcileComputedMetadataLifecycles(peer = null)
+        extensionHost.shutdown()
     }
 
     fun displayName(pluginId: String): String =
@@ -435,21 +482,23 @@ class SpitiPluginHost(
 
     private fun reconcileComputedMetadataLifecycles(peer: LocalNotes?) {
         val groupId = adapter?.activeGroupId
+        val nextPeerId = peer?.let(System::identityHashCode)
         for (provider in extensionHost.chrome.allComputedPropertyProviders()) {
-            val shouldBeActive = peer != null
-            val wasActive = provider.moduleId in activeComputedMetadataPluginIds
-            if (shouldBeActive && !wasActive) {
-                activeComputedMetadataPluginIds.add(provider.moduleId)
-                val sink = PluginMetadataSink { byLogicalPath ->
-                    adapter?.replacePluginMetadata(groupId, peer, provider.moduleId, byLogicalPath)
-                }
-                runPluginHookSafely(Unit) { provider.onLifecycleChanged(true, sink) }
-            } else if (!shouldBeActive && wasActive) {
-                activeComputedMetadataPluginIds.remove(provider.moduleId)
-                val sink = PluginMetadataSink { byLogicalPath ->
+            val boundPeerId = activeComputedMetadataPeerByPlugin[provider.moduleId]
+            if (boundPeerId == nextPeerId) continue
+            if (boundPeerId != null) {
+                activeComputedMetadataPeerByPlugin.remove(provider.moduleId)
+                val teardownSink = PluginMetadataSink { byLogicalPath ->
                     adapter?.replacePluginMetadata(groupId, null, provider.moduleId, byLogicalPath)
                 }
-                runPluginHookSafely(Unit) { provider.onLifecycleChanged(false, sink) }
+                runPluginHookSafely(Unit) { provider.onLifecycleChanged(false, teardownSink) }
+            }
+            if (peer != null && nextPeerId != null) {
+                activeComputedMetadataPeerByPlugin[provider.moduleId] = nextPeerId
+                val activeSink = PluginMetadataSink { byLogicalPath ->
+                    adapter?.replacePluginMetadata(groupId, peer, provider.moduleId, byLogicalPath)
+                }
+                runPluginHookSafely(Unit) { provider.onLifecycleChanged(true, activeSink) }
             }
         }
     }
