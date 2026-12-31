@@ -112,6 +112,29 @@ struct PageIconButton: View {
     }
 }
 
+extension MarkdownInputTextView {
+    func applyLeadingIconExclusionSize(_ size: CGSize) -> Bool {
+        guard appliedLeadingIconExclusionSize != size else { return false }
+        appliedLeadingIconExclusionSize = size
+        textContainer.exclusionPaths = (size.width > 0 && size.height > 0)
+            ? [UIBezierPath(rect: CGRect(origin: .zero, size: size))]
+            : []
+        if !titlePlaceholderLabel.isHidden {
+            titlePlaceholderLabel.frame.origin = CGPoint(x: textContainerInset.left + size.width, y: textContainerInset.top)
+        }
+        return true
+    }
+
+    func updateTitlePlaceholder(visible: Bool, font: UIFont) {
+        if titlePlaceholderLabel.superview == nil { addSubview(titlePlaceholderLabel) }
+        titlePlaceholderLabel.font = font
+        titlePlaceholderLabel.isHidden = !visible
+        guard visible else { return }
+        titlePlaceholderLabel.sizeToFit()
+        titlePlaceholderLabel.frame.origin = CGPoint(x: textContainerInset.left + appliedLeadingIconExclusionSize.width, y: textContainerInset.top)
+    }
+}
+
 struct NoteIconEditor: View {
     let currentIcon: String?
     let onSave: (String?) throws -> Void

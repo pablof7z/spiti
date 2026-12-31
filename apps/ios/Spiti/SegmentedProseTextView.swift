@@ -30,18 +30,11 @@ final class MarkdownInputTextView: UITextView {
     private var settingMarkedText = false
     private var hasOpenComposition = false
     private var isSuppressingNativeUndo = false
-    private let titlePlaceholderLabel: UILabel = {
+    let titlePlaceholderLabel: UILabel = {
         let l = UILabel(); l.text = "Title"; l.textColor = .tertiaryLabel
         l.isUserInteractionEnabled = false; l.isHidden = true; return l
     }()
-
-    func updateTitlePlaceholder(visible: Bool, font: UIFont) {
-        if titlePlaceholderLabel.superview == nil { addSubview(titlePlaceholderLabel) }
-        titlePlaceholderLabel.font = font; titlePlaceholderLabel.isHidden = !visible
-        guard visible else { return }
-        titlePlaceholderLabel.sizeToFit()
-        titlePlaceholderLabel.frame.origin = CGPoint(x: textContainerInset.left, y: textContainerInset.top)
-    }
+    var appliedLeadingIconExclusionSize: CGSize = .zero
 
     override var undoManager: UndoManager? { documentUndoManager ?? sourceUndoManager }
     var isComposing: Bool { settingMarkedText || markedTextRange != nil }
@@ -419,6 +412,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var toolbarSuppressionSession: SegmentedEditorSession? = nil
     var resolveHoverTarget: ((String, String) -> NavigationHoverTarget)? = nil
     var isLeadingDocumentProse: Bool = false
+    var leadingIconExclusionSize: CGSize = .zero
     var sliceContextProvider: (() -> MarkdownProseSliceContext?)? = nil
     var referenceContextBlockID: UUID? = nil
     var referenceContextPublisher: PassthroughSubject<(blockID: UUID, changedKeys: Set<Data>), Never>? = nil
@@ -444,6 +438,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.backgroundColor = .clear
         tv.textContainer.lineFragmentPadding = 0
         tv.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+        _ = tv.applyLeadingIconExclusionSize(leadingIconExclusionSize)
         tv.font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
         tv.textColor = .label
         tv.adjustsFontForContentSizeCategory = true
@@ -574,9 +569,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 uiView.resignFirstResponder()
             }
         }
-        if uiView.tintColor != accentUIColor {
-            uiView.tintColor = accentUIColor
-        }
+        if uiView.tintColor != accentUIColor { uiView.tintColor = accentUIColor }
+        if (uiView as? MarkdownInputTextView)?.applyLeadingIconExclusionSize(leadingIconExclusionSize) == true { context.coordinator.invalidateLayoutForExclusionChange(in: uiView) }
 
         let isActivelyEditing = uiView.isFirstResponder
         let markdownChangedExternally = !context.coordinator.lastSyncedMarkdown.utf16.elementsEqual(markdown.utf16)
@@ -975,7 +969,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
             uiView.layoutManager.ensureLayout(for: uiView.textContainer)
             let used = uiView.layoutManager.usedRect(for: uiView.textContainer)
-            let height = ceil(used.height + uiView.textContainerInset.top + uiView.textContainerInset.bottom)
+            let height = ceil(max(used.height, parent.leadingIconExclusionSize.height) + uiView.textContainerInset.top + uiView.textContainerInset.bottom)
             reportAnchorRectsIfNeeded(force: false)
 
             if !isComposing {
@@ -992,6 +986,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             return height
         }
 
+        func invalidateLayoutForExclusionChange(in tv: UITextView) { layoutGeneration &+= 1; invalidateIntrinsicContentSizeIfHeightChanged(in: tv) }
         private func invalidateIntrinsicContentSizeIfHeightChanged(in tv: UITextView) {
             let width = tv.bounds.width
             guard width > 1 else { return }

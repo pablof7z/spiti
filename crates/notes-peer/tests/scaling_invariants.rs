@@ -454,6 +454,7 @@ fn reconcile_folder_yields_store_mutex_across_all_phases() -> Result<()> {
 /// `reconcile_folder()` does not falsely report a change.
 #[test]
 fn mark_note_saved_is_reconcile_clean() -> Result<()> {
+    let _guard = lock_counters();
     let dir = tempdir()?;
     let db = dir.path().join("workspace.sqlite");
     let folder = dir.path().join("notes");

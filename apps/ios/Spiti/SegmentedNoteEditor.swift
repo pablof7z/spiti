@@ -379,6 +379,23 @@ struct SegmentedNoteEditor: View {
         .id(EditorDisplayItemID.virtualPluginBlock(hostBlock.id))
     }
 
+    private var resolvedPageIconText: String? {
+        pageIcon.flatMap { $0.isEmpty || WorkspacePath.attachmentKind(for: $0) == .image ? nil : $0 }
+    }
+
+    private var showsPageIcon: Bool {
+        showsDocumentTitle && (pageIconImage != nil || resolvedPageIconText != nil || (isContact && showsProperties && allowsEditing))
+    }
+
+    private var canInlinePageIconWithLeadingH1: Bool {
+        guard showsPageIcon, !(isContact && canShowProperties && showsProperties) else { return false }
+        if case .proseSlice(let slice) = session.displayLayout.items.first,
+           slice.blockIndex == 0, slice.sliceIndex == 0 {
+            return true
+        }
+        return false
+    }
+
     @ViewBuilder
     private func proseSliceView(
         slice: ProseSliceItem,
@@ -497,6 +514,10 @@ struct SegmentedNoteEditor: View {
             }
         )
         let proseUndoManager: UndoManager? = session.undoManager
+        let isLeadingInlineIcon = blockIndex == 0 && slice.sliceIndex == 0 && canInlinePageIconWithLeadingH1
+        let iconTopOffset: CGFloat = isLeadingInlineIcon
+            ? max(0, ((AppearanceTypography.headingUIFont(for: appearance, level: 1).lineHeight - 34) / 2).rounded(.down))
+            : 0
         SegmentedProseTextView(
             markdown: proseMarkdownBinding,
             actionTrigger: proseActionBinding,
@@ -604,6 +625,7 @@ struct SegmentedNoteEditor: View {
                 )
             },
             isLeadingDocumentProse: blockIndex == 0 && slice.sliceIndex == 0,
+            leadingIconExclusionSize: isLeadingInlineIcon ? CGSize(width: 44, height: 34 + iconTopOffset) : .zero,
             sliceContextProvider: slice.sliceCount > 1 ? { session.proseSliceContext(for: sliceID) } : nil,
             referenceContextBlockID: slice.sliceCount > 1 ? blockID : nil,
             referenceContextPublisher: slice.sliceCount > 1 ? session.projectionController.proseReferenceContextDidChange : nil
@@ -624,6 +646,28 @@ struct SegmentedNoteEditor: View {
         } action: { frame in
             if proseBlockFrames[sliceID] != frame {
                 proseBlockFrames[sliceID] = frame
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if isLeadingInlineIcon {
+                PageIconButton(
+                    text: resolvedPageIconText,
+                    image: pageIconImage,
+                    allowsEditing: allowsEditing,
+                    action: onTapIcon
+                )
+                .padding(.top, 8 + iconTopOffset)
+                .onDrop(
+                    of: WorkspaceMedia.acceptedDropTypes,
+                    delegate: EditorImageSlotDropDelegate(
+                        allowsEditing: allowsEditing,
+                        targetIndex: 0,
+                        insertionIndex: $imageDropInsertionIndex,
+                        onDropAttachments: { result, targetIndex in
+                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
+                        }
+                    )
+                )
             }
         }
         .padding(.horizontal, 20)
@@ -950,35 +994,30 @@ struct SegmentedNoteEditor: View {
                         Color.clear
                             .frame(height: 0)
                             .id("segmented-editor-top")
-                        // Page icon header strip above the unified note editor
-                        if showsDocumentTitle {
-                            let iconText = pageIcon.flatMap {
-                                $0.isEmpty || WorkspacePath.attachmentKind(for: $0) == .image ? nil : $0
-                            }
-                            if pageIconImage != nil || iconText != nil || (isContact && showsProperties && allowsEditing) {
-                                HStack(alignment: .center, spacing: 10) {
-                                    PageIconButton(
-                                        text: iconText,
-                                        image: pageIconImage,
-                                        allowsEditing: allowsEditing,
-                                        action: onTapIcon
-                                    )
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 20)
-                                .padding(.top, 8)
-                                .onDrop(
-                                    of: WorkspaceMedia.acceptedDropTypes,
-                                    delegate: EditorImageSlotDropDelegate(
-                                        allowsEditing: allowsEditing,
-                                        targetIndex: 0,
-                                        insertionIndex: $imageDropInsertionIndex,
-                                        onDropAttachments: { result, targetIndex in
-                                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
-                                        }
-                                    )
+                        // Fallback page icon strip when the note does not start with a leading H1 prose block
+                        if showsPageIcon && !canInlinePageIconWithLeadingH1 {
+                            HStack(alignment: .center, spacing: 10) {
+                                PageIconButton(
+                                    text: resolvedPageIconText,
+                                    image: pageIconImage,
+                                    allowsEditing: allowsEditing,
+                                    action: onTapIcon
                                 )
+                                Spacer(minLength: 0)
                             }
+                            .padding(.horizontal, 20)
+                            .padding(.top, 8)
+                            .onDrop(
+                                of: WorkspaceMedia.acceptedDropTypes,
+                                delegate: EditorImageSlotDropDelegate(
+                                    allowsEditing: allowsEditing,
+                                    targetIndex: 0,
+                                    insertionIndex: $imageDropInsertionIndex,
+                                    onDropAttachments: { result, targetIndex in
+                                        session.insertAttachments(result, at: .atBlockIndex(targetIndex))
+                                    }
+                                )
+                            )
                         }
 
                         // Inline contact properties stay below the title while editing a Contact;
