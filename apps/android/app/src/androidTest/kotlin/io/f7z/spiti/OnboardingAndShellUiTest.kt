@@ -1,6 +1,7 @@
 package io.f7z.spiti
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isOn
@@ -361,6 +362,31 @@ class OnboardingAndShellUiTest {
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodesWithText("This device", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test
+    fun editorPairsDelimitersAndPersistsTheTypedMarkdown() {
+        createGroupFromOnboarding("Workshop", "Alex")
+        val store = (composeRule.activity.application as SpitiApplication).workspaceStore
+        val path = "packing.md"
+        composeRule.runOnIdle { store.createNoteAtPath(path, "# Packing\n") }
+        composeRule.waitUntil(10_000) { path in store.uiState.value.notesMap }
+        composeRule.runOnIdle { store.openNote(path) }
+        composeRule.onNodeWithTag("empty-note-edit-button").performClick()
+
+        val field = composeRule.onNodeWithTag("note-editor-field")
+        field.performTextInput("(")
+        field.assertTextContains("()")
+        field.performTextInput("tent")
+        field.performTextInput(")")
+        field.performTextInput(" and lantern")
+        field.assertTextContains("(tent) and lantern")
+        composeRule.onNodeWithTag("toolbar-done").performClick()
+
+        composeRule.waitUntil(10_000) {
+            store.uiState.value.notesMap[path]?.contains("(tent) and lantern") == true
+        }
+        composeRule.onNodeWithText("(tent) and lantern").assertIsDisplayed()
     }
 
     @Test
