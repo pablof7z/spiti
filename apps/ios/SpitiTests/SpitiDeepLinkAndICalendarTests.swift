@@ -29,18 +29,12 @@ final class SpitiDeepLinkAndICalendarTests: XCTestCase {
             icon: nil,
             documentKind: .note,
             directoryLabel: nil,
-            topLevelFolder: nil,
             updatedAt: start,
             propertyKey: propertyKey,
             propertyType: propertyType,
             startDate: start,
             endDate: end ?? start,
-            isAllDay: isAllDay,
-            effectiveTags: [],
-            memberEntityIDs: [],
-            mentionedMemberIDs: [],
-            mentionedFallbackNames: [],
-            frontmatterProperties: [:]
+            isAllDay: isAllDay
         )
     }
 

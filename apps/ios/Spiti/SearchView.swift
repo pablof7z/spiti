@@ -113,8 +113,20 @@ struct WorkspaceSearchView: View {
             calendarLayout: calendarLayout,
             kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
         )
+        let retentionKey = ViewStickyRetention.ResetKey(
+            viewID: "__search_preview__",
+            filter: previewView.filter,
+            viewAs: viewAs,
+            searchQuery: query,
+            kanbanConfig: viewAs == .kanban ? kanbanConfig : nil,
+            layoutScope: layoutScope
+        )
         let rawEvaluation = hasActiveSearch
-            ? store.evaluateView(previewView, extraSearchText: query)
+            ? store.evaluateView(
+                previewView,
+                extraSearchText: query,
+                stickyRetention: stickyRetention.input(for: retentionKey)
+            )
             : .empty
         let evaluation: ViewEvaluationResult = {
             guard hasActiveSearch, !layoutScope.isFullVault else {
@@ -173,23 +185,16 @@ struct WorkspaceSearchView: View {
                 kanbanBoard: orderedKanbanBoard,
                 matchingNotePaths: matchingPaths,
                 matchingCount: matchingCount,
-                hasUnread: rawEvaluation.hasUnread
+                hasUnread: rawEvaluation.hasUnread,
+                nonMatchingEntryPaths: rawEvaluation.nonMatchingEntryPaths,
+                nonMatchingTodoIDs: rawEvaluation.nonMatchingTodoIDs,
+                nonMatchingTodoGroupPaths: rawEvaluation.nonMatchingTodoGroupPaths,
+                nonMatchingCalendarIDs: rawEvaluation.nonMatchingCalendarIDs,
+                pageTodoSignatures: rawEvaluation.pageTodoSignatures,
+                executionError: rawEvaluation.executionError
             )
         }()
-        let retentionKey = ViewStickyRetention.ResetKey(
-            viewID: "__search_preview__",
-            filter: previewView.filter,
-            viewAs: viewAs,
-            searchQuery: query,
-            kanbanConfig: viewAs == .kanban ? kanbanConfig : nil,
-            layoutScope: layoutScope
-        )
-        let resolved = stickyRetention.resolved(
-            against: evaluation,
-            key: retentionKey,
-            view: previewView,
-            index: store.index
-        )
+        let resolved = ViewStickyRetention.Resolved(evaluation: evaluation)
 
         let liveDependency = hasActiveSearch ? ViewLiveDependency.extract(from: previewView) : .none
         Group {
@@ -351,24 +356,24 @@ struct WorkspaceSearchView: View {
                 isSearchFieldPresented = true
             }
             if hasActiveSearch {
-                stickyRetention.sync(with: evaluation, key: retentionKey, index: store.index)
+                stickyRetention.sync(with: evaluation, key: retentionKey)
             }
         }
         .onChange(of: retentionKey) { _, nextKey in
             if hasActiveSearch {
-                stickyRetention.sync(with: evaluation, key: nextKey, index: store.index)
+                stickyRetention.sync(with: evaluation, key: nextKey)
             } else {
                 stickyRetention.clear()
             }
         }
         .onChange(of: store.revisionTick) { _, _ in
             if isActiveWorkspacePane && hasActiveSearch {
-                stickyRetention.sync(with: evaluation, key: retentionKey, index: store.index)
+                stickyRetention.sync(with: evaluation, key: retentionKey)
             }
         }
         .onChange(of: liveSignalRevision) { _, _ in
             if isActiveWorkspacePane && hasActiveSearch {
-                stickyRetention.sync(with: evaluation, key: retentionKey, index: store.index)
+                stickyRetention.sync(with: evaluation, key: retentionKey)
             }
         }
         .onChange(of: isActiveWorkspacePane) { _, active in

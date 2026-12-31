@@ -1160,10 +1160,10 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(leafTarget.scopePath, "/both/child")
         XCTAssertFalse(leafTarget.isDirectory)
 
-        // ViewEvaluator treats `.md` literally (never strips `.md` from prefix).
-        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("projects/workout.md.md", prefix: "/projects/workout.md", catalog: catalog))
-        XCTAssertFalse(ViewEvaluator.matchesPathPrefix("both.md", prefix: "/both.md", catalog: catalog))
-        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("solo.md", prefix: "/solo", catalog: catalog))
+        // LogicalPathCatalog preserves literal `.md` segments without stripping them.
+        XCTAssertEqual(catalog.logicalPath(forStorage: "projects/workout.md.md"), "/projects/workout.md")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "both.md"), "/both")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "solo.md"), "/solo")
 
         // Link resolution handles both storage `.md` links and logical `/path` links.
         XCTAssertEqual(catalog.resolveNoteLink("/solo", from: "home.md"), "solo.md")

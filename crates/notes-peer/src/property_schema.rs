@@ -301,7 +301,9 @@ pub fn resolve_note_properties(
                 .get(&key)
                 .and_then(|wire| FfiPropertyType::from_wire(wire))
                 .unwrap_or_else(|| {
-                    if yaml
+                    if parse_member_reference(&raw).is_some() {
+                        FfiPropertyType::EntityMember
+                    } else if yaml
                         .map(str::trim)
                         .is_some_and(|y| y.starts_with('"') || y.starts_with('\''))
                     {

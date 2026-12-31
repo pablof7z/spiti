@@ -25,7 +25,6 @@ struct ViewDetailView: View {
     @State private var lastSyncedView: WorkspaceView?
     @State private var evalCache = EvaluationCache()
     @State private var liveSignalRevision: UInt64 = 0
-    @State private var pendingLiveDelta: LivePropertyDelta?
     @State private var saveErrorMessage: String?
     @State private var showingSaveTargetDialog = false
     @State private var showingCustomSortLimitAlert = false
@@ -47,6 +46,7 @@ struct ViewDetailView: View {
 
     private final class EvaluationCache {
         var key: WorkspaceStore.ViewEvaluationKey?
+        var stickyInput: ViewStickyRetention.Input?
         var result: ViewEvaluationResult?
     }
 
@@ -90,30 +90,25 @@ struct ViewDetailView: View {
         store.resolveView(at: path)
     }
 
-    private func cachedEvaluation(for view: WorkspaceView) -> ViewEvaluationResult {
+    private func cachedEvaluation(
+        for view: WorkspaceView,
+        stickyInput: ViewStickyRetention.Input? = nil
+    ) -> ViewEvaluationResult {
         let key = store.viewEvaluationKey(
             for: view,
             extraSearchText: inlineSearchQuery,
             liveSignalRevision: liveSignalRevision
         )
-        if evalCache.key == key, let cached = evalCache.result {
+        if evalCache.key == key, evalCache.stickyInput == stickyInput, let cached = evalCache.result {
             return cached
         }
-        let evaluated: ViewEvaluationResult
-        if let prevKey = evalCache.key,
-           let prevResult = evalCache.result,
-           let delta = pendingLiveDelta,
-           prevKey.differsOnlyByLiveSignalRevision(from: key) {
-            evaluated = store.patchOrEvaluateView(
-                previous: prevResult,
-                view: view,
-                delta: delta,
-                extraSearchText: inlineSearchQuery
-            )
-        } else {
-            evaluated = store.evaluateView(view, extraSearchText: inlineSearchQuery)
-        }
+        let evaluated = store.evaluateView(
+            view,
+            extraSearchText: inlineSearchQuery,
+            stickyRetention: stickyInput
+        )
         evalCache.key = key
+        evalCache.stickyInput = stickyInput
         evalCache.result = evaluated
         return evaluated
     }
@@ -152,7 +147,6 @@ struct ViewDetailView: View {
 
         if case .resolved(let original, let basePath) = resolution {
             let activeView = liveDraftView(from: original)
-            let evaluation = cachedEvaluation(for: activeView)
             let retentionKey = ViewStickyRetention.ResetKey(
                 viewID: path,
                 filter: activeView.filter,
@@ -160,12 +154,11 @@ struct ViewDetailView: View {
                 searchQuery: inlineSearchQuery,
                 kanbanConfig: activeView.viewAs == .kanban ? activeView.effectiveKanbanConfig : nil
             )
-            let resolved = stickyRetention.resolved(
-                against: evaluation,
-                key: retentionKey,
-                view: activeView,
-                index: store.index
+            let evaluation = cachedEvaluation(
+                for: activeView,
+                stickyInput: stickyRetention.input(for: retentionKey)
             )
+            let resolved = ViewStickyRetention.Resolved(evaluation: evaluation)
             let dirty = isDirty(comparedTo: original)
 
             let liveDependency = ViewLiveDependency.extract(from: activeView)
@@ -178,8 +171,7 @@ struct ViewDetailView: View {
                 resolved: resolved,
                 dirty: dirty
             )
-            .onReceive(store.livePropertySignalBus.deltaPublisher(for: liveDependency)) { delta in
-                pendingLiveDelta = delta
+            .onReceive(store.livePropertySignalBus.publisher(for: liveDependency)) {
                 liveSignalRevision &+= 1
             }
             .sheet(isPresented: $showsIconEditor) {
@@ -284,8 +276,8 @@ struct ViewDetailView: View {
                         searchQuery: inlineSearchQuery,
                         kanbanConfig: seedView.viewAs == .kanban ? seedView.effectiveKanbanConfig : nil
                     )
-                    let seedEval = cachedEvaluation(for: seedView)
-                    stickyRetention.sync(with: seedEval, key: seedKey, index: store.index)
+                    let seedEval = cachedEvaluation(for: seedView, stickyInput: stickyRetention.input(for: seedKey))
+                    stickyRetention.sync(with: seedEval, key: seedKey)
                 }
                 .onChange(of: path) { _, _ in
                     if case .resolved(let next, _) = currentResolution() {
@@ -297,8 +289,8 @@ struct ViewDetailView: View {
                             searchQuery: inlineSearchQuery,
                             kanbanConfig: next.viewAs == .kanban ? next.effectiveKanbanConfig : nil
                         )
-                        let nextEval = cachedEvaluation(for: next)
-                        stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
+                        let nextEval = cachedEvaluation(for: next, stickyInput: stickyRetention.input(for: nextKey))
+                        stickyRetention.sync(with: nextEval, key: nextKey)
                     }
                 }
                 .onChange(of: original) { _, updated in
@@ -308,16 +300,16 @@ struct ViewDetailView: View {
                 }
                 .onChange(of: retentionKey) { _, nextKey in
                     guard isActiveWorkspacePane else { return }
-                    stickyRetention.sync(with: cachedEvaluation(for: activeView), key: nextKey, index: store.index)
+                    stickyRetention.sync(with: cachedEvaluation(for: activeView, stickyInput: stickyRetention.input(for: nextKey)), key: nextKey)
                 }
                 .onChange(of: store.revisionTick) { _, _ in
                     guard isActiveWorkspacePane else { return }
                     let currentKey = ViewStickyRetention.ResetKey(viewID: path, filter: activeView.filter, viewAs: activeView.viewAs, searchQuery: inlineSearchQuery, kanbanConfig: activeView.viewAs == .kanban ? activeView.effectiveKanbanConfig : nil)
-                    stickyRetention.sync(with: cachedEvaluation(for: activeView), key: currentKey, index: store.index)
+                    stickyRetention.sync(with: cachedEvaluation(for: activeView, stickyInput: stickyRetention.input(for: currentKey)), key: currentKey)
                 }
                 .onChange(of: liveSignalRevision) { _, _ in
                     guard isActiveWorkspacePane else { return }
-                    stickyRetention.sync(with: cachedEvaluation(for: activeView), key: retentionKey, index: store.index)
+                    stickyRetention.sync(with: cachedEvaluation(for: activeView, stickyInput: stickyRetention.input(for: retentionKey)), key: retentionKey)
                 }
                 .onChange(of: isActiveWorkspacePane) { _, active in if !active { stickyRetention.clear() } }
                 .onDisappear { stickyRetention.clear() }

@@ -532,6 +532,62 @@ struct ViewSidebarSummary: Equatable, Hashable, Identifiable {
     var id: String { view.id }
 }
 
+struct ViewEvaluationResult: Equatable {
+    let entries: [WorkspaceEntrySummary]
+    let todoGroups: [WorkspaceTodoPageGroup]
+    let calendarItems: [WorkspaceCalendarItem]
+    let kanbanBoard: KanbanBoardResult?
+    let matchingNotePaths: Set<String>
+    let matchingCount: Int
+    let hasUnread: Bool
+    let nonMatchingEntryPaths: Set<String>
+    let nonMatchingTodoIDs: Set<String>
+    let nonMatchingTodoGroupPaths: Set<String>
+    let nonMatchingCalendarIDs: Set<String>
+    let pageTodoSignatures: [String: [ViewStickyRetention.PageTodoSignature]]
+    let executionError: String?
+
+    init(
+        entries: [WorkspaceEntrySummary],
+        todoGroups: [WorkspaceTodoPageGroup],
+        calendarItems: [WorkspaceCalendarItem],
+        kanbanBoard: KanbanBoardResult? = nil,
+        matchingNotePaths: Set<String>,
+        matchingCount: Int,
+        hasUnread: Bool,
+        nonMatchingEntryPaths: Set<String> = [],
+        nonMatchingTodoIDs: Set<String> = [],
+        nonMatchingTodoGroupPaths: Set<String> = [],
+        nonMatchingCalendarIDs: Set<String> = [],
+        pageTodoSignatures: [String: [ViewStickyRetention.PageTodoSignature]] = [:],
+        executionError: String? = nil
+    ) {
+        self.entries = entries
+        self.todoGroups = todoGroups
+        self.calendarItems = calendarItems
+        self.kanbanBoard = kanbanBoard
+        self.matchingNotePaths = matchingNotePaths
+        self.matchingCount = matchingCount
+        self.hasUnread = hasUnread
+        self.nonMatchingEntryPaths = nonMatchingEntryPaths
+        self.nonMatchingTodoIDs = nonMatchingTodoIDs
+        self.nonMatchingTodoGroupPaths = nonMatchingTodoGroupPaths
+        self.nonMatchingCalendarIDs = nonMatchingCalendarIDs
+        self.pageTodoSignatures = pageTodoSignatures
+        self.executionError = executionError
+    }
+
+    static let empty = ViewEvaluationResult(
+        entries: [],
+        todoGroups: [],
+        calendarItems: [],
+        kanbanBoard: nil,
+        matchingNotePaths: [],
+        matchingCount: 0,
+        hasUnread: false
+    )
+}
+
 extension CodingUserInfoKey {
     static let requireCanonicalViewQuery = CodingUserInfoKey(rawValue: "requireCanonicalViewQuery")!
     static let allowRetiredViewOptions = CodingUserInfoKey(rawValue: "allowRetiredViewOptions")!

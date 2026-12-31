@@ -320,15 +320,9 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(templateNode?.iconKind, .contentSymbol("doc.on.doc"))
         XCTAssertEqual(templateNode?.systemImage, "doc.on.doc")
 
-        let evalContext = ViewEvaluator.Context(
-            index: store.index,
-            textForPath: { store.text(for: $0) },
-            currentMemberID: nil
-        )
-
         // Default Notes View excludes templates.
         let defaultView = WorkspaceView(id: "all", title: "All Notes", filter: FilterGroup(id: "where"))
-        let defaultResult = ViewEvaluator.evaluate(view: defaultView, context: evalContext)
+        let defaultResult = store.evaluateView(defaultView)
         XCTAssertEqual(defaultResult.entries.map(\.path), ["notes/real.md"])
 
         // `type = note` excludes templates.
@@ -339,7 +333,7 @@ final class TemplateTests: XCTestCase {
                 .rule(FilterRule(field: .type, op: .equals, value: .string("note"))),
             ])
         )
-        let notesOnlyResult = ViewEvaluator.evaluate(view: notesOnlyView, context: evalContext)
+        let notesOnlyResult = store.evaluateView(notesOnlyView)
         XCTAssertEqual(notesOnlyResult.entries.map(\.path), ["notes/real.md"])
 
         // Explicit `type = template` returns the template note.
@@ -351,7 +345,7 @@ final class TemplateTests: XCTestCase {
                 .rule(FilterRule(field: .tags, op: .contains, value: .string("#templateonly"))),
             ])
         )
-        let templatesResult = ViewEvaluator.evaluate(view: templatesView, context: evalContext)
+        let templatesResult = store.evaluateView(templatesView)
         XCTAssertEqual(templatesResult.entries.map(\.path), ["templates/meeting.md"])
     }
 

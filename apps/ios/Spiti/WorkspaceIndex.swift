@@ -154,32 +154,7 @@ struct WorkspaceIndex {
     let iconsByPath: [String: String]
     let pathCatalog: LogicalPathCatalog
     let resolvedPropertiesByPath: [String: [String: PropertyObservation]]
-    private let searchIndexBox: LazySearchIndexBox
     private let entriesByLowerPath: [String: WorkspaceEntrySummary]
-
-    var searchIndex: WorkspaceSearchIndex {
-        searchIndexBox.get()
-    }
-
-    private final class LazySearchIndexBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var cached: WorkspaceSearchIndex?
-        private var builder: (() -> WorkspaceSearchIndex)?
-
-        init(_ builder: @escaping () -> WorkspaceSearchIndex) {
-            self.builder = builder
-        }
-
-        func get() -> WorkspaceSearchIndex {
-            lock.lock()
-            defer { lock.unlock() }
-            if let cached { return cached }
-            let built = builder!()
-            cached = built
-            builder = nil
-            return built
-        }
-    }
 
     init(
         entries: [WorkspaceEntrySummary],
@@ -205,33 +180,22 @@ struct WorkspaceIndex {
         }, uniquingKeysWith: { first, _ in first })
         let catalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
         self.pathCatalog = catalog
-        let byLowerPath = Dictionary(
+        self.entriesByLowerPath = Dictionary(
             entries.map { ($0.path.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        self.entriesByLowerPath = byLowerPath
-        self.searchIndexBox = LazySearchIndexBox {
-            WorkspaceSearchIndex.build(
-                entries: entries,
-                entriesByLowerPath: byLowerPath,
-                pathCatalog: catalog,
-                todos: todos,
-                calendar: calendar,
-                resolvedPropertiesByPath: resolvedPropertiesByPath
-            )
-        }
     }
 
     var activeEntries: [WorkspaceEntrySummary] {
-        searchIndex.activeEntryIDs.map { entries[Int($0)] }
+        entries.filter(\.isDiscoveryAdmitted)
     }
 
     var activeTodoGroups: [WorkspaceTodoPageGroup] {
-        searchIndex.todoGroupsActive.map { todos.sourceGroups[Int($0)] }
+        todos.sourceGroups.filter { entriesByLowerPath[$0.pagePath.lowercased()]?.isDiscoveryAdmitted ?? true }
     }
 
     var activeCalendarItems: [WorkspaceCalendarItem] {
-        searchIndex.calItemsActive.map { calendar.items[Int($0)] }
+        calendar.items.filter { entriesByLowerPath[$0.pagePath.lowercased()]?.isDiscoveryAdmitted ?? true }
     }
 
     func entry(forPath path: String) -> WorkspaceEntrySummary? {
@@ -255,7 +219,7 @@ struct WorkspaceIndex {
     func propertyKeySummaries() -> [WorkspacePropertyKeySummary] {
         var displayKeyByCanonical: [String: String] = [:]
         for key in summaryPropertyKeys {
-            let canonical = WorkspaceSearchIndex.canonicalPropertyKey(key)
+            let canonical = PropertySchema.normalizeKey(key)
             if !canonical.isEmpty, displayKeyByCanonical[canonical] == nil {
                 displayKeyByCanonical[canonical] = key
             }
@@ -266,7 +230,7 @@ struct WorkspaceIndex {
             if let resolvedRow = resolvedPropertiesByPath[entry.path] {
                 for (rawKey, obs) in resolvedRow where obs.provider == .plugin {
                     guard !obs.raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                    let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
+                    let canonical = PropertySchema.normalizeKey(rawKey)
                     guard !canonical.isEmpty, seenForEntry.insert(canonical).inserted else { continue }
                     counts[canonical, default: 0] += 1
                     if displayKeyByCanonical[canonical] == nil {
@@ -276,7 +240,7 @@ struct WorkspaceIndex {
             }
             for (rawKey, rawValue) in entry.frontmatterProperties {
                 guard !rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
+                let canonical = PropertySchema.normalizeKey(rawKey)
                 guard !canonical.isEmpty, seenForEntry.insert(canonical).inserted else { continue }
                 counts[canonical, default: 0] += 1
                 if displayKeyByCanonical[canonical] == nil {

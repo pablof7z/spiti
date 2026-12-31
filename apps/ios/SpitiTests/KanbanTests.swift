@@ -432,11 +432,9 @@ final class KanbanTests: XCTestCase {
             text: "---\nreviewer: \"[@OldPablo](household-member:\(pabloID.uuidString.lowercased()))\"\n---\n# UUID Reviewer\n"
         )
 
-        let context = ViewEvaluator.Context(
-            index: store.index.withResolvedProperties(store.index.fixtureObservations()),
-            textForPath: { store.text(for: $0) },
-            currentMemberID: pabloID,
-            currentMemberNames: ["pablo"]
+        let evalOptions = ViewEngineBridge.EvalOptions(
+            currentMemberIDOverride: pabloID,
+            currentMemberNamesOverride: ["pablo"]
         )
         let colPablo = KanbanColumn(id: "pablo", title: "Pablo", filter: FilterGroup(children: [.rule(FilterRule(field: .property("assigned_to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
         let colResearch = KanbanColumn(
@@ -452,7 +450,7 @@ final class KanbanTests: XCTestCase {
             viewAs: .kanban,
             kanbanConfig: KanbanBoardConfig(columns: [colPablo, colResearch, .defaultFallback()])
         )
-        let board = try XCTUnwrap(ViewEvaluator.evaluate(view: view, context: context).kanbanBoard)
+        let board = try XCTUnwrap(ViewEngineBridge.evaluateView(notes: store.notes, view: view, options: evalOptions).kanbanBoard)
         XCTAssertEqual(board.buckets.first(where: { $0.id == "pablo" })?.entries.map(\.path).sorted(), ["snake_uuid.md", "wrong_reviewer.md"])
         XCTAssertEqual(board.buckets.first(where: { $0.id == "research" })?.entries.map(\.path), ["unassigned_mention.md"])
 
@@ -461,10 +459,13 @@ final class KanbanTests: XCTestCase {
             title: "Reviewer",
             filter: FilterGroup(children: [.rule(FilterRule(field: .property("reviewer"), op: .equals, value: .string(ViewAssigneeToken.currentUser)))])
         )
-        let wrongEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "wrong_reviewer.md" }))
-        let uuidEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "uuid_reviewer.md" }))
-        XCTAssertNil(ViewEvaluator.firstMatchingColumn(for: wrongEntry, in: [reviewerCol], context: context))
-        XCTAssertEqual(ViewEvaluator.firstMatchingColumn(for: uuidEntry, in: [reviewerCol], context: context)?.id, "reviewer")
+        let reviewerView = WorkspaceView(
+            title: "Reviewer Isolation",
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [reviewerCol, .defaultFallback()])
+        )
+        let reviewerBoard = try XCTUnwrap(ViewEngineBridge.evaluateView(notes: store.notes, view: reviewerView, options: evalOptions).kanbanBoard)
+        XCTAssertEqual(reviewerBoard.buckets.first(where: { $0.id == "reviewer" })?.entries.map(\.path), ["uuid_reviewer.md"])
     }
 
     func testDuplicateAssigneeAliasCleanupReservedKeysAndDueClear() throws {
@@ -526,17 +527,17 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(store.pinnedViewSummariesByPath[view.id.lowercased()]?.matchingCount, 1)
 
         // Sticky retention resets when fallback column is removed.
-        let retention = ViewStickyRetention()
+        var retention = ViewStickyRetention()
         let withMaybe = WorkspaceView(id: "v-maybe", title: "Maybe", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colMine, .defaultFallback()]))
         let evalOn = store.evaluateView(withMaybe)
         let keyOn = ViewStickyRetention.ResetKey(viewID: withMaybe.id, filter: withMaybe.filter, viewAs: .kanban, kanbanConfig: withMaybe.effectiveKanbanConfig)
-        _ = retention.resolved(against: evalOn, key: keyOn, view: withMaybe, index: store.index)
+        retention.sync(with: evalOn, key: keyOn)
 
         var withoutMaybe = withMaybe
         withoutMaybe.kanbanConfig = KanbanBoardConfig(columns: [])
-        let evalOff = store.evaluateView(withoutMaybe)
         let keyOff = ViewStickyRetention.ResetKey(viewID: withoutMaybe.id, filter: withoutMaybe.filter, viewAs: .kanban, kanbanConfig: withoutMaybe.effectiveKanbanConfig)
-        let resolvedOff = retention.resolved(against: evalOff, key: keyOff, view: withoutMaybe, index: store.index)
+        let evalOff = store.evaluateView(withoutMaybe, stickyRetention: retention.input(for: keyOff))
+        let resolvedOff = ViewStickyRetention.Resolved(evaluation: evalOff)
         XCTAssertTrue(resolvedOff.isEmpty(for: .kanban))
     }
 
@@ -1025,13 +1026,10 @@ final class KanbanTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        let pabloID = UUID()
-        store.setReviewRoster(HouseholdRoster(
-            currentMemberID: pabloID,
-            members: [
-                HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true)
-            ]
-        ))
+        try store.notes.createGroup(name: "Test", displayName: "Owner", localFixture: true)
+        let pablo = try store.notes.upsertVirtualMember(stableKey: "pablo", name: "Pablo", detail: nil)
+        let pabloID = try XCTUnwrap(UUID(uuidString: pablo.id))
+        try store.reload()
 
         store.edit("items/epic.md", text: "---\nstatus: unmapped\n---\n# Epic\n")
         store.edit(
@@ -1445,7 +1443,8 @@ final class KanbanTests: XCTestCase {
                 )
             } else {
                 XCTAssertTrue(
-                    markdown.contains("\"openTarget\" : \"\(target.wireValue)\""),
+                    markdown.contains("\"openTarget\": \"\(target.wireValue)\"")
+                        || markdown.contains("\"openTarget\" : \"\(target.wireValue)\""),
                     "Expected serialized JSON to include openTarget \(target.wireValue)"
                 )
             }

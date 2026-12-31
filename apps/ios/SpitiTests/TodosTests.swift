@@ -80,14 +80,9 @@ final class TodosTests: XCTestCase {
         XCTAssertEqual(homeGroup.items[0].displayText, "Buy milk and bread #groceries")
         XCTAssertEqual(homeGroup.items[0].indentLevel, 0)
         XCTAssertEqual(homeGroup.items[0].occurrenceIndex, 0)
-        XCTAssertEqual(homeGroup.items[0].itemTags, ["groceries"])
-        XCTAssertEqual(homeGroup.items[0].effectiveTags, Set(["home", "groceries"]))
 
         XCTAssertEqual(homeGroup.items[1].displayText, "Nested @Alex check ferry")
         XCTAssertEqual(homeGroup.items[1].indentLevel, 1)
-        XCTAssertEqual(homeGroup.items[1].mentionedMemberIDs, [alexID])
-        XCTAssertEqual(homeGroup.items[1].effectiveMentionedMemberIDs, Set([alexID]))
-        XCTAssertTrue(homeGroup.items[1].memberEntityIDs.isEmpty)
 
         XCTAssertEqual(homeGroup.items[2].displayText, "Plus marker task")
         XCTAssertEqual(homeGroup.items[2].occurrenceIndex, 2)
@@ -140,10 +135,14 @@ final class TodosTests: XCTestCase {
         let oldest = index.todos.sortGroups(index.todos.groups, by: .todoOldestFirst)
         XCTAssertEqual(oldest.map(\.pagePath), ["alpha.md", "beta.md", "gamma.md"])
 
+        let dueObservations: [String: [String: PropertyObservation]] = [
+            "alpha.md": ["due": PropertyObservation(raw: "2026-12-20", propertyType: .date, provider: .authored)],
+            "beta.md": ["due": PropertyObservation(raw: "2026-12-10", propertyType: .date, provider: .authored)],
+        ]
         let dueDate = index.todos.sortGroups(
             index.todos.groups,
             by: SortSpec(key: .property("due"), direction: .ascending),
-            sortContext: ItemSortContext(roster: nil, resolvedPropertiesByPath: index.fixtureObservations())
+            sortContext: ItemSortContext(roster: nil, resolvedPropertiesByPath: dueObservations)
         )
         XCTAssertEqual(dueDate.map(\.pagePath), ["beta.md", "alpha.md", "gamma.md"])
 

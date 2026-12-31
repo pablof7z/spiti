@@ -993,14 +993,11 @@ final class LivePropertySignalingTests: XCTestCase {
             upserts: ["projects/spiti/a.md": [trueField]],
             removals: []
         )
-        let deltaAdd = LivePropertyDelta(changedKeysByPath: [
-            "projects/spiti/a.md": ["mosaico:unanswered-questions"]
-        ])
-        let afterAdd = store.patchOrEvaluateView(previous: baseline, view: view, delta: deltaAdd)
+        let afterAdd = store.evaluateView(view)
         XCTAssertEqual(afterAdd.entries.map(\.path), ["projects/spiti/a.md"])
         XCTAssertEqual(afterAdd.matchingCount, 1)
 
-        // Patch a.md to false -> incremental patch removes a.md.
+        // Patch a.md to false -> re-evaluation removes a.md.
         let falseField = PathMetadataField(
             key: "mosaico:unanswered-questions",
             label: "Unanswered Questions",
@@ -1013,7 +1010,7 @@ final class LivePropertySignalingTests: XCTestCase {
             upserts: ["projects/spiti/a.md": [falseField]],
             removals: []
         )
-        let afterRemove = store.patchOrEvaluateView(previous: afterAdd, view: view, delta: deltaAdd)
+        let afterRemove = store.evaluateView(view)
         XCTAssertTrue(afterRemove.entries.isEmpty)
         XCTAssertEqual(afterRemove.matchingCount, 0)
     }

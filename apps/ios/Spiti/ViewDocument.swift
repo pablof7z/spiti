@@ -255,76 +255,43 @@ enum ViewDocument {
     }
 
     static func parse(path: String, markdown: String) -> WorkspaceView? {
-        let doc = NoteDocument(markdown)
-        guard doc.isView else { return nil }
-        let noteSummary = NoteSummary(text: doc.body)
-        let fallbackTitle = WorkspacePath.displayName(for: path)
-        let title = noteSummary.isUntitled ? fallbackTitle : noteSummary.title
-        let icon = doc.rawIconProperty
-
-        guard let json = extractViewBlockJSON(from: doc.body),
-              let data = json.data(using: .utf8),
-              let payload = try? JSONDecoder().decode(BlockPayload.self, from: data) else {
-            return WorkspaceView(id: path, title: title, icon: icon, filter: FilterGroup(id: "where"))
-        }
-
-        return materialize(payload, path: path, title: title, icon: icon)
-    }
-
-    /// Execution keeps absent overrides distinct from presentation defaults and rejects
-    /// malformed definitions. The editor's parse path can still open them for repair.
-    static func executionView(
-        path: String,
-        markdown: String,
-        directory: CanonicalLogicalPath?,
-        lookup: (String) -> (path: String, markdown: String, directory: CanonicalLogicalPath?)?
-    ) throws -> WorkspaceView {
-        let (decoded, title, icon) = try executionDefinition(path: path, markdown: markdown)
-        var payload = decoded
-        if let directory, let filter = payload.filter {
-            payload.filter = try ViewEvaluator.prepare(filter, directory: directory)
-        }
-        guard let basePath = payload.extendsPath else {
-            return materialize(payload, path: path, title: title, icon: icon)
-        }
-        guard let base = lookup(basePath) else {
-            throw ViewQueryError.missingBase(view: path, base: basePath)
-        }
-        let (basePayload, baseTitle, baseIcon) = try executionDefinition(path: base.path, markdown: base.markdown)
-        guard basePayload.extendsPath == nil else {
-            throw ViewQueryError.chainedBase(view: path, base: base.path)
-        }
-        var baseView = materialize(basePayload, path: base.path, title: baseTitle, icon: baseIcon)
-        if let directory = base.directory {
-            baseView = try ViewEvaluator.prepare(baseView, directory: directory)
-        }
-        return merge(
-            base: baseView,
-            override: payload,
-            id: path,
-            fallbackTitle: title,
-            fallbackIcon: icon,
-            inheritBaseIcon: false
-        )
+        try? ViewEngineBridge.parseViewDocument(path: path, markdown: markdown, strict: false)
     }
 
     static func executionSourceView(path: String, markdown: String) throws -> WorkspaceView {
-        let (payload, title, icon) = try executionDefinition(path: path, markdown: markdown)
-        return materialize(payload, path: path, title: title, icon: icon)
+        try ViewEngineBridge.parseViewDocument(path: path, markdown: markdown, strict: true)
     }
 
-    private static func executionDefinition(
-        path: String,
-        markdown: String
-    ) throws -> (BlockPayload, String, String?) {
-        let document = NoteDocument(markdown)
-        guard document.isView, let json = extractViewBlockJSON(from: document.body) else {
-            throw ViewQueryError.invalid("View '\(path)' does not contain a spiti-view definition.")
+    static func bindRelativePaths(_ filter: FilterGroup, directory: CanonicalLogicalPath?) throws -> FilterGroup {
+        func bind(_ group: FilterGroup) throws -> FilterGroup {
+            var bound = group
+            bound.children = try group.children.map { node in
+                switch node {
+                case .group(let nested):
+                    return try .group(bind(nested))
+                case .rule(var rule):
+                    guard rule.field == .path else { return node }
+                    switch rule.value {
+                    case .string(let value):
+                        rule.value = try .string(WorkspacePath.bindFilterPath(value, directory: directory))
+                    case .stringList(let values):
+                        rule.value = try .stringList(values.map {
+                            try WorkspacePath.bindFilterPath($0, directory: directory)
+                        })
+                    case .boundedPaths(let bounded):
+                        let paths = try bounded.paths.map {
+                            try WorkspacePath.bindFilterPath($0, directory: directory)
+                        }
+                        rule.value = .boundedPaths(BoundedPathFilter(paths: paths, maxDepth: bounded.maxDepth))
+                    case .date, .none:
+                        break
+                    }
+                    return .rule(rule)
+                }
+            }
+            return bound
         }
-        let payload = try decodeExecutionPayload(Data(json.utf8))
-        let summary = NoteSummary(text: document.body)
-        let title = summary.isUntitled ? WorkspacePath.displayName(for: path) : summary.title
-        return (payload, title, document.rawIconProperty)
+        return try bind(filter)
     }
 
     static func decodeExecutionPayload(_ data: Data) throws -> BlockPayload {
@@ -334,79 +301,8 @@ enum ViewDocument {
         return try decoder.decode(BlockPayload.self, from: data)
     }
 
-    static func executionQuery(_ payload: BlockPayload) throws -> WorkspaceView {
-        guard payload.extendsPath == nil else {
-            throw ViewQueryError.invalid("A query file cannot extend a View. Use --view with the workspace View path.")
-        }
-        let view = materialize(payload, path: "__cli_search__", title: payload.title ?? "Search", icon: payload.icon)
-        return try ViewEvaluator.prepare(view, directory: nil)
-    }
-
-    private static func materialize(
-        _ payload: BlockPayload,
-        path: String,
-        title: String,
-        icon: String?
-    ) -> WorkspaceView {
-        let trimmedExtends = payload.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return WorkspaceView(
-            id: path,
-            title: title,
-            icon: icon,
-            extendsPath: (trimmedExtends?.isEmpty == false) ? trimmedExtends : nil,
-            filter: payload.filter ?? FilterGroup(id: "where"),
-
-            sort: payload.resolvedSort(inheriting: .defaultRecent),
-            viewAs: payload.viewAs ?? .notes,
-            notesLayout: payload.notesLayout ?? .list,
-            todoLayout: payload.todoLayout ?? .nested,
-            calendarLayout: payload.calendarLayout ?? .month,
-            kanbanConfig: payload.kanbanConfig,
-            showMatchingCount: payload.showMatchingCount ?? true,
-            showUnreadIndicator: payload.showUnreadIndicator ?? false,
-            rowProperties: payload.rowProperties
-        )
-    }
-
     static func serialize(_ view: WorkspaceView, existingMarkdown: String? = nil) -> String {
-        let payload = BlockPayload(from: view)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let jsonString: String
-        if let data = try? encoder.encode(payload), let str = String(data: data, encoding: .utf8) {
-            jsonString = str
-        } else {
-            jsonString = "{}"
-        }
-
-        let cleanTitle = view.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let heading = cleanTitle.isEmpty ? WorkspacePath.displayName(for: view.id) : cleanTitle
-        let body = "# \(heading)\n\n```\(fenceLanguage)\n\(jsonString)\n```\n"
-
-        if let existingMarkdown {
-            var working = existingMarkdown
-            var doc = NoteDocument(working)
-            if !doc.isView {
-                working = (try? doc.settingProperty(key: "type", value: "view")) ?? working
-                doc = NoteDocument(working)
-            }
-            let desiredIcon = view.icon?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let desiredIcon, !desiredIcon.isEmpty {
-                working = (try? doc.settingRawIconProperty(desiredIcon)) ?? working
-                doc = NoteDocument(working)
-            } else if doc.rawIconProperty != nil {
-                working = (try? doc.settingRawIconProperty(nil)) ?? working
-                doc = NoteDocument(working)
-            }
-            return doc.replacingBody(with: body)
-        }
-
-        var frontmatterLines = ["---", "type: view"]
-        if let icon = view.icon?.trimmingCharacters(in: .whitespacesAndNewlines), !icon.isEmpty {
-            frontmatterLines.append("icon: \(icon)")
-        }
-        frontmatterLines.append("---")
-        return frontmatterLines.joined(separator: "\n") + "\n\n" + body
+        (try? ViewEngineBridge.serializeViewDocument(view, existingMarkdown: existingMarkdown)) ?? ""
     }
 
     static func conjoin(_ base: FilterGroup, _ overlay: FilterGroup) -> FilterGroup {

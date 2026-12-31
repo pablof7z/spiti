@@ -21,83 +21,7 @@ struct ViewLiveDependency: Equatable, Hashable, Sendable {
     }
 
     static func extract(from view: WorkspaceView) -> ViewLiveDependency {
-        var keys = Set<String>()
-        var dependsOnPresence = false
-
-        func visitFilter(_ group: FilterGroup) {
-            for node in group.children {
-                switch node {
-                case .rule(let rule):
-                    switch rule.field {
-                    case .property(let key):
-                        let normalized = PropertySchema.normalizeKey(key)
-                        if !normalized.isEmpty {
-                            keys.insert(normalized)
-                        }
-                    case .presence, .lastPresence:
-                        dependsOnPresence = true
-                    default:
-                        break
-                    }
-                case .group(let nested):
-                    visitFilter(nested)
-                }
-            }
-        }
-
-        visitFilter(view.filter)
-
-        for clause in view.sort.clauses {
-            switch clause.key {
-            case .property(let key):
-                let normalized = PropertySchema.normalizeKey(key)
-                if !normalized.isEmpty {
-                    keys.insert(normalized)
-                }
-            case .lastPresence:
-                dependsOnPresence = true
-            default:
-                break
-            }
-        }
-
-        if view.viewAs == .kanban {
-            for column in view.effectiveKanbanConfig.columns {
-                visitFilter(column.filter)
-                if let childKey = column.childPropertyKey {
-                    let normalized = PropertySchema.normalizeKey(childKey)
-                    if !normalized.isEmpty {
-                        keys.insert(normalized)
-                    }
-                }
-            }
-        }
-
-        if let rowProperties = view.rowProperties {
-            for rowProp in rowProperties {
-                if rowProp == .status {
-                    keys.insert("status")
-                } else if let custom = rowProp.customName {
-                    let normalized = PropertySchema.normalizeKey(custom)
-                    if !normalized.isEmpty {
-                        keys.insert(normalized)
-                    }
-                }
-            }
-        }
-
-        let pathScopePrefixes: [String]?
-        if view.viewAs == .todos {
-            pathScopePrefixes = nil
-        } else {
-            pathScopePrefixes = extractPathScopePrefixes(from: view.filter)
-        }
-
-        return ViewLiveDependency(
-            referencedPropertyKeys: keys,
-            dependsOnPresenceInfo: dependsOnPresence,
-            pathScopePrefixes: pathScopePrefixes
-        )
+        ViewEngineBridge.extractViewLiveDependencies(view)
     }
 
     static func forSort(_ sort: SortSpec) -> ViewLiveDependency {
@@ -119,49 +43,6 @@ struct ViewLiveDependency: Equatable, Hashable, Sendable {
             dependsOnPresenceInfo: dependsOnPresence,
             pathScopePrefixes: nil
         )
-    }
-
-    private static func extractPathScopePrefixes(from group: FilterGroup) -> [String]? {
-        guard group.match == .all else { return nil }
-        var narrowest: [String]?
-        for node in group.children {
-            guard case .rule(let rule) = node,
-                  rule.field == .path,
-                  rule.op == .startsWith || rule.op == .inList || rule.op == .equals else {
-                continue
-            }
-            let rawValues: [String]
-            switch rule.value {
-            case .string(let s):
-                rawValues = [s]
-            case .stringList(let list):
-                rawValues = list
-            case .boundedPaths(let bounded):
-                rawValues = bounded.paths
-            default:
-                continue
-            }
-            var normalized: [String] = []
-            var allAbsolute = !rawValues.isEmpty
-            for raw in rawValues {
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard trimmed.hasPrefix("/") else {
-                    allAbsolute = false
-                    break
-                }
-                let comparisonKey = WorkspaceSearchIndex.pathComparisonKey(trimmed)
-                if !comparisonKey.isEmpty {
-                    normalized.append(comparisonKey)
-                }
-            }
-            if allAbsolute && !normalized.isEmpty {
-                let unique = Array(Set(normalized)).sorted()
-                if narrowest == nil || unique.count < narrowest!.count {
-                    narrowest = unique
-                }
-            }
-        }
-        return narrowest
     }
 }
 
@@ -217,7 +98,7 @@ struct LivePropertyDelta: Equatable, Sendable {
 
     private static func matchesAnyPrefix(_ lowerStoragePath: String, prefixes: [String]) -> Bool {
         let withSlash = lowerStoragePath.hasPrefix("/") ? lowerStoragePath : "/\(lowerStoragePath)"
-        let normalized = WorkspaceSearchIndex.pathComparisonKey(withSlash)
+        let normalized = CanonicalLogicalPath(withSlash).rawValue
         for prefix in prefixes {
             if prefix == "/" { return true }
             if normalized == prefix
@@ -377,29 +258,77 @@ extension WorkspaceStore {
         )
     }
 
+    func viewEvalOptions(
+        extraSearchText: String = "",
+        restriction: FilterGroup? = nil,
+        excludingHostPath: String? = nil,
+        candidatePath: String? = nil,
+        stickyRetention: ViewStickyRetention.Input? = nil,
+        usesSort: Bool = true,
+        now: Date? = nil
+    ) -> ViewEngineBridge.EvalOptions {
+        let hiddenPrefixes = hiddenSettingsSignature.sharedFlags
+            .filter(\.value)
+            .map(\.key)
+        let availableLiveKeys = pluginHost.computedPropertyDescriptors
+            .map { PropertySchema.normalizeKey($0.key) }
+            .filter { !$0.isEmpty }
+        return ViewEngineBridge.EvalOptions(
+            extraSearchText: extraSearchText,
+            restriction: restriction,
+            currentMemberIDOverride: roster?.currentMember?.id,
+            currentMemberNamesOverride: currentMemberMatchNames,
+            presenceOverride: presenceByPath.isEmpty ? nil : presenceByPath,
+            livePropertiesByPath: liveQueryPropertiesByPath,
+            availableLivePropertyKeys: availableLiveKeys,
+            unseenPaths: unseenPaths,
+            hiddenPathPrefixes: hiddenPrefixes,
+            includeHidden: showHiddenPaths,
+            includeViewNotes: false,
+            excludingHostPath: excludingHostPath,
+            candidatePath: candidatePath,
+            stickyRetention: stickyRetention,
+            usesSort: usesSort,
+            timeZone: .current,
+            now: now
+        )
+    }
+
     func evaluateView(
         _ view: WorkspaceView,
         extraSearchText: String = "",
+        restriction: FilterGroup? = nil,
         excludingHostPath: String? = nil,
+        stickyRetention: ViewStickyRetention.Input? = nil,
         now: Date = Date()
     ) -> ViewEvaluationResult {
-        let context = ViewEvaluator.Context(
-            index: index,
-            textForPath: { self.text(for: $0) },
-            currentMemberID: roster?.currentMember?.id,
-            roster: roster,
-            currentMemberNames: currentMemberMatchNames,
-            unseenPaths: unseenPaths,
-            presenceByPath: presenceByPath,
-            propertyRegistry: propertyRegistry,
-            now: now,
-            includeHidden: showHiddenPaths,
-            isScopeHidden: { self.isHidden(scopePath: $0) },
-            livePropertiesByPath: liveQueryPropertiesByPath,
-            unavailablePropertyKeys: unavailablePropertyKeys,
-            excludingHostPath: excludingHostPath
+        ViewEngineBridge.evaluateView(
+            notes: notes,
+            view: view,
+            options: viewEvalOptions(
+                extraSearchText: extraSearchText,
+                restriction: restriction,
+                excludingHostPath: excludingHostPath,
+                stickyRetention: stickyRetention,
+                now: now
+            )
         )
-        return ViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
+    }
+
+    func evaluateInlineView(
+        hostPath: String,
+        blockJSON: String,
+        now: Date = Date()
+    ) throws -> ViewEngineBridge.ResolvedEvaluation {
+        try ViewEngineBridge.evaluateInlineView(
+            notes: notes,
+            hostPath: hostPath,
+            blockJSON: blockJSON,
+            options: viewEvalOptions(
+                excludingHostPath: hostPath,
+                now: now
+            )
+        )
     }
 
     func markDirtyPinnedViews(for delta: LivePropertyDelta) {
@@ -410,7 +339,6 @@ extension WorkspaceStore {
             if delta.intersects(ViewLiveDependency.extract(from: resolvedView)) {
                 let lower = resolvedView.id.lowercased()
                 dirtyPinnedViewLowerPaths.insert(lower)
-                pendingPinnedViewDeltasByLowerPath[lower, default: .empty].merge(delta)
             }
         }
     }
@@ -419,8 +347,6 @@ extension WorkspaceStore {
         guard !dirtyPinnedViewLowerPaths.isEmpty else { return false }
         let dirty = dirtyPinnedViewLowerPaths
         dirtyPinnedViewLowerPaths.removeAll()
-        let pendingDeltas = pendingPinnedViewDeltasByLowerPath
-        pendingPinnedViewDeltasByLowerPath.removeAll()
         let currentPinned = allPinnedPathsAcrossLayouts
         var affectedViews: [(lowerPath: String, view: WorkspaceView)] = []
         for path in currentPinned {
@@ -431,52 +357,19 @@ extension WorkspaceStore {
             }
         }
         guard !affectedViews.isEmpty else { return false }
-        let liveProps = liveQueryPropertiesByPath
-        let context = ViewEvaluator.Context(
-            index: index,
-            textForPath: { self.text(for: $0) },
-            currentMemberID: roster?.currentMember?.id,
-            roster: roster,
-            currentMemberNames: currentMemberMatchNames,
-            unseenPaths: unseenPaths,
-            presenceByPath: presenceByPath,
-            propertyRegistry: propertyRegistry,
-            includeHidden: showHiddenPaths,
-            isScopeHidden: { self.isHidden(scopePath: $0) },
-            livePropertiesByPath: liveProps,
-            unavailablePropertyKeys: unavailablePropertyKeys
+        let summariesByLower = ViewEngineBridge.evaluateSidebarSummaries(
+            notes: notes,
+            views: affectedViews.map(\.view),
+            options: viewEvalOptions()
         )
         var didChange = false
         for (lowerPath, view) in affectedViews {
-            let summary: ViewSidebarSummary
-            if !view.showMatchingCount && (!view.showUnreadIndicator || context.unseenPaths.isEmpty) {
-                cachedPinnedViewEvaluationsByLowerPath.removeValue(forKey: lowerPath)
-                summary = ViewSidebarSummary(view: view, matchingCount: 0, hasUnread: false)
-            } else if let cachedEval = cachedPinnedViewEvaluationsByLowerPath[lowerPath],
-                      let delta = pendingDeltas[lowerPath],
-                      !delta.isEmpty,
-                      let patched = ViewEvaluator.patchEvaluation(
-                          cachedEval,
-                          view: view,
-                          delta: delta,
-                          livePropertiesByPath: liveProps,
-                          context: context
-                      ) {
-                cachedPinnedViewEvaluationsByLowerPath[lowerPath] = patched
-                summary = ViewSidebarSummary(
-                    view: view,
-                    matchingCount: patched.matchingCount,
-                    hasUnread: patched.hasUnread
-                )
-            } else {
-                let evaluated = ViewEvaluator.evaluate(view: view, context: context)
-                cachedPinnedViewEvaluationsByLowerPath[lowerPath] = evaluated
-                summary = ViewSidebarSummary(
-                    view: view,
-                    matchingCount: evaluated.matchingCount,
-                    hasUnread: evaluated.hasUnread
-                )
-            }
+            let counts = summariesByLower[lowerPath] ?? (matchingCount: 0, hasUnread: false)
+            let summary = ViewSidebarSummary(
+                view: view,
+                matchingCount: counts.matchingCount,
+                hasUnread: counts.hasUnread
+            )
             if cachedPinnedViewSummariesDict[lowerPath] != summary {
                 cachedPinnedViewSummariesDict[lowerPath] = summary
                 didChange = true

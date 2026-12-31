@@ -89,10 +89,11 @@ final class InlineViewBlockTests: XCTestCase {
         let code = #"{ "viewAs": "notes", "where": ["path", "under", "./work"] }"#
         let spec = try XCTUnwrap(InlineViewBlockParser.parse(code))
         func bound(_ host: String) throws -> WorkspaceView {
-            guard case .resolved(let view, _, _) = spec.resolve(in: store, hostPath: host) else {
+            guard case .resolved(var view, _, _) = spec.resolve(in: store, hostPath: host) else {
                 throw XCTSkip("Fixture definition did not resolve")
             }
-            return try ViewEvaluator.prepare(view, directory: store.pathCatalog.containingDirectory(forStorage: host))
+            view.filter = try ViewDocument.bindRelativePaths(view.filter, directory: store.pathCatalog.containingDirectory(forStorage: host))
+            return view
         }
         let first = store.evaluateView(try bound("projects/spiti/overview.md"))
         XCTAssertEqual(Set(first.entries.map(\.path)), ["projects/spiti/work/next.md"])

@@ -3757,18 +3757,16 @@ final class WorkspaceStore {
         if let resolved = resolvedViewCache[raw.id] { return resolved }
         let resolved: ViewResolution
         do {
-            let view = try ViewDocument.executionView(
-                path: raw.id,
-                markdown: text(for: raw.id),
-                directory: pathCatalog.containingDirectory(forStorage: raw.id)
-            ) { basePath in
-                guard let locator = try? WorkspacePath.bindFilterPath(
-                    basePath, directory: pathCatalog.containingDirectory(forStorage: raw.id)
-                ), let base = self.view(at: locator) else { return nil }
-                return (base.id, text(for: base.id), pathCatalog.containingDirectory(forStorage: base.id))
+            let eval = try ViewEngineBridge.evaluateViewAtPath(
+                notes: notes,
+                viewPath: raw.id,
+                options: viewEvalOptions(candidatePath: "__resolve_only__")
+            )
+            if let executionError = eval.result.executionError {
+                resolved = .invalidDefinition(executionError)
+            } else {
+                resolved = .resolved(view: eval.resolvedView, basePath: eval.baseViewPath)
             }
-            try ViewEvaluator.validate(view, registry: propertyRegistry, unavailable: unavailablePropertyKeys)
-            resolved = .resolved(view: view, basePath: view.extendsPath)
         } catch ViewQueryError.missingBase(_, let base) {
             resolved = .unresolvedBase(missingPath: base)
         } catch ViewQueryError.chainedBase(_, let base) {
@@ -4382,9 +4380,7 @@ final class WorkspaceStore {
 
     var cachedPinnedViewSummariesFastKey: PinnedViewSummariesFastKey?
     var cachedPinnedViewSummariesDict: [String: ViewSidebarSummary] = [:]
-    var cachedPinnedViewEvaluationsByLowerPath: [String: ViewEvaluationResult] = [:]
     var dirtyPinnedViewLowerPaths: Set<String> = []
-    var pendingPinnedViewDeltasByLowerPath: [String: LivePropertyDelta] = [:]
     var debouncedPinnedViewSummariesDict: [String: ViewSidebarSummary]?
     var debouncedPinnedViewSummariesPaths: [String] = []
     private var pendingPinnedViewSummariesTask: Task<Void, Never>?
@@ -4503,41 +4499,25 @@ final class WorkspaceStore {
             cachedPinnedViewSummariesDict = dict
             return dict
         }
-        let context = ViewEvaluator.Context(
-            index: index,
-            textForPath: { self.text(for: $0) },
-            currentMemberID: key.currentMemberID,
-            roster: roster,
-            currentMemberNames: currentMemberMatchNames,
-            unseenPaths: key.unseenPaths,
-            presenceByPath: presenceByPath,
-            propertyRegistry: propertyRegistry,
-            includeHidden: showHiddenPaths,
-            isScopeHidden: { self.isHidden(scopePath: $0) },
-            livePropertiesByPath: liveQueryPropertiesByPath,
-            unavailablePropertyKeys: unavailablePropertyKeys
+        let summariesByLower = ViewEngineBridge.evaluateSidebarSummaries(
+            notes: notes,
+            views: pinnedViews,
+            options: viewEvalOptions()
         )
-        var summaries: [ViewSidebarSummary] = []
-        var evalsByLowerPath: [String: ViewEvaluationResult] = [:]
-        summaries.reserveCapacity(pinnedViews.count)
-        for view in pinnedViews {
-            let lower = view.id.lowercased()
-            if !view.showMatchingCount && (!view.showUnreadIndicator || context.unseenPaths.isEmpty) {
-                summaries.append(ViewSidebarSummary(view: view, matchingCount: 0, hasUnread: false))
-            } else {
-                let eval = ViewEvaluator.evaluate(view: view, context: context)
-                evalsByLowerPath[lower] = eval
-                summaries.append(ViewSidebarSummary(view: view, matchingCount: eval.matchingCount, hasUnread: eval.hasUnread))
-            }
+        let summaries: [ViewSidebarSummary] = pinnedViews.map { view in
+            let counts = summariesByLower[view.id.lowercased()] ?? (matchingCount: 0, hasUnread: false)
+            return ViewSidebarSummary(
+                view: view,
+                matchingCount: counts.matchingCount,
+                hasUnread: counts.hasUnread
+            )
         }
         let dict: [String: ViewSidebarSummary] = Dictionary(uniqueKeysWithValues: summaries.map { ($0.view.id.lowercased(), $0) })
         cachedViewSidebarSummariesKey = key
         cachedViewSidebarSummaries = summaries
         cachedPinnedViewSummariesFastKey = fastKey
         cachedPinnedViewSummariesDict = dict
-        cachedPinnedViewEvaluationsByLowerPath = evalsByLowerPath
         dirtyPinnedViewLowerPaths.removeAll()
-        pendingPinnedViewDeltasByLowerPath.removeAll()
         return dict
     }
 

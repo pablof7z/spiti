@@ -150,36 +150,32 @@ final class ArchiveItemsTests: XCTestCase {
         )
         XCTAssertTrue(unseen.isEmpty)
 
-        // Every View presentation consumes the active index.
-        let context = ViewEvaluator.Context(
-            index: index,
-            textForPath: { files[$0] ?? "" },
-            currentMemberID: nil
-        )
+        // Every View presentation consumes the active Rust ViewEngine index.
+        try ViewEngineTestHelper.withNotes(files: files) { notes in
+            let notesExclude = ViewEngineBridge.evaluateView(notes: notes, view: WorkspaceView(title: "Notes", viewAs: .notes))
+            XCTAssertTrue(notesExclude.entries.allSatisfy { !$0.isArchived })
 
-        let notesExclude = ViewEvaluator.evaluate(view: WorkspaceView(title: "Notes", viewAs: .notes), context: context)
-        XCTAssertTrue(notesExclude.entries.allSatisfy { !$0.isArchived })
+            let todosExclude = ViewEngineBridge.evaluateView(notes: notes, view: WorkspaceView(title: "Todos", viewAs: .todos))
+            XCTAssertEqual(todosExclude.todoGroups.map(\.pagePath), ["active/note.md"])
 
-        let todosExclude = ViewEvaluator.evaluate(view: WorkspaceView(title: "Todos", viewAs: .todos), context: context)
-        XCTAssertEqual(todosExclude.todoGroups.map(\.pagePath), ["active/note.md"])
+            let calExclude = ViewEngineBridge.evaluateView(notes: notes, view: WorkspaceView(title: "Cal", viewAs: .calendar))
+            XCTAssertEqual(calExclude.calendarItems.map(\.pagePath), ["active/note.md", "active/note.md"])
 
-        let calExclude = ViewEvaluator.evaluate(view: WorkspaceView(title: "Cal", viewAs: .calendar), context: context)
-        XCTAssertEqual(calExclude.calendarItems.map(\.pagePath), ["active/note.md", "active/note.md"])
+            let contactsExclude = ViewEngineBridge.evaluateView(notes: notes, view: WorkspaceView(title: "Contacts", viewAs: .contacts))
+            XCTAssertEqual(contactsExclude.entries.map(\.path), ["active/contact.md"])
 
-        let contactsExclude = ViewEvaluator.evaluate(view: WorkspaceView(title: "Contacts", viewAs: .contacts), context: context)
-        XCTAssertEqual(contactsExclude.entries.map(\.path), ["active/contact.md"])
+            let kanbanExclude = ViewEngineBridge.evaluateView(notes: notes, view: WorkspaceView(title: "Board", viewAs: .kanban))
+            XCTAssertTrue(kanbanExclude.entries.allSatisfy { !$0.isArchived })
 
-        let kanbanExclude = ViewEvaluator.evaluate(view: WorkspaceView(title: "Board", viewAs: .kanban), context: context)
-        XCTAssertTrue(kanbanExclude.entries.allSatisfy { !$0.isArchived })
-
-        // Property filters only operate over eligible files.
-        let propQuery = WorkspaceView(
-            title: "Prop",
-            filter: FilterGroup(children: [.rule(FilterRule(field: .property("archived"), op: .equals, value: .string("true")))]),
-            viewAs: .notes
-        )
-        let propResult = ViewEvaluator.evaluate(view: propQuery, context: context)
-        XCTAssertTrue(propResult.entries.isEmpty)
+            // Property filters only operate over eligible files.
+            let propQuery = WorkspaceView(
+                title: "Prop",
+                filter: FilterGroup(children: [.rule(FilterRule(field: .property("archived"), op: .equals, value: .string("true")))]),
+                viewAs: .notes
+            )
+            let propResult = ViewEngineBridge.evaluateView(notes: notes, view: propQuery)
+            XCTAssertTrue(propResult.entries.isEmpty)
+        }
     }
 
     func testStoredViewRetiresArchiveModesAtDecode() throws {
@@ -505,22 +501,23 @@ final class ArchiveItemsTests: XCTestCase {
             "active.md": "# Active Child\n\n- [ ] Active leaf task\n- [ ] [Old note](old.md)\n"
         ]
         let index = try makeIndex(files)
-        let ctx = ViewEvaluator.Context(index: index, textForPath: { files[$0] ?? "" }, currentMemberID: nil)
-        let todosResult = ViewEvaluator.evaluate(view: WorkspaceView(title: "Todos", viewAs: .todos), context: ctx)
-        let allowedIDs = Set(todosResult.todoGroups.flatMap(\.allItems).map(\.id))
-        let outline = index.todoOutline(sort: .todoMostRecent, allowedItemIDs: allowedIDs)
-        XCTAssertFalse(outline.sections.contains(where: { $0.page.pagePath == "old.md" }), "Archived parent checklist must not leak into default Todos outline")
+        try ViewEngineTestHelper.withNotes(files: files) { notes in
+            let todosResult = ViewEngineBridge.evaluateView(notes: notes, view: WorkspaceView(title: "Todos", viewAs: .todos))
+            let allowedIDs = Set(todosResult.todoGroups.flatMap(\.allItems).map(\.id))
+            let outline = index.todoOutline(sort: .todoMostRecent, allowedItemIDs: allowedIDs)
+            XCTAssertFalse(outline.sections.contains(where: { $0.page.pagePath == "old.md" }), "Archived parent checklist must not leak into default Todos outline")
 
-        let highPriority = WorkspaceView(
-            title: "High Priority",
-            filter: FilterGroup(children: [.rule(FilterRule(
-                field: .property("priority"), op: .equals, value: .string("high")
-            ))]),
-            viewAs: .todos
-        )
-        XCTAssertTrue(ViewEvaluator.evaluate(view: highPriority, context: ctx).matchingNotePaths.isEmpty)
+            let highPriority = WorkspaceView(
+                title: "High Priority",
+                filter: FilterGroup(children: [.rule(FilterRule(
+                    field: .property("priority"), op: .equals, value: .string("high")
+                ))]),
+                viewAs: .todos
+            )
+            XCTAssertTrue(ViewEngineBridge.evaluateView(notes: notes, view: highPriority).matchingNotePaths.isEmpty)
 
-        let calendar = ViewEvaluator.evaluate(view: WorkspaceView(title: "Cal", viewAs: .calendar), context: ctx)
-        XCTAssertTrue(calendar.calendarItems.isEmpty)
+            let calendar = ViewEngineBridge.evaluateView(notes: notes, view: WorkspaceView(title: "Cal", viewAs: .calendar))
+            XCTAssertTrue(calendar.calendarItems.isEmpty)
+        }
     }
 }

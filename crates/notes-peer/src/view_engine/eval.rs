@@ -282,9 +282,7 @@ impl EvalWorkspace {
 
             let preview = extract_preview(meta.body, &title);
 
-            let (tags, tag_set, mentioned_member_ids) = if excludes_from_content(doc_kind) {
-                (Vec::new(), HashSet::new(), HashSet::new())
-            } else {
+            let (tags, tag_set, mentioned_member_ids) = {
                 let mut tags_vec = Vec::new();
                 let mut tags_set = HashSet::new();
                 for span in hashtag_spans(meta.body) {
@@ -577,10 +575,12 @@ impl EvalWorkspace {
             let mut matched_completed = Vec::new();
 
             for item in page_group.all_items_sorted() {
+                let raw_linked_idx = item
+                    .linked_note_path
+                    .as_deref()
+                    .and_then(|p| self.entry_idx_by_lower_path.get(&p.to_lowercase()).copied());
                 let linked_idx = if use_linked_properties {
-                    item.linked_note_path
-                        .as_deref()
-                        .and_then(|p| self.entry_idx_by_lower_path.get(&p.to_lowercase()).copied())
+                    raw_linked_idx
                 } else {
                     None
                 };
@@ -595,7 +595,7 @@ impl EvalWorkspace {
                     page_group.frontmatter_properties.clone()
                 };
 
-                let merged_mentions = if let Some(li) = linked_idx {
+                let merged_mentions = if let Some(li) = raw_linked_idx {
                     let mut m = item.effective_mentioned_member_ids.clone();
                     m.extend(self.entries[li].mentioned_member_ids.iter().cloned());
                     m
@@ -1032,9 +1032,9 @@ impl EvalWorkspace {
             FfiParsedPropertyValue::DateRange { raw, .. } => raw,
             FfiParsedPropertyValue::Boolean { value } => {
                 if value {
-                    "true".to_owned()
+                    "Yes".to_owned()
                 } else {
-                    "false".to_owned()
+                    "No".to_owned()
                 }
             }
             FfiParsedPropertyValue::Number { raw, .. } => raw,

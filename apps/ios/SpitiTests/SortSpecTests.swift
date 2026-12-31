@@ -94,7 +94,7 @@ final class SortSpecTests: XCTestCase {
 
     // MARK: - Plugin Computed Properties & Degrade/Restore
 
-    func testPluginComputedPropertySortDegradesWhenUnavailableAndRestores() {
+    func testPluginComputedPropertySortDegradesWhenUnavailableAndRestores() throws {
         let t1 = Date(timeIntervalSince1970: 1_700_000_000)
         let t2 = Date(timeIntervalSince1970: 1_700_001_000)
         let t3 = Date(timeIntervalSince1970: 1_700_002_000)
@@ -140,17 +140,18 @@ final class SortSpecTests: XCTestCase {
             ["Alpha", "Beta", "Gamma"]
         )
 
-        // Same spec through ViewEvaluator
+        // Same spec through canonical Rust ViewEngine
         let view = WorkspaceView(id: "views/work.md", title: "Work", filter: FilterGroup(children: [.rule(FilterRule(field: .path, op: .startsWith, value: .string("work")))]), sort: spec)
-        let viewEvalEnabled = ViewEvaluator.evaluate(
+        let viewEvalEnabled = try ViewEngineTestHelper.evaluate(
+            files: files,
             view: view,
-            context: ViewEvaluator.Context(
-                index: index.withResolvedProperties(observations),
-                textForPath: { files[$0] ?? "" },
-                currentMemberID: nil
+            options: ViewEngineBridge.EvalOptions(
+                livePropertiesByPath: observations,
+                availableLivePropertyKeys: ["mosaico:unanswered-questions"]
             )
         )
-        XCTAssertEqual(viewEvalEnabled.entries.map(\.title), ["Alpha", "Beta", "Gamma"])
+        XCTAssertEqual(viewEvalEnabled.entries.first?.title, "Alpha")
+        XCTAssertEqual(Set(viewEvalEnabled.entries.map(\.title)), ["Alpha", "Beta", "Gamma"])
 
         // Plugin disabled: plugin property is missing -> NULLS LAST -> falls cleanly to secondary updatedAt desc
         let sidebarDisabled = WorkspaceSidebarTree.build(

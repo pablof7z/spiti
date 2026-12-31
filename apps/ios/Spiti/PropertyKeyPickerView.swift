@@ -70,7 +70,7 @@ struct PropertyKeyPickerView: View {
         var optionsByCanonical: [String: PropertyKeyOption] = [:]
         var orderedCanonicals: [String] = []
         for summary in store.index.propertyKeySummaries() {
-            let canonical = WorkspaceSearchIndex.canonicalPropertyKey(summary.key)
+            let canonical = PropertySchema.normalizeKey(summary.key)
             if optionsByCanonical[canonical] == nil {
                 orderedCanonicals.append(canonical)
             }
@@ -84,7 +84,7 @@ struct PropertyKeyPickerView: View {
         }
         let liveProperties = store.liveQueryPropertiesByPath
         for descriptor in store.pluginHost.computedPropertyDescriptors {
-            let canonical = WorkspaceSearchIndex.canonicalPropertyKey(descriptor.key)
+            let canonical = PropertySchema.normalizeKey(descriptor.key)
             let count = liveProperties.values.reduce(into: 0) { acc, fields in
                 if fields[canonical] != nil { acc += 1 }
             }

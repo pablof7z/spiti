@@ -399,10 +399,10 @@ final class SpitiExtensionHost: ObservableObject {
     }
 
     func persistedPluginPropertyDescriptor(forKey rawKey: String) -> FfiPluginPropertyDescriptor? {
-        let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
+        let canonical = PropertySchema.normalizeKey(rawKey)
         guard !canonical.isEmpty else { return nil }
         return pluginOwnedPropertyDescriptors.first {
-            !$0.liveOnly && WorkspaceSearchIndex.canonicalPropertyKey($0.key) == canonical
+            !$0.liveOnly && PropertySchema.normalizeKey($0.key) == canonical
         }
     }
 
@@ -444,7 +444,7 @@ final class SpitiExtensionHost: ObservableObject {
         }
         pluginOwnedPropertyDescriptors = snapshot.ownedPropertyDescriptors
         pluginOwnedPropertyKeys = Set(
-            snapshot.ownedPropertyDescriptors.map { WorkspaceSearchIndex.canonicalPropertyKey($0.key) }
+            snapshot.ownedPropertyDescriptors.map { PropertySchema.normalizeKey($0.key) }
         )
         let mountsChanged = (mounts != snapshot.mounts) || (mountPoints != snapshot.mountPoints)
         if mounts != snapshot.mounts {
@@ -516,10 +516,10 @@ final class SpitiExtensionHost: ObservableObject {
     }
 
     func computedPropertyDescriptor(forKey rawKey: String) -> ComputedPropertyDescriptor? {
-        let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
+        let canonical = PropertySchema.normalizeKey(rawKey)
         guard !canonical.isEmpty else { return nil }
         return computedPropertyDescriptors.first {
-            WorkspaceSearchIndex.canonicalPropertyKey($0.key) == canonical
+            PropertySchema.normalizeKey($0.key) == canonical
         }
     }
 

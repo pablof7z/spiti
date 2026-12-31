@@ -107,7 +107,7 @@ final class HiddenPathsTests: XCTestCase {
 
     // MARK: - WorkspaceIndex, Sidebar, Quick Open, and ViewEvaluator
 
-    func testHiddenPathExclusionsAndShowHiddenToggleAcrossAllListingSurfaces() {
+    func testHiddenPathExclusionsAndShowHiddenToggleAcrossAllListingSurfaces() throws {
         let todayISO = NoteDocument.formatISODate(Date())
         let files: [String: String] = [
             "home.md": "# Home\n",
@@ -209,52 +209,48 @@ final class HiddenPathsTests: XCTestCase {
         XCTAssertEqual(revealedRootCards.first(where: { $0.path == "views.md" })?.isHidden, true)
         XCTAssertEqual(revealedRootCards.first(where: { $0.path == "projects.md" })?.isHidden, false)
 
-        // ViewEvaluator excludes hidden entries by default, includes them when includeHidden == true,
+        // Rust ViewEngine excludes hidden entries by default, includes them when includeHidden == true,
         // and includes them when a view explicitly targets the hidden path.
-        let defaultContext = ViewEvaluator.Context(
-            index: index,
-            textForPath: { files[$0] ?? "" },
-            currentMemberID: nil,
-            includeHidden: false,
-            isScopeHidden: isHiddenScope
+        let hiddenPrefixes = ["/views"]
+        let defaultOptions = ViewEngineBridge.EvalOptions(
+            hiddenPathPrefixes: hiddenPrefixes,
+            includeHidden: false
         )
         let allNotesView = WorkspaceView(title: "All", filter: FilterGroup(), viewAs: .notes)
-        let defaultNotesResult = ViewEvaluator.evaluate(view: allNotesView, context: defaultContext)
-        XCTAssertFalse(defaultNotesResult.entries.contains(where: { $0.path == "views/work-board/item.md" }))
-        XCTAssertTrue(defaultNotesResult.entries.contains(where: { $0.path == "projects/alpha.md" }))
-
         let allTodosView = WorkspaceView(title: "Todos", filter: FilterGroup(), viewAs: .todos)
-        let defaultTodosResult = ViewEvaluator.evaluate(view: allTodosView, context: defaultContext)
-        XCTAssertEqual(defaultTodosResult.todoGroups.map(\.pagePath), ["projects/alpha.md"])
-
         let allCalendarView = WorkspaceView(title: "Calendar", filter: FilterGroup(), viewAs: .calendar)
-        // The Calendar index retains candidates for both hidden-path settings.
         let calendarPaths: Set<String> = ["projects/alpha.md", "views/work-board/item.md"]
         XCTAssertEqual(Set(index.calendar.items.map(\.pagePath)), calendarPaths)
-        let defaultCalendarResult = ViewEvaluator.evaluate(view: allCalendarView, context: defaultContext)
-        XCTAssertEqual(Set(defaultCalendarResult.calendarItems.map(\.pagePath)), ["projects/alpha.md"])
 
-        // Explicit path filter targeting /views still returns items under /views even when showHiddenPaths is false
         let explicitViewsFilter = FilterGroup(
             match: .all,
             children: [.rule(FilterRule(field: .path, op: .startsWith, value: .string("/views")))]
         )
         let explicitViewsView = WorkspaceView(title: "Views Notes", filter: explicitViewsFilter, viewAs: .notes)
-        let explicitViewsResult = ViewEvaluator.evaluate(view: explicitViewsView, context: defaultContext)
-        XCTAssertTrue(explicitViewsResult.entries.contains(where: { $0.path == "views/work-board/item.md" }))
-
-        // With includeHidden == true, default search includes hidden notes
-        let revealedContext = ViewEvaluator.Context(
-            index: index,
-            textForPath: { files[$0] ?? "" },
-            currentMemberID: nil,
-            includeHidden: true,
-            isScopeHidden: isHiddenScope
+        let revealedOptions = ViewEngineBridge.EvalOptions(
+            hiddenPathPrefixes: hiddenPrefixes,
+            includeHidden: true
         )
-        let revealedNotesResult = ViewEvaluator.evaluate(view: allNotesView, context: revealedContext)
-        XCTAssertTrue(revealedNotesResult.entries.contains(where: { $0.path == "views/work-board/item.md" }))
-        let revealedCalendarResult = ViewEvaluator.evaluate(view: allCalendarView, context: revealedContext)
-        XCTAssertEqual(Set(revealedCalendarResult.calendarItems.map(\.pagePath)), calendarPaths)
+
+        try ViewEngineTestHelper.withNotes(files: files) { notes in
+            let defaultNotesResult = ViewEngineBridge.evaluateView(notes: notes, view: allNotesView, options: defaultOptions)
+            XCTAssertFalse(defaultNotesResult.entries.contains(where: { $0.path == "views/work-board/item.md" }))
+            XCTAssertTrue(defaultNotesResult.entries.contains(where: { $0.path == "projects/alpha.md" }))
+
+            let defaultTodosResult = ViewEngineBridge.evaluateView(notes: notes, view: allTodosView, options: defaultOptions)
+            XCTAssertEqual(defaultTodosResult.todoGroups.map(\.pagePath), ["projects/alpha.md"])
+
+            let defaultCalendarResult = ViewEngineBridge.evaluateView(notes: notes, view: allCalendarView, options: defaultOptions)
+            XCTAssertEqual(Set(defaultCalendarResult.calendarItems.map(\.pagePath)), ["projects/alpha.md"])
+
+            let explicitViewsResult = ViewEngineBridge.evaluateView(notes: notes, view: explicitViewsView, options: defaultOptions)
+            XCTAssertTrue(explicitViewsResult.entries.contains(where: { $0.path == "views/work-board/item.md" }))
+
+            let revealedNotesResult = ViewEngineBridge.evaluateView(notes: notes, view: allNotesView, options: revealedOptions)
+            XCTAssertTrue(revealedNotesResult.entries.contains(where: { $0.path == "views/work-board/item.md" }))
+            let revealedCalendarResult = ViewEngineBridge.evaluateView(notes: notes, view: allCalendarView, options: revealedOptions)
+            XCTAssertEqual(Set(revealedCalendarResult.calendarItems.map(\.pagePath)), calendarPaths)
+        }
     }
 
     // MARK: - Live WorkspaceStore & Pinned Views Preservation

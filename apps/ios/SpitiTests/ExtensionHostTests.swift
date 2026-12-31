@@ -2905,19 +2905,7 @@ final class ExtensionHostTests: XCTestCase {
             notesLayout: .list
         )
         let evaluation = store.evaluateView(view)
-        let retentionKey = ViewStickyRetention.ResetKey(
-            viewID: view.id,
-            filter: view.filter,
-            viewAs: view.viewAs,
-            searchQuery: "",
-            kanbanConfig: nil
-        )
-        let resolved = ViewStickyRetention().resolved(
-            against: evaluation,
-            key: retentionKey,
-            view: view,
-            index: store.index
-        )
+        let resolved = ViewStickyRetention.Resolved(evaluation: evaluation)
 
         func findDescendant<T: UIView>(in root: UIView, where predicate: (T) -> Bool = { _ in true }) -> T? {
             if let match = root as? T, predicate(match) { return match }

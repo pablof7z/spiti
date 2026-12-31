@@ -8,18 +8,12 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
     let documentKind: NoteDocument.DocumentKind
     var isContact: Bool { documentKind == .contact }
     let directoryLabel: String?
-    let topLevelFolder: String?
     let updatedAt: Date
     let propertyKey: String
     let propertyType: PropertyType
     let startDate: Date
     let endDate: Date
     let isAllDay: Bool
-    let effectiveTags: Set<String>
-    let memberEntityIDs: Set<UUID>
-    let mentionedMemberIDs: Set<UUID>
-    let mentionedFallbackNames: [String]
-    let frontmatterProperties: [String: String]
 
     var sortPriority: Int {
         switch propertyType {
@@ -263,14 +257,6 @@ enum WorkspaceCalendarExtractor {
             return ([], [:])
         }
 
-        let metadata = pageMetadata ?? WorkspacePageFilterMetadata.extract(
-            summary: summary,
-            document: document,
-            roster: roster,
-            propertyRegistry: propertyRegistry
-        )
-        let mentionedFallbackNames = metadata.bodyMentionedFallbackNames
-
         let extracted = temporalEntries.map { item in
             WorkspaceCalendarItem(
                 id: "\(summary.path)#\(PropertySchema.normalizeKey(item.key))",
@@ -279,18 +265,12 @@ enum WorkspaceCalendarExtractor {
                 icon: summary.icon,
                 documentKind: summary.documentKind,
                 directoryLabel: summary.directoryLabel,
-                topLevelFolder: metadata.topLevelFolder,
                 updatedAt: summary.updatedAt,
                 propertyKey: item.key,
                 propertyType: item.type,
                 startDate: item.start,
                 endDate: item.end,
-                isAllDay: item.isAllDay,
-                effectiveTags: metadata.allPageTagSet,
-                memberEntityIDs: metadata.memberEntityIDs,
-                mentionedMemberIDs: metadata.allMentionedMemberIDs,
-                mentionedFallbackNames: mentionedFallbackNames,
-                frontmatterProperties: metadata.frontmatterProperties
+                isAllDay: item.isAllDay
             )
         }
 

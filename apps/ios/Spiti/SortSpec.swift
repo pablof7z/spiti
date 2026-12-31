@@ -529,97 +529,7 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-// MARK: - Typed Sort Values & ItemSorter (Decorate-Sort-Undecorate)
-
-/// Typed value extracted once per item before sorting.
-/// Deterministic mixed-type rank (`date < number < boolean < string < missing`) guarantees
-/// strict weak ordering even when heterogeneous frontmatter shares a property key.
-enum SortValue: Equatable, Hashable, Sendable {
-    case date(Date)
-    case number(Double)
-    case boolean(Bool)
-    case string(String)
-    case missing
-
-    private var typeRank: Int {
-        switch self {
-        case .date: return 0
-        case .number: return 1
-        case .boolean: return 2
-        case .string: return 3
-        case .missing: return 4
-        }
-    }
-
-    static func parse(
-        raw: String?,
-        as type: PropertyType? = nil,
-        roster: HouseholdRoster? = nil
-    ) -> SortValue {
-        guard let raw else { return .missing }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .missing }
-
-        let resolvedType = type ?? PropertySchema.inferType(fromRawValue: trimmed)
-        switch PropertySchema.parseValue(trimmed, as: resolvedType) {
-        case .date(_, let date):
-            return .date(date)
-        case .datetime(_, let date, _):
-            return .date(date)
-        case .dateRange(let range):
-            return .date(range.start)
-        case .number(let num, _):
-            return num.isFinite ? .number(num) : .string(trimmed)
-        case .boolean(let flag):
-            return .boolean(flag)
-        case .entityMember(let memberID, let fallback):
-            if let member = roster?.members.first(where: { $0.id == memberID }) {
-                return .string(member.name)
-            }
-            return .string(fallback ?? memberID.uuidString)
-        case .path(let path):
-            return .string(path)
-        case .text(let value):
-            return .string(value)
-        case .mismatch(let rawText):
-            return .string(rawText)
-        }
-    }
-
-    /// Compares two values with `NULLS LAST` semantics (missing always sorts after present
-    /// regardless of direction) and natural case-insensitive collation for strings.
-    static func compare(_ lhs: SortValue, _ rhs: SortValue, direction: SortDirection) -> ComparisonResult {
-        switch (lhs, rhs) {
-        case (.missing, .missing):
-            return .orderedSame
-        case (.missing, _):
-            return .orderedDescending
-        case (_, .missing):
-            return .orderedAscending
-        case let (.date(l), .date(r)):
-            if l == r { return .orderedSame }
-            let asc = l < r
-            return (direction == .ascending ? asc : !asc) ? .orderedAscending : .orderedDescending
-        case let (.number(l), .number(r)):
-            if l == r { return .orderedSame }
-            let asc = l < r
-            return (direction == .ascending ? asc : !asc) ? .orderedAscending : .orderedDescending
-        case let (.boolean(l), .boolean(r)):
-            if l == r { return .orderedSame }
-            // false < true, so descending puts true first (e.g. unanswered questions at top).
-            let asc = !l && r
-            return (direction == .ascending ? asc : !asc) ? .orderedAscending : .orderedDescending
-        case let (.string(l), .string(r)):
-            let cmp = l.localizedStandardCompare(r)
-            if cmp == .orderedSame { return .orderedSame }
-            if direction == .ascending { return cmp }
-            return cmp == .orderedAscending ? .orderedDescending : .orderedAscending
-        default:
-            // Mixed types under the same key: deterministic type-rank order preserves strict weak ordering.
-            return lhs.typeRank < rhs.typeRank ? .orderedAscending : .orderedDescending
-        }
-    }
-}
+// MARK: - SortableItem & ItemSorter (Backed by Canonical Rust ViewEngine)
 
 /// Lightweight projection of any sortable item (note summary, sidebar node, link-list item, todo group, calendar item).
 struct SortableItem: Sendable {
@@ -650,26 +560,6 @@ struct SortableItem: Sendable {
         self.matchingCount = matchingCount
         self.resolvedProperties = resolvedProperties
         self.roster = roster
-    }
-
-    func value(for key: SortKey) -> SortValue {
-        switch key {
-        case .title:
-            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? .missing : .string(trimmed)
-        case .createdAt:
-            return createdAt.map(SortValue.date) ?? .missing
-        case .updatedAt:
-            return updatedAt.map(SortValue.date) ?? .missing
-        case .lastPresence:
-            return lastPresence.map(SortValue.date) ?? .missing
-        case .matchingCount:
-            return matchingCount.map { .number(Double($0)) } ?? .missing
-        case .property(let rawKey):
-            let canonical = SortKey.canonicalPropertyKey(rawKey)
-            guard let observation = resolvedProperties?[canonical] else { return .missing }
-            return SortValue.parse(raw: observation.raw, as: PropertyType(ffi: observation.propertyType), roster: roster)
-        }
     }
 }
 
@@ -751,15 +641,8 @@ struct ItemSortContext: Sendable {
     }
 }
 
-/// Shared, deterministic item sorter using Decorate-Sort-Undecorate.
+/// Shared, deterministic item sorter backed by canonical Rust `ViewEngine` (`sort_items`).
 enum ItemSorter {
-    private struct Decorated<T> {
-        let item: T
-        let values: [SortValue]
-        let title: String
-        let canonicalPath: String
-    }
-
     static func sort<T>(
         _ items: [T],
         by spec: SortSpec,
@@ -771,48 +654,16 @@ enum ItemSorter {
         } else if items.count <= 1 {
             return items
         }
-        let clauses = spec.clauses
-        let decorated: [Decorated<T>] = items.map { item in
-            let projected = project(item)
-            let values = clauses.map { projected.value(for: $0.key) }
-            return Decorated(
-                item: item,
-                values: values,
-                title: projected.title,
-                canonicalPath: projected.canonicalPath
-            )
+        let projected = items.map(project)
+        let indices = ViewEngineBridge.sortItems(projected, by: spec)
+        return indices.compactMap { idx in
+            (idx >= 0 && idx < items.count) ? items[idx] : nil
         }
-        let sorted = decorated.sorted { lhs, rhs in
-            for (idx, clause) in clauses.enumerated() {
-                let cmp = SortValue.compare(lhs.values[idx], rhs.values[idx], direction: clause.direction)
-                if cmp != .orderedSame {
-                    return cmp == .orderedAscending
-                }
-            }
-            let titleCmp = lhs.title.localizedStandardCompare(rhs.title)
-            if titleCmp != .orderedSame {
-                return titleCmp == .orderedAscending
-            }
-            return lhs.canonicalPath.localizedCaseInsensitiveCompare(rhs.canonicalPath) == .orderedAscending
-        }
-        if let limit = spec.limit {
-            return Array(sorted.prefix(limit).map(\.item))
-        }
-        return sorted.map(\.item)
     }
 
-    /// Compares two pre-projected items directly (for callers that already have two `SortableItem`s).
+    /// Compares two pre-projected items directly via canonical Rust `sort_items`.
     static func isOrderedBefore(_ lhs: SortableItem, _ rhs: SortableItem, by spec: SortSpec) -> Bool {
-        for clause in spec.clauses {
-            let cmp = SortValue.compare(lhs.value(for: clause.key), rhs.value(for: clause.key), direction: clause.direction)
-            if cmp != .orderedSame {
-                return cmp == .orderedAscending
-            }
-        }
-        let titleCmp = lhs.title.localizedStandardCompare(rhs.title)
-        if titleCmp != .orderedSame {
-            return titleCmp == .orderedAscending
-        }
-        return lhs.canonicalPath.localizedCaseInsensitiveCompare(rhs.canonicalPath) == .orderedAscending
+        let unlimited = SortSpec(clauses: spec.clauses, limit: nil)
+        return ViewEngineBridge.sortItems([lhs, rhs], by: unlimited).first == 0
     }
 }

@@ -145,18 +145,12 @@ final class CalendarTests: XCTestCase {
             icon: nil,
             documentKind: .note,
             directoryLabel: nil,
-            topLevelFolder: nil,
             updatedAt: Date(),
             propertyKey: "date-range",
             propertyType: .dateRange,
             startDate: range!.start,
             endDate: range!.end,
-            isAllDay: false,
-            effectiveTags: [],
-            memberEntityIDs: [],
-            mentionedMemberIDs: [],
-            mentionedFallbackNames: [],
-            frontmatterProperties: [:]
+            isAllDay: false
         )
 
         let seg15 = item.timedSegment(on: date(2026, 12, 15), calendar: calendar)
@@ -183,18 +177,12 @@ final class CalendarTests: XCTestCase {
             icon: nil,
             documentKind: .note,
             directoryLabel: nil,
-            topLevelFolder: nil,
             updatedAt: Date(),
             propertyKey: "date-range",
             propertyType: .dateRange,
             startDate: range.start,
             endDate: range.end,
-            isAllDay: true,
-            effectiveTags: [],
-            memberEntityIDs: [],
-            mentionedMemberIDs: [],
-            mentionedFallbackNames: [],
-            frontmatterProperties: [:]
+            isAllDay: true
         )
 
         XCTAssertTrue(item.overlaps(rangeStart: date(2026, 12, 1), rangeEndExclusive: date(2027, 1, 1), calendar: calendar))

@@ -31,12 +31,6 @@ struct WorkspaceTodoItem: Equatable, Identifiable, Hashable {
     let rawLineText: String
     let rawContent: String
     let displayText: String
-    let itemTags: [String]
-    let effectiveTags: Set<String>
-    let mentionedMemberIDs: [UUID]
-    let effectiveMentionedMemberIDs: Set<UUID>
-    let memberEntityIDs: Set<UUID>
-    let mentionedFallbackNames: [String]
     var isChecked = false
     var parentID: String?
     var siblingGroup = ""
@@ -50,52 +44,11 @@ struct WorkspaceTodoPageGroup: Equatable, Identifiable, Hashable {
     let documentKind: NoteDocument.DocumentKind
     var isContact: Bool { documentKind == .contact }
     let directoryLabel: String?
-    let topLevelFolder: String?
     let updatedAt: Date
-    let pageTags: [String]
-    let memberEntityIDs: Set<UUID>
-    let frontmatterProperties: [String: String]
     let items: [WorkspaceTodoItem]
     var completedItems: [WorkspaceTodoItem] = []
     var allItems: [WorkspaceTodoItem] {
         (items + completedItems).sorted { $0.lineLocation < $1.lineLocation }
-    }
-
-    struct FilterMetadata {
-        let pageProperties: [String: String]
-        let itemMentionedMemberIDs: Set<UUID>
-        fileprivate let linkedEntry: WorkspaceEntrySummary?
-
-        var propertySourcePath: String? { linkedEntry?.path }
-
-        var properties: [String: String] {
-            guard let linkedEntry else { return pageProperties }
-            return pageProperties.merging(linkedEntry.frontmatterProperties) { _, linkedValue in linkedValue }
-        }
-
-        var mentionedMemberIDs: Set<UUID> {
-            guard let linkedEntry else { return itemMentionedMemberIDs }
-            return itemMentionedMemberIDs.union(linkedEntry.mentionedMemberIDs)
-        }
-    }
-
-    /// The linked note's properties override the page for this checklist row.
-    func filterMetadata(
-        for item: WorkspaceTodoItem,
-        pathCatalog: LogicalPathCatalog,
-        entryForLowerPath: (String) -> WorkspaceEntrySummary?
-    ) -> FilterMetadata {
-        let linkedEntry = WorkspaceIndex.linkedEntry(
-            item.linkTarget,
-            from: pagePath,
-            pathCatalog: pathCatalog,
-            entryForLowerPath: entryForLowerPath
-        )
-        return FilterMetadata(
-            pageProperties: frontmatterProperties,
-            itemMentionedMemberIDs: item.effectiveMentionedMemberIDs,
-            linkedEntry: linkedEntry
-        )
     }
 
     var id: String { pagePath }
@@ -181,11 +134,7 @@ enum WorkspaceTodoExtractor {
                 icon: group.icon,
                 documentKind: group.documentKind,
                 directoryLabel: group.directoryLabel,
-                topLevelFolder: group.topLevelFolder,
                 updatedAt: group.updatedAt,
-                pageTags: group.pageTags,
-                memberEntityIDs: group.memberEntityIDs,
-                frontmatterProperties: group.frontmatterProperties,
                 items: open,
                 completedItems: completed
             )
@@ -221,24 +170,11 @@ enum WorkspaceTodoExtractor {
             let display = cleanDisplayText(from: block.linkTarget != nil ? block.displayText : rawContent)
             guard !display.isEmpty else { continue }
 
-            let itemTags = WorkspaceHashtags.extract(from: rawContent)
-            let effectiveTags = metadata.nonChecklistTagSet.union(itemTags)
-
-            let mentions = WorkspaceMentions.extract(from: rawContent, roster: roster)
-            var mentionedIDs: [UUID] = []
-            var mentionedNames: [String] = []
-            for mention in mentions {
-                if !mentionedIDs.contains(mention.id) {
-                    mentionedIDs.append(mention.id)
-                }
-                mentionedNames.append(mention.name)
+            for mention in WorkspaceMentions.extract(from: rawContent, roster: roster) {
                 if fallbackNames[mention.id] == nil {
                     fallbackNames[mention.id] = mention.name
                 }
             }
-
-            let effectiveMentionedMemberIDs = metadata.nonChecklistMentionedMemberIDs.union(mentionedIDs)
-            let memberEntityIDs = metadata.memberEntityIDs
 
             let id = "\(summary.path)#\(block.rawRange.location)"
             var parent = structure.parents[index]
@@ -255,12 +191,6 @@ enum WorkspaceTodoExtractor {
                 rawLineText: block.rawText,
                 rawContent: rawContent,
                 displayText: display,
-                itemTags: itemTags,
-                effectiveTags: effectiveTags,
-                mentionedMemberIDs: mentionedIDs,
-                effectiveMentionedMemberIDs: effectiveMentionedMemberIDs,
-                memberEntityIDs: memberEntityIDs,
-                mentionedFallbackNames: mentionedNames,
                 isChecked: checked,
                 parentID: parent.flatMap { knownChecklists[$0] },
                 siblingGroup: structure.siblingGroup(at: index),
@@ -277,11 +207,7 @@ enum WorkspaceTodoExtractor {
             icon: summary.icon,
             documentKind: summary.documentKind,
             directoryLabel: summary.directoryLabel,
-            topLevelFolder: metadata.topLevelFolder,
             updatedAt: summary.updatedAt,
-            pageTags: metadata.nonChecklistTags,
-            memberEntityIDs: metadata.memberEntityIDs,
-            frontmatterProperties: metadata.frontmatterProperties,
             items: items,
             completedItems: completedItems
         )
