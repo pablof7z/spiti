@@ -1184,6 +1184,7 @@ fn spawn_blob_sync(
         tokio::spawn(sync_blobs_with_peer(
             endpoint.clone(),
             peer_addr,
+            store.clone(),
             blobs.clone(),
             sync,
             missing_blobs,
@@ -1220,6 +1221,7 @@ fn spawn_local_blob_push(
         tokio::spawn(sync_blobs_with_peer(
             endpoint.clone(),
             peer_addr,
+            store.clone(),
             blobs.clone(),
             sync,
             Vec::new(),
@@ -1324,6 +1326,7 @@ async fn catch_up(
         let fut = sync_blobs_with_peer(
             endpoint.clone(),
             peer_addr,
+            store.clone(),
             blobs,
             sync.clone(),
             missing_blobs,
@@ -2119,11 +2122,15 @@ async fn accept_peers(
                                     .unwrap_or(false)
                             });
                         let notify_sync = sync.clone();
+                        let notify_store = storage.clone();
                         let remote_peer = connection.remote_id();
                         let stat_blobs = blobs.clone();
                         let on_blob_stored = Arc::new(move |hash: [u8; 32]| {
                             if let Ok(meta) = std::fs::metadata(stat_blobs.blob_path(&hash)) {
                                 notify_sync.note_blob_stored(hash, meta.len(), Some(remote_peer));
+                                if let Ok(mut guard) = lock(&notify_store) {
+                                    let _ = guard.record_blob_arrival();
+                                }
                             }
                         });
                         serve_blob_connection(connection, blobs, authorize, on_blob_stored).await;
@@ -2148,6 +2155,7 @@ async fn accept_peers(
 async fn sync_blobs_with_peer(
     endpoint: Endpoint,
     peer_addr: EndpointAddr,
+    store: Arc<Mutex<CheckpointStore>>,
     blobs: LocalBlobStore,
     sync: Option<Arc<SyncHub>>,
     missing: Vec<([u8; 32], u64)>,
@@ -2164,6 +2172,9 @@ async fn sync_blobs_with_peer(
         if let Ok(true) = fetch_blob_from_peer(&conn, &blobs, hash, len).await {
             if let Some(sync) = &sync {
                 sync.note_blob_stored(hash, len, Some(remote));
+            }
+            if let Ok(mut guard) = lock(&store) {
+                let _ = guard.record_blob_arrival();
             }
         }
     }

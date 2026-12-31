@@ -1269,6 +1269,37 @@ impl CheckpointStore {
         Ok(())
     }
 
+    pub fn record_blob_arrival(&mut self) -> Result<u64> {
+        let tx = self.db.transaction()?;
+        let (current_seq, current_catalog_seq, current_metadata_seq): (i64, i64, i64) = tx
+            .query_row(
+                "SELECT commit_seq, catalog_seq, metadata_seq FROM store_meta WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        let next_seq = current_seq.max(0) as u64 + 1;
+        let next_seq_i64 = next_seq as i64;
+        tx.execute(
+            "INSERT INTO room_commit_log (seq, room, peer, origin)
+             VALUES (?1, ?2, NULL, NULL)
+             ON CONFLICT(seq, room) DO UPDATE SET
+                 peer = NULL,
+                 origin = NULL",
+            params![next_seq_i64, crate::workspace::ASSETS_ROOM],
+        )?;
+        tx.execute(
+            "UPDATE store_meta SET commit_seq = ?1 WHERE singleton = 1",
+            [next_seq_i64],
+        )?;
+        tx.commit()?;
+        self.commit_tx.send_replace(StoreMeta {
+            commit_seq: next_seq,
+            catalog_seq: current_catalog_seq.max(0) as u64,
+            metadata_seq: current_metadata_seq.max(0) as u64,
+        });
+        Ok(next_seq)
+    }
+
     pub fn contains(&self, room: &str) -> Result<bool> {
         Ok(self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ?)",

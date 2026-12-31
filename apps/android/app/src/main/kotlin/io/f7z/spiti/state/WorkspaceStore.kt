@@ -810,7 +810,7 @@ class WorkspaceStore(
                     assetRevision = current.assetRevision + 1,
                 )
             }
-            attachActiveCoordinatorLocked(warm.coordinator)
+            attachActiveCoordinatorLocked(warm.coordinator, notes.commitSeq())
             scope.launch {
                 storeMutex.withLock {
                     if (activeNotes !== notes) return@withLock
@@ -823,8 +823,8 @@ class WorkspaceStore(
         }
 
         reconcileProfileWithGroupRosterLocked(notes)
-        reloadActiveStateLocked(notes, entry.id, entry.name)
-        attachActiveCoordinatorLocked(warm?.coordinator ?: coordinatorFor(notes))
+        val loadedSeq = reloadActiveStateLocked(notes, entry.id, entry.name)
+        attachActiveCoordinatorLocked(warm?.coordinator ?: coordinatorFor(notes), loadedSeq)
     }
 
     private suspend fun reconcileProfileWithGroupRosterLocked(notes: LocalNotes) {
@@ -870,11 +870,16 @@ class WorkspaceStore(
             },
         )
 
-    private fun startCommitObserverLocked(notes: LocalNotes) {
+    private fun startCommitObserverLocked(notes: LocalNotes, loadedSeq: ULong) {
         commitObserverJob?.cancel()
         commitObserverJob = scope.launch {
             notesPeerRevisionFlow { observer ->
-                notes.subscribeCommitRevisions(observer)
+                val sub = notes.subscribeCommitRevisions(observer)
+                val attachedSeq = notes.commitSeq()
+                if (attachedSeq > loadedSeq) {
+                    observer.onRevision(attachedSeq)
+                }
+                sub
             }.collect {
                 storeMutex.withLock {
                     val currentNotes = activeNotes ?: return@withLock
@@ -958,13 +963,16 @@ class WorkspaceStore(
         }
     }
 
-    private suspend fun startCoordinatorForLocked(notes: LocalNotes) {
-        attachActiveCoordinatorLocked(coordinatorFor(notes))
+    private suspend fun startCoordinatorForLocked(notes: LocalNotes, loadedSeq: ULong) {
+        attachActiveCoordinatorLocked(coordinatorFor(notes), loadedSeq)
     }
 
-    private suspend fun attachActiveCoordinatorLocked(coord: WorkspaceSyncCoordinator) {
+    private suspend fun attachActiveCoordinatorLocked(
+        coord: WorkspaceSyncCoordinator,
+        loadedSeq: ULong,
+    ) {
         activeCoordinator = coord
-        activeNotes?.let(::startCommitObserverLocked)
+        activeNotes?.let { startCommitObserverLocked(it, loadedSeq) }
 
         snapshotCollectJob = scope.launch {
             coord.syncSnapshot.collect { snap ->
@@ -1144,7 +1152,8 @@ class WorkspaceStore(
         notes: LocalNotes,
         fallbackGroupId: String,
         fallbackGroupName: String,
-    ) {
+    ): ULong {
+        val loadedSeq = notes.commitSeq()
         val snapshotData = withContext(Dispatchers.IO) {
             val workspace = notes.localEditorSnapshot()
             val savedAssets = runCatching { notes.listAssets() }.getOrDefault(emptyList())
@@ -1463,6 +1472,7 @@ class WorkspaceStore(
             }
         }
         pluginHost.refreshFromPeer()
+        return loadedSeq
     }
 
     private suspend fun syncRegistryNameIfChanged(
@@ -1576,8 +1586,8 @@ class WorkspaceStore(
                             isEditingNote = false,
                         )
                     }
-                    reloadActiveStateLocked(createdNotes, realGroupId, trimmedGroup)
-                    startCoordinatorForLocked(createdNotes)
+                    val loadedSeq = reloadActiveStateLocked(createdNotes, realGroupId, trimmedGroup)
+                    startCoordinatorForLocked(createdNotes, loadedSeq)
                 }
                 onSuccess()
             } catch (t: Throwable) {
@@ -1801,8 +1811,8 @@ class WorkspaceStore(
                             isEditingNote = false,
                         )
                     }
-                    reloadActiveStateLocked(enrolledNotes, realGroupId, realGroupName)
-                    startCoordinatorForLocked(enrolledNotes)
+                    val loadedSeq = reloadActiveStateLocked(enrolledNotes, realGroupId, realGroupName)
+                    startCoordinatorForLocked(enrolledNotes, loadedSeq)
                 }
                 onSuccess()
             } catch (e: WorkspaceException.InvalidInvite) {

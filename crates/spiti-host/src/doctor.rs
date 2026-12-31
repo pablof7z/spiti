@@ -473,6 +473,10 @@ fn apply_missing_blob_fixes(
         });
     }
 
+    if changed {
+        store.record_blob_arrival()?;
+    }
+
     Ok(changed)
 }
 

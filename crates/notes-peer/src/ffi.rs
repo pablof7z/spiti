@@ -1693,41 +1693,45 @@ impl LocalNotes {
     pub fn read_note_markdown(&self, raw_path: String) -> Result<Option<String>, WorkspaceError> {
         (|| -> Result<Option<String>> {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
-            if let Ok(path) = WorkspacePath::parse(&raw_path)
-                && let Some(draft) = store.read_draft(&path)?
+            let exact_storage = WorkspacePath::parse(&raw_path).ok();
+            if let Some(path) = &exact_storage
+                && let Some(draft) = store.read_draft(path)?
             {
                 return Ok(Some(draft.markdown));
             }
-            if let Ok(path) = WorkspacePath::parse_normalized(&raw_path)
-                && let Some(draft) = store.read_draft(&path)?
-            {
-                return Ok(Some(draft.markdown));
-            }
-            if let Ok(logical) = LogicalPath::parse_identity(&raw_path)
-                && let Ok(path) = logical.storage_path_for_create()
-                && let Some(draft) = store.read_draft(&path)?
-            {
-                return Ok(Some(draft.markdown));
-            }
+
             let catalog = store.file_catalog()?;
-            let entry = WorkspacePath::parse(&raw_path)
-                .ok()
-                .and_then(|path| catalog.exact(&path))
-                .or_else(|| {
-                    LogicalPath::parse_identity(&raw_path)
-                        .ok()
-                        .and_then(|logical| catalog.resolver().resolve_existing(&logical))
-                        .and_then(|path| catalog.exact(&path))
-                })
-                .or_else(|| {
-                    WorkspacePath::parse_normalized(&raw_path)
-                        .ok()
-                        .and_then(|path| catalog.exact(&path))
-                });
-            let Some(entry) = entry else {
-                return Ok(None);
-            };
-            store.read_note_markdown(&entry.room)
+            if let Some(path) = &exact_storage
+                && let Some(entry) = catalog.exact(path)
+            {
+                return store.read_note_markdown(&entry.room);
+            }
+
+            if let Ok(logical) = LogicalPath::parse_identity(&raw_path) {
+                if let Ok(path) = logical.storage_path_for_create()
+                    && let Some(draft) = store.read_draft(&path)?
+                {
+                    return Ok(Some(draft.markdown));
+                }
+                if let Some(entry) = catalog
+                    .resolver()
+                    .resolve_existing(&logical)
+                    .and_then(|path| catalog.exact(&path))
+                {
+                    return store.read_note_markdown(&entry.room);
+                }
+            }
+
+            if let Ok(path) = WorkspacePath::parse_normalized(&raw_path) {
+                if let Some(draft) = store.read_draft(&path)? {
+                    return Ok(Some(draft.markdown));
+                }
+                if let Some(entry) = catalog.exact(&path) {
+                    return store.read_note_markdown(&entry.room);
+                }
+            }
+
+            Ok(None)
         })()
         .map_err(|_| WorkspaceError::Read)
     }
@@ -4229,7 +4233,16 @@ mod presence_lock_free_tests {
             "# Scratch\nLocal draft\n".into(),
         )?;
 
-        crate::workspace::perf_counters::reset_note_room_loads();
+        // Overwrite the note's Loro snapshot with invalid bytes so any LoroDoc decode fails
+        // deterministically without relying on process-wide atomic counters under parallel tests.
+        {
+            let conn = rusqlite::Connection::open(&state)?;
+            let updated = conn.execute(
+                "UPDATE room_checkpoint SET snapshot = X'DEADBEEF' WHERE room LIKE 'note/%'",
+                [],
+            )?;
+            assert_eq!(updated, 1);
+        }
 
         assert_eq!(
             notes.read_note_markdown("Projects/Spiti.md".into())?,
@@ -4248,10 +4261,74 @@ mod presence_lock_free_tests {
             Some("# Scratch\nLocal draft\n".to_owned())
         );
         assert_eq!(notes.read_note_markdown("/missing-note".into())?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn subscribe_commit_revisions_emits_on_blob_arrival() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path().join("workspace.sqlite");
+        let notes = Arc::new(LocalNotes::open(state.to_string_lossy().into_owned())?);
+
+        struct TestObserver {
+            tx: tokio::sync::mpsc::UnboundedSender<u64>,
+        }
+        impl crate::subscription::RevisionObserver for TestObserver {
+            fn on_revision(&self, revision: u64) {
+                let _ = self.tx.send(revision);
+            }
+            fn on_closed(&self, _reason: crate::subscription::StreamCloseReason) {}
+        }
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let subscription = notes
+            .subscribe_commit_revisions(Arc::new(TestObserver { tx }))
+            .await;
+        tokio::task::yield_now().await;
+
+        let seq = notes.store.lock().unwrap().record_blob_arrival()?;
+        assert_eq!(notes.commit_seq(), seq);
+
+        let emitted = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .context("timed out waiting for blob arrival revision")?
+            .context("channel closed before blob arrival revision")?;
+        assert_eq!(emitted, seq);
+
+        subscription.cancel();
+        Ok(())
+    }
+
+    #[test]
+    fn read_note_markdown_prefers_exact_logical_published_note_over_normalized_draft() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path().join("workspace.sqlite");
+        let notes = LocalNotes::open(state.to_string_lossy().into_owned())?;
+
+        notes.save_note(
+            "projects/workout.md.md".into(),
+            "# Workout.md\nPublished literal .md note\n".into(),
+        )?;
+        let draft = notes.create_draft(
+            "projects".into(),
+            Some("projects/workout.md".into()),
+            "workout".into(),
+            "# Workout\nLocal draft\n".into(),
+        )?;
+        assert_eq!(draft.path, "projects/workout.md");
+
         assert_eq!(
-            crate::workspace::perf_counters::note_room_loads(),
-            0,
-            "LocalNotes::read_note_markdown must not decode any LoroDoc"
+            notes.read_note_markdown("/projects/workout.md".into())?,
+            Some("# Workout.md\nPublished literal .md note\n".to_owned())
+        );
+        assert_eq!(
+            notes.read_note_markdown("/projects/workout".into())?,
+            Some("# Workout\nLocal draft\n".to_owned())
+        );
+        assert_eq!(
+            notes.read_note_markdown("projects/workout.md".into())?,
+            Some("# Workout\nLocal draft\n".to_owned())
         );
         Ok(())
     }
