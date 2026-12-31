@@ -49,6 +49,7 @@ final class MarkdownInputTextView: UITextView {
     #if targetEnvironment(macCatalyst)
     private var _fastTokenizer: UITextInputTokenizer?
     override var tokenizer: UITextInputTokenizer { (layoutManager as? SegmentedPillLayoutManager)?.ownerTextView != nil ? FastMacTextInputTokenizer.resolve(for: self, fallback: super.tokenizer, cache: &_fastTokenizer) : super.tokenizer }
+    override var accessibilityValue: String? { get { UIAccessibility.isVoiceOverRunning ? super.accessibilityValue : text } set { super.accessibilityValue = newValue } }
     #endif
 
     func beginSuppressingNativeUndo() {
@@ -365,15 +366,8 @@ final class MarkdownInputTextView: UITextView {
         super.paste(sender)
     }
 
-    override func copy(_ sender: Any?) {
-        super.copy(sender)
-        stripObjectReplacementFromPasteboard()
-    }
-
-    override func cut(_ sender: Any?) {
-        super.cut(sender)
-        stripObjectReplacementFromPasteboard()
-    }
+    override func copy(_ sender: Any?) { super.copy(sender); stripObjectReplacementFromPasteboard() }
+    override func cut(_ sender: Any?) { super.cut(sender); stripObjectReplacementFromPasteboard() }
 
     private func stripObjectReplacementFromPasteboard() {
         guard let copied = UIPasteboard.general.string, copied.contains("\u{FFFC}") else { return }

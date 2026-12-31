@@ -39,6 +39,28 @@ def _clean_symbol(text: str) -> str:
     return text.strip()
 
 
+TRIVIAL_ROOT_EXACT = frozenset({
+    "start",
+    "main",
+    "UIApplicationMain",
+    "UINSApplicationMain",
+    "NSApplicationMain",
+    "-[NSApplication run]",
+    "_DPSNextEvent",
+    "RunCurrentEventLoopInMode",
+    "_CFRunLoopRunSpecificWithOptions",
+    "__CFRunLoopRun",
+    "__CFRunLoopServiceMachPort",
+})
+
+
+def _is_trivial_root_frame(cleaned_sym: str) -> bool:
+    base = re.split(r"\s+\(in\s+", cleaned_sym, maxsplit=1)[0].strip()
+    if base in TRIVIAL_ROOT_EXACT:
+        return True
+    return "App.main" in base or "runApp" in base
+
+
 def print_sample_hotspots(evidence_dir: Path) -> None:
     summary_path = evidence_dir / "sample-summary.json"
     sample_path = evidence_dir / "sample.txt"
@@ -97,6 +119,7 @@ def print_sample_hotspots(evidence_dir: Path) -> None:
 
     self_buckets: dict[str, int] = defaultdict(int)
     spiti_inclusive: dict[str, int] = defaultdict(int)
+    all_inclusive: dict[str, int] = defaultdict(int)
     active_total = 0
 
     for node in nodes:
@@ -105,7 +128,7 @@ def print_sample_hotspots(evidence_dir: Path) -> None:
             active_total += self_count
             self_buckets[_clean_symbol(node["text"])] += self_count
 
-    # Count non-nested inclusive samples per Spiti symbol so recursive frames aren't double-counted.
+    # Count non-nested inclusive samples per symbol so recursive frames aren't double-counted.
     seen_symbol_indents: dict[str, int] = {}
     for node in nodes:
         indent = node["indent"]
@@ -113,11 +136,13 @@ def print_sample_hotspots(evidence_dir: Path) -> None:
             if indent <= seen_symbol_indents[sym]:
                 del seen_symbol_indents[sym]
         text = node["text"]
-        if "(in Spiti)" in text:
-            sym = _clean_symbol(text)
-            if sym not in seen_symbol_indents:
+        sym = _clean_symbol(text)
+        if sym not in seen_symbol_indents:
+            seen_symbol_indents[sym] = indent
+            if not _is_trivial_root_frame(sym):
+                all_inclusive[sym] += node["count"]
+            if "(in Spiti)" in text:
                 spiti_inclusive[sym] += node["count"]
-                seen_symbol_indents[sym] = indent
 
     denom = max(1, active_total)
     print(f"\n=== Top Main-Thread Active Self-Time Symbols (active={active_total} samples) ===", flush=True)
@@ -128,6 +153,12 @@ def print_sample_hotspots(evidence_dir: Path) -> None:
     if spiti_inclusive:
         print("\n=== Top Main-Thread Active Spiti Inclusive Frames ===", flush=True)
         for sym, cnt in sorted(spiti_inclusive.items(), key=lambda kv: (-kv[1], kv[0]))[:20]:
+            pct = cnt * 100.0 / denom
+            print(f"  {cnt:5d} ({pct:5.1f}%)  {sym}", flush=True)
+
+    if all_inclusive:
+        print("\n=== Top Main-Thread Active All-Library Inclusive Frames ===", flush=True)
+        for sym, cnt in sorted(all_inclusive.items(), key=lambda kv: (-kv[1], kv[0]))[:15]:
             pct = cnt * 100.0 / denom
             print(f"  {cnt:5d} ({pct:5.1f}%)  {sym}", flush=True)
 

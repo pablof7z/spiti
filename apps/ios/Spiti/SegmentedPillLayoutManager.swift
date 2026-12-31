@@ -28,6 +28,12 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
     weak var ownerTextView: UITextView?
     private(set) var sideTableDecorations: [SideTableDecoration] = []
     private var _hoveredPillRange: NSRange?
+    private var cachedCodeBlocks: [(info: CodeBlockSurfaceInfo, range: NSRange)] = []
+    private var cachedBlockquoteRanges: [NSRange] = []
+    private var cachedThematicBreakRanges: [NSRange] = []
+    private var cachedPills: [(range: NSRange, color: UIColor)] = []
+    private var backgroundCacheDirty = true
+    private var cachedStorageID: ObjectIdentifier?
 
     var hoveredPillRange: NSRange? {
         get { _hoveredPillRange }
@@ -56,6 +62,11 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         if editMask.contains(.editedCharacters) {
             _hoveredPillRange = nil
         }
+        if editMask.contains(.editedAttributes) || cachedStorageID != ObjectIdentifier(textStorage) {
+            backgroundCacheDirty = true
+        } else if editMask.contains(.editedCharacters), !backgroundCacheDirty {
+            shiftOrInvalidateBackgroundCache(newCharRange: newCharRange, delta: delta)
+        }
         super.processEditing(
             for: textStorage,
             edited: editMask,
@@ -63,6 +74,144 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
             changeInLength: delta,
             invalidatedRange: invalidatedCharRange
         )
+    }
+
+    private func shiftCachedRange(
+        _ range: inout NSRange,
+        editStart: Int,
+        oldEditEnd: Int,
+        delta: Int
+    ) -> Bool {
+        if NSMaxRange(range) < editStart {
+            return true
+        }
+        if range.location >= oldEditEnd && (editStart > 0 || range.location > 0) {
+            range.location += delta
+            return true
+        }
+        return false
+    }
+
+    private func shiftOrInvalidateBackgroundCache(newCharRange: NSRange, delta: Int) {
+        let editStart = newCharRange.location
+        let oldEditEnd = editStart + newCharRange.length - delta
+
+        for i in cachedCodeBlocks.indices {
+            if !shiftCachedRange(&cachedCodeBlocks[i].range, editStart: editStart, oldEditEnd: oldEditEnd, delta: delta) {
+                backgroundCacheDirty = true
+                return
+            }
+        }
+        for i in cachedBlockquoteRanges.indices {
+            if !shiftCachedRange(&cachedBlockquoteRanges[i], editStart: editStart, oldEditEnd: oldEditEnd, delta: delta) {
+                backgroundCacheDirty = true
+                return
+            }
+        }
+        for i in cachedThematicBreakRanges.indices {
+            if !shiftCachedRange(&cachedThematicBreakRanges[i], editStart: editStart, oldEditEnd: oldEditEnd, delta: delta) {
+                backgroundCacheDirty = true
+                return
+            }
+        }
+        for i in cachedPills.indices {
+            if !shiftCachedRange(&cachedPills[i].range, editStart: editStart, oldEditEnd: oldEditEnd, delta: delta) {
+                backgroundCacheDirty = true
+                return
+            }
+        }
+    }
+
+    private func rebuildBackgroundCacheIfNeeded(storage: NSTextStorage) {
+        let storageID = ObjectIdentifier(storage)
+        guard backgroundCacheDirty || cachedStorageID != storageID else { return }
+        backgroundCacheDirty = false
+        cachedStorageID = storageID
+        cachedCodeBlocks.removeAll(keepingCapacity: true)
+        cachedBlockquoteRanges.removeAll(keepingCapacity: true)
+        cachedThematicBreakRanges.removeAll(keepingCapacity: true)
+        cachedPills.removeAll(keepingCapacity: true)
+
+        let fullRange = NSRange(location: 0, length: storage.length)
+        guard fullRange.length > 0 else { return }
+
+        storage.enumerateAttribute(.codeBlockSurface, in: fullRange, options: []) { value, range, _ in
+            guard let info = value as? CodeBlockSurfaceInfo else { return }
+            if let lastIdx = cachedCodeBlocks.indices.last,
+               cachedCodeBlocks[lastIdx].info.blockID == info.blockID,
+               NSMaxRange(cachedCodeBlocks[lastIdx].range) == range.location {
+                cachedCodeBlocks[lastIdx].range.length += range.length
+            } else {
+                cachedCodeBlocks.append((info, range))
+            }
+        }
+
+        storage.enumerateAttribute(.blockquoteBar, in: fullRange, options: []) { value, range, _ in
+            guard (value as? Bool) == true else { return }
+            if let lastIdx = cachedBlockquoteRanges.indices.last,
+               NSMaxRange(cachedBlockquoteRanges[lastIdx]) == range.location {
+                cachedBlockquoteRanges[lastIdx].length += range.length
+            } else {
+                cachedBlockquoteRanges.append(range)
+            }
+        }
+
+        storage.enumerateAttribute(.thematicBreakRule, in: fullRange, options: []) { value, range, _ in
+            guard (value as? Bool) == true else { return }
+            if let lastIdx = cachedThematicBreakRanges.indices.last,
+               NSMaxRange(cachedThematicBreakRanges[lastIdx]) == range.location {
+                cachedThematicBreakRanges[lastIdx].length += range.length
+            } else {
+                cachedThematicBreakRanges.append(range)
+            }
+        }
+
+        storage.enumerateAttribute(.segmentedPillColor, in: fullRange, options: []) { value, range, _ in
+            guard let color = value as? UIColor else { return }
+            if let lastIdx = cachedPills.indices.last,
+               NSMaxRange(cachedPills[lastIdx].range) == range.location,
+               cachedPills[lastIdx].color == color {
+                cachedPills[lastIdx].range.length += range.length
+            } else {
+                cachedPills.append((range, color))
+            }
+        }
+    }
+
+    private func firstIntersectingIndex(
+        count: Int,
+        maxRangeAt: (Int) -> Int,
+        visibleStart: Int
+    ) -> Int {
+        var lo = 0
+        var hi = count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if maxRangeAt(mid) <= visibleStart {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    private func intersectingRangeSlice(
+        count: Int,
+        rangeAt: (Int) -> NSRange,
+        visibleStart: Int,
+        visibleEnd: Int
+    ) -> Range<Int> {
+        let start = firstIntersectingIndex(
+            count: count,
+            maxRangeAt: { NSMaxRange(rangeAt($0)) },
+            visibleStart: visibleStart
+        )
+        var end = start
+        while end < count && rangeAt(end).location < visibleEnd {
+            end += 1
+        }
+        return start..<end
     }
 
     func fullPillCharacterRange(containing charIndex: Int) -> NSRange? {
@@ -268,60 +417,45 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
             return
         }
 
+        rebuildBackgroundCacheIfNeeded(storage: storage)
+
         let traits = ownerTextView?.traitCollection
-        var codeBlockRuns: [(info: CodeBlockSurfaceInfo, range: NSRange)] = []
-        var blockquoteRanges: [NSRange] = []
-        var thematicBreakRanges: [NSRange] = []
-        var pillRuns: [(color: UIColor, range: NSRange)] = []
+        let visibleStart = charRange.location
+        let visibleEnd = NSMaxRange(charRange)
 
-        storage.enumerateAttributes(
-            in: charRange,
-            options: .longestEffectiveRangeNotRequired
-        ) { attrs, range, _ in
-            if let info = attrs[.codeBlockSurface] as? CodeBlockSurfaceInfo {
-                codeBlockRuns.append((info, range))
-            }
-            if (attrs[.blockquoteBar] as? Bool) == true {
-                if let lastIdx = blockquoteRanges.indices.last,
-                   NSMaxRange(blockquoteRanges[lastIdx]) == range.location {
-                    blockquoteRanges[lastIdx].length += range.length
-                } else {
-                    blockquoteRanges.append(range)
-                }
-            }
-            if (attrs[.thematicBreakRule] as? Bool) == true {
-                if let lastIdx = thematicBreakRanges.indices.last,
-                   NSMaxRange(thematicBreakRanges[lastIdx]) == range.location {
-                    thematicBreakRanges[lastIdx].length += range.length
-                } else {
-                    thematicBreakRanges.append(range)
-                }
-            }
-            if let color = attrs[.segmentedPillColor] as? UIColor {
-                if let lastIdx = pillRuns.indices.last,
-                   NSMaxRange(pillRuns[lastIdx].range) == range.location,
-                   pillRuns[lastIdx].color == color {
-                    pillRuns[lastIdx].range.length += range.length
-                } else {
-                    pillRuns.append((color, range))
-                }
-            }
-        }
-
-        if !codeBlockRuns.isEmpty {
+        let codeBlockSlice = intersectingRangeSlice(
+            count: cachedCodeBlocks.count,
+            rangeAt: { cachedCodeBlocks[$0].range },
+            visibleStart: visibleStart,
+            visibleEnd: visibleEnd
+        )
+        if !codeBlockSlice.isEmpty {
             drawCodeBlockSurfaces(
-                codeBlockRuns,
+                cachedCodeBlocks[codeBlockSlice],
                 in: storage,
-                visibleCharRange: charRange,
                 traits: traits,
                 at: origin
             )
         }
-        if !blockquoteRanges.isEmpty {
-            drawBlockquoteBars(blockquoteRanges, traits: traits, at: origin)
+
+        let blockquoteSlice = intersectingRangeSlice(
+            count: cachedBlockquoteRanges.count,
+            rangeAt: { cachedBlockquoteRanges[$0] },
+            visibleStart: visibleStart,
+            visibleEnd: visibleEnd
+        )
+        if !blockquoteSlice.isEmpty {
+            drawBlockquoteBars(cachedBlockquoteRanges[blockquoteSlice], traits: traits, at: origin)
         }
-        if !thematicBreakRanges.isEmpty {
-            drawThematicBreaks(thematicBreakRanges, traits: traits, at: origin)
+
+        let thematicBreakSlice = intersectingRangeSlice(
+            count: cachedThematicBreakRanges.count,
+            rangeAt: { cachedThematicBreakRanges[$0] },
+            visibleStart: visibleStart,
+            visibleEnd: visibleEnd
+        )
+        if !thematicBreakSlice.isEmpty {
+            drawThematicBreaks(cachedThematicBreakRanges[thematicBreakSlice], traits: traits, at: origin)
         }
 
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
@@ -335,10 +469,15 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
             )
         }
 
-        if !pillRuns.isEmpty {
+        let pillSlice = intersectingRangeSlice(
+            count: cachedPills.count,
+            rangeAt: { cachedPills[$0].range },
+            visibleStart: visibleStart,
+            visibleEnd: visibleEnd
+        )
+        if !pillSlice.isEmpty {
             drawInlinePills(
-                pillRuns,
-                visibleCharRange: charRange,
+                cachedPills[pillSlice],
                 traits: traits ?? .current,
                 at: origin
             )
@@ -346,22 +485,11 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
     }
 
     private func drawInlinePills(
-        _ pillRuns: [(color: UIColor, range: NSRange)],
-        visibleCharRange charRange: NSRange,
+        _ pills: ArraySlice<(range: NSRange, color: UIColor)>,
         traits: UITraitCollection,
         at origin: CGPoint
     ) {
-        let charRangeStart = charRange.location
-        let charRangeEnd = NSMaxRange(charRange)
-        var drawnPillLocations: Set<Int> = []
-
-        for (color, range) in pillRuns {
-            let touchesEdge = range.location == charRangeStart || NSMaxRange(range) == charRangeEnd
-            let fullRange = touchesEdge ? (fullPillCharacterRange(containing: range.location) ?? range) : range
-            guard drawnPillLocations.insert(fullRange.location).inserted else {
-                continue
-            }
-
+        for (fullRange, color) in pills {
             let isHovered = _hoveredPillRange.map { NSIntersectionRange($0, fullRange).length > 0 } ?? false
             let surface = InlinePillSurface.resolve(
                 accentColor: color,
@@ -450,58 +578,11 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
     }
 
     private func drawCodeBlockSurfaces(
-        _ runs: [(info: CodeBlockSurfaceInfo, range: NSRange)],
+        _ blocks: ArraySlice<(info: CodeBlockSurfaceInfo, range: NSRange)>,
         in storage: NSTextStorage,
-        visibleCharRange: NSRange,
         traits: UITraitCollection?,
         at origin: CGPoint
     ) {
-        // Group full contiguous runs by blockID for code blocks intersecting visibleCharRange,
-        // expanding only to contiguous .codeBlockSurface neighbors so top/bottom corners
-        // and badges render identically even during partial redraws without scanning 0..<storage.length.
-        var blocks: [(info: CodeBlockSurfaceInfo, range: NSRange)] = []
-        for (info, range) in runs {
-            if let last = blocks.last,
-               last.info.blockID == info.blockID,
-               NSMaxRange(last.range) >= NSMaxRange(range) {
-                continue
-            }
-            var start = range.location
-            while start > 0 {
-                var effective = NSRange(location: 0, length: 0)
-                let prev = storage.attribute(
-                    .codeBlockSurface,
-                    at: start - 1,
-                    longestEffectiveRange: &effective,
-                    in: NSRange(location: 0, length: start)
-                )
-                guard let prevInfo = prev as? CodeBlockSurfaceInfo,
-                      prevInfo.blockID == info.blockID else { break }
-                start = effective.location
-            }
-            var end = NSMaxRange(range)
-            while end < storage.length {
-                var effective = NSRange(location: 0, length: 0)
-                let next = storage.attribute(
-                    .codeBlockSurface,
-                    at: end,
-                    longestEffectiveRange: &effective,
-                    in: NSRange(location: end, length: storage.length - end)
-                )
-                guard let nextInfo = next as? CodeBlockSurfaceInfo,
-                      nextInfo.blockID == info.blockID else { break }
-                end = NSMaxRange(effective)
-            }
-            let fullRange = NSRange(location: start, length: end - start)
-            if let lastIdx = blocks.indices.last,
-               blocks[lastIdx].info.blockID == info.blockID {
-                blocks[lastIdx].range = NSUnionRange(blocks[lastIdx].range, fullRange)
-            } else {
-                blocks.append((info, fullRange))
-            }
-        }
-
-        guard !blocks.isEmpty else { return }
         let isDark = traits?.userInterfaceStyle == .dark
         // Subtle surface just slightly lifted from the editor canvas (matching Obsidian & read mode).
         let fillColor: UIColor = isDark
@@ -517,8 +598,6 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         }()
 
         for (info, charRange) in blocks {
-            guard NSIntersectionRange(charRange, visibleCharRange).length > 0
-                || NSMaxRange(charRange) == storage.length else { continue }
             let blockGlyphRange = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
             guard blockGlyphRange.location != NSNotFound, blockGlyphRange.length > 0 else { continue }
 
@@ -573,7 +652,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
     }
 
     private func drawBlockquoteBars(
-        _ ranges: [NSRange],
+        _ ranges: ArraySlice<NSRange>,
         traits: UITraitCollection?,
         at origin: CGPoint
     ) {
@@ -606,7 +685,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
     }
 
     private func drawThematicBreaks(
-        _ ranges: [NSRange],
+        _ ranges: ArraySlice<NSRange>,
         traits: UITraitCollection?,
         at origin: CGPoint
     ) {
