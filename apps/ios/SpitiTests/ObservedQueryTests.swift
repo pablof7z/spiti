@@ -165,6 +165,47 @@ final class ObservedQueryTests: XCTestCase {
 
         XCTAssertNil(weakObserved, "ObservedQuery must deallocate cleanly with zero retain cycle")
     }
+
+    func testReadNoteMarkdownInsideObservedQueryTracksPublishedAndExternalEdits() async throws {
+        let (notes, root) = try makeTempLocalNotes()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        _ = try notes.saveNote(path: "guide.md", markdown: "# Guide\nV1\n")
+        _ = try notes.createDraft(
+            directory: "",
+            explicitPath: "scratch.md",
+            fallbackSlug: "scratch",
+            initialMarkdown: "# Scratch\nDraft body\n"
+        )
+
+        let observedPublished = ObservedQuery(notes: notes) { localNotes in
+            try? localNotes.readNoteMarkdown(rawPath: "/guide")
+        }
+        let observedDraft = ObservedQuery(notes: notes) { localNotes in
+            try? localNotes.readNoteMarkdown(rawPath: "scratch.md")
+        }
+        let observedMissing = ObservedQuery(notes: notes) { localNotes in
+            try? localNotes.readNoteMarkdown(rawPath: "/does-not-exist")
+        }
+
+        XCTAssertEqual(observedPublished.value, "# Guide\nV1\n")
+        XCTAssertEqual(observedDraft.value, "# Scratch\nDraft body\n")
+        XCTAssertNil(observedMissing.value)
+
+        try await Task.sleep(for: .milliseconds(50))
+
+        let updated = "# Guide\nV2 from external commit\n"
+        _ = try notes.saveNoteWithAgentSession(
+            path: "guide.md",
+            markdown: updated,
+            sessionId: "observed-query-read-markdown-session",
+            sessionTitle: nil
+        )
+
+        let didUpdate = try await waitUntil { observedPublished.value == updated }
+        XCTAssertTrue(didUpdate, "ObservedQuery using readNoteMarkdown must update on external commits")
+        XCTAssertEqual(observedPublished.value, updated)
+    }
 }
 
 private final class LockIsolatedBool: @unchecked Sendable {

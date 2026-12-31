@@ -140,7 +140,7 @@ async fn mac_control_host_serves_shared_live_local_notes_and_cleans_up_on_stop()
             .unwrap()
             .saved
     );
-    let rev_before = ui_peer.sync_snapshot().data_revision;
+    let commit_seq_before = ui_peer.commit_seq();
 
     // Start embedded control host and register the live group.
     let host = MacControlHostServer::new();
@@ -179,7 +179,7 @@ async fn mac_control_host_serves_shared_live_local_notes_and_cleans_up_on_stop()
     );
 
     // 3. Write via ControlRequest::Edit is immediately visible in `ui_peer`
-    //    and bumps `data_revision` so co-hosted UI observers reload immediately.
+    //    and advances `commit_seq` so co-hosted UI observers reload immediately.
     let mut s3 = UnixStream::connect(&sock).await.unwrap();
     s3.write_all(
             b"{\"op\":\"edit\",\"group\":\"personal\",\"patches\":[{\"path\":\"/from-cli\",\"content\":\"# From CLI\\nshared store\\n\"}]}\n",
@@ -202,8 +202,8 @@ async fn mac_control_host_serves_shared_live_local_notes_and_cleans_up_on_stop()
         "UI peer should immediately see CLI edit via shared CheckpointStore: {ui_paths:?}"
     );
     assert!(
-        ui_peer.sync_snapshot().data_revision > rev_before,
-        "CLI edit must bump shared SyncHub data_revision for co-hosted UI reload"
+        ui_peer.commit_seq() > commit_seq_before,
+        "CLI edit must advance shared commit_seq for co-hosted UI reload"
     );
 
     // 4. `stop()` unlinks socket and leaves UI peer operational.

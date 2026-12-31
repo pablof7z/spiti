@@ -121,7 +121,6 @@ pub async fn run_doctor(
     .await??;
 
     if changed {
-        peer.notify_local_data_changed();
         peer.nudge_sync();
     }
 

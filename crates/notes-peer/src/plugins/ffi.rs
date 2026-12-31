@@ -2745,7 +2745,6 @@ mod tests {
         );
         let rev_after_err = ui_peer.sync_snapshot();
         assert!(rev_after_err.plugin_data_revision > rev_before_err.plugin_data_revision);
-        assert_eq!(rev_after_err.data_revision, rev_before_err.data_revision);
         let recovery_delta = ui_peer.drain_plugin_data_changes().unwrap();
         assert!(!recovery_delta.full_refresh);
         assert_eq!(recovery_delta.changed_notes.len(), 1);

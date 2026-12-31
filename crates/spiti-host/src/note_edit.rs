@@ -441,7 +441,6 @@ pub async fn apply_edits(
         publish_presence(peer, &path, session);
     }
     if prepared.has_note_mutations {
-        peer.notify_local_data_changed();
         peer.nudge_sync();
     }
     Ok(EditResponse { results })
@@ -491,7 +490,6 @@ pub async fn apply_move(
         })?;
 
     publish_presence(peer, &primary_storage, session);
-    peer.notify_local_data_changed();
     peer.nudge_sync();
     Ok(MoveResponse {
         from: from_display,

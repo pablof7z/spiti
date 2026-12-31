@@ -441,7 +441,7 @@ async fn paired_device_synchronizes_active_and_inactive_groups_and_loses_inactiv
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let (tx, mut rx) = tokio::sync::watch::channel(0u64);
         let _sub = daemon_group2
-            .subscribe_sync_changes(std::sync::Arc::new(RevocationSyncObserver { tx }))
+            .subscribe_commit_revisions(std::sync::Arc::new(RevocationSyncObserver { tx }))
             .await;
         loop {
             let roster = daemon_group2.roster().unwrap().unwrap();

@@ -114,7 +114,6 @@ pub async fn attach_file(
         })?;
 
     publish_presence(peer, &storage_str, session);
-    peer.notify_local_data_changed();
     peer.nudge_sync();
     Ok(AttachResponse {
         path: display_path,

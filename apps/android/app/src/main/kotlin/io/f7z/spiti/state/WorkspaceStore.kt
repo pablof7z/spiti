@@ -67,6 +67,7 @@ import io.f7z.spiti.peer.JoinedGroupEntry
 import io.f7z.spiti.peer.LocalStorageLayout
 import io.f7z.spiti.peer.UserProfile
 import io.f7z.spiti.peer.WorkspaceSyncCoordinator
+import io.f7z.spiti.peer.notesPeerRevisionFlow
 import io.f7z.spiti.pluginkit.PluginComputedPropertyKind
 import io.f7z.spiti.pluginkit.PluginGroupMember
 import io.f7z.spiti.pluginkit.PluginNoteMetadataField
@@ -423,6 +424,7 @@ class WorkspaceStore(
     private var activeGroupDir: String? = null
     private var snapshotCollectJob: Job? = null
     private var collaboratorCollectJob: Job? = null
+    private var commitObserverJob: Job? = null
     private var seenChangeStore: SeenChangeStore? = null
     private var recentSearchesStore: RecentSearchesStore? = null
     private var quickOpenHistoryStore: QuickOpenHistoryStore? = null
@@ -861,24 +863,30 @@ class WorkspaceStore(
     private fun coordinatorFor(notes: LocalNotes): WorkspaceSyncCoordinator =
         WorkspaceSyncCoordinator(
             notes = notes,
-            onDataRevisionChanged = {
-                scope.launch {
-                    storeMutex.withLock {
-                        val currentNotes = activeNotes ?: return@withLock
-                        if (currentNotes === notes) {
-                            val currentId = _uiState.value.activeGroupId ?: return@withLock
-                            val currentName = _uiState.value.activeGroupName
-                            reloadActiveStateLocked(currentNotes, currentId, currentName)
-                        }
-                    }
-                }
-            },
             onPluginDataChanged = { delta ->
                 scope.launch {
                     applyPluginSyncDelta(notes, delta)
                 }
             },
         )
+
+    private fun startCommitObserverLocked(notes: LocalNotes) {
+        commitObserverJob?.cancel()
+        commitObserverJob = scope.launch {
+            notesPeerRevisionFlow { observer ->
+                notes.subscribeCommitRevisions(observer)
+            }.collect {
+                storeMutex.withLock {
+                    val currentNotes = activeNotes ?: return@withLock
+                    if (currentNotes === notes) {
+                        val currentId = _uiState.value.activeGroupId ?: return@withLock
+                        val currentName = _uiState.value.activeGroupName
+                        reloadActiveStateLocked(currentNotes, currentId, currentName)
+                    }
+                }
+            }
+        }
+    }
 
     private fun applyPersistedPluginPropertiesToState(
         storagePaths: Set<String>,
@@ -956,6 +964,7 @@ class WorkspaceStore(
 
     private suspend fun attachActiveCoordinatorLocked(coord: WorkspaceSyncCoordinator) {
         activeCoordinator = coord
+        activeNotes?.let(::startCommitObserverLocked)
 
         snapshotCollectJob = scope.launch {
             coord.syncSnapshot.collect { snap ->
@@ -1050,6 +1059,8 @@ class WorkspaceStore(
     }
 
     private fun detachActiveSession() {
+        commitObserverJob?.cancel()
+        commitObserverJob = null
         snapshotCollectJob?.cancel()
         snapshotCollectJob = null
         collaboratorCollectJob?.cancel()

@@ -32,7 +32,6 @@ import uniffi.notes_peer.PeerSyncSnapshot
  */
 class WorkspaceSyncCoordinator(
     private val notes: LocalNotes,
-    private val onDataRevisionChanged: suspend () -> Unit,
     private val onPluginDataChanged: suspend (FfiPluginSyncDelta) -> Unit = {},
 ) : DefaultLifecycleObserver {
 
@@ -129,17 +128,12 @@ class WorkspaceSyncCoordinator(
         }
 
         syncLoopJob = scope.launch {
-            var lastDataRevision = initial.dataRevision
             var lastPluginDataRevision = initial.pluginDataRevision
             notesPeerRevisionFlow { observer ->
                 notes.subscribeSyncChanges(observer)
             }.collect {
                 val next = notes.syncSnapshot()
                 _syncSnapshot.value = next
-                if (next.dataRevision != lastDataRevision) {
-                    lastDataRevision = next.dataRevision
-                    onDataRevisionChanged()
-                }
                 if (next.pluginDataRevision != lastPluginDataRevision) {
                     lastPluginDataRevision = next.pluginDataRevision
                     val pluginDelta = runCatching { notes.drainPluginDataChanges() }.getOrNull()

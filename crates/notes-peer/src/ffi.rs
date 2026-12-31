@@ -1204,7 +1204,6 @@ impl LocalNotes {
                 .map_err(|_| WorkspaceError::Save)?;
             Ok(Some(root))
         })?;
-        self.notify_local_data_changed();
         self.peer.nudge_sync();
         Ok(())
     }
@@ -1219,7 +1218,6 @@ impl LocalNotes {
                 .map_err(|_| WorkspaceError::Save)?;
             Ok(Some(root))
         })?;
-        self.notify_local_data_changed();
         self.peer.nudge_sync();
         Ok(())
     }
@@ -1246,7 +1244,6 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)?;
             Ok(Some(root))
         })?;
-        self.notify_local_data_changed();
         self.peer.nudge_sync();
         Ok(())
     }
@@ -1274,7 +1271,6 @@ impl LocalNotes {
                 .map_err(|_| WorkspaceError::Save)?;
             Ok(Some(root))
         })?;
-        self.notify_local_data_changed();
         self.peer.nudge_sync();
         Ok(())
     }
@@ -1686,6 +1682,52 @@ impl LocalNotes {
                     .active()
                     .map(|note| (note.room.as_str(), &note.path)),
             )
+        })()
+        .map_err(|_| WorkspaceError::Read)
+    }
+
+    /// Reads a note's markdown directly from SQLite (`local_drafts` first, then `search_catalog`
+    /// + `search_note.markdown`) without decoding any `LoroDoc`.
+    /// Accepts either a storage path (e.g. `"Projects/Spiti.md"`) or a logical path
+    /// (e.g. `"/Projects/Spiti"`).
+    pub fn read_note_markdown(&self, raw_path: String) -> Result<Option<String>, WorkspaceError> {
+        (|| -> Result<Option<String>> {
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+            if let Ok(path) = WorkspacePath::parse(&raw_path)
+                && let Some(draft) = store.read_draft(&path)?
+            {
+                return Ok(Some(draft.markdown));
+            }
+            if let Ok(path) = WorkspacePath::parse_normalized(&raw_path)
+                && let Some(draft) = store.read_draft(&path)?
+            {
+                return Ok(Some(draft.markdown));
+            }
+            if let Ok(logical) = LogicalPath::parse_identity(&raw_path)
+                && let Ok(path) = logical.storage_path_for_create()
+                && let Some(draft) = store.read_draft(&path)?
+            {
+                return Ok(Some(draft.markdown));
+            }
+            let catalog = store.file_catalog()?;
+            let entry = WorkspacePath::parse(&raw_path)
+                .ok()
+                .and_then(|path| catalog.exact(&path))
+                .or_else(|| {
+                    LogicalPath::parse_identity(&raw_path)
+                        .ok()
+                        .and_then(|logical| catalog.resolver().resolve_existing(&logical))
+                        .and_then(|path| catalog.exact(&path))
+                })
+                .or_else(|| {
+                    WorkspacePath::parse_normalized(&raw_path)
+                        .ok()
+                        .and_then(|path| catalog.exact(&path))
+                });
+            let Some(entry) = entry else {
+                return Ok(None);
+            };
+            store.read_note_markdown(&entry.room)
         })()
         .map_err(|_| WorkspaceError::Read)
     }
@@ -2340,12 +2382,6 @@ impl LocalNotes {
 }
 
 impl LocalNotes {
-    /// Publishes a local control-socket write to `SyncHub.data_revision` so
-    /// co-hosted UI observers (`subscribe_sync_changes`) reload immediately without a relay round trip.
-    pub fn notify_local_data_changed(&self) {
-        self.peer.sync.note_local_data(&self.store, false);
-    }
-
     /// Publishes a local plugin sidecar write to `SyncHub.plugin_data_revision` so
     /// co-hosted UI observers drain scoped plugin changes without triggering a full workspace reload.
     pub fn notify_local_plugin_data_changed(&self) {
@@ -4173,6 +4209,50 @@ mod presence_lock_free_tests {
         );
 
         subscription.cancel();
+        Ok(())
+    }
+
+    #[test]
+    fn read_note_markdown_returns_published_without_loro_decode_and_local_drafts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path().join("workspace.sqlite");
+        let notes = LocalNotes::open(state.to_string_lossy().into_owned())?;
+
+        notes.save_note(
+            "Projects/Spiti.md".into(),
+            "# Spiti\nPublished body\n".into(),
+        )?;
+        notes.create_draft(
+            String::new(),
+            Some("scratch.md".into()),
+            "scratch".into(),
+            "# Scratch\nLocal draft\n".into(),
+        )?;
+
+        crate::workspace::perf_counters::reset_note_room_loads();
+
+        assert_eq!(
+            notes.read_note_markdown("Projects/Spiti.md".into())?,
+            Some("# Spiti\nPublished body\n".to_owned())
+        );
+        assert_eq!(
+            notes.read_note_markdown("/Projects/Spiti".into())?,
+            Some("# Spiti\nPublished body\n".to_owned())
+        );
+        assert_eq!(
+            notes.read_note_markdown("scratch.md".into())?,
+            Some("# Scratch\nLocal draft\n".to_owned())
+        );
+        assert_eq!(
+            notes.read_note_markdown("/scratch".into())?,
+            Some("# Scratch\nLocal draft\n".to_owned())
+        );
+        assert_eq!(notes.read_note_markdown("/missing-note".into())?, None);
+        assert_eq!(
+            crate::workspace::perf_counters::note_room_loads(),
+            0,
+            "LocalNotes::read_note_markdown must not decode any LoroDoc"
+        );
         Ok(())
     }
 }

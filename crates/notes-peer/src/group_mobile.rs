@@ -63,7 +63,6 @@ pub enum PeerSyncPhase {
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct PeerSyncSnapshot {
     pub revision: u64,
-    pub data_revision: u64,
     pub plugin_data_revision: u64,
     pub phase: PeerSyncPhase,
     pub connected_peers: u32,
@@ -115,7 +114,6 @@ impl Default for SyncHub {
             peer_online: watch::Sender::new((0, None)),
             state: watch::Sender::new(PeerSyncSnapshot {
                 revision: 0,
-                data_revision: 0,
                 plugin_data_revision: 0,
                 phase: PeerSyncPhase::Waiting,
                 connected_peers: 0,
@@ -238,7 +236,7 @@ impl SyncHub {
         if let Ok(mut pushing) = self.pushing_peers.lock() {
             pushing.retain(|id| ids.contains(id));
         }
-        self.recompute(store, false, false, false);
+        self.recompute(store, false, false);
     }
 
     fn set_peer_state(&self, id: EndpointId, next: PeerLinkState, store: &Mutex<CheckpointStore>) {
@@ -257,7 +255,7 @@ impl SyncHub {
         if became_online {
             self.notify_peer_online(id);
         }
-        self.recompute(store, false, false, false);
+        self.recompute(store, false, false);
     }
 
     fn set_peer_pushing(&self, id: EndpointId, pushing: bool, store: &Mutex<CheckpointStore>) {
@@ -271,20 +269,12 @@ impl SyncHub {
             false
         };
         if changed {
-            self.recompute(store, false, false, false);
+            self.recompute(store, false, false);
         }
     }
 
-    pub(crate) fn note_remote_data(
-        &self,
-        store: &Mutex<CheckpointStore>,
-        affects_download_progress: bool,
-    ) {
-        self.recompute(store, true, false, affects_download_progress);
-    }
-
     pub(crate) fn note_remote_plugin_data(&self, store: &Mutex<CheckpointStore>) {
-        self.recompute(store, false, true, false);
+        self.recompute(store, true, false);
     }
 
     fn publish_remote_wave(
@@ -294,20 +284,16 @@ impl SyncHub {
         plugin_data_changed: bool,
     ) {
         if data_changed || plugin_data_changed {
-            self.recompute(store, data_changed, plugin_data_changed, data_changed);
+            self.recompute(store, plugin_data_changed, data_changed);
         }
     }
 
     fn refresh_download_progress(&self, store: &Mutex<CheckpointStore>) {
-        self.recompute(store, false, false, true);
-    }
-
-    pub(crate) fn note_local_data(&self, store: &Mutex<CheckpointStore>, refresh_progress: bool) {
-        self.recompute(store, true, false, refresh_progress);
+        self.recompute(store, false, true);
     }
 
     pub(crate) fn note_local_plugin_data(&self, store: &Mutex<CheckpointStore>) {
-        self.recompute(store, false, true, false);
+        self.recompute(store, true, false);
     }
 
     fn peer_inbound_connected(&self, id: EndpointId) {
@@ -343,7 +329,6 @@ impl SyncHub {
     fn recompute(
         &self,
         store: &Mutex<CheckpointStore>,
-        bump_data_revision: bool,
         bump_plugin_data_revision: bool,
         refresh_progress: bool,
     ) {
@@ -395,8 +380,7 @@ impl SyncHub {
             .map(|pushing| !pushing.is_empty())
             .unwrap_or(false);
         self.state.send_if_modified(|snapshot| {
-            let changed = bump_data_revision
-                || bump_plugin_data_revision
+            let changed = bump_plugin_data_revision
                 || snapshot.phase != phase
                 || snapshot.connected_peers != connected_peers
                 || snapshot.download != download
@@ -407,9 +391,6 @@ impl SyncHub {
                 return false;
             }
             snapshot.revision = snapshot.revision.wrapping_add(1);
-            if bump_data_revision {
-                snapshot.data_revision = snapshot.data_revision.wrapping_add(1);
-            }
             if bump_plugin_data_revision {
                 snapshot.plugin_data_revision = snapshot.plugin_data_revision.wrapping_add(1);
             }
@@ -1203,7 +1184,6 @@ fn spawn_blob_sync(
         tokio::spawn(sync_blobs_with_peer(
             endpoint.clone(),
             peer_addr,
-            store.clone(),
             blobs.clone(),
             sync,
             missing_blobs,
@@ -1240,7 +1220,6 @@ fn spawn_local_blob_push(
         tokio::spawn(sync_blobs_with_peer(
             endpoint.clone(),
             peer_addr,
-            store.clone(),
             blobs.clone(),
             sync,
             Vec::new(),
@@ -1345,7 +1324,6 @@ async fn catch_up(
         let fut = sync_blobs_with_peer(
             endpoint.clone(),
             peer_addr,
-            store.clone(),
             blobs,
             sync.clone(),
             missing_blobs,
@@ -2140,7 +2118,6 @@ async fn accept_peers(
                                     .map(|mut authorization| authorization.allowed(remote, hash))
                                     .unwrap_or(false)
                             });
-                        let notify_store = storage.clone();
                         let notify_sync = sync.clone();
                         let remote_peer = connection.remote_id();
                         let stat_blobs = blobs.clone();
@@ -2148,7 +2125,6 @@ async fn accept_peers(
                             if let Ok(meta) = std::fs::metadata(stat_blobs.blob_path(&hash)) {
                                 notify_sync.note_blob_stored(hash, meta.len(), Some(remote_peer));
                             }
-                            notify_sync.note_remote_data(&notify_store, false);
                         });
                         serve_blob_connection(connection, blobs, authorize, on_blob_stored).await;
                         return Ok::<_, anyhow::Error>(());
@@ -2172,7 +2148,6 @@ async fn accept_peers(
 async fn sync_blobs_with_peer(
     endpoint: Endpoint,
     peer_addr: EndpointAddr,
-    store: Arc<Mutex<CheckpointStore>>,
     blobs: LocalBlobStore,
     sync: Option<Arc<SyncHub>>,
     missing: Vec<([u8; 32], u64)>,
@@ -2189,7 +2164,6 @@ async fn sync_blobs_with_peer(
         if let Ok(true) = fetch_blob_from_peer(&conn, &blobs, hash, len).await {
             if let Some(sync) = &sync {
                 sync.note_blob_stored(hash, len, Some(remote));
-                sync.note_remote_data(&store, false);
             }
         }
     }
@@ -2666,11 +2640,9 @@ impl RoomStore for SharedRooms<'_> {
                 if data_changed {
                     if let Some(wave) = &mut self.wave {
                         wave.data_changed = true;
-                        if data_affects_download_progress && let Some(sync) = &self.sync {
-                            sync.refresh_download_progress(self.store);
-                        }
-                    } else if let Some(sync) = &self.sync {
-                        sync.note_remote_data(self.store, data_affects_download_progress);
+                    }
+                    if data_affects_download_progress && let Some(sync) = &self.sync {
+                        sync.refresh_download_progress(self.store);
                     }
                 }
             }
@@ -3609,6 +3581,21 @@ mod tests {
         .await?
     }
 
+    async fn wait_until_commit(peer: &LocalNotes, predicate: impl Fn() -> bool) -> Result<()> {
+        timeout(Duration::from_secs(10), async {
+            let (tx, mut rx) = watch::channel(0u64);
+            let _sub = peer
+                .subscribe_commit_revisions(Arc::new(TestRevisionObserver { tx }))
+                .await;
+            while !predicate() {
+                let _ = rx.changed().await;
+                let _ = *rx.borrow_and_update();
+            }
+            Ok(())
+        })
+        .await?
+    }
+
     #[tokio::test]
     async fn persistent_sync_pushes_edits_without_polling_and_stays_idle() -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -3651,17 +3638,18 @@ mod tests {
         assert_eq!(guest.notes()?[0].markdown, "Initial home");
 
         // Idle period: no spurious sync revisions or reloads when nothing changes.
+        let guest_seq_before_idle = guest.commit_seq();
         tokio::time::sleep(Duration::from_millis(400)).await;
         let after_idle = guest.sync_snapshot();
         assert_eq!(after_idle.revision, guest_synced.revision);
-        assert_eq!(after_idle.data_revision, guest_synced.data_revision);
+        assert_eq!(guest.commit_seq(), guest_seq_before_idle);
 
         // Guest edits a note -> pushed immediately over the warm connection without polling.
         guest.save_note(
             "home.md".into(),
             "Edited by Casey over persistent link".into(),
         )?;
-        wait_until_sync(&founder, |_| {
+        wait_until_commit(&founder, || {
             founder.notes().ok().is_some_and(|notes| {
                 notes.iter().any(|n| {
                     n.path == "home.md" && n.markdown == "Edited by Casey over persistent link"
@@ -3670,26 +3658,19 @@ mod tests {
         })
         .await?;
 
-        // Creating one note changes both the catalog and its note room. The receiver must publish
-        // that remote document wave once so UI clients perform one full-workspace reload.
-        let founder_before_create = founder.sync_snapshot();
+        // Creating one note changes both the catalog and its note room. The receiver advances
+        // commit_seq and finishes without leaving is_downloading_missing stuck.
+        let founder_seq_before_create = founder.commit_seq();
         guest.save_note("NewNote.md".into(), "Brand new note".into())?;
-        let founder_after = wait_until_sync(&founder, |s| {
-            s.data_revision > founder_before_create.data_revision
+        wait_until_commit(&founder, || {
+            founder.commit_seq() > founder_seq_before_create
                 && founder
                     .notes()
                     .ok()
                     .is_some_and(|notes| notes.iter().any(|n| n.path == "NewNote.md"))
         })
         .await?;
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        let founder_stable = founder.sync_snapshot();
-        assert_eq!(
-            founder_stable.data_revision,
-            founder_before_create.data_revision + 1,
-            "one remote catalog-plus-note wave must publish one data revision"
-        );
-        assert!(!founder_after.is_downloading_missing);
+        assert!(!founder.sync_snapshot().is_downloading_missing);
         let founder_notes: BTreeMap<_, _> = founder
             .notes()?
             .into_iter()
@@ -3791,7 +3772,7 @@ mod tests {
             guard.save(CATALOG_ROOM, &catalog_cp)?;
         }
         let hub = SyncHub::default();
-        hub.note_remote_data(&store, true);
+        hub.refresh_download_progress(&store);
         hub.set_peer_state(peer_id, PeerLinkState::Idle, &store);
         let snap = hub.snapshot();
         assert_eq!(
@@ -4057,10 +4038,6 @@ mod tests {
             "one remote plugin write wave must bump plugin_data_revision once"
         );
         assert_eq!(
-            founder_stable.data_revision, founder_before.data_revision,
-            "remote plugin/<uuid> sync must not bump data_revision"
-        );
-        assert_eq!(
             founder_after.plugin_data_revision,
             founder_stable.plugin_data_revision
         );
@@ -4134,7 +4111,6 @@ mod tests {
             rooms.persist_room(PLUGIN_DATA_ROOM, &candidate)?;
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision);
-            assert_eq!(after.data_revision, before.data_revision);
             assert!(
                 store
                     .lock()
@@ -4166,7 +4142,6 @@ mod tests {
             rooms.finish_remote_wave();
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision);
-            assert_eq!(after.data_revision, before.data_revision);
             assert!(
                 store
                     .lock()
@@ -4193,7 +4168,6 @@ mod tests {
             rooms.persist_room(&plugin_room, &candidate)?;
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision + 1);
-            assert_eq!(after.data_revision, before.data_revision);
             assert_eq!(
                 store
                     .lock()
@@ -4222,7 +4196,6 @@ mod tests {
             rooms.finish_remote_wave();
             let after = sync.snapshot();
             assert_eq!(after.plugin_data_revision, before.plugin_data_revision + 1);
-            assert_eq!(after.data_revision, before.data_revision);
             assert_eq!(
                 store
                     .lock()
