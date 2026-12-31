@@ -451,6 +451,33 @@ class GuardrailsTests(unittest.TestCase):
             ):
                 self.assertIn(f"[{rule}]", joined)
 
+    def test_no_sync_coordinator_store_reload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            coord = root / "apps" / "ios" / "Spiti" / "WorkspaceSyncCoordinator.swift"
+            coord.parent.mkdir(parents=True)
+            coord.write_text(
+                "import Foundation\n"
+                "// store.reload() and store.reconcileFolderAsync(forceReload: true) in comments are fine\n"
+                "final class WorkspaceSyncCoordinator {\n"
+                "    func renameGroup(_ name: String) throws { try store.renameGroup(name) }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(MOD.check_no_sync_coordinator_store_reload(root), [])
+
+            coord.write_text(
+                "import Foundation\n"
+                "final class WorkspaceSyncCoordinator {\n"
+                "    func a() throws { try store.reload() }\n"
+                "    func b() async { await store.reconcileFolderAsync(forceReload: true) }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = MOD.check_no_sync_coordinator_store_reload(root)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(all("[no-sync-coordinator-store-reload]" in err for err in errors))
+
 
 if __name__ == "__main__":
     unittest.main()

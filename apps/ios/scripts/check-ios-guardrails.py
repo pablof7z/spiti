@@ -3255,6 +3255,27 @@ def check_no_readme_special_casing(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_sync_coordinator_store_reload(root: pathlib.Path) -> list[str]:
+    """Ensure WorkspaceSyncCoordinator never triggers store.reload() or store.reconcileFolderAsync()."""
+    coord_path = root / "apps" / "ios" / "Spiti" / "WorkspaceSyncCoordinator.swift"
+    if not coord_path.is_file():
+        return []
+    raw_text = coord_path.read_text(encoding="utf-8", errors="replace")
+    stripped_lines = _strip_swift_comments_and_strings(raw_text).splitlines()
+    forbidden_re = re.compile(r"\bstore\.(?:reload|reconcileFolderAsync)\s*\(")
+    rel = coord_path.relative_to(root).as_posix()
+    errors: list[str] = []
+    for line_no, code in enumerate(stripped_lines, start=1):
+        match = forbidden_re.search(code)
+        if match:
+            errors.append(
+                f"{rel}:{line_no}: [no-sync-coordinator-store-reload] "
+                f"WorkspaceSyncCoordinator must not call `{match.group(0)}...)`; "
+                "move Vault mutations and reloads onto WorkspaceStore."
+            )
+    return errors
+
+
 def check_spiti_host_layering(root: pathlib.Path) -> list[str]:
     """Ensure domain modules in crates/spiti-host do not depend on transport module control_socket."""
     src_root = root / "crates" / "spiti-host" / "src"
@@ -3338,6 +3359,7 @@ def main(argv: list[str]) -> int:
         + check_no_deleted_omnibar_placement_abstractions(root)
         + check_json_decoding_boundaries(root)
         + check_placement_vocabulary_sync(root)
+        + check_no_sync_coordinator_store_reload(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

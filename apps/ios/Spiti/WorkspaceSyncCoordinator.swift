@@ -138,28 +138,17 @@ final class WorkspaceSyncCoordinator {
     }
 
     func createGroup(name: String, displayName: String) throws {
-        let notes = store.notes
-        try store.setDisplayName(displayName)
-        try notes.createGroup(name: name, displayName: store.displayName, localFixture: localFixture)
-        if let avatarData = store.avatarData {
-            try notes.setAvatar(bytes: avatarData)
-        }
-        try store.reload()
+        try store.createGroup(name: name, displayName: displayName, localFixture: localFixture)
     }
 
     func enroll(_ invite: NotesInvite) async throws {
         guard sharingEnabled else { throw WorkspaceError.InvalidInvite }
-        let notes = store.notes
-        try await notes.enroll(token: invite.token, localFixture: localFixture)
-        try store.reload()
-        store.reconcileProfileWithGroupRoster()
+        try await store.enroll(token: invite.token, localFixture: localFixture)
         restart()
     }
 
     func issueInvite(name: String) throws -> URL {
-        let invite = try NotesInvite(token: store.notes.issueInvite(name: name))
-        try store.reload()
-        return invite.link
+        try store.issueInvite(name: name)
     }
 
     func updateDisplayName(_ name: String) throws {
@@ -167,62 +156,37 @@ final class WorkspaceSyncCoordinator {
     }
 
     func updateProfile(displayName name: String, avatarData: Data?) throws {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.utf8.count <= NotesInvite.maxNameUTF8Bytes else {
-            throw UserProfileError.invalidDisplayName
-        }
-        if let avatarData, avatarData.isEmpty || avatarData.count > UserProfile.maxAvatarBytes {
-            throw UserProfileError.invalidAvatar
-        }
-        if isLinked {
-            try store.notes.setDisplayName(name: trimmed)
-            try store.notes.setAvatar(bytes: avatarData)
-        }
-        try store.setProfile(displayName: trimmed, avatarData: avatarData)
-        if isLinked {
-            try store.reload()
-        }
+        try store.updateProfile(displayName: name, avatarData: avatarData)
         refreshActivity()
         didUpdateProfile?(UserProfile(displayName: store.displayName, avatarData: store.avatarData))
     }
 
     func renameGroup(_ name: String) throws {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.utf8.count <= NotesInvite.maxNameUTF8Bytes else {
-            throw CocoaError(.validationMissingMandatoryProperty)
-        }
         guard canRenameGroup else {
             throw WorkspaceError.ApprovalRequired
         }
-        try store.notes.renameGroup(name: trimmed)
-        try store.reload()
+        try store.renameGroup(name)
     }
 
     func setAutoHideProperties(_ keys: [String]) throws {
         guard canRenameGroup else {
             throw WorkspaceError.ApprovalRequired
         }
-        try store.notes.setAutoHideProperties(keys: keys)
-        try store.reload()
-        store.notes.nudgeSync()
+        try store.setAutoHideProperties(keys)
     }
 
     func removeMember(personID: String) throws {
         guard canRenameGroup else {
             throw WorkspaceError.ApprovalRequired
         }
-        try store.notes.removeMember(personId: personID)
-        try store.reload()
-        store.notes.nudgeSync()
+        try store.removeMember(personID: personID)
     }
 
     func setMemberHidden(personID: String, hidden: Bool) throws {
         guard canRenameGroup else {
             throw WorkspaceError.ApprovalRequired
         }
-        try store.notes.setMemberHidden(personId: personID, hidden: hidden)
-        try store.reload()
-        store.notes.nudgeSync()
+        try store.setMemberHidden(personID: personID, hidden: hidden)
     }
 
     private func commitSharedPathSettingsUpdates(_ updates: [(directoryPath: String, node: SettingsNode?)]) throws {
@@ -230,17 +194,7 @@ final class WorkspaceSyncCoordinator {
         if isLinked && !canRenameGroup {
             throw WorkspaceError.ApprovalRequired
         }
-        for update in updates {
-            try PathSettingsBridge.save(
-                path: update.directoryPath,
-                node: update.node,
-                to: store.notes
-            )
-        }
-        try store.reload()
-        if isLinked {
-            store.notes.nudgeSync()
-        }
+        try store.commitSharedPathSettingsUpdates(updates)
     }
 
     func setSharedPathFont(_ font: FontSetting, for target: SettingsPathTarget) throws {
