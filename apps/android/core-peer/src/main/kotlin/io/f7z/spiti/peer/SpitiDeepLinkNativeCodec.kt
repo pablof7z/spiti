@@ -13,7 +13,7 @@ import uniffi.notes_peer.extractSpitiCapabilityUrl
 import uniffi.notes_peer.formatSpitiCapabilityHttpsUrl
 import uniffi.notes_peer.formatSpitiUrl
 import uniffi.notes_peer.formatWorkspaceAddressWireHost
-import uniffi.notes_peer.parseSpitiUrl
+import uniffi.notes_peer.parseSpitiUrl as parseNativeSpitiUrl
 import uniffi.notes_peer.workspaceSlugForName
 
 /**
@@ -68,7 +68,7 @@ object SpitiDeepLinkNativeCodec : SpitiDeepLinkCodec {
         extractSpitiCapabilityUrl(rawText)
 
     override fun parseSpitiUrl(rawUrl: String): ParsedSpitiLink? {
-        val result = parseSpitiUrl(rawUrl)
+        val result = parseNativeSpitiUrl(rawUrl)
         val parsed = (result as? FfiSpitiUrlParseResult.Valid)?.url ?: return null
         return when (parsed) {
             is FfiSpitiUrl.Note -> {

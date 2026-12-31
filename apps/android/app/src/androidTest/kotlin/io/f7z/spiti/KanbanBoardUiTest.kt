@@ -305,6 +305,9 @@ class KanbanBoardUiTest {
                             else -> ViewResolution.UnresolvedBase(ext)
                         }
                     },
+                    evaluateView = { draft, query, retention ->
+                        viewWorkspace.evaluate(emptyMap(), draft, ViewEvalOptions(extraSearchText = query, stickyRetention = retention))
+                    },
                     baseViewCandidates = listOf(replacement),
                 )
             }
