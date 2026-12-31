@@ -420,11 +420,6 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         case .allow:
             if isMainFrame {
                 loadError = nil
-                #if targetEnvironment(macCatalyst)
-                if performMainFrameAutoCookieImportIfNeeded(for: url, decisionHandler: decisionHandler) {
-                    return
-                }
-                #endif
             }
             decisionHandler(.allow)
         case .cancel:
@@ -1312,9 +1307,6 @@ struct WorkspaceWebPaneView: View {
     @Environment(\.navigationHoverPreview) private var hoverPreview
     #endif
     @State private var copiedLink = false
-    #if targetEnvironment(macCatalyst)
-    @State private var cookieImportAlertMessage: String?
-    #endif
 
     private var effectiveCanGoBack: Bool {
         session.canGoBack || canGoBackInPaneHistory
@@ -1514,10 +1506,6 @@ struct WorkspaceWebPaneView: View {
                                 Label("Open in Default Browser", systemImage: "safari")
                             }
                         }
-                        WebPaneBrowserCookieMenuSection(
-                            session: session,
-                            alertMessage: $cookieImportAlertMessage
-                        )
                     } label: {
                         Label("Web Pane Actions", systemImage: "ellipsis.circle")
                     }
@@ -1681,14 +1669,6 @@ struct WorkspaceWebPaneView: View {
         #if targetEnvironment(macCatalyst)
         .onDisappear {
             session.clearLinkHover()
-        }
-        .alert("Browser Cookies", isPresented: Binding(
-            get: { cookieImportAlertMessage != nil },
-            set: { if !$0 { cookieImportAlertMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(cookieImportAlertMessage ?? "")
         }
         #endif
     }

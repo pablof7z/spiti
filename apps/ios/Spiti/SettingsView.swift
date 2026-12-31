@@ -15,7 +15,6 @@ enum SettingsDestination: Hashable {
     case quickCapture // iOS only
     case groups
     case storage // Mac Catalyst only
-    case browser // Mac Catalyst only
     case nostr
     case plugin(String)
 
@@ -25,7 +24,7 @@ enum SettingsDestination: Hashable {
             return .workspace
         case .plugin(let id):
             return .workspacePlugin(id)
-        case .profile, .editor, .quickCapture, .storage, .browser, .nostr:
+        case .profile, .editor, .quickCapture, .storage, .nostr:
             return .app
         }
     }
@@ -136,17 +135,6 @@ enum SettingsCatalog {
                         systemImage: "folder.fill",
                         color: .orange,
                         title: "Storage"
-                    )
-                )
-            )
-            generalRows.append(
-                SettingsRowDescriptor(
-                    destination: .browser,
-                    accessibilityIdentifier: "settings-browser-row",
-                    presentation: .icon(
-                        systemImage: "globe",
-                        color: .blue,
-                        title: "Browser"
                     )
                 )
             )
@@ -499,12 +487,6 @@ struct SettingsView: View {
             } else {
                 EmptyView()
             }
-            #else
-            EmptyView()
-            #endif
-        case .browser:
-            #if targetEnvironment(macCatalyst)
-            BrowserSettingsView()
             #else
             EmptyView()
             #endif
