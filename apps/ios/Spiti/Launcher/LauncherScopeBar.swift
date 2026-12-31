@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiMarkdown
 import SpitiCore
 
 /// Lightweight Row 1 path-scope breadcrumb slot rendered inside `LauncherContextHeaderBar`.

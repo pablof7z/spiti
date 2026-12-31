@@ -1,4 +1,5 @@
 import Combine
+@testable import SpitiMarkdown
 @testable import SpitiDesignSystem
 import Foundation
 import XCTest

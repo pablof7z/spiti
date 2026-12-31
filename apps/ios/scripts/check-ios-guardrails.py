@@ -1235,7 +1235,7 @@ def check_no_scrollview_scaleeffect_zoom(root: pathlib.Path) -> list[str]:
                     errors.append(
                         f"{rel}:{lineno}: [no-scrollview-scaleeffect-zoom] "
                         "Do not build zoomable viewers with SwiftUI .scaleEffect(...) inside a ScrollView; "
-                        "use MermaidViewportCamera (apps/ios/Spiti/Editor/MermaidFlowchart.swift) or UIScrollView "
+                        "use MermaidViewportCamera (apps/ios/SpitiKit/Sources/SpitiMarkdown/Mermaid/MermaidFlowchart.swift) or UIScrollView "
                         "(apps/ios/Spiti/Editor/PhotoViews.swift) inside .fullScreenCover."
                     )
     return errors
@@ -1627,12 +1627,11 @@ SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/Spiti/Launcher/LauncherView.swift": 2614,
     "apps/ios/Spiti/Editor/SegmentedLinkListSection.swift": 1993,
     "apps/ios/Spiti/Launcher/LauncherModel.swift": 1980,
-    "apps/ios/Spiti/Editor/MarkdownProseParser.swift": 1781,
+    "apps/ios/SpitiKit/Sources/SpitiMarkdown/Prose/MarkdownProseParser.swift": 1781,
     "apps/ios/Spiti/App/SpitiApp.swift": 1737,
     "apps/ios/Spiti/Features/ViewDetailView.swift": 1643,
     "apps/ios/Spiti/Store/WorkspacePool.swift": 1620,
     "apps/ios/Spiti/Features/TodosView.swift": 1485,
-    "apps/ios/Spiti/Editor/MermaidFlowchart.swift": 1436,
     "apps/ios/SpitiKit/Sources/SpitiCore/Settings/LayeredSettings.swift": 1424,
     "apps/ios/Spiti/Shell/WorkspaceSidebarTree.swift": 1408,
     "apps/ios/Spiti/Editor/SegmentedDocumentCodec.swift": 1319,
@@ -2042,7 +2041,7 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/Launcher/LauncherView.swift": 1,
     "apps/ios/Spiti/Store/LiveCollaboration.swift": 1,
     "apps/ios/Spiti/Shell/MacTabMountingSupport.swift": 1,
-    "apps/ios/Spiti/Editor/MarkdownProseParser.swift": 1,
+    "apps/ios/SpitiKit/Sources/SpitiMarkdown/Prose/MarkdownProseParser.swift": 1,
     "apps/ios/Spiti/Editor/NoteChangesView.swift": 1,
     "apps/ios/SpitiKit/Sources/SpitiCore/Models/NoteDocument.swift": 1,
     "apps/ios/SpitiKit/Sources/SpitiCore/Models/NoteSummary.swift": 1,

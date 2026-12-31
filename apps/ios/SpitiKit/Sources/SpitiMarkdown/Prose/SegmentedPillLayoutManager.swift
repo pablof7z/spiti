@@ -2,29 +2,55 @@ import UIKit
 import SpitiDesignSystem
 import SpitiCore
 
-extension NSAttributedString.Key {
+public extension NSAttributedString.Key {
     static let segmentedPillColor = NSAttributedString.Key("SpitiSegmentedPillColor")
 }
 
-enum SideTableDecorationStyle: Equatable {
+public enum SideTableDecorationStyle: Equatable {
     case highlight(UIColor)
     case caretMarker(UIColor)
 }
 
-struct SideTableDecoration: Equatable {
-    let id: String
-    let pluginID: String
-    var displayRange: NSRange
-    let style: SideTableDecorationStyle
+public struct SideTableDecoration: Equatable {
+    public let id: String
+    public let pluginID: String
+    public var displayRange: NSRange
+    public let style: SideTableDecorationStyle
+
+    public init(
+        id: String,
+        pluginID: String,
+        displayRange: NSRange,
+        style: SideTableDecorationStyle
+    ) {
+        self.id = id
+        self.pluginID = pluginID
+        self.displayRange = displayRange
+        self.style = style
+    }
 }
 
-final class SegmentedPillLayoutManager: NSLayoutManager {
-    struct PillFragmentGeometry {
-        let rect: CGRect
-        let cornerRadius: CGFloat
-        let isFirstFragment: Bool
-        let isLastFragment: Bool
-        let metrics: InlinePillMetrics
+public final class SegmentedPillLayoutManager: NSLayoutManager {
+    public struct PillFragmentGeometry {
+        public let rect: CGRect
+        public let cornerRadius: CGFloat
+        public let isFirstFragment: Bool
+        public let isLastFragment: Bool
+        public let metrics: InlinePillMetrics
+
+        public init(
+            rect: CGRect,
+            cornerRadius: CGFloat,
+            isFirstFragment: Bool,
+            isLastFragment: Bool,
+            metrics: InlinePillMetrics
+        ) {
+            self.rect = rect
+            self.cornerRadius = cornerRadius
+            self.isFirstFragment = isFirstFragment
+            self.isLastFragment = isLastFragment
+            self.metrics = metrics
+        }
     }
 
     private struct CachedPill {
@@ -41,7 +67,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         let isHovered: Bool
     }
 
-    weak var ownerTextView: UITextView?
+    public weak var ownerTextView: UITextView?
     private(set) var sideTableDecorations: [SideTableDecoration] = []
     private var _hoveredPillRange: NSRange?
     private var cachedCodeBlocks: [(info: CodeBlockSurfaceInfo, range: NSRange)] = []
@@ -51,7 +77,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
     private var backgroundCacheDirty = true
     private var cachedStorageID: ObjectIdentifier?
 
-    var hoveredPillRange: NSRange? {
+    public var hoveredPillRange: NSRange? {
         get { _hoveredPillRange }
         set {
             guard _hoveredPillRange != newValue else { return }
@@ -68,7 +94,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         }
     }
 
-    override func processEditing(
+    public override func processEditing(
         for textStorage: NSTextStorage,
         edited editMask: NSTextStorage.EditActions,
         range newCharRange: NSRange,
@@ -259,7 +285,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         return start..<end
     }
 
-    func fullPillCharacterRange(containing charIndex: Int) -> NSRange? {
+    public func fullPillCharacterRange(containing charIndex: Int) -> NSRange? {
         guard let storage = textStorage,
               charIndex >= 0,
               charIndex < storage.length else { return nil }
@@ -275,7 +301,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         return effective
     }
 
-    func pillFragments(
+    public func pillFragments(
         forFullCharacterRange fullRange: NSRange,
         at origin: CGPoint = .zero
     ) -> [PillFragmentGeometry] {
@@ -367,7 +393,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         }
     }
 
-    var concealedCharacters: [NSRange] = [] {
+    public var concealedCharacters: [NSRange] = [] {
         didSet {
             guard oldValue != concealedCharacters, let storage = textStorage else { return }
             for range in oldValue + concealedCharacters {
@@ -377,7 +403,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         }
     }
 
-    override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
+    public override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
         guard !concealedCharacters.isEmpty, let storage = textStorage else {
             super.drawGlyphs(forGlyphRange: glyphs, at: origin)
             return
@@ -398,7 +424,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         }
     }
 
-    func setSideTableDecorations(_ next: [SideTableDecoration]) {
+    public func setSideTableDecorations(_ next: [SideTableDecoration]) {
         let sorted = next.sorted { lhs, rhs in
             if lhs.displayRange.location != rhs.displayRange.location {
                 return lhs.displayRange.location < rhs.displayRange.location
@@ -426,7 +452,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         invalidateDisplay(forCharacterRange: NSRange(location: clampedStart, length: clampedEnd - clampedStart))
     }
 
-    func shiftSideTableDecorations(afterDisplayRange displayRange: NSRange, delta: Int) {
+    public func shiftSideTableDecorations(afterDisplayRange displayRange: NSRange, delta: Int) {
         guard delta != 0, !sideTableDecorations.isEmpty else { return }
         let editStart = displayRange.location
         let editEnd = NSMaxRange(displayRange)
@@ -445,7 +471,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         }
     }
 
-    func hitTestSideTableDecoration(
+    public func hitTestSideTableDecoration(
         at charIndex: Int,
         point: CGPoint,
         in textContainer: NSTextContainer
@@ -485,7 +511,7 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
         return nil
     }
 
-    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+    public override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
         guard let storage = textStorage, storage.length > 0 else {
             super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
             return

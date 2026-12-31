@@ -1,4 +1,5 @@
 import Contacts
+import SpitiDesignSystem
 import ContactsUI
 import SwiftUI
 import UIKit

@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiMarkdown
 import UIKit
 import SpitiCore
 

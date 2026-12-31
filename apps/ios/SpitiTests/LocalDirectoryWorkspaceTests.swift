@@ -1,4 +1,5 @@
 import Foundation
+@testable import SpitiMarkdown
 @testable import SpitiDesignSystem
 import NotesPeer
 import SpitiExtensionPoints

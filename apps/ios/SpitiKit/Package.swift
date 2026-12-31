@@ -10,9 +10,12 @@ let package = Package(
     products: [
         .library(name: "SpitiCore", targets: ["SpitiCore"]),
         .library(name: "SpitiDesignSystem", targets: ["SpitiDesignSystem"]),
+        .library(name: "SpitiMarkdown", targets: ["SpitiMarkdown"]),
         .library(name: "SpitiMacHost", targets: ["SpitiMacHost"]),
     ],
     dependencies: [
+        .package(url: "https://github.com/swiftlang/swift-markdown.git", from: "0.7.3"),
+        .package(url: "https://github.com/swiftlang/swift-cmark.git", from: "0.7.0"),
         .package(path: "../../../build/notes-peer/NotesPeer"),
         .package(path: "../SpitiCaptureKit"),
         .package(path: "../SpitiExtensionPoints"),
@@ -34,6 +37,17 @@ let package = Package(
                 .product(name: "SpitiExtensionPoints", package: "SpitiExtensionPoints"),
             ],
             path: "Sources/SpitiDesignSystem"
+        ),
+        .target(
+            name: "SpitiMarkdown",
+            dependencies: [
+                "SpitiCore",
+                "SpitiDesignSystem",
+                .product(name: "Markdown", package: "swift-markdown"),
+                .product(name: "cmark-gfm", package: "swift-cmark"),
+                .product(name: "SpitiExtensionPoints", package: "SpitiExtensionPoints"),
+            ],
+            path: "Sources/SpitiMarkdown"
         ),
         .target(
             name: "SpitiMacHost",

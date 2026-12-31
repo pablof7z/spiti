@@ -1,3 +1,4 @@
+import SpitiMarkdown
 #if targetEnvironment(macCatalyst)
 import SpitiExtensionPoints
 import SwiftUI

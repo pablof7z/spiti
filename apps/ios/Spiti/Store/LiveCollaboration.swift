@@ -1,4 +1,5 @@
 import Foundation
+import SpitiMarkdown
 import SpitiDesignSystem
 import NotesPeer
 import UIKit

@@ -1,4 +1,5 @@
 import SpitiExtensionPoints
+@testable import SpitiMarkdown
 @testable import SpitiDesignSystem
 import SwiftUI
 import XCTest

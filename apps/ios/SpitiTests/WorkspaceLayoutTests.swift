@@ -1,4 +1,5 @@
 import XCTest
+@testable import SpitiMarkdown
 @testable import SpitiDesignSystem
 @testable import Spiti
 @testable import SpitiCore

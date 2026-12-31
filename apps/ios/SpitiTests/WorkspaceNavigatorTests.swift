@@ -1,4 +1,5 @@
 import CoreGraphics
+@testable import SpitiMarkdown
 @testable import SpitiDesignSystem
 import Foundation
 import SpitiExtensionPoints

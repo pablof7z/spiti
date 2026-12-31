@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiMarkdown
 import UIKit
 
 /// Single source of truth for editor formatting toolbar labels, symbols, and active states

@@ -1,4 +1,5 @@
 import SwiftUI
+@testable import SpitiMarkdown
 @testable import SpitiDesignSystem
 import XCTest
 @testable import Spiti

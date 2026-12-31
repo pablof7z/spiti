@@ -60,6 +60,8 @@ targets:
       - package: SpitiKit
         product: SpitiDesignSystem
       - package: SpitiKit
+        product: SpitiMarkdown
+      - package: SpitiKit
         product: SpitiMacHost
         platformFilter: macOS
       - package: SpitiCaptureKit
@@ -205,6 +207,8 @@ targets:
         product: SpitiCore
       - package: SpitiKit
         product: SpitiDesignSystem
+      - package: SpitiKit
+        product: SpitiMarkdown
       - package: SpitiKit
         product: SpitiMacHost
         platformFilter: macOS

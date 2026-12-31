@@ -353,6 +353,11 @@ struct SpitiApp: App {
 
     init() {
         TzamiProbe.shared.installIfEnabled()
+        #if targetEnvironment(macCatalyst)
+        MacLinkHoverCursor.cursorHandler = { kind in
+            SpitiMacBridgeLoader.shared.setCursorKind(kind)
+        }
+        #endif
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         SpitiAppPreferences.reviewPreferencesProvider = { SpitiReviewFixtures.reviewPreferences() }
         #endif

@@ -1,4 +1,5 @@
 import Combine
+import SpitiMarkdown
 import SpitiDesignSystem
 import Foundation
 import NotesPeer

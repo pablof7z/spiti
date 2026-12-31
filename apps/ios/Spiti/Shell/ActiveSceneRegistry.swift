@@ -1,4 +1,5 @@
 import Foundation
+import SpitiMarkdown
 import SpitiCore
 #if canImport(UIKit)
 import UIKit

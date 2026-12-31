@@ -1,5 +1,6 @@
 import SpitiExtensionPoints
 import SwiftUI
+import SpitiDesignSystem
 import UIKit
 import SpitiCore
 

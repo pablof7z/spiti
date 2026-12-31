@@ -5,21 +5,21 @@ import SpitiCore
 
 /// Native ` ```mermaid ` flowchart widget that renders flowcharts via SwiftUI `Canvas`
 /// with a full-window interactive lightbox and a live-preview source editor sheet.
-struct SegmentedMermaidSection: View {
-    let rawCode: String
-    let appearance: AppearanceSettings
-    let allowsEditing: Bool
-    @Binding var isEditingSheetPresented: Bool
+public struct SegmentedMermaidSection: View {
+    public let rawCode: String
+    public let appearance: AppearanceSettings
+    public let allowsEditing: Bool
+    @Binding public var isEditingSheetPresented: Bool
 
-    let onUpdateRawCode: (String) -> Void
-    let onExpand: () -> Void
-    var onDelete: (() -> Void)? = nil
+    public let onUpdateRawCode: (String) -> Void
+    public let onExpand: () -> Void
+    public var onDelete: (() -> Void)? = nil
 
     private var parsedSpec: MermaidFlowchartSpec? {
         MermaidFlowchartParser.parse(rawCode)
     }
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             if let spec = parsedSpec {
                 let layout = MermaidFlowchartLayout.compute(for: spec)
@@ -82,6 +82,24 @@ struct SegmentedMermaidSection: View {
                 onSave: onUpdateRawCode
             )
         }
+    }
+
+    public init(
+        rawCode: String,
+        appearance: AppearanceSettings,
+        allowsEditing: Bool,
+        isEditingSheetPresented: Binding<Bool>,
+        onUpdateRawCode: @escaping (String) -> Void,
+        onExpand: @escaping () -> Void,
+        onDelete: (() -> Void)? = nil
+    ) {
+        self.rawCode = rawCode
+        self.appearance = appearance
+        self.allowsEditing = allowsEditing
+        self._isEditingSheetPresented = isEditingSheetPresented
+        self.onUpdateRawCode = onUpdateRawCode
+        self.onExpand = onExpand
+        self.onDelete = onDelete
     }
 }
 
@@ -149,14 +167,14 @@ private struct MermaidDiagramCard: View {
 
 // MARK: - Native Canvas Renderer
 
-struct MermaidFlowchartCanvasView: View, Animatable {
-    let layout: MermaidFlowchartLayout
-    var camera: MermaidViewportCamera = .identity
-    var focusedNodeID: String? = nil
+public struct MermaidFlowchartCanvasView: View, Animatable {
+    public let layout: MermaidFlowchartLayout
+    public var camera: MermaidViewportCamera = .identity
+    public var focusedNodeID: String? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
-    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
+    public var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
         get {
             AnimatablePair(
                 AnimatablePair(camera.translation.x, camera.translation.y),
@@ -169,7 +187,7 @@ struct MermaidFlowchartCanvasView: View, Animatable {
         }
     }
 
-    var body: some View {
+    public var body: some View {
         let palette = DiagramPalette(colorScheme: colorScheme)
         let neighborhood = focusedNodeID.map { layout.closedNeighborhood(of: $0) }
         let scale = max(0.05, camera.scale)
@@ -543,11 +561,11 @@ struct MermaidFlowchartCanvasView: View, Animatable {
 
 // MARK: - Full-Window Interactive Lightbox
 
-struct MermaidLightboxView: View {
-    let layout: MermaidFlowchartLayout
-    let spec: MermaidFlowchartSpec
-    let allowsEditing: Bool
-    let onRequestEdit: (() -> Void)?
+public struct MermaidLightboxView: View {
+    public let layout: MermaidFlowchartLayout
+    public let spec: MermaidFlowchartSpec
+    public let allowsEditing: Bool
+    public let onRequestEdit: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -564,7 +582,7 @@ struct MermaidLightboxView: View {
         CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
     }
 
-    var body: some View {
+    public var body: some View {
         ZStack(alignment: .top) {
             Color(.systemBackground)
                 .ignoresSafeArea()
@@ -727,6 +745,18 @@ struct MermaidLightboxView: View {
         withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.0)) {
             camera = target
         }
+    }
+
+    public init(
+        layout: MermaidFlowchartLayout,
+        spec: MermaidFlowchartSpec,
+        allowsEditing: Bool,
+        onRequestEdit: (() -> Void)?
+    ) {
+        self.layout = layout
+        self.spec = spec
+        self.allowsEditing = allowsEditing
+        self.onRequestEdit = onRequestEdit
     }
 }
 
@@ -934,20 +964,20 @@ private final class MermaidViewportGestureView: UIView, UIGestureRecognizerDeleg
 
 // MARK: - Live-Preview Source Editor Sheet
 
-struct MermaidBlockEditorSheet: View {
-    let initialRawCode: String
-    let onSave: (String) -> Void
+public struct MermaidBlockEditorSheet: View {
+    public let initialRawCode: String
+    public let onSave: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var draftCode: String
 
-    init(initialRawCode: String, onSave: @escaping (String) -> Void) {
+    public init(initialRawCode: String, onSave: @escaping (String) -> Void) {
         self.initialRawCode = initialRawCode
         self.onSave = onSave
         _draftCode = State(initialValue: initialRawCode)
     }
 
-    var body: some View {
+    public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let spec = MermaidFlowchartParser.parse(draftCode) {

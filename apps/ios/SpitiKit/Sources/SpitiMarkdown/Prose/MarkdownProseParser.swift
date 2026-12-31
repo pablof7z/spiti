@@ -7,17 +7,23 @@ import SpitiCore
 
 // MARK: - Inline Traits
 
-struct MarkdownInlineTraits: OptionSet, Equatable, Hashable {
-    let rawValue: Int
+public struct MarkdownInlineTraits: OptionSet, Equatable, Hashable {
+    public let rawValue: Int
 
-    static let bold = MarkdownInlineTraits(rawValue: 1 << 0)
-    static let italic = MarkdownInlineTraits(rawValue: 1 << 1)
-    static let strikethrough = MarkdownInlineTraits(rawValue: 1 << 2)
+    public static let bold = MarkdownInlineTraits(rawValue: 1 << 0)
+    public static let italic = MarkdownInlineTraits(rawValue: 1 << 1)
+    public static let strikethrough = MarkdownInlineTraits(rawValue: 1 << 2)
+
+    public init(
+        rawValue: Int
+    ) {
+        self.rawValue = rawValue
+    }
 }
 
 // MARK: - Inline AST Model (used by table cells)
 
-enum MarkdownInlineNode: Equatable {
+public enum MarkdownInlineNode: Equatable {
     case text(String, traits: MarkdownInlineTraits)
     case code(String)
     case link(target: String, label: String, explicitAlias: String?, usesWikilink: Bool, traits: MarkdownInlineTraits)
@@ -66,7 +72,7 @@ fileprivate func intersectsAnySortedRange(_ sorted: [NSRange], range: NSRange) -
 
 // MARK: - Markdown Prose Parser (swift-markdown / cmark-gfm)
 
-enum MarkdownProseParser {
+public enum MarkdownProseParser {
     private static let linkDetector: NSDataDetector? = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue
     )
@@ -75,7 +81,7 @@ enum MarkdownProseParser {
         pattern: #"SPITIWIKILINK(\d+)END"#
     )
 
-    static func parseInlineNodes(_ markdown: String, roster: HouseholdRoster? = nil) -> [MarkdownInlineNode] {
+    public static func parseInlineNodes(_ markdown: String, roster: HouseholdRoster? = nil) -> [MarkdownInlineNode] {
         guard !markdown.isEmpty else { return [] }
 
         let prepared = prepare(escapeLeadingBlockMarker(in: markdown))
@@ -307,7 +313,7 @@ enum MarkdownProseParser {
 
     // MARK: - Wikilink Masking Outside Code Spans & Fences
 
-    static func prepare(_ source: String) -> PreparedMarkdown {
+    public static func prepare(_ source: String) -> PreparedMarkdown {
         let sourceNS = source as NSString
         let sourceRange = NSRange(location: 0, length: sourceNS.length)
         let wikiMatches: [NSTextCheckingResult] = source.contains("[[")
@@ -510,7 +516,7 @@ enum MarkdownProseParser {
     /// Lightweight single-pass UTF-16 scanner for literal code blocks (fenced and indented),
     /// CommonMark inline code spans (including multi-line spans within a paragraph), and HTML comments.
     /// Returns sorted, non-overlapping UTF-16 `NSRange`s without running `cmark-gfm` a second time.
-    static func scanLiteralCodeRanges(in source: String) -> [NSRange] {
+    public static func scanLiteralCodeRanges(in source: String) -> [NSRange] {
         let units = Array(source.utf16)
         let n = units.count
         guard n > 0 else { return [] }
@@ -867,7 +873,7 @@ enum MarkdownProseParser {
         return mutable as String
     }
 
-    static func collectExcludedHashtagRanges(
+    public static func collectExcludedHashtagRanges(
         in document: Document,
         mapper: UTF8ToUTF16SourceMapper
     ) -> [NSRange] {
@@ -907,7 +913,7 @@ enum MarkdownProseParser {
 
 // MARK: - Editable Prose Projection
 
-extension NSAttributedString.Key {
+public extension NSAttributedString.Key {
     static let codeBlockSurface = NSAttributedString.Key("SpitiCodeBlockSurface")
     static let blockquoteBar = NSAttributedString.Key("SpitiBlockquoteBar")
     static let thematicBreakRule = NSAttributedString.Key("SpitiThematicBreakRule")
@@ -916,14 +922,14 @@ extension NSAttributedString.Key {
 /// `NSObject`-backed metadata attached to visible fenced code block ranges so
 /// `SegmentedProseTextView.Coordinator.attributesEqual` accurately skips unchanged blocks
 /// during `patchTextStorage` and `SegmentedPillLayoutManager` draws one continuous surface.
-final class CodeBlockSurfaceInfo: NSObject {
-    let blockID: Int
-    let language: String?
-    let showsBadge: Bool
-    let hasLeadingProse: Bool
-    let hasTrailingProse: Bool
+public final class CodeBlockSurfaceInfo: NSObject {
+    public let blockID: Int
+    public let language: String?
+    public let showsBadge: Bool
+    public let hasLeadingProse: Bool
+    public let hasTrailingProse: Bool
 
-    init(
+    public init(
         blockID: Int,
         language: String?,
         showsBadge: Bool,
@@ -938,7 +944,7 @@ final class CodeBlockSurfaceInfo: NSObject {
         super.init()
     }
 
-    override func isEqual(_ object: Any?) -> Bool {
+    public override func isEqual(_ object: Any?) -> Bool {
         guard let other = object as? CodeBlockSurfaceInfo else { return false }
         return blockID == other.blockID
             && language == other.language
@@ -947,7 +953,7 @@ final class CodeBlockSurfaceInfo: NSObject {
             && hasTrailingProse == other.hasTrailingProse
     }
 
-    override var hash: Int {
+    public override var hash: Int {
         var hasher = Hasher()
         hasher.combine(blockID)
         hasher.combine(language)
@@ -958,7 +964,7 @@ final class CodeBlockSurfaceInfo: NSObject {
     }
 }
 
-enum MarkdownProseStyler {
+public enum MarkdownProseStyler {
     private struct FontPaletteKey: Hashable {
         let appearance: AppearanceSettings
         let preferredBodyPointSize: CGFloat
@@ -1121,24 +1127,60 @@ enum MarkdownProseStyler {
         return p.copy() as! NSParagraphStyle
     }()
 
-    struct StyledLinkRange {
-        let range: NSRange
-        let sourceRange: NSRange
-        let label: String
-        let target: String
-        let usesWikilink: Bool
-        let leadingAttachmentCount: Int
+    public struct StyledLinkRange {
+        public let range: NSRange
+        public let sourceRange: NSRange
+        public let label: String
+        public let target: String
+        public let usesWikilink: Bool
+        public let leadingAttachmentCount: Int
+
+        public init(
+            range: NSRange,
+            sourceRange: NSRange,
+            label: String,
+            target: String,
+            usesWikilink: Bool,
+            leadingAttachmentCount: Int
+        ) {
+            self.range = range
+            self.sourceRange = sourceRange
+            self.label = label
+            self.target = target
+            self.usesWikilink = usesWikilink
+            self.leadingAttachmentCount = leadingAttachmentCount
+        }
     }
 
-    struct StyledResult {
-        let attributedText: NSAttributedString
-        let projection: MarkdownEditingProjection
-        let links: [StyledLinkRange]
-        let hashtags: [(range: NSRange, tag: String)]
-        let mentions: [NSRange]
-        let headingSourceRanges: [(range: NSRange, level: Int, delimiters: [NSRange])]
-        let strongDelimiters: [MarkdownEditingProjection.Delimiters]
-        let fencedCodeBlocks: [MarkdownBlocks.FencedCodeBlockDescriptor]
+    public struct StyledResult {
+        public let attributedText: NSAttributedString
+        public let projection: MarkdownEditingProjection
+        public let links: [StyledLinkRange]
+        public let hashtags: [(range: NSRange, tag: String)]
+        public let mentions: [NSRange]
+        public let headingSourceRanges: [(range: NSRange, level: Int, delimiters: [NSRange])]
+        public let strongDelimiters: [MarkdownEditingProjection.Delimiters]
+        public let fencedCodeBlocks: [MarkdownBlocks.FencedCodeBlockDescriptor]
+
+        public init(
+            attributedText: NSAttributedString,
+            projection: MarkdownEditingProjection,
+            links: [StyledLinkRange],
+            hashtags: [(range: NSRange, tag: String)],
+            mentions: [NSRange],
+            headingSourceRanges: [(range: NSRange, level: Int, delimiters: [NSRange])],
+            strongDelimiters: [MarkdownEditingProjection.Delimiters],
+            fencedCodeBlocks: [MarkdownBlocks.FencedCodeBlockDescriptor]
+        ) {
+            self.attributedText = attributedText
+            self.projection = projection
+            self.links = links
+            self.hashtags = hashtags
+            self.mentions = mentions
+            self.headingSourceRanges = headingSourceRanges
+            self.strongDelimiters = strongDelimiters
+            self.fencedCodeBlocks = fencedCodeBlocks
+        }
     }
 
     private static let codeBodyParagraphStyle: NSParagraphStyle = {
@@ -1170,13 +1212,13 @@ enum MarkdownProseStyler {
         return p.copy() as! NSParagraphStyle
     }
 
-    static func badgeWidth(for language: String) -> CGFloat {
+    public static func badgeWidth(for language: String) -> CGFloat {
         let font = UIFont.monospacedSystemFont(ofSize: 11, weight: .medium)
         let size = (language as NSString).size(withAttributes: [.font: font])
         return ceil(size.width) + 12
     }
 
-    static func style(
+    public static func style(
         markdown: String,
         accentColor: UIColor,
         appearance: AppearanceSettings = .default,

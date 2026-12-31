@@ -4,20 +4,30 @@ import Foundation
 import Markdown
 import SpitiCore
 
-enum SegmentedHeadingLevel: Equatable {
+public enum SegmentedHeadingLevel: Equatable {
     case body
     case h1
     case h2
     case h3
 }
 
-struct SegmentedProseActiveState: Equatable {
-    var heading: SegmentedHeadingLevel = .body
-    var isBullet: Bool = false
-    var hasSelection: Bool = false
+public struct SegmentedProseActiveState: Equatable {
+    public var heading: SegmentedHeadingLevel = .body
+    public var isBullet: Bool = false
+    public var hasSelection: Bool = false
+
+    public init(
+        heading: SegmentedHeadingLevel = .body,
+        isBullet: Bool = false,
+        hasSelection: Bool = false
+    ) {
+        self.heading = heading
+        self.isBullet = isBullet
+        self.hasSelection = hasSelection
+    }
 }
 
-enum SegmentedProseAction: Equatable {
+public enum SegmentedProseAction: Equatable {
     case none
     case setHeading(SegmentedHeadingLevel)
     case toggleBold
@@ -28,7 +38,7 @@ enum SegmentedProseAction: Equatable {
 
 // MARK: - UTF-8 Byte Column to UTF-16 NSRange Mapper
 
-struct UTF8ToUTF16SourceMapper {
+public struct UTF8ToUTF16SourceMapper {
     private struct LineMeta {
         let utf16Start: Int
         let lineLength: Int
@@ -37,9 +47,9 @@ struct UTF8ToUTF16SourceMapper {
     }
 
     private let lines: [LineMeta]
-    let totalUTF16Length: Int
+    public let totalUTF16Length: Int
 
-    init(source: String) {
+    public init(source: String) {
         let utf16Count = source.utf16.count
         self.totalUTF16Length = utf16Count
         var result: [LineMeta] = []
@@ -100,7 +110,7 @@ struct UTF8ToUTF16SourceMapper {
         self.lines = result
     }
 
-    func utf16Offset(for location: SourceLocation) -> Int {
+    public func utf16Offset(for location: SourceLocation) -> Int {
         let lineIdx = location.line - 1
         guard lineIdx >= 0 else { return 0 }
         guard lineIdx < lines.count else { return totalUTF16Length }
@@ -115,7 +125,7 @@ struct UTF8ToUTF16SourceMapper {
         }
     }
 
-    func nsRange(for range: SourceRange) -> NSRange {
+    public func nsRange(for range: SourceRange) -> NSRange {
         let start = utf16Offset(for: range.lowerBound)
         let end = max(start, utf16Offset(for: range.upperBound))
         return NSRange(location: start, length: end - start)
@@ -124,17 +134,37 @@ struct UTF8ToUTF16SourceMapper {
 
 // MARK: - Code-Aware Wikilink Masking & Source Mapping
 
-struct MaskedWikilink {
-    let target: String
-    let explicitAlias: String?
-    let fallbackLabel: String
-    let originalRange: NSRange
+public struct MaskedWikilink {
+    public let target: String
+    public let explicitAlias: String?
+    public let fallbackLabel: String
+    public let originalRange: NSRange
+
+    public init(
+        target: String,
+        explicitAlias: String?,
+        fallbackLabel: String,
+        originalRange: NSRange
+    ) {
+        self.target = target
+        self.explicitAlias = explicitAlias
+        self.fallbackLabel = fallbackLabel
+        self.originalRange = originalRange
+    }
 }
 
-struct ParserInput {
-    struct Replacement {
-        let range: NSRange
-        let text: String
+public struct ParserInput {
+    public struct Replacement {
+        public let range: NSRange
+        public let text: String
+
+        public init(
+            range: NSRange,
+            text: String
+        ) {
+            self.range = range
+            self.text = text
+        }
     }
 
     private struct Entry {
@@ -145,10 +175,10 @@ struct ParserInput {
         let deltaAfter: Int
     }
 
-    let text: String
+    public let text: String
     private let entries: [Entry]
 
-    init(_ source: String, replacements: [Replacement] = []) {
+    public init(_ source: String, replacements: [Replacement] = []) {
         let sorted = replacements.sorted { $0.range.location < $1.range.location }
         if sorted.isEmpty {
             self.text = source
@@ -181,9 +211,9 @@ struct ParserInput {
         }
     }
 
-    var hasReplacements: Bool { !entries.isEmpty }
+    public var hasReplacements: Bool { !entries.isEmpty }
 
-    func forward(_ range: NSRange) -> NSRange {
+    public func forward(_ range: NSRange) -> NSRange {
         guard !entries.isEmpty else { return range }
         var lo = 0
         var hi = entries.count
@@ -199,7 +229,7 @@ struct ParserInput {
         return NSRange(location: range.location + delta, length: range.length)
     }
 
-    func restore(_ range: NSRange) -> NSRange? {
+    public func restore(_ range: NSRange) -> NSRange? {
         guard !entries.isEmpty else { return range }
         func offset(_ parsedOffset: Int) -> Int? {
             var lo = 0
@@ -227,15 +257,15 @@ struct ParserInput {
     }
 }
 
-struct PreparedMarkdown {
-    let document: Document
-    let parsedSource: String
-    let mapper: UTF8ToUTF16SourceMapper
-    let linksByToken: [String: MaskedWikilink]
+public struct PreparedMarkdown {
+    public let document: Document
+    public let parsedSource: String
+    public let mapper: UTF8ToUTF16SourceMapper
+    public let linksByToken: [String: MaskedWikilink]
     private let wikiInput: ParserInput
     private let normalizedInput: ParserInput
 
-    init(
+    public init(
         wikiInput: ParserInput,
         normalizedInput: ParserInput,
         linksByToken: [String: MaskedWikilink]
@@ -248,25 +278,25 @@ struct PreparedMarkdown {
         self.document = Document(parsing: normalizedInput.text, options: [.disableSmartOpts])
     }
 
-    func originalRange(_ range: NSRange) -> NSRange? {
+    public func originalRange(_ range: NSRange) -> NSRange? {
         normalizedInput.restore(range).flatMap(wikiInput.restore)
     }
 
-    func originalRange(_ range: SourceRange?) -> NSRange? {
+    public func originalRange(_ range: SourceRange?) -> NSRange? {
         range.flatMap { originalRange(mapper.nsRange(for: $0)) }
     }
 }
 
 /// One CommonMark link reference definition extracted directly from `cmark_gfm`'s `refmap`.
-struct CommonMarkReferenceDefinition: Equatable, Hashable {
+public struct CommonMarkReferenceDefinition: Equatable, Hashable {
     /// Byte-exact normalized UTF-8 key matching `cmark_gfm`'s `refmap`
     /// (avoids Swift `String` NFC/NFD canonical equivalence folding).
-    let labelKey: Data
-    let label: String
-    let url: String
-    let title: String
+    public let labelKey: Data
+    public let label: String
+    public let url: String
+    public let title: String
 
-    init(label: String, url: String, title: String, labelKey: Data? = nil) {
+    public init(label: String, url: String, title: String, labelKey: Data? = nil) {
         self.label = label
         self.labelKey = labelKey ?? Data(label.utf8)
         self.url = url
@@ -276,7 +306,7 @@ struct CommonMarkReferenceDefinition: Equatable, Hashable {
     /// Formats this already-normalized/decoded `cmark_reference` entry so re-ingesting it
     /// through `cmark_gfm` reproduces the exact same normalized label, URL, and title without
     /// mangling escaped brackets or double-decoding HTML entities.
-    func formattedForCmark() -> String {
+    public func formattedForCmark() -> String {
         let safeURL = url
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "&", with: "&amp;")
@@ -296,24 +326,40 @@ struct CommonMarkReferenceDefinition: Equatable, Hashable {
 }
 
 /// First-definition-wins entry in a prose block's shared reference table.
-struct ResolvedProseReference: Equatable, Hashable {
-    let sliceIndex: Int
-    let definition: CommonMarkReferenceDefinition
+public struct ResolvedProseReference: Equatable, Hashable {
+    public let sliceIndex: Int
+    public let definition: CommonMarkReferenceDefinition
+
+    public init(
+        sliceIndex: Int,
+        definition: CommonMarkReferenceDefinition
+    ) {
+        self.sliceIndex = sliceIndex
+        self.definition = definition
+    }
 }
 
 /// Shared O(D) reference-definition context for rendering one slice of a split `.prose` block.
 /// All slices share the same `resolvedReferences` dictionary via Swift CoW (zero O(S²) string
 /// concatenation); `MarkdownProseStyler` injects only the definitions actually referenced by
 /// the current slice, preserving exact CommonMark first-definition-wins precedence.
-struct MarkdownProseSliceContext: Equatable {
-    let sliceIndex: Int
-    let resolvedReferences: [Data: ResolvedProseReference]
+public struct MarkdownProseSliceContext: Equatable {
+    public let sliceIndex: Int
+    public let resolvedReferences: [Data: ResolvedProseReference]
+
+    public init(
+        sliceIndex: Int,
+        resolvedReferences: [Data: ResolvedProseReference]
+    ) {
+        self.sliceIndex = sliceIndex
+        self.resolvedReferences = resolvedReferences
+    }
 }
 
 /// Single CommonMark AST source of truth for top-level prose block boundaries,
 /// shared by `MarkdownProseParser` and `ProseParagraphSplitter`.
-enum MarkdownProseBlockBoundaries {
-    static func topLevelBlockRanges(in source: String) -> [NSRange] {
+public enum MarkdownProseBlockBoundaries {
+    public static func topLevelBlockRanges(in source: String) -> [NSRange] {
         guard !source.isEmpty else { return [] }
         let prepared = MarkdownProseParser.prepare(source)
         var ranges: [NSRange] = []
@@ -327,7 +373,7 @@ enum MarkdownProseBlockBoundaries {
 
     /// CommonMark-exact link reference definitions in `text`, read directly from `cmark_gfm`'s
     /// authoritative `cmark_parser.refmap` in a single O(N) block-phase pass.
-    static func referenceDefinitions(in text: String) -> [CommonMarkReferenceDefinition] {
+    public static func referenceDefinitions(in text: String) -> [CommonMarkReferenceDefinition] {
         guard text.contains("]:") else { return [] }
         guard let parser = cmark_parser_new(CMARK_OPT_DEFAULT) else { return [] }
         defer { cmark_parser_free(parser) }
@@ -378,12 +424,12 @@ enum MarkdownProseBlockBoundaries {
 
     /// Normalizes a raw CommonMark link label using `cmark_gfm`'s exact `normalize_map_label`,
     /// returning the byte-exact UTF-8 key (no Swift `String` NFC/NFD canonical equivalence).
-    static func normalizeReferenceLabel(_ rawLabel: String) -> Data? {
+    public static func normalizeReferenceLabel(_ rawLabel: String) -> Data? {
         let utf8 = Array(rawLabel.utf8)
         return normalizeReferenceLabel(utf8[...])
     }
 
-    static func normalizeReferenceLabel(_ utf8Bytes: ArraySlice<UInt8>) -> Data? {
+    public static func normalizeReferenceLabel(_ utf8Bytes: ArraySlice<UInt8>) -> Data? {
         guard !utf8Bytes.isEmpty else { return nil }
         return utf8Bytes.withUnsafeBufferPointer { buf -> Data? in
             guard let base = buf.baseAddress else { return nil }
@@ -439,7 +485,7 @@ enum MarkdownProseBlockBoundaries {
 
     /// Returns `true` iff `sliceMarkdown` contains any candidate `[...]` label whose byte-exact
     /// normalized key is in `keys`.
-    static func sliceReferencesAnyKey(in sliceMarkdown: String, keys: Set<Data>) -> Bool {
+    public static func sliceReferencesAnyKey(in sliceMarkdown: String, keys: Set<Data>) -> Bool {
         guard !keys.isEmpty, sliceMarkdown.contains("[") else { return false }
         var matched = false
         forEachCandidateReferenceKey(in: sliceMarkdown) { key in
@@ -455,7 +501,7 @@ enum MarkdownProseBlockBoundaries {
     /// Scans `sliceMarkdown` in O(slice_length) for candidate `[...]` reference labels and returns
     /// ONLY the sibling definitions actually referenced by this slice, partitioned into
     /// `(preceding, following)` to preserve exact CommonMark first-definition-wins precedence.
-    static func referencedSiblingDefinitions(
+    public static func referencedSiblingDefinitions(
         in sliceMarkdown: String,
         context: MarkdownProseSliceContext
     ) -> (preceding: String, following: String) {

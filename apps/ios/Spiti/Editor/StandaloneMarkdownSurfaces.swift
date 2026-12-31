@@ -1,4 +1,5 @@
 import NotesPeer
+import SpitiMarkdown
 import SpitiExtensionPoints
 import SwiftUI
 import UIKit

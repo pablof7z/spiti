@@ -1,4 +1,5 @@
 import SpitiExtensionPoints
+import SpitiMarkdown
 import SpitiDesignSystem
 import SwiftUI
 import SpitiCore

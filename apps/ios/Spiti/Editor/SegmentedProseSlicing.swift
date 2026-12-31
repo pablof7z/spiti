@@ -1,5 +1,6 @@
 import Foundation
 import SpitiDesignSystem
+import SpitiMarkdown
 import SpitiExtensionPoints
 import SpitiCore
 
