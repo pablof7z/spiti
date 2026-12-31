@@ -84,6 +84,25 @@ fn view_edit_preserves_the_authored_fence_and_unknown_options() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn view_edit_clears_an_optional_setting_without_removing_authored_defaults() -> Result<()> {
+    let path = "Work.md";
+    let original = concat!(
+        "---\ntype: view\n---\n# Work\n\n```spiti-view\n",
+        r#"{"notesLayout":"list","rowProperties":["status"],"foreign":[1,2]}"#,
+        "\n```\n",
+    );
+    let mut view = parse_view_document(path, original, false)?;
+    assert_eq!(view.row_properties, Some(vec!["status".to_owned()]));
+    view.row_properties = None;
+    let updated = view_engine::schema::serialize_view_document(&view, Some(original))?;
+    let block =
+        notes_peer::markdown::read_fenced_markdown_body(updated, "spiti-view".to_owned()).unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&block)?;
+    assert_eq!(payload, json!({"notesLayout": "list", "foreign": [1, 2]}));
+    Ok(())
+}
+
 fn build_fixture_workspace(
     notes_map: &[(&str, &str)],
     property_types: HashMap<String, FfiPropertyType>,

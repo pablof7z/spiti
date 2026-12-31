@@ -87,10 +87,18 @@ final class MobilePeerExchangeTests: XCTestCase {
                       view.title == "Android priorities" else { return false }
                 XCTAssertEqual(view.sort.clauses.map(\.wireToken), sortTokens)
                 XCTAssertEqual(view.sort.limit, 3)
-                XCTAssertTrue(source.contains(#""fixtureExtension""#))
-                XCTAssertTrue(source.contains(#""kept""#))
+                XCTAssertEqual(
+                    ViewDocument.extractViewBlockJSON(from: source),
+                    ViewDocument.extractViewBlockJSON(from: originalView)
+                )
                 return true
             }
+            let renamedSource = try XCTUnwrap(try notes.notes().first { $0.path == viewPath }?.markdown)
+            var renamedView = try XCTUnwrap(ViewDocument.parse(path: viewPath, markdown: renamedSource))
+            renamedView.showMatchingCount = false
+            let changedSource = ViewDocument.serialize(renamedView, existingMarkdown: renamedSource)
+            let saved = try notes.saveNoteIfUnchanged(path: viewPath, expectedMarkdown: renamedSource, markdown: changedSource)
+            XCTAssertTrue(saved.saved)
             try notes.saveNote(path: "Exchange/Verified.md", markdown: "# iPhone verified the Android changes\n")
             notes.nudgeSync()
 

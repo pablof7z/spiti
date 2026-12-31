@@ -10,6 +10,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -89,6 +92,16 @@ class MobilePeerExchangeTest {
                         notes.notes().any {
                             it.path == "Exchange/Verified.md" && it.markdown == "# iPhone verified the Android changes\n"
                         }
+                    }
+
+                    val originalPayload = Json.parseToJsonElement(
+                        checkNotNull(ViewDocument.extractViewBlockJSON(currentViewSource)),
+                    ).jsonObject
+                    val expectedPayload = JsonObject(originalPayload + ("showMatchingCount" to JsonPrimitive(false)))
+                    awaitExchange("the iPhone’s View option edit with its authored settings intact") {
+                        val updatedViewSource = notes.notes().firstOrNull { it.path == viewPath }?.markdown
+                        updatedViewSource?.let(ViewDocument::extractViewBlockJSON)
+                            ?.let(Json::parseToJsonElement) == expectedPayload
                     }
 
                     verifyPairingFromIPhone(workspace, notes, group, inactiveIPhoneGroup, pairingToken)
