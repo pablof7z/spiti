@@ -47,6 +47,7 @@ import io.f7z.spiti.domain.views.KanbanChildNotesMode
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.ViewDocument
+import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.ui.theme.SpitiTheme
 import io.f7z.spiti.ui.views.KanbanColumnsDialog
