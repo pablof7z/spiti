@@ -1,6 +1,11 @@
 package io.f7z.spiti.domain
 
+import io.f7z.spiti.domain.invites.NotesInviteLinkParser
+import io.f7z.spiti.domain.invites.ParsedSpitiLink
+import io.f7z.spiti.domain.invites.SpitiDeepLinkCodec
+import io.f7z.spiti.domain.invites.SpitiWorkspaceAddress
 import io.f7z.spiti.domain.views.CalendarDestinationPickerModel
+import io.f7z.spiti.domain.views.Disposition
 import io.f7z.spiti.domain.views.FilterField
 import io.f7z.spiti.domain.views.FilterGroup
 import io.f7z.spiti.domain.views.FilterMatchMode
@@ -97,13 +102,34 @@ class CalendarParityRegressionTests {
                 frontmatterProperties = emptyMap(),
             )
         )
-        val result = checkNotNull(IcsExporter.export(
-            items = items,
-            viewTitle = "Calendar",
-            groupId = null,
-            now = Instant.parse("2026-03-08T12:00:00Z"),
-            zoneId = ZoneOffset.UTC,
-        )).decodeToString(throwOnInvalidSequence = true)
+        val previousCodec = NotesInviteLinkParser.deepLinkCodec
+        NotesInviteLinkParser.deepLinkCodec = object : SpitiDeepLinkCodec {
+            override fun workspaceAddressForName(workspaceName: String?) = SpitiWorkspaceAddress.DefaultLocal
+            override fun formatWorkspaceAddressWireHost(address: SpitiWorkspaceAddress) = "local"
+            override fun parseSpitiUrl(rawUrl: String): ParsedSpitiLink? = null
+            override fun formatNoteUrl(
+                workspaceAddress: SpitiWorkspaceAddress,
+                path: String,
+                itemId: String?,
+                disposition: Disposition?,
+            ): String? = null
+            override fun formatInviteHttpsUrl(token: String): String? = null
+            override fun formatInviteAppUrl(token: String): String? = null
+            override fun formatPairHttpsUrl(token: String): String? = null
+            override fun formatPairAppUrl(token: String): String? = null
+            override fun extractCapabilityUrl(rawText: String): String? = null
+        }
+        val result = try {
+            checkNotNull(IcsExporter.export(
+                items = items,
+                viewTitle = "Calendar",
+                groupId = null,
+                now = Instant.parse("2026-03-08T12:00:00Z"),
+                zoneId = ZoneOffset.UTC,
+            )).decodeToString(throwOnInvalidSequence = true)
+        } finally {
+            NotesInviteLinkParser.deepLinkCodec = previousCodec
+        }
 
         assertTrue(result.endsWith("END:VCALENDAR\r\n"))
         assertTrue(result.split("\r\n").all { it.encodeToByteArray().size <= 75 })
