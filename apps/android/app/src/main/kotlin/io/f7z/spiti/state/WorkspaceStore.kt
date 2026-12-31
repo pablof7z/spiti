@@ -407,6 +407,7 @@ class WorkspaceStore(
     private val navigationBack = ArrayDeque<WorkspaceDestination>()
     private val navigationForward = ArrayDeque<WorkspaceDestination>()
     private var editorDraft: EditorDraft? = null
+    private var acknowledgedEditorDraft: EditorDraft? = null
     private var draftAutosave: Job? = null
     private var editedSinceSave: EditorNote? = null
 
@@ -658,6 +659,7 @@ class WorkspaceStore(
             prewarmJob?.cancel()
             draftAutosave?.cancel()
             editorDraft = null
+            acknowledgedEditorDraft = null
             editedSinceSave = null
             this.localFixture = localFixture
             closeActiveSessionLocked()
@@ -2415,6 +2417,7 @@ class WorkspaceStore(
         didLeave: (WorkspaceDestination) -> Unit,
     ): Boolean {
         if (!flushEditorLocked(leaving = true)) return false
+        acknowledgedEditorDraft = null
         val previous = _uiState.value.destination
         val previousPath = previous.activeNotePath
         val path = dest.activeNotePath
@@ -2478,6 +2481,7 @@ class WorkspaceStore(
     }
 
     private fun setEditorModeLocked(editing: Boolean) {
+        if (!editing) acknowledgedEditorDraft = null
         val path = _uiState.value.destination.activeNotePath
         openPathForPresence = path
         editingForPresence = editing && path != null && _uiState.value.canMutateGroupSettings
@@ -2499,7 +2503,12 @@ class WorkspaceStore(
         val newNote = state.destination as? WorkspaceDestination.Draft
         val committedSource = newNote?.persistedPath?.let(state.notesMap::get)
         val previous = editorDraft?.takeIf { it.note == note }
-        val draft = EditorDraft(note, previous?.base ?: committedSource ?: base, markdown)
+        // An input callback may still carry the snapshot from before our own save.
+        // Match that exact source and keep the peer’s compare-and-save check in force.
+        val acknowledgedBase = acknowledgedEditorDraft
+            ?.takeIf { it.note == note && it.base == base }
+            ?.markdown
+        val draft = EditorDraft(note, previous?.base ?: committedSource ?: acknowledgedBase ?: base, markdown)
         if (draft == previous) return
         editorDraft = draft
         draftAutosave?.cancel()
@@ -2637,6 +2646,7 @@ class WorkspaceStore(
     }
 
     private fun acknowledgeEditorSave(destination: WorkspaceDestination.Draft?, draft: EditorDraft, markdown: String) {
+        acknowledgedEditorDraft = draft
         editorDraft = editorDraft?.takeUnless { it === draft }?.copy(base = markdown)
         _uiState.update { state ->
             val savedPath = destination?.persistedPath ?: state.destination.activeNotePath

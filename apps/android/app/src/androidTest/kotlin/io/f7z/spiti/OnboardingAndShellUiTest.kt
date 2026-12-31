@@ -274,6 +274,42 @@ class OnboardingAndShellUiTest {
     }
 
     @Test
+    fun editorAcceptsInputFromItsPreviousSnapshotAndProtectsAConcurrentWrite() {
+        createGroupFromOnboarding("Workshop", "Alex")
+        val store = (composeRule.activity.application as SpitiApplication).workspaceStore
+        val path = "plan.md"
+        val initial = "# Plan\n\nStart.\n"
+        val firstEdit = "# Plan\n\n(tent)\n"
+        val secondEdit = "# Plan\n\n(tent) and lantern\n"
+        val remote = "# Plan\n\nChanged by another editor.\n"
+        val pending = "# Plan\n\n(tent) and lantern and map\n"
+
+        composeRule.runOnIdle { store.createNoteAtPath(path, initial) }
+        composeRule.waitUntil(10_000) { store.uiState.value.notesMap[path] == initial }
+        composeRule.runOnIdle { store.openNote(path, startInEditing = true) }
+        composeRule.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == path }
+        val group = checkNotNull(store.uiState.value.activeGroupId)
+        composeRule.runOnIdle { store.stageEditorDraft(group, path, initial, firstEdit) }
+        composeRule.waitUntil(10_000) { store.uiState.value.notesMap[path] == firstEdit }
+
+        composeRule.runOnIdle { store.stageEditorDraft(group, path, initial, secondEdit) }
+        composeRule.waitUntil(10_000) {
+            assertNull(store.uiState.value.editorSaveIssue)
+            store.uiState.value.notesMap[path] == secondEdit
+        }
+
+        val peer = checkNotNull(store.activeLocalNotesOrNull())
+        composeRule.runOnIdle {
+            peer.saveNote(path, remote)
+            store.stageEditorDraft(group, path, firstEdit, pending)
+            store.setEditingMode(false)
+        }
+        composeRule.waitUntil(10_000) { store.uiState.value.editorSaveIssue != null }
+        assertEquals(pending, store.uiState.value.editorSaveIssue?.markdown)
+        assertEquals(remote, peer.readNoteMarkdown(path))
+    }
+
+    @Test
     fun noteLinkWaitsForTheSavedGroupRegistry() {
         createGroupFromOnboarding(groupName = "Linked Group", displayName = "Elena")
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SpitiApplication
