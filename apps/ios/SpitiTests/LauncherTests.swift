@@ -1,4 +1,5 @@
 import SQLite3
+@testable import SpitiPlatform
 @testable import SpitiMarkdown
 @testable import SpitiDesignSystem
 import SpitiExtensionPoints

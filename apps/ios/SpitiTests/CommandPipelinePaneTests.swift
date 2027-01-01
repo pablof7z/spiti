@@ -1,4 +1,5 @@
 import SpitiBrowserPlugin
+@testable import SpitiPlatform
 @testable import SpitiMarkdown
 @testable import SpitiDesignSystem
 import SpitiExtensionPoints

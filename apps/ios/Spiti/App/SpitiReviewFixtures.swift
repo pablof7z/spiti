@@ -1,4 +1,5 @@
 import SpitiDesignSystem
+import SpitiPlatform
 #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
 import NotesPeer
 import SwiftUI

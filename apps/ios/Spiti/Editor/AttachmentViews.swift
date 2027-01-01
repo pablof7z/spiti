@@ -1,4 +1,5 @@
 import SwiftUI
+import SpitiPlatform
 import SpitiDesignSystem
 import UniformTypeIdentifiers
 import UIKit

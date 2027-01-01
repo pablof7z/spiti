@@ -1,4 +1,5 @@
 import SpitiExtensionPoints
+import SpitiPlatform
 import SpitiDesignSystem
 import NotesPeer
 import OSLog

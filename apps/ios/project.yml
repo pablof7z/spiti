@@ -60,6 +60,8 @@ targets:
       - package: SpitiKit
         product: SpitiDesignSystem
       - package: SpitiKit
+        product: SpitiPlatform
+      - package: SpitiKit
         product: SpitiMarkdown
       - package: SpitiKit
         product: SpitiMacHost
@@ -207,6 +209,8 @@ targets:
         product: SpitiCore
       - package: SpitiKit
         product: SpitiDesignSystem
+      - package: SpitiKit
+        product: SpitiPlatform
       - package: SpitiKit
         product: SpitiMarkdown
       - package: SpitiKit

@@ -1,4 +1,5 @@
 import NotesPeer
+import SpitiPlatform
 import SpitiMarkdown
 import SpitiDesignSystem
 import SpitiExtensionPoints

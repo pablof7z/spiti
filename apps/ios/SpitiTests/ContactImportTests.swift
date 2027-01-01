@@ -1,4 +1,5 @@
 import Contacts
+@testable import SpitiPlatform
 @testable import SpitiMarkdown
 @testable import SpitiDesignSystem
 import Foundation

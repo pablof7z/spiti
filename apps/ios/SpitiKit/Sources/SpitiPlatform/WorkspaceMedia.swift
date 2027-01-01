@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SpitiDesignSystem
 import SpitiCaptureKit
 import UniformTypeIdentifiers
 import UIKit
@@ -85,16 +86,7 @@ public enum WorkspaceMedia {
     }
 
     public static func avatarImage(for data: Data?) -> UIImage? {
-        guard let data, !data.isEmpty else { return nil }
-        let digest = SHA256.hash(data: data)
-        let key = digest.map { String(format: "%02x", $0) }.joined() as NSString
-        if let existing = avatarCache.object(forKey: key) {
-            return existing
-        }
-        guard let image = UIImage(data: data) else { return nil }
-        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-        avatarCache.setObject(image, forKey: key, cost: max(1, cost))
-        return image
+        AvatarInitials.avatarImage(for: data)
     }
 
     public static func downscaledImage(_ image: UIImage, maxDimension: CGFloat) -> UIImage {

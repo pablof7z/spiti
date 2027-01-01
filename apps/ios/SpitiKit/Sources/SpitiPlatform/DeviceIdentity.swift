@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SpitiDesignSystem
 import UIKit
 import SpitiCore
 

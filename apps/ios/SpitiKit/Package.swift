@@ -10,6 +10,7 @@ let package = Package(
     products: [
         .library(name: "SpitiCore", targets: ["SpitiCore"]),
         .library(name: "SpitiDesignSystem", targets: ["SpitiDesignSystem"]),
+        .library(name: "SpitiPlatform", targets: ["SpitiPlatform"]),
         .library(name: "SpitiMarkdown", targets: ["SpitiMarkdown"]),
         .library(name: "SpitiMacHost", targets: ["SpitiMacHost"]),
     ],
@@ -33,10 +34,19 @@ let package = Package(
             name: "SpitiDesignSystem",
             dependencies: [
                 "SpitiCore",
-                .product(name: "SpitiCaptureKit", package: "SpitiCaptureKit"),
                 .product(name: "SpitiExtensionPoints", package: "SpitiExtensionPoints"),
             ],
             path: "Sources/SpitiDesignSystem"
+        ),
+        .target(
+            name: "SpitiPlatform",
+            dependencies: [
+                "SpitiCore",
+                "SpitiDesignSystem",
+                .product(name: "SpitiCaptureKit", package: "SpitiCaptureKit"),
+                .product(name: "SpitiExtensionPoints", package: "SpitiExtensionPoints"),
+            ],
+            path: "Sources/SpitiPlatform"
         ),
         .target(
             name: "SpitiMarkdown",

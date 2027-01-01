@@ -1,4 +1,5 @@
 import SpitiDesignSystem
+import SpitiPlatform
 #if DEBUG && targetEnvironment(macCatalyst)
 import CoreFoundation
 import SwiftUI

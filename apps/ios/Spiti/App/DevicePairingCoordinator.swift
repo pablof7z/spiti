@@ -1,4 +1,5 @@
 import Foundation
+import SpitiPlatform
 import SpitiDesignSystem
 import NotesPeer
 import SpitiCore

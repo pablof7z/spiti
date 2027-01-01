@@ -1,4 +1,5 @@
 import UIKit
+@testable import SpitiPlatform
 @testable import SpitiMarkdown
 @testable import SpitiDesignSystem
 import XCTest

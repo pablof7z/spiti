@@ -2028,7 +2028,7 @@ def print_diff_hazards(root: pathlib.Path, base_ref: str) -> int:
 
 
 BIG_O_HEAVY_ALLOC_RATCHET: dict[str, int] = {
-    "apps/ios/SpitiKit/Sources/SpitiDesignSystem/Platform/AudioPlaybackCoordinator.swift": 1,
+    "apps/ios/SpitiKit/Sources/SpitiPlatform/AudioPlaybackCoordinator.swift": 1,
     "plugins/terminal/SpitiTerminalPlugin/Sources/SpitiTerminalPlugin/TerminalCwdResolver.swift": 1,
 }
 
@@ -2037,7 +2037,6 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/Features/KanbanColumnsEditorSheet.swift": 6,
     "apps/ios/Spiti/Commands/KeymapStore.swift": 2,
     "apps/ios/Spiti/Launcher/LauncherModel.swift": 1,
-    "apps/ios/Spiti/LauncherPipelineModel.swift": 1,
     "apps/ios/Spiti/Launcher/LauncherView.swift": 1,
     "apps/ios/Spiti/Store/LiveCollaboration.swift": 1,
     "apps/ios/Spiti/Shell/MacTabMountingSupport.swift": 1,
@@ -2047,7 +2046,6 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/SpitiKit/Sources/SpitiCore/Models/NoteSummary.swift": 1,
     "apps/ios/Spiti/Commands/ParameterizedCommandCatalog.swift": 1,
     "apps/ios/Spiti/Editor/PathAppearanceSheet.swift": 1,
-    "apps/ios/Spiti/PathQuickActionsSettingsView.swift": 1,
     "apps/ios/Spiti/Extensions/SpitiExtensionHost.swift": 4,
     "apps/ios/Spiti/Editor/SegmentedDocumentCodec.swift": 9,
     "apps/ios/Spiti/Editor/SegmentedEditorNavigation.swift": 1,
@@ -2260,10 +2258,10 @@ def check_big_o_perf_heuristics(root: pathlib.Path) -> list[str]:
 TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/backend/deploy/hooks/dispatch-mosaico.py": 1,
     "apps/backend/scripts/verify-note-query.py": 1,
-    "apps/ios/SpitiKit/Sources/SpitiDesignSystem/Platform/AudioPlaybackCoordinator.swift": 2,
+    "apps/ios/SpitiKit/Sources/SpitiPlatform/AudioPlaybackCoordinator.swift": 2,
     "apps/ios/Spiti/Commands/CommandParameterBindingEngine.swift": 1,
     "apps/ios/Spiti/Features/ContactImporter.swift": 1,
-    "apps/ios/SpitiKit/Sources/SpitiDesignSystem/Platform/DocumentPickerPresenter.swift": 1,
+    "apps/ios/SpitiKit/Sources/SpitiPlatform/DocumentPickerPresenter.swift": 1,
     "apps/ios/Spiti/Editor/EditorAnnotationsOverlay.swift": 1,
     "apps/ios/SpitiKit/Sources/SpitiCore/Models/IdleRenderReview.swift": 1,
     "apps/ios/Spiti/Store/LiveCollaboration.swift": 3,

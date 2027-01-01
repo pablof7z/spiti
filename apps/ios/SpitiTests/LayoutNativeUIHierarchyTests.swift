@@ -1,4 +1,5 @@
 import SwiftUI
+@testable import SpitiPlatform
 @testable import SpitiMarkdown
 @testable import SpitiDesignSystem
 import UIKit

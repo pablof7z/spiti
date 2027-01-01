@@ -1,4 +1,5 @@
 import AVFoundation
+import SpitiPlatform
 import SpitiDesignSystem
 import PhotosUI
 import SwiftUI

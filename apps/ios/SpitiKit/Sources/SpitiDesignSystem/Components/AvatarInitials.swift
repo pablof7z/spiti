@@ -4,6 +4,25 @@ import UIKit
 import SpitiCore
 
 public enum AvatarInitials {
+    private static let avatarCache: NSCache<NSData, UIImage> = {
+        let cache = NSCache<NSData, UIImage>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
+    public static func avatarImage(for data: Data?) -> UIImage? {
+        guard let data, !data.isEmpty else { return nil }
+        let key = data as NSData
+        if let existing = avatarCache.object(forKey: key) {
+            return existing
+        }
+        guard let image = UIImage(data: data) else { return nil }
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        avatarCache.setObject(image, forKey: key, cost: max(1, cost))
+        return image
+    }
+
     public static func from(_ name: String) -> String {
         let tokens = name
             .split(whereSeparator: \.isWhitespace)
@@ -64,7 +83,7 @@ public struct MemberAvatarView: View {
     }
 
     public var body: some View {
-        if let photo = WorkspaceMedia.avatarImage(for: avatarData) {
+        if let photo = AvatarInitials.avatarImage(for: avatarData) {
             Image(uiImage: photo)
                 .resizable()
                 .scaledToFill()
