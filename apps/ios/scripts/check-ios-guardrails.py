@@ -37,7 +37,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   33. no-parallel-sort-types: sorting is owned by the standalone `SortSpec` + `ItemSorter` primitive in `apps/ios/Spiti/SortSpec.swift`; do not re-introduce parallel sort enums/structs (`ViewSort`, `ViewSortField`, `ViewSortDirection`, `FolderSortSetting`, `FolderSortField`, `FolderSortDirection`, `FolderSortKey`, `TodoSortOption`) or bridge converters (`todoSortOption(for:)`, `viewSort(for:)`).
   34. no-hardcoded-frontmatter-property-kinds: do not hardcode frontmatter property wrappers (`BuiltInField`, `PersonField`, `WorkspaceCalendarItemKind`, `FilterField.due`/`.assigned`); use `PropertyType` and `PropertyRegistry` (`apps/ios/Spiti/PropertyRegistry.swift`).
   35. no-insert-actions-in-note-overflow: do not add block or embed insertion actions (`Insert Todo View…`, `Insert Kanban Column…`, `Insert Inline View…`, `showsInsert*`, `"note-insert-*"`) to `PathOverflowMenu` / note actions `[...]`; register them as `CommandID` commands in `CommandTarget.swift`, `KeymapStore.swift`, `SpitiCommands.swift`, and the Command Palette.
-  36. no-dynamic-properties-menu-label: keep the `PathOverflowMenu` Properties item labeled simply `"Properties"` (never `"Hide Properties"` / `"Show Properties"` and never thread `isPropertiesPresented` into `PathOverflowMenu` in `apps/ios/Spiti/Editor/PathShell.swift`).
+  36. no-dynamic-properties-menu-label: keep the `PathOverflowMenu` Properties item labeled simply `"Properties"` (never `"Hide Properties"` / `"Show Properties"` and never thread `isPropertiesPresented` into `PathOverflowMenu` in `apps/ios/Spiti/Editor/Path/PathShell.swift`).
   37. no-unconditional-note-sort-section: scope the Path Settings sidebar Sort section to folders via `PathSettingsSectionItem.folderSidebarSortSection(store:sync:target:)` (never resurrect `noteSortSection(` or instantiate `PathSortContentView(` outside `PathAppearanceSheet.swift`).
   38. no-per-group-plugin-enablement: compiled plugins are active app-wide (55eab5cd); never re-introduce per-group "Enable ... in this Group" toggles, `enabledInGroup`, `enabledPluginIDs`, `enabledUIPlugins`, `PluginGroupConfig`, `FfiUnavailableReason`, `PluginDefaultSettingsView`, or `PadSettingsView`.
   39. no-duplicate-nostr-plugin-settings: Nostr relay and signing key settings live exclusively in Settings → Nostr (`apps/ios/Spiti/Settings/AppSettingsSubpages.swift`); never duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.
@@ -523,7 +523,7 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
                     )
 
     # 20. mac-catalyst-typing-perf-guards
-    prose_tv = spiti_dir / "Editor/SegmentedProseTextView.swift"
+    prose_tv = spiti_dir / "Editor/Prose/SegmentedProseTextView.swift"
     if prose_tv.is_file():
         prose_code = "\n".join(
             strip_line_comment(l)
@@ -531,7 +531,7 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
         )
         if "showWritingTools" not in prose_code or "canPerformAction" not in prose_code:
             errors.append(
-                "apps/ios/Spiti/Editor/SegmentedProseTextView.swift: [mac-catalyst-typing-perf-guards] "
+                "apps/ios/Spiti/Editor/Prose/SegmentedProseTextView.swift: [mac-catalyst-typing-perf-guards] "
                 "Missing canPerformAction(_:withSender:) short-circuit for UIResponder.showWritingTools(_:); "
                 "without it AppKit Writing Tools walks the responder chain on every Mac Catalyst keystroke (~47% Main Thread)."
             )
@@ -1236,7 +1236,7 @@ def check_no_scrollview_scaleeffect_zoom(root: pathlib.Path) -> list[str]:
                         f"{rel}:{lineno}: [no-scrollview-scaleeffect-zoom] "
                         "Do not build zoomable viewers with SwiftUI .scaleEffect(...) inside a ScrollView; "
                         "use MermaidViewportCamera (apps/ios/SpitiKit/Sources/SpitiMarkdown/Mermaid/MermaidFlowchart.swift) or UIScrollView "
-                        "(apps/ios/Spiti/Editor/PhotoViews.swift) inside .fullScreenCover."
+                        "(apps/ios/Spiti/Editor/Media/PhotoViews.swift) inside .fullScreenCover."
                     )
     return errors
 
@@ -1375,7 +1375,7 @@ def check_no_dynamic_properties_menu_label(root: pathlib.Path) -> list[str]:
     guidance = (
         "Always label the PathOverflowMenu Properties item simply 'Properties' "
         "(never 'Hide Properties' / 'Show Properties' and never thread isPropertiesPresented "
-        "into PathOverflowMenu in apps/ios/Spiti/Editor/PathShell.swift)."
+        "into PathOverflowMenu in apps/ios/Spiti/Editor/Path/PathShell.swift)."
     )
     today = datetime.date.today()
     errors: list[str] = []
@@ -1620,12 +1620,12 @@ SWIFT_FILE_LINE_DEFAULT_CEILING = 1000
 SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/Spiti/Shell/WorkspaceViews.swift": 2057,
     "apps/ios/Spiti/Store/WorkspaceStore.swift": 4361,
-    "apps/ios/Spiti/Editor/SegmentedProseTextView.swift": 3538,
+    "apps/ios/Spiti/Editor/Prose/SegmentedProseTextView.swift": 3538,
     "apps/ios/Spiti/Shell/WorkspaceSidebarOutlineView.swift": 3536,
     "apps/ios/Spiti/Editor/SegmentedEditorSession.swift": 3444,
     "apps/ios/Spiti/Editor/SegmentedNoteEditor.swift": 3065,
     "apps/ios/Spiti/Launcher/LauncherView.swift": 2614,
-    "apps/ios/Spiti/Editor/SegmentedLinkListSection.swift": 1993,
+    "apps/ios/Spiti/Editor/Blocks/SegmentedLinkListSection.swift": 1993,
     "apps/ios/Spiti/Launcher/LauncherModel.swift": 1980,
     "apps/ios/SpitiKit/Sources/SpitiMarkdown/Prose/MarkdownProseParser.swift": 1781,
     "apps/ios/Spiti/App/SpitiApp.swift": 1737,
@@ -1635,12 +1635,12 @@ SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/SpitiKit/Sources/SpitiCore/Settings/LayeredSettings.swift": 1424,
     "apps/ios/Spiti/Shell/WorkspaceSidebarTree.swift": 1408,
     "apps/ios/Spiti/Editor/SegmentedDocumentCodec.swift": 1319,
-    "apps/ios/Spiti/Editor/SegmentedChecklistSection.swift": 1289,
+    "apps/ios/Spiti/Editor/Blocks/SegmentedChecklistSection.swift": 1289,
     "apps/ios/Spiti/App/SpitiReviewFixtures.swift": 1236,
     "apps/ios/Spiti/Features/KanbanBoardView.swift": 1078,
     "apps/ios/Spiti/Shell/WorkspaceNavigator.swift": 1066,
     "plugins/pad/SpitiPadPlugin/Sources/SpitiPadPlugin/PadUIPlugin.swift": 1063,
-    "apps/ios/Spiti/Editor/SegmentedInlineViewSection.swift": 1051,
+    "apps/ios/Spiti/Editor/Blocks/SegmentedInlineViewSection.swift": 1051,
     "apps/ios/SpitiKit/Sources/SpitiCore/Models/WorkspaceIndex.swift": 1041,
     "apps/ios/Spiti/Shell/WorkspaceLayoutController.swift": 1004,
 }
@@ -2041,19 +2041,19 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/Store/LiveCollaboration.swift": 1,
     "apps/ios/Spiti/Shell/MacTabMountingSupport.swift": 1,
     "apps/ios/SpitiKit/Sources/SpitiMarkdown/Prose/MarkdownProseParser.swift": 1,
-    "apps/ios/Spiti/Editor/NoteChangesView.swift": 1,
+    "apps/ios/Spiti/Editor/Path/NoteChangesView.swift": 1,
     "apps/ios/SpitiKit/Sources/SpitiCore/Models/NoteDocument.swift": 1,
     "apps/ios/SpitiKit/Sources/SpitiCore/Models/NoteSummary.swift": 1,
     "apps/ios/Spiti/Commands/ParameterizedCommandCatalog.swift": 1,
-    "apps/ios/Spiti/Editor/PathAppearanceSheet.swift": 1,
+    "apps/ios/Spiti/Editor/Path/PathAppearanceSheet.swift": 1,
     "apps/ios/Spiti/Extensions/SpitiExtensionHost.swift": 4,
     "apps/ios/Spiti/Editor/SegmentedDocumentCodec.swift": 9,
     "apps/ios/Spiti/Editor/SegmentedEditorNavigation.swift": 1,
     "apps/ios/Spiti/Editor/SegmentedEditorSession.swift": 4,
-    "apps/ios/Spiti/Editor/SegmentedInlineViewSection.swift": 1,
-    "apps/ios/Spiti/Editor/SegmentedLinkListSection.swift": 3,
+    "apps/ios/Spiti/Editor/Blocks/SegmentedInlineViewSection.swift": 1,
+    "apps/ios/Spiti/Editor/Blocks/SegmentedLinkListSection.swift": 3,
     "apps/ios/Spiti/Editor/SegmentedNoteEditor.swift": 1,
-    "apps/ios/Spiti/Editor/SegmentedProseTextView.swift": 2,
+    "apps/ios/Spiti/Editor/Prose/SegmentedProseTextView.swift": 2,
     "apps/ios/Spiti/App/SpitiApp.swift": 1,
     "apps/ios/Spiti/Features/TodosView.swift": 1,
     "apps/ios/SpitiKit/Sources/SpitiCore/Models/WorkspaceIndex.swift": 4,
@@ -2262,17 +2262,17 @@ TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/Commands/CommandParameterBindingEngine.swift": 1,
     "apps/ios/Spiti/Features/ContactImporter.swift": 1,
     "apps/ios/SpitiKit/Sources/SpitiPlatform/DocumentPickerPresenter.swift": 1,
-    "apps/ios/Spiti/Editor/EditorAnnotationsOverlay.swift": 1,
+    "apps/ios/Spiti/Editor/Extensions/EditorAnnotationsOverlay.swift": 1,
     "apps/ios/SpitiKit/Sources/SpitiCore/Models/IdleRenderReview.swift": 1,
     "apps/ios/Spiti/Store/LiveCollaboration.swift": 3,
-    "apps/ios/Spiti/Editor/MarkdownInlineTextView.swift": 1,
-    "apps/ios/Spiti/Editor/NoteIconEditor.swift": 1,
+    "apps/ios/Spiti/Editor/Blocks/MarkdownInlineTextView.swift": 1,
+    "apps/ios/Spiti/Editor/Path/NoteIconEditor.swift": 1,
     "apps/ios/SpitiKit/Sources/SpitiCore/Models/NotesFolder.swift": 1,
-    "apps/ios/Spiti/Editor/SegmentedChecklistSection.swift": 1,
+    "apps/ios/Spiti/Editor/Blocks/SegmentedChecklistSection.swift": 1,
     "apps/ios/Spiti/Editor/SegmentedEditorSession.swift": 2,
-    "apps/ios/Spiti/Editor/SegmentedLinkListSection.swift": 2,
+    "apps/ios/Spiti/Editor/Blocks/SegmentedLinkListSection.swift": 2,
     "apps/ios/Spiti/Editor/SegmentedNoteEditor.swift": 4,
-    "apps/ios/Spiti/Editor/SegmentedProseTextView.swift": 3,
+    "apps/ios/Spiti/Editor/Prose/SegmentedProseTextView.swift": 3,
     "apps/ios/Spiti/App/SpitiApp.swift": 4,
     "apps/ios/Spiti/App/SpitiReviewFixtures.swift": 3,
     "apps/ios/Spiti/Features/TodosView.swift": 1,
