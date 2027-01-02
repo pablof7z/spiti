@@ -118,7 +118,10 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
         else {
             return
         }
-        let lifecycleHost = MacAppLifecycleHost(pool: pool)
+        let lifecycleHost = MacAppLifecycleHost(
+            pool: pool,
+            onTearDown: { MacMenuBarBridge.shared.tearDown() }
+        )
         SpitiAppLifecycleRegistry.shared.current = lifecycleHost
         MacRelauncherCoordinator.shared.bind(lifecycle: lifecycleHost)
         MacRelauncherCoordinator.shared.startObservingIfNeeded()
@@ -353,6 +356,30 @@ struct SpitiApp: App {
     private let captureDrainer = CaptureSpoolDrainer()
 
     init() {
+        SpitiExtensionHost.defaultProcessResourcesProvider = { SpitiModules.sharedProcessResources }
+        SpitiExtensionHost.defaultModuleRegistrar = { host, peerProvider, documentRevisionProvider, onRefreshFromStore, noteDataChangePublisher in
+            SpitiModules.registerAll(
+                into: host,
+                padStoreProvider: {
+                    guard let peer = peerProvider() else { return nil }
+                    return PadStoreBridge(
+                        store: peer.padStore(),
+                        documentRevisionProvider: { path in
+                            documentRevisionProvider(path) ?? Int(peer.padStore().documentRevision(logicalPath: path))
+                        }
+                    )
+                },
+                mosaicoClientProvider: { moduleID in
+                    guard let peer = peerProvider() else { return nil }
+                    return MosaicoClientBridge(
+                        client: peer.mosaicoClient(),
+                        moduleID: moduleID,
+                        onRefreshFromStore: onRefreshFromStore,
+                        noteDataChangePublisher: noteDataChangePublisher
+                    )
+                }
+            )
+        }
         SpitiExtensionHost.installDefaultWorkspaceRuntime()
         LauncherHistoryStore.installDefaultNoteViewRecorder()
         WorkspacePool.installDefaultCommandWiring()

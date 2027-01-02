@@ -34,16 +34,19 @@ final class PadStoreBridge: PadStoreClient, @unchecked Sendable {
     }
     #endif
     private let store: PadStore
-    private weak var host: SpitiExtensionHost?
+    private let documentRevisionProvider: (@MainActor (String) -> Int)?
 
-    init(store: PadStore, host: SpitiExtensionHost?) {
+    init(
+        store: PadStore,
+        documentRevisionProvider: (@MainActor (String) -> Int)? = nil
+    ) {
         self.store = store
-        self.host = host
+        self.documentRevisionProvider = documentRevisionProvider
     }
 
     @MainActor
     func documentRevision(for logicalPath: String) -> Int {
-        host?.documentRevision(for: logicalPath) ?? Int(store.documentRevision(logicalPath: logicalPath))
+        documentRevisionProvider?(logicalPath) ?? Int(store.documentRevision(logicalPath: logicalPath))
     }
 
     func reviewProjection(

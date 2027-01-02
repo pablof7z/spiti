@@ -48,9 +48,11 @@ final class MacAppLifecycleHost: MacAppLifecycleControlling {
     }
 
     private weak var pool: WorkspacePool?
+    private let onTearDown: () -> Void
 
-    init(pool: WorkspacePool) {
+    init(pool: WorkspacePool, onTearDown: @escaping () -> Void = {}) {
         self.pool = pool
+        self.onTearDown = onTearDown
     }
 
     var isLiveAppSession: Bool { true }
@@ -65,7 +67,7 @@ final class MacAppLifecycleHost: MacAppLifecycleControlling {
         NotificationCenter.default.post(name: .spitiFlushBeforeRestart, object: nil)
         MacControlHostBridge.shared.stop()
         MacAppCommandServer.shared.stop()
-        MacMenuBarBridge.shared.tearDown()
+        onTearDown()
         UserDefaults.standard.synchronize()
         exit(0)
     }

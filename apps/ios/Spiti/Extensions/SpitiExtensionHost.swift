@@ -19,13 +19,6 @@ struct IdentifiedPluginSheet: Identifiable {
     }
 }
 
-/// Scoped per-path note-data change event emitted when sidecar/observation state updates.
-struct NoteDataChange: Equatable, Sendable {
-    let logicalPath: String?
-    let moduleID: String?
-    let revision: Int
-}
-
 /// Navigation target pairing a pane descriptor with its supported open-target dispositions.
 struct ExtensionNavigationTarget: Equatable, Hashable, Sendable {
     let descriptor: PaneDescriptor
@@ -130,10 +123,27 @@ final class SpitiExtensionHost: ObservableObject {
     var editorPanes: [UUID: EditorPaneBinding] = [:]
     let editorPaneWaiter = AsyncConditionWaiter()
 
+    /// App-level default process resources and module registrar wired once by `SpitiApp.init()`.
+    static var defaultProcessResourcesProvider: (() -> ModuleProcessResources)?
+    static var defaultModuleRegistrar: (
+        (
+            _ host: ExtensionHost,
+            _ peerProvider: @escaping @MainActor () -> LocalNotes?,
+            _ documentRevisionProvider: @escaping @MainActor (String) -> Int?,
+            _ onRefreshFromStore: @escaping @MainActor () -> Void,
+            _ noteDataChangePublisher: @escaping @MainActor () -> AnyPublisher<NoteDataChange, Never>
+        ) -> Void
+    )?
+
     private(set) lazy var workspaceBridge = SpitiExtensionWorkspaceBridge(host: self)
     private(set) lazy var editorBridge = SpitiExtensionEditorBridge(host: self)
     private(set) lazy var storeBridge = SpitiExtensionStoreBridge(host: self)
-    private(set) lazy var noteObservationBridge = NoteObservationBridge(host: self)
+    private(set) lazy var noteObservationBridge = NoteObservationBridge(
+        hostStoreProvider: { [weak self] in self?.hostStore },
+        recordScopedNoteDataChange: { [weak self] path, pluginID in
+            self?.recordScopedNoteDataChange(logicalPath: path, pluginID: pluginID)
+        }
+    )
 
     var workspace: any WorkspaceService { workspaceBridge }
     var editor: any EditorService { editorBridge }
@@ -144,11 +154,14 @@ final class SpitiExtensionHost: ObservableObject {
         store: WorkspaceStore? = nil,
         modules: [any SpitiModule]? = nil,
         sidebarAccessoriesEnabled: Bool = true,
-        processResources: ModuleProcessResources = SpitiModules.sharedProcessResources
+        processResources: ModuleProcessResources? = nil
     ) {
         self.store = store
         self.sidebarAccessoriesEnabled = sidebarAccessoriesEnabled
 
+        let resolvedProcessResources = processResources
+            ?? Self.defaultProcessResourcesProvider?()
+            ?? ModuleProcessResources()
         let services = SpitiServices(
             workspace: self.workspaceBridge,
             editor: self.editorBridge,
@@ -156,7 +169,7 @@ final class SpitiExtensionHost: ObservableObject {
         )
         let host = ExtensionHost(
             services: services,
-            processResources: processResources,
+            processResources: resolvedProcessResources,
             sidebarAccessoriesEnabled: sidebarAccessoriesEnabled
         )
         self.extensionHost = host
@@ -166,15 +179,16 @@ final class SpitiExtensionHost: ObservableObject {
                 host.register(module)
             }
         } else {
-            SpitiModules.registerAll(
-                into: host,
-                padStoreProvider: { [weak self] in
-                    guard let peer = self?.hostStore?.notes else { return nil }
-                    return PadStoreBridge(store: peer.padStore(), host: self)
-                },
-                mosaicoClientProvider: { [weak self] moduleID in
-                    guard let peer = self?.hostStore?.notes else { return nil }
-                    return MosaicoClientBridge(client: peer.mosaicoClient(), host: self, moduleID: moduleID)
+            Self.defaultModuleRegistrar?(
+                host,
+                { [weak self] in self?.hostStore?.notes },
+                { [weak self] path in self?.documentRevision(for: path) },
+                { [weak self] in self?.refreshFromStore() },
+                { [weak self] in
+                    guard let self else {
+                        return Empty(completeImmediately: false).eraseToAnyPublisher()
+                    }
+                    return self.noteDataChangeSubject.eraseToAnyPublisher()
                 }
             )
         }

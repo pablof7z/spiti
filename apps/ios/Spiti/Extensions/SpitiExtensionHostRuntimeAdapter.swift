@@ -85,7 +85,6 @@ extension WorkspaceStore {
         if let existing = extensionHostStorage as? SpitiExtensionHost {
             return existing
         }
-        SpitiExtensionHost.installDefaultWorkspaceRuntime()
         let host = SpitiExtensionHost(
             modules: initialModules,
             sidebarAccessoriesEnabled: WorkspaceStore.defaultSidebarAccessoriesEnabled

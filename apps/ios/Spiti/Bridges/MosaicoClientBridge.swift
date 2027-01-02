@@ -8,13 +8,20 @@ import SpitiCore
 /// Thin bridge adapting UniFFI `NotesPeer.MosaicoClient` to `SpitiMosaicoPlugin.MosaicoBackendClient`.
 final class MosaicoClientBridge: MosaicoBackendClient, @unchecked Sendable {
     private let client: MosaicoClient
-    private weak var host: SpitiExtensionHost?
+    private let onRefreshFromStore: @MainActor () -> Void
+    private let noteDataChangePublisher: @MainActor () -> AnyPublisher<NoteDataChange, Never>
     private let moduleID: String
 
-    init(client: MosaicoClient, host: SpitiExtensionHost?, moduleID: String) {
+    init(
+        client: MosaicoClient,
+        moduleID: String,
+        onRefreshFromStore: @escaping @MainActor () -> Void,
+        noteDataChangePublisher: @escaping @MainActor () -> AnyPublisher<NoteDataChange, Never>
+    ) {
         self.client = client
-        self.host = host
         self.moduleID = moduleID
+        self.onRefreshFromStore = onRefreshFromStore
+        self.noteDataChangePublisher = noteDataChangePublisher
     }
 
     func updateLocalConfig(relay: String?, nsec: String?) throws {
@@ -125,7 +132,7 @@ final class MosaicoClientBridge: MosaicoBackendClient, @unchecked Sendable {
             }
         }
         await MainActor.run {
-            self.host?.refreshFromStore()
+            self.onRefreshFromStore()
         }
         return MountBinding(
             id: saved.id,
@@ -515,11 +522,8 @@ final class MosaicoClientBridge: MosaicoBackendClient, @unchecked Sendable {
 
     @MainActor
     func sidecarChanges(for logicalPath: String) -> AnyPublisher<MosaicoSidecarChange, Never> {
-        guard let host else {
-            return Empty(completeImmediately: false).eraseToAnyPublisher()
-        }
         let target = CanonicalLogicalPath(logicalPath).rawValue
-        return host.noteDataChangeSubject
+        return noteDataChangePublisher()
             .filter { change in
                 guard change.logicalPath == nil || change.logicalPath == target else {
                     return false

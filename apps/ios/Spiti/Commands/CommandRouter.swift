@@ -306,7 +306,15 @@ final class WorkspaceCommandRouter: ObservableObject {
     private var completedNewWindowRequests: [UUID: String] = [:]
 
     /// O(1) reverse-join callback invoked after a scene registers a dispatcher.
-    var onSceneDispatcherRegistered: ((String) -> Void)?
+    private var sceneDispatcherRegisteredObservers: [ObjectIdentifier: (String) -> Void] = [:]
+
+    func addSceneDispatcherRegisteredObserver(key: ObjectIdentifier, _ observer: @escaping (String) -> Void) {
+        sceneDispatcherRegisteredObservers[key] = observer
+    }
+
+    func removeSceneDispatcherRegisteredObserver(key: ObjectIdentifier) {
+        sceneDispatcherRegisteredObservers.removeValue(forKey: key)
+    }
 
     @Published private(set) var menuCapabilities = CommandMenuCapabilities()
 
@@ -485,7 +493,9 @@ final class WorkspaceCommandRouter: ObservableObject {
         if let newWindowRequestID {
             readinessWaiter.signal(key: .newWindowRequest(newWindowRequestID), value: sceneID)
         }
-        onSceneDispatcherRegistered?(sceneID)
+        for observer in sceneDispatcherRegisteredObservers.values {
+            observer(sceneID)
+        }
         return assigned
     }
 

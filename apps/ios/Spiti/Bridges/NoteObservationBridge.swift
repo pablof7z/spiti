@@ -9,7 +9,8 @@ import SpitiCore
 /// `notes-peer::note_observation` off `@MainActor`.
 @MainActor
 final class NoteObservationBridge {
-    private weak var host: SpitiExtensionHost?
+    private let hostStoreProvider: () -> WorkspaceStore?
+    private let recordScopedNoteDataChange: (String, String?) -> Void
     private weak var observedPeer: LocalNotes?
     private var subscription: Task<Void, Never>?
     private var drain: Task<Void, Never>?
@@ -36,8 +37,12 @@ final class NoteObservationBridge {
 
     private var observations: [String: Observation] = [:]
 
-    init(host: SpitiExtensionHost) {
-        self.host = host
+    init(
+        hostStoreProvider: @escaping () -> WorkspaceStore?,
+        recordScopedNoteDataChange: @escaping (String, String?) -> Void
+    ) {
+        self.hostStoreProvider = hostStoreProvider
+        self.recordScopedNoteDataChange = recordScopedNoteDataChange
     }
 
     deinit {
@@ -130,7 +135,7 @@ final class NoteObservationBridge {
                 let delta = try? await BlockingFFIRunner.call {
                     try peer.readNoteObservations(since: cursor, observed: targets)
                 }
-                guard self.observedPeer === peer, self.host?.hostStore?.notes === peer,
+                guard self.observedPeer === peer, self.hostStoreProvider()?.notes === peer,
                       let delta else { continue }
                 if delta.watermark != peer.noteObservationWatermark() {
                     self.drainRequested = true
@@ -159,7 +164,7 @@ final class NoteObservationBridge {
                     } ?? .unavailable)
                 }
                 for path in delta.changedPaths {
-                    self.host?.recordScopedNoteDataChange(logicalPath: path, pluginID: nil)
+                    self.recordScopedNoteDataChange(path, nil)
                 }
                 self.requestPropertyRead()
             }
@@ -181,7 +186,7 @@ final class NoteObservationBridge {
                     let delta = try peer.readNoteObservationProperties(documents: Array(documents), fullRefresh: full)
                     return (before, delta)
                 }
-                guard self.observedPeer === peer, let store = self.host?.hostStore, store.notes === peer,
+                guard self.observedPeer === peer, let store = self.hostStoreProvider(), store.notes === peer,
                       let (watermark, delta) = read else { continue }
                 guard watermark == self.cursor, watermark == peer.noteObservationWatermark() else {
                     self.requestJournalRead()

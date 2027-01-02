@@ -31,11 +31,16 @@ private enum WorkspacePoolCommandRouterRegistry {
     }
 
     static func bind(router: WorkspaceCommandRouter, to pool: WorkspacePool) {
+        let key = ObjectIdentifier(pool)
         pool.hasSceneDispatcher = { [weak router] id in
             router?.hasDispatcher(forSceneID: id) ?? false
         }
-        router.onSceneDispatcherRegistered = { [weak pool] sceneID in
-            pool?.windowRegistry.handleSceneDispatcherRegistered(sceneID: sceneID)
+        router.addSceneDispatcherRegisteredObserver(key: key) { [weak pool, weak router] sceneID in
+            guard let pool else {
+                router?.removeSceneDispatcherRegisteredObserver(key: key)
+                return
+            }
+            pool.windowRegistry.handleSceneDispatcherRegistered(sceneID: sceneID)
         }
     }
 }
@@ -77,9 +82,7 @@ extension WorkspacePool {
 
     var commandRouter: WorkspaceCommandRouter {
         get {
-            let router = WorkspacePoolCommandRouterRegistry.router(for: self)
-            WorkspacePoolCommandRouterRegistry.bind(router: router, to: self)
-            return router
+            WorkspacePoolCommandRouterRegistry.router(for: self)
         }
         set {
             WorkspacePoolCommandRouterRegistry.setRouter(newValue, for: self)
@@ -317,7 +320,7 @@ extension WorkspacePool {
             targetWindowID = existingWindowID
         } else {
             if activate {
-                SpitiMacAppDelegate.allowWindowCreation()
+                onAllowWindowCreation?()
                 MacMenuBarBridge.shared.activateApp()
             }
             if !commandRouter.openWorkspaceWindowIfAvailable(targetLocation) {

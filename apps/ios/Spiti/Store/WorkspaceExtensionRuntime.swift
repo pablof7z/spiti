@@ -3,6 +3,13 @@ import os
 import NotesPeer
 import SpitiExtensionPoints
 
+/// Scoped per-path note-data change event emitted when sidecar/observation state updates.
+struct NoteDataChange: Equatable, Sendable {
+    let logicalPath: String?
+    let moduleID: String?
+    let revision: Int
+}
+
 /// Narrow, closure-based seam through which `WorkspaceStore` talks to the workspace extension host
 /// without depending on `Spiti/Extensions` or `Spiti/Bridges`.
 @MainActor

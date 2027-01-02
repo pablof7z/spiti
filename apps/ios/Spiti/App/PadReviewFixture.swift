@@ -63,7 +63,12 @@ enum PadReviewFixture {
             ("Sed ut perspiciatis", "This is a comment on paragraph three.", "Pablo", "human"),
             ("Below the fold highlighted target", "Scrolled comment below the fold.", "Pablo", "human"),
         ]
-        let padStore = PadStoreBridge(store: store.notes.padStore(), host: store.pluginHost)
+        let padStore = PadStoreBridge(
+            store: store.notes.padStore(),
+            documentRevisionProvider: { [weak store] path in
+                store?.pluginHost.documentRevision(for: path) ?? 0
+            }
+        )
         for (needle, body, author, role) in padSeeds {
             let range = ns.range(of: needle)
             guard range.location != NSNotFound else { continue }
