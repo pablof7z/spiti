@@ -150,7 +150,6 @@ final class WorkspaceStore {
     private static let logger = Logger(subsystem: "app.pfer.spiti", category: "WorkspaceStore")
 
     private var templateWorkspaceSession = UUID()
-    lazy var commandCatalog = ParameterizedCommandCatalog(store: self)
     let settings = WorkspaceSettingsStore()
 
     var groupID: UUID? {
@@ -225,8 +224,6 @@ final class WorkspaceStore {
     let cacheNamespace: String
     let profileStore: UserProfileStore
     let localSettingsStore: LocalSettingsStore
-    let launcherHistory: LauncherHistoryStore
-    let launcherPins: LauncherPinStore
     let layoutStore: WorkspaceLayoutStore
     var folderUnavailable: Bool {
         get { catalog.folderUnavailable }
@@ -337,7 +334,10 @@ final class WorkspaceStore {
     private var cachedIndexPropertyRegistry: PropertyRegistry?
     private(set) var pathMetadata = PathMetadataStore()
 
-    let pluginHost: SpitiExtensionHost
+    static var onNoteViewed: ((WorkspaceStore, String) -> Void)?
+    var extensionRuntime: WorkspaceExtensionRuntime = .noop
+    var extensionHostStorage: AnyObject?
+    private(set) var initialModules: [any SpitiModule]?
 
     func setPropertyType(_ type: PropertyType?, forKey key: String) throws {
         let normalized = PropertySchema.normalizeKey(key)
@@ -352,7 +352,7 @@ final class WorkspaceStore {
     private func liveObservations(for fields: [PathMetadataField]) -> [String: PropertyObservation] {
         Dictionary(fields.compactMap { field -> (String, PropertyObservation)? in
             guard case .text(let raw) = field.value,
-                  let descriptor = pluginHost.computedPropertyDescriptor(forKey: field.key) else { return nil }
+                  let descriptor = extensionRuntime.computedPropertyDescriptor(field.key) else { return nil }
             let observation = PropertyObservation(
                 raw: raw,
                 propertyType: descriptor.kind == .boolean ? .boolean : .string,
@@ -490,7 +490,7 @@ final class WorkspaceStore {
     private var unavailableCheckpointPropertyKeys: Set<String> = []
     var unavailablePropertyKeys: Set<String> {
         unavailableCheckpointPropertyKeys.subtracting(
-            pluginHost.computedPropertyDescriptors.map { PropertySchema.normalizeKey($0.key) }
+            extensionRuntime.computedPropertyDescriptors().map { PropertySchema.normalizeKey($0.key) }
         )
     }
     var archiveAncestors: [String: String] = [:]
@@ -543,10 +543,15 @@ final class WorkspaceStore {
         preopenedNotes: LocalNotes? = nil,
         modules: [any SpitiModule]? = nil
     ) throws {
-        self.pluginHost = SpitiExtensionHost(
-            modules: modules,
-            sidebarAccessoriesEnabled: WorkspaceStore.defaultSidebarAccessoriesEnabled
+        self.initialModules = modules
+        let preparedExtension = WorkspaceExtensionRuntime.defaultFactory?(
+            modules,
+            WorkspaceStore.defaultSidebarAccessoriesEnabled
         )
+        if let preparedExtension {
+            self.extensionHostStorage = preparedExtension.host
+            self.extensionRuntime = preparedExtension.runtime
+        }
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.complete])
         var directory = rootDirectory
@@ -572,8 +577,6 @@ final class WorkspaceStore {
         self.cacheNamespace = cacheNamespace
             ?? folder?.url.standardizedFileURL.path
             ?? directory.standardizedFileURL.path
-        self.launcherHistory = LauncherHistoryStore(namespace: self.cacheNamespace)
-        self.launcherPins = LauncherPinStore(namespace: self.cacheNamespace)
         if let preopenedNotes {
             self.notes = preopenedNotes
         } else {
@@ -591,7 +594,7 @@ final class WorkspaceStore {
         self.liveSignalCancellable = self.livePropertySignalBus.deltaPublisher.sink { [weak self] delta in
             self?.refreshPinnedViewSummaries(for: delta)
         }
-        self.pluginHost.attach(store: self)
+        preparedExtension?.attach(self)
         #if targetEnvironment(macCatalyst)
         let watcher = FolderWatcher(rootURL: markdownFolderURL) { [weak self] in
             self?.scheduleReconcileFolder()
@@ -1053,7 +1056,7 @@ final class WorkspaceStore {
             return .note(storagePath: storagePath, isArchived: archived)
         }
 
-        if pluginHost.hasVirtualPath(canonicalLogical) {
+        if extensionRuntime.hasVirtualPath(canonicalLogical) {
             let segments = inner.split(separator: "/", omittingEmptySubsequences: false)
             let isValidVirtual = !segments.isEmpty && segments.allSatisfy { seg in
                 !seg.isEmpty && seg != "." && seg != ".."
@@ -1158,7 +1161,7 @@ final class WorkspaceStore {
         let peerAssets: [PeerAssetMeta]?
         let folderIcons: [String: String]
         let syncSnapshot: PeerSyncSnapshot
-        let pluginHostSnapshot: PluginHostSnapshot
+        let pluginHostSnapshot: (any Sendable)?
     }
 
     private nonisolated static func fetchReloadSnapshot(notes: LocalNotes, viewed: (path: String, markdown: String)?) throws -> ReloadSnapshot {
@@ -1205,7 +1208,7 @@ final class WorkspaceStore {
         let peerAssets = try? notes.listAssets()
         let folderIcons = (try? notes.folderIconAssets()) ?? [:]
         let syncSnapshot = notes.syncSnapshot()
-        let pluginHostSnapshot = PluginHostSnapshot.fetch(from: notes)
+        let pluginHostSnapshot = WorkspaceExtensionRuntime.fetchHostSnapshot?(notes)
         let changes: [PeerNoteChange]
         if let viewed, let current = workspace.notes.first(where: { $0.path == viewed.path }),
            current.markdown != viewed.markdown {
@@ -1242,7 +1245,9 @@ final class WorkspaceStore {
     func reload() throws {
         let snapshot = try Self.fetchReloadSnapshot(notes: notes, viewed: viewedRevision)
         applyReloadSnapshot(snapshot)
-        pluginHost.applyHostSnapshot(snapshot.pluginHostSnapshot, peer: notes)
+        if let hostSnapshot = snapshot.pluginHostSnapshot {
+            extensionRuntime.applyHostSnapshot(hostSnapshot, notes)
+        }
     }
 
     private var localWriteGeneration: UInt64 = 0
@@ -1261,7 +1266,9 @@ final class WorkspaceStore {
             guard !Task.isCancelled else { return }
             if localWriteGeneration == startGen {
                 applyReloadSnapshot(snapshot)
-                pluginHost.applyHostSnapshot(snapshot.pluginHostSnapshot, peer: localNotes)
+                if let hostSnapshot = snapshot.pluginHostSnapshot {
+                    extensionRuntime.applyHostSnapshot(hostSnapshot, localNotes)
+                }
                 return
             }
         }
@@ -1384,7 +1391,7 @@ final class WorkspaceStore {
         let changed = (previous != files)
         updateFiles(files, createdAt: createdDates, modifiedAt: dates)
         if previousGroupID != groupID {
-            pluginHost.recordWildcardNoteContentChange(invalidateEditorPresentations: true)
+            extensionRuntime.recordWildcardNoteContentChange(true)
         } else if changed {
             var changedLogicalPaths: [String] = []
             for (path, text) in files where previous[path] != text {
@@ -1394,7 +1401,7 @@ final class WorkspaceStore {
                 changedLogicalPaths.append(previousCatalog.logicalPath(forStorage: path))
             }
             if !changedLogicalPaths.isEmpty {
-                pluginHost.recordNoteContentChanges(logicalPaths: changedLogicalPaths, invalidateEditorPresentations: true)
+                extensionRuntime.recordNoteContentChanges(changedLogicalPaths, true)
             }
         }
         reconcilePluginDataAfterReload(
@@ -1521,31 +1528,10 @@ final class WorkspaceStore {
     func beginViewing(token: UUID, path: String) {
         visibleNoteStack.removeAll { $0.token == token }
         visibleNoteStack.append((token: token, path: path))
-        launcherHistory.recordUse(target: LauncherRanker.pathTarget(forStoragePath: path, pathCatalog: pathCatalog))
+        Self.onNoteViewed?(self, path)
         if isAppActive {
             markNoteSeen(path: path)
         }
-    }
-
-    func recentlyOpenedNoteDates() -> [String: Date] {
-        var result: [String: Date] = [:]
-        for (target, entry) in launcherHistory.allEntries() {
-            if let logicalPath = target.openLogicalPath,
-               let storagePath = pathCatalog.resolveStoragePath(for: logicalPath) {
-                let lower = storagePath.lowercased()
-                if let existing = result[lower] {
-                    if entry.lastUsedAt > existing { result[lower] = entry.lastUsedAt }
-                } else {
-                    result[lower] = entry.lastUsedAt
-                }
-            }
-        }
-        return result
-    }
-
-    func recentlyOpenedNotePaths(within interval: TimeInterval = 3600, now: Date = Date()) -> Set<String> {
-        let cutoff = now.addingTimeInterval(-interval)
-        return Set(recentlyOpenedNoteDates().compactMap { $0.value >= cutoff ? $0.key : nil })
     }
 
     func endViewing(token: UUID) {
@@ -2008,8 +1994,8 @@ final class WorkspaceStore {
                 sortContext: currentItemSortContext
             )
             cachedSidebarTree = WorkspaceSidebarTree.insertingPluginMounts(
-                pluginHost.mountPoints,
-                virtualChildrenByPath: pluginHost.virtualChildrenByPath,
+                extensionRuntime.mountPoints(),
+                virtualChildrenByPath: extensionRuntime.virtualChildrenByPath(),
                 includeHidden: showHiddenPaths,
                 isHiddenPath: { logicalPath in
                     self.isHidden(scopePath: logicalPath)
@@ -2112,7 +2098,7 @@ final class WorkspaceStore {
         var fields = pathMetadata.readOnlyFields(for: path)
         var seenKeys = Set(fields.map { PropertySchema.normalizeKey($0.key) })
         let row = queryPropertyRows.row(for: path) ?? [:]
-        for descriptor in pluginHost.persistedPluginPropertyDescriptors {
+        for descriptor in extensionRuntime.persistedPluginPropertyDescriptors() {
             let canonical = PropertySchema.normalizeKey(descriptor.key)
             guard !canonical.isEmpty,
                   let obs = row[canonical],
@@ -2138,13 +2124,13 @@ final class WorkspaceStore {
 
     var notesRowPropertyOptions: [NotesRowPropertyOption] {
         var labels = pathMetadata.fieldLabelsByKey.filter { $0.key != "updated_at" && $0.key != "unread" }
-        for descriptor in pluginHost.persistedPluginPropertyDescriptors {
+        for descriptor in extensionRuntime.persistedPluginPropertyDescriptors() {
             let normalized = PropertySchema.normalizeKey(descriptor.key)
             if !normalized.isEmpty, labels[normalized] == nil {
                 labels[normalized] = descriptor.label.isEmpty ? descriptor.key : descriptor.label
             }
         }
-        for descriptor in pluginHost.computedPropertyDescriptors {
+        for descriptor in extensionRuntime.computedPropertyDescriptors() {
             let normalized = PropertySchema.normalizeKey(descriptor.key)
             if !normalized.isEmpty, labels[normalized] == nil {
                 labels[normalized] = descriptor.label.isEmpty ? descriptor.key : descriptor.label
@@ -2178,7 +2164,7 @@ final class WorkspaceStore {
             }
             guard let name = key == .status ? "status" : key.customName,
                   let observed = observations[name] else { return nil }
-            let pluginLabel = pluginHost.persistedPluginPropertyDescriptor(forKey: name)?.label
+            let pluginLabel = extensionRuntime.persistedPluginPropertyDescriptor(name)?.label
             let label = key == .status ? "Status" :
                 metadata.first(where: { PropertySchema.normalizeKey($0.key) == name })?.label
                 ?? (pluginLabel?.isEmpty == false ? pluginLabel : nil)
@@ -2441,7 +2427,7 @@ final class WorkspaceStore {
             return LinkPresentation(title: nil, subtitle: nil, icon: brandIcon)
         }
 
-        return pluginHost.linkPresentation(for: url)
+        return extensionRuntime.linkPresentation(url)
     }
 
     func hasNoteIcon(forPath path: String, frontmatterIcon: String? = nil) -> Bool {
@@ -2843,7 +2829,7 @@ final class WorkspaceStore {
     }
 
     func canDeletePath(_ path: String) -> Bool {
-        exists(path) || pluginHost.mountPoint(at: path) != nil
+        exists(path) || extensionRuntime.mountPoint(path) != nil
     }
 
     func softDelete(_ rawPath: String) throws {
@@ -2862,7 +2848,7 @@ final class WorkspaceStore {
                 resolved.append((path, saved))
                 continue
             }
-            if let mount = pluginHost.mountPoint(at: rawPath),
+            if let mount = extensionRuntime.mountPoint(rawPath),
                seenMountIDs.insert(mount.id).inserted {
                 mountsToRemove.append(mount)
             }
@@ -2872,7 +2858,7 @@ final class WorkspaceStore {
 
         if !mountsToRemove.isEmpty {
             for mount in mountsToRemove {
-                try pluginHost.removeMount(id: mount.id)
+                try extensionRuntime.removeMount(mount.id)
                 removedLogicalPaths.append(CanonicalLogicalPath(mount.logicalPath))
             }
         }
@@ -2947,7 +2933,7 @@ final class WorkspaceStore {
         linkMetadataTick += 1
         pinnedViewSummariesTick += 1
         bumpRevisionTick(notifyUI: true)
-        pluginHost.recordNoteContentChanges(logicalPaths: removedLogicalPaths.map(\.rawValue), invalidateEditorPresentations: true)
+        extensionRuntime.recordNoteContentChanges(removedLogicalPaths.map(\.rawValue), true)
         notifyMetadataIndexChanged()
         didSave?()
         let dead = deadLogicalPaths(from: removedLogicalPaths)
@@ -3175,7 +3161,7 @@ final class WorkspaceStore {
         let uiAffected = sidebarChanged || topologyChanged || frontmatterChanged
             || todosChanged || viewsMetadataChanged || viewsDefinitionChanged || pathsChanged
         bumpRevisionTick(notifyUI: uiAffected)
-        pluginHost.recordNoteContentChanges(logicalPaths: refresh.notes.map { pathCatalog.logicalPath(forStorage: $0.path) })
+        extensionRuntime.recordNoteContentChanges(refresh.notes.map { pathCatalog.logicalPath(forStorage: $0.path) }, false)
         if !uiAffected {
             plainProseEditSubject.send(Set(refresh.notes.map(\.path)))
         }
@@ -3889,7 +3875,7 @@ final class WorkspaceStore {
         to source: String,
         targetDescription: String = ""
     ) throws -> String {
-        let pluginOwned = pluginHost.pluginOwnedPropertyKeys
+        let pluginOwned = extensionRuntime.pluginOwnedPropertyKeys()
         var working = source
         for mutation in mutations {
             let doc = NoteDocument(working)

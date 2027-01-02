@@ -80,7 +80,7 @@ extension WorkspaceStore {
         let hiddenPrefixes = hiddenSettingsSignature.sharedFlags
             .filter(\.value)
             .map(\.key)
-        let availableLiveKeys = pluginHost.computedPropertyDescriptors
+        let availableLiveKeys = extensionRuntime.computedPropertyDescriptors()
             .map { PropertySchema.normalizeKey($0.key) }
             .filter { !$0.isEmpty }
         return ViewEngineBridge.EvalOptions(
@@ -297,7 +297,7 @@ extension WorkspaceStore {
         }
 
         if groupChanged {
-            pluginHost.emitWildcardNoteDataChange()
+            extensionRuntime.emitWildcardNoteDataChange()
             return
         }
 
@@ -310,7 +310,7 @@ extension WorkspaceStore {
         }
 
         for logicalPath in affectedLogicalPaths.sorted() {
-            pluginHost.notifyScopedNoteDataMutation(logicalPath: logicalPath, pluginID: nil)
+            extensionRuntime.notifyScopedNoteDataMutation(logicalPath, nil)
         }
     }
 }

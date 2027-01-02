@@ -38,6 +38,33 @@ struct PipelineSchemaSnapshot {
 
 /// Workspace-dependent completions and labels for the shared command descriptors.
 @MainActor
+private enum WorkspaceCommandCatalogRegistry {
+    private struct Entry {
+        weak var store: WorkspaceStore?
+        let catalog: ParameterizedCommandCatalog
+    }
+
+    private static var entries: [ObjectIdentifier: Entry] = [:]
+
+    static func catalog(for store: WorkspaceStore) -> ParameterizedCommandCatalog {
+        let key = ObjectIdentifier(store)
+        if let existing = entries[key], existing.store === store {
+            return existing.catalog
+        }
+        entries = entries.filter { $0.value.store != nil }
+        let catalog = ParameterizedCommandCatalog(store: store)
+        entries[key] = Entry(store: store, catalog: catalog)
+        return catalog
+    }
+}
+
+extension WorkspaceStore {
+    var commandCatalog: ParameterizedCommandCatalog {
+        WorkspaceCommandCatalogRegistry.catalog(for: self)
+    }
+}
+
+@MainActor
 final class ParameterizedCommandCatalog {
     struct ResolvedPickerOption: Equatable, Sendable {
         let completion: CommandCompletion

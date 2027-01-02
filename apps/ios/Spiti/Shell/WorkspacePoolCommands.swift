@@ -1,12 +1,283 @@
-#if targetEnvironment(macCatalyst)
 import Foundation
 import NotesPeer
 import SpitiExtensionPoints
 import UIKit
 import SpitiCore
+#if targetEnvironment(macCatalyst)
 import SpitiMacHost
+#endif
+
+@MainActor
+private enum WorkspacePoolCommandRouterRegistry {
+    private struct Entry {
+        weak var pool: WorkspacePool?
+        var router: WorkspaceCommandRouter
+    }
+
+    private static var entries: [ObjectIdentifier: Entry] = [:]
+
+    static func router(for pool: WorkspacePool) -> WorkspaceCommandRouter {
+        let key = ObjectIdentifier(pool)
+        if let existing = entries[key], existing.pool === pool {
+            return existing.router
+        }
+        return .shared
+    }
+
+    static func setRouter(_ router: WorkspaceCommandRouter, for pool: WorkspacePool) {
+        entries = entries.filter { $0.value.pool != nil }
+        entries[ObjectIdentifier(pool)] = Entry(pool: pool, router: router)
+        bind(router: router, to: pool)
+    }
+
+    static func bind(router: WorkspaceCommandRouter, to pool: WorkspacePool) {
+        pool.hasSceneDispatcher = { [weak router] id in
+            router?.hasDispatcher(forSceneID: id) ?? false
+        }
+        router.onSceneDispatcherRegistered = { [weak pool] sceneID in
+            pool?.windowRegistry.handleSceneDispatcherRegistered(sceneID: sceneID)
+        }
+    }
+}
 
 extension WorkspacePool {
+    /// Installs default command-router and keymap wiring on every `WorkspacePool`
+    /// without `Spiti/Store` depending on `Spiti/Commands`.
+    static func installDefaultCommandWiring() {
+        WorkspacePool.defaultConfigurator = { pool in
+            WorkspacePoolCommandRouterRegistry.bind(router: pool.commandRouter, to: pool)
+            pool.onSessionChangeEvent = { [weak pool] (store: WorkspaceStore, event: WorkspaceStore.WorkspaceChangeEvent) in
+                switch event {
+                case .contentChanged:
+                    break
+                case .pathsMoved(_, let logicalMapping):
+                    KeymapStore.shared.rekeyPathOverrides(
+                        mapping: logicalMapping,
+                        pathParameterIDs: { store.commandCatalog.pathParameterIDs(for: $0) }
+                    )
+                case .logicalPathsRemoved(let paths):
+                    let pruned: [CanonicalLogicalPath]
+                    if let pool {
+                        pruned = paths.filter { path in
+                            !pool.hasOtherSessionWithLiveLogicalPath(path, excluding: store)
+                        }
+                    } else {
+                        pruned = paths
+                    }
+                    KeymapStore.shared.prunePathOverrides(
+                        for: pruned,
+                        pathParameterIDs: { store.commandCatalog.pathParameterIDs(for: $0) }
+                    )
+                case .layoutDeleted(let layoutID):
+                    KeymapStore.shared.pruneOverride(for: .switchLayoutTarget(id: layoutID))
+                }
+            }
+        }
+    }
+
+    var commandRouter: WorkspaceCommandRouter {
+        get {
+            let router = WorkspacePoolCommandRouterRegistry.router(for: self)
+            WorkspacePoolCommandRouterRegistry.bind(router: router, to: self)
+            return router
+        }
+        set {
+            WorkspacePoolCommandRouterRegistry.setRouter(newValue, for: self)
+        }
+    }
+}
+
+#if targetEnvironment(macCatalyst)
+
+extension WorkspacePool {
+    func handleCommand(_ command: MacAppCommand) async -> MacAppCommandResponse {
+        switch command {
+        case .ping:
+            return .success
+        case .listCommands:
+            do {
+                let daemonCommands = try await MacControlHostBridge.shared.listCommands()
+                let commands = commandRouter.listCommandDescriptors(excluding: Set(daemonCommands.map(\.id)))
+                return .success(commands: commands)
+            } catch {
+                return .failure(error.localizedDescription)
+            }
+        case .run(let run):
+            return await handleRunCommand(run)
+        }
+    }
+
+    func startHeadlessDevicePairingOffer(sceneID: String?, workspaceGroupID: UUID?) async -> CommandDispatchResult {
+        let targetLocation: WorkspaceLocation
+        if let sceneID {
+            guard let window = windowSceneIDs.first(where: { $0.value == sceneID }),
+                  let location = windowLocations[window.key] else {
+                return .unavailable(reason: "The workspace that requested pairing is unavailable.")
+            }
+            targetLocation = location
+        } else if let workspaceGroupID {
+            guard let entry = groupRegistry.entry(forGroupID: workspaceGroupID) else {
+                return .unavailable(reason: "The workspace that requested pairing is unavailable.")
+            }
+            targetLocation = entry.location
+        } else {
+            targetLocation = focusedLocation ?? lastActiveLocation
+        }
+        let session: WorkspaceSession
+        if let warm = cachedSession(for: targetLocation) {
+            session = warm
+        } else {
+            do {
+                session = try await openSession(for: targetLocation, priority: .userInitiated)
+            } catch {
+                return .failed(reason: "Failed to open active workspace: \(error.localizedDescription)")
+            }
+        }
+
+        activeCliPairingTask?.cancel()
+        activeCliPairingHost?.cancel()
+        activeCliPairingTask = nil
+        activeCliPairingHost = nil
+
+        do {
+            let started = try await pairingCoordinator.startPairingHost(
+                activeSync: session.coordinator,
+                activeLocation: targetLocation,
+                joinedGroups: groupRegistry.sortedGroups,
+                displayName: session.store.displayName,
+                avatarData: session.store.avatarData,
+                localFixture: false
+            )
+            let link = try DevicePairingLink(token: started.pairingToken())
+            activeCliPairingHost = started
+            activeCliPairingTask = Task { @MainActor [weak self, weak session] in
+                defer {
+                    if let self, self.activeCliPairingHost === started {
+                        self.activeCliPairingHost = nil
+                        self.activeCliPairingTask = nil
+                    }
+                }
+                do {
+                    _ = try await withTaskCancellationHandler {
+                        try await started.waitForPairing()
+                    } onCancel: {
+                        started.cancel()
+                    }
+                    try? session?.coordinator.store.reload()
+                } catch {
+                    // Offer timed out, failed, or was cancelled by a subsequent offer.
+                }
+            }
+            return .executed(CommandOutputSchemas.pairingURIValue(uri: link.link.absoluteString))
+        } catch {
+            return .failed(reason: "Failed to create device pairing offer: \(error.localizedDescription)")
+        }
+    }
+
+    enum PrimaryWindowResolution {
+        case ready(UUID)
+        case failed(String)
+    }
+
+    func ensurePrimaryWindow(activate: Bool) async -> PrimaryWindowResolution {
+        if let existingID = primaryFallbackWindowID() {
+            return .ready(existingID)
+        }
+        guard activate else {
+            return .failed("No open Spiti+ workspace window is available.")
+        }
+        onAllowWindowCreation?()
+        onActivateApp?()
+        let request = NewWindowOpenRequest()
+        if !commandRouter.openNewWindowIfAvailable(request: request) {
+            UIApplication.shared.requestSceneSessionActivation(
+                nil,
+                userActivity: nil,
+                options: nil,
+                errorHandler: nil
+            )
+        }
+        if let readyID = await windowRegistry.waitForPrimaryWindow(timeout: .seconds(3)) {
+            return .ready(readyID)
+        }
+        return .failed("Timed out opening a Spiti+ workspace window.")
+    }
+
+    func routeNoteDeepLink(
+        _ deepLink: SpitiNoteDeepLink,
+        activate: Bool,
+        receivingWindowID: UUID? = nil,
+        existingNoteOnly: Bool = false
+    ) async -> CommandDispatchResult {
+        let targetEntry = groupRegistry.entry(forWorkspaceAddress: deepLink.workspaceAddress)
+        let targetLocation: WorkspaceLocation
+        if let targetEntry {
+            targetLocation = targetEntry.location
+        } else if deepLink.workspaceAddress == .defaultLocal {
+            targetLocation = lastActiveLocation
+        } else {
+            return .failed(reason: "Workspace is not linked on this device.")
+        }
+
+        if existingNoteOnly, !(await existingNoteIsAvailable(deepLink, in: targetLocation)) {
+            return .unavailable(reason: "That note is unavailable.")
+        }
+
+        if deepLink.disposition == .newWindow {
+            if activate {
+                onAllowWindowCreation?()
+                onActivateApp?()
+            }
+            if !commandRouter.openWorkspaceWindowIfAvailable(targetLocation) {
+                let request = NewWindowOpenRequest()
+                _ = commandRouter.openNewWindowIfAvailable(request: request)
+                _ = await commandRouter.waitForNewWindowRequest(request.requestID, timeout: .seconds(5))
+            }
+            if let windowID = await windowRegistry.waitForWindow(at: targetLocation, timeout: .seconds(4)),
+               let sceneID = await waitForCommandScene(windowID: windowID),
+               let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) {
+                return await dispatcher.openResolvedURI(
+                    deepLink.path,
+                    disposition: .currentPane,
+                    dismissNavigationOverlays: activate
+                )
+            }
+            return .failed(reason: "Timed out opening a new workspace window.")
+        }
+
+        let fallbackPrimaryID: UUID
+        switch await ensurePrimaryWindow(activate: activate) {
+        case .ready(let id):
+            fallbackPrimaryID = id
+        case .failed(let message):
+            return .failed(reason: message)
+        }
+
+        let targetWindowID = preferredWindowID(for: targetLocation, fallback: fallbackPrimaryID)
+        if windowLocations[targetWindowID] != targetLocation, let targetEntry {
+            do {
+                _ = try await switchGroup(to: targetEntry, in: targetWindowID)
+                pendingWindowSwitch = PendingWindowSwitch(windowID: targetWindowID, location: targetLocation)
+            } catch {
+                return .failed(reason: error.localizedDescription)
+            }
+        }
+        if let sceneID = await waitForCommandScene(windowID: targetWindowID),
+           let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) {
+            if activate { onActivateApp?() }
+            return await dispatcher.openResolvedURI(
+                deepLink.path,
+                disposition: deepLink.disposition ?? .currentPane,
+                dismissNavigationOverlays: activate
+            )
+        }
+        routeDeepLink(deepLink, toWindowID: targetWindowID, activate: activate)
+        if activate {
+            onActivateApp?()
+        }
+        return .executed(nil)
+    }
+
     struct OpenedFolderWindow: Sendable {
         let windowID: UUID
         let sceneID: String?

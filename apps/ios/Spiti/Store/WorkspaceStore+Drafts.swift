@@ -39,7 +39,7 @@ extension WorkspaceStore {
             paths = markdown.keys.sorted()
         }
         bumpRevisionTick(notifyUI: true)
-        pluginHost.recordNoteContentChanges(logicalPaths: [pathCatalog.logicalPath(forStorage: path)])
+        extensionRuntime.recordNoteContentChanges([pathCatalog.logicalPath(forStorage: path)], false)
         didSave?()
         notifyChangeObservers(.contentChanged)
         return path
@@ -72,7 +72,7 @@ extension WorkspaceStore {
         noteIDByPath[finalPath] = published.note.noteId
         didWrite(recordAndMergeBacklinks(primary: [finalPath: published.note.markdown], backlinks: published.updatedBacklinks))
         if finalPath != resolved {
-            pluginHost.recordNoteContentChanges(logicalPaths: [oldLogicalPath], invalidateEditorPresentations: true)
+            extensionRuntime.recordNoteContentChanges([oldLogicalPath], true)
         }
         sidebarSignatureByPath.removeValue(forKey: finalPath)
         sidebarRevisionTick &+= 1
@@ -111,7 +111,7 @@ extension WorkspaceStore {
                 sidebarSignatureByPath.removeValue(forKey: resolved)
                 paths = markdown.keys.sorted()
                 bumpRevisionTick(notifyUI: true)
-                pluginHost.recordNoteContentChanges(logicalPaths: [discardedLogicalPath], invalidateEditorPresentations: true)
+                extensionRuntime.recordNoteContentChanges([discardedLogicalPath], true)
                 didSave?()
                 notifyChangeObservers(.contentChanged)
                 return true

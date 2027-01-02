@@ -353,6 +353,9 @@ struct SpitiApp: App {
     private let captureDrainer = CaptureSpoolDrainer()
 
     init() {
+        SpitiExtensionHost.installDefaultWorkspaceRuntime()
+        LauncherHistoryStore.installDefaultNoteViewRecorder()
+        WorkspacePool.installDefaultCommandWiring()
         TzamiProbe.shared.installIfEnabled()
         #if targetEnvironment(macCatalyst)
         MacLinkHoverCursor.cursorHandler = { kind in
