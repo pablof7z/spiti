@@ -60,6 +60,12 @@ struct CustomSortKeyOption: Identifiable, Hashable {
     }
 }
 
+extension WorkspaceStore {
+    var availableCustomSortOptions: [CustomSortKeyOption] {
+        CustomSortKeyOption.availableOptions(index: index, pluginHost: pluginHost)
+    }
+}
+
 /// Reusable "Custom Sort" submenu that plugs into View, Search, and Folder sort menus.
 /// Keeps top-level menus uncluttered while exposing frontmatter properties, plugin-computed
 /// properties, and optional secondary tie-breaker clauses.

@@ -122,11 +122,7 @@ enum ContactImportMapper {
     }
 
     static func singleLineAddress(_ raw: String) -> String {
-        raw
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: ", ")
+        AddressFormatting.singleLine(raw)
     }
 
     private static func localizedLabel(_ rawLabel: String?, fallback: String) -> String {

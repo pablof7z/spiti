@@ -45,13 +45,6 @@ enum WorkspacePropertyMutation: Equatable {
     case setIcon(String?)
     case setArchived(Bool)
     case setTemplateVariables([TemplateVariable], replacing: [TemplateVariable])
-
-    func receipt(for savedSource: String) -> NotePropertiesView.ChangeReceipt {
-        if case .setTemplateVariables = self {
-            return .templateVariables(NoteDocument(savedSource).templateVariables)
-        }
-        return .updated
-    }
 }
 
 enum WorkspaceResolvedTarget: Equatable {
@@ -856,9 +849,7 @@ final class WorkspaceStore {
         ItemSortContext(presenceByPath: presenceByPath, roster: roster, propertyRows: queryPropertyRows)
     }
 
-    var availableCustomSortOptions: [CustomSortKeyOption] {
-        CustomSortKeyOption.availableOptions(index: index, pluginHost: pluginHost)
-    }
+    // Custom sort options live in Features/CustomSortSubmenuView.swift (extension WorkspaceStore).
 
     func folderSort(forScopePath scopePath: String) -> SortSpec {
         LayeredSettingsResolver.resolveFolderSort(
@@ -3324,7 +3315,7 @@ final class WorkspaceStore {
         if let withType = try? NoteDocument(content).settingType("contact") {
             content = withType
         }
-        let normalizedAddress = ContactImportMapper.singleLineAddress(address)
+        let normalizedAddress = AddressFormatting.singleLine(address)
         let fields: [(String, String)] = [
             ("phone", phone.trimmingCharacters(in: .whitespacesAndNewlines)),
             ("email", email.trimmingCharacters(in: .whitespacesAndNewlines)),

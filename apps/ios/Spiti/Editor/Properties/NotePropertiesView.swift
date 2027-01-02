@@ -3,6 +3,15 @@ import SpitiDesignSystem
 import UIKit
 import SpitiCore
 
+extension WorkspacePropertyMutation {
+    func receipt(for savedSource: String) -> NotePropertiesView.ChangeReceipt {
+        if case .setTemplateVariables = self {
+            return .templateVariables(NoteDocument(savedSource).templateVariables)
+        }
+        return .updated
+    }
+}
+
 enum NotePropertiesView {
     enum ChangeReceipt {
         case updated
