@@ -3290,6 +3290,105 @@ def check_spiti_host_layering(root: pathlib.Path) -> list[str]:
     return errors
 
 
+_SPITI_TOP_TYPE_DECL_RE = re.compile(
+    r"^\s*(?:(?:public|internal|open|final|indirect)\s+)*"
+    r"(?:class|struct|enum|protocol|actor|typealias)\s+([A-Z][A-Za-z0-9_]*)\b",
+    re.MULTILINE,
+)
+_SPITI_TYPE_IDENT_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\b")
+
+# Enforced lower-layer DAG inside `apps/ios/Spiti/`:
+# Each key is a folder whose Swift files may ONLY reference unique top-level types from its allowed folders.
+_SPITI_FOLDER_ALLOWED_DEPS: dict[str, set[str]] = {
+    "Store": {"Store"},
+    "Bridges": {"Store", "Bridges"},
+    "Extensions": {"Store", "Bridges", "Extensions"},
+    "Mac": {"Store", "Mac"},
+}
+# Folders that must never depend upward on the `App` composition root.
+_SPITI_FOLDERS_FORBIDDING_APP: set[str] = {
+    "Store",
+    "Bridges",
+    "Extensions",
+    "Mac",
+    "Commands",
+    "Editor",
+    "Features",
+    "Launcher",
+    "Shell",
+}
+
+
+def check_spiti_folder_layer_dag(root: pathlib.Path) -> list[str]:
+    """Prevent cycle regrowth across Spiti's decoupled lower-layer folders (Store, Bridges, Extensions, Mac, App)."""
+    spiti_dir = root / "apps" / "ios" / "Spiti"
+    if not spiti_dir.is_dir():
+        return []
+
+    files_by_folder: list[tuple[str, pathlib.Path, str]] = []
+    type_owners: dict[str, set[str]] = {}
+    for path in sorted(spiti_dir.rglob("*.swift")):
+        rel_parts = path.relative_to(spiti_dir).parts
+        if len(rel_parts) < 2:
+            continue
+        folder = rel_parts[0]
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        cleaned = strip_comments_and_strings(raw)
+        files_by_folder.append((folder, path, cleaned))
+        for m in _SPITI_TOP_TYPE_DECL_RE.finditer(cleaned):
+            type_owners.setdefault(m.group(1), set()).add(folder)
+
+    unique_owner: dict[str, str] = {
+        name: next(iter(owners))
+        for name, owners in type_owners.items()
+        if len(owners) == 1
+    }
+
+    errors: list[str] = []
+    for folder, path, cleaned in files_by_folder:
+        allowed = _SPITI_FOLDER_ALLOWED_DEPS.get(folder)
+        forbid_app = folder in _SPITI_FOLDERS_FORBIDDING_APP
+        if allowed is None and not forbid_app:
+            continue
+        imported_modules = set(re.findall(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*)", cleaned, re.MULTILINE))
+        reported: set[tuple[str, str]] = set()
+        for line_no, line in enumerate(cleaned.splitlines(), start=1):
+            for m in _SPITI_TYPE_IDENT_RE.finditer(line):
+                ident = m.group(1)
+                start = m.start(1)
+                # Ignore explicitly module-qualified `ExternalModule.TypeName` references.
+                if start >= 2 and line[start - 1] == ".":
+                    q_start = start - 1
+                    while q_start > 0 and (line[q_start - 1].isalnum() or line[q_start - 1] == "_"):
+                        q_start -= 1
+                    qualifier = line[q_start : start - 1]
+                    if qualifier in imported_modules:
+                        continue
+                owner = unique_owner.get(ident)
+                if owner is None or owner == folder:
+                    continue
+                if allowed is not None and owner not in allowed:
+                    key = (owner, ident)
+                    if key not in reported:
+                        reported.add(key)
+                        rel = path.relative_to(root)
+                        errors.append(
+                            f"{rel}:{line_no}: [spiti-folder-layer-dag] `Spiti/{folder}` must not depend on "
+                            f"`{ident}` from `Spiti/{owner}` (allowed: {sorted(allowed)}). "
+                            "Keep lower layers acyclic via SpitiCore value types or composition-root closures in SpitiApp."
+                        )
+                elif forbid_app and owner == "App":
+                    key = (owner, ident)
+                    if key not in reported:
+                        reported.add(key)
+                        rel = path.relative_to(root)
+                        errors.append(
+                            f"{rel}:{line_no}: [spiti-folder-layer-dag] `Spiti/{folder}` must not depend upward on "
+                            f"`{ident}` from `Spiti/App`. Wire app-level hooks from `SpitiApp.swift` instead."
+                        )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     inventory_mode = False
@@ -3352,6 +3451,7 @@ def main(argv: list[str]) -> int:
         + check_json_decoding_boundaries(root)
         + check_placement_vocabulary_sync(root)
         + check_no_sync_coordinator_store_reload(root)
+        + check_spiti_folder_layer_dag(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

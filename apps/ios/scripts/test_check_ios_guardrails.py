@@ -478,6 +478,34 @@ class GuardrailsTests(unittest.TestCase):
             self.assertEqual(len(errors), 2, errors)
             self.assertTrue(all("[no-sync-coordinator-store-reload]" in err for err in errors))
 
+    def test_spiti_folder_layer_dag_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            spiti = root / "apps" / "ios" / "Spiti"
+            for rel, content in [
+                ("Store/WorkspaceStore.swift", "final class WorkspaceStore {}\n"),
+                ("Bridges/HostBridge.swift", "final class HostBridge { var s: WorkspaceStore? }\n"),
+                ("Extensions/ExtHost.swift", "final class ExtHost { var b: HostBridge?; var s: WorkspaceStore? }\n"),
+                ("Commands/CmdRouter.swift", "final class CmdRouter { var e: ExtHost? }\n"),
+                ("Shell/RootShell.swift", "final class RootShell { var r: CmdRouter? }\n"),
+                ("App/SpitiApp.swift", "struct SpitiApp { var shell: RootShell? }\n"),
+            ]:
+                p = spiti / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+            self.assertEqual(MOD.check_spiti_folder_layer_dag(root), [])
+
+            # Inject real past regressions: Store -> Shell, Extensions -> Commands, Shell -> App
+            (spiti / "Store" / "BadStore.swift").write_text("struct BadStore { var x: RootShell? }\n", encoding="utf-8")
+            (spiti / "Extensions" / "BadExt.swift").write_text("struct BadExt { var r: CmdRouter? }\n", encoding="utf-8")
+            (spiti / "Shell" / "BadShell.swift").write_text("struct BadShell { var a: SpitiApp? }\n", encoding="utf-8")
+            errors = MOD.check_spiti_folder_layer_dag(root)
+            self.assertEqual(len(errors), 3, errors)
+            self.assertTrue(all("[spiti-folder-layer-dag]" in err for err in errors))
+            self.assertTrue(any("`Spiti/Store`" in err and "`RootShell`" in err for err in errors))
+            self.assertTrue(any("`Spiti/Extensions`" in err and "`CmdRouter`" in err for err in errors))
+            self.assertTrue(any("`Spiti/Shell`" in err and "`SpitiApp`" in err for err in errors))
+
 
 if __name__ == "__main__":
     unittest.main()
