@@ -437,7 +437,7 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
                 )
 
     # 11. no-notesummary-in-sidebar-signature
-    sidebar_tree_file = spiti_dir / "Shell/WorkspaceSidebarTree.swift"
+    sidebar_tree_file = spiti_dir / "Store/WorkspaceSidebarTree.swift"
     if sidebar_tree_file.is_file():
         rel = sidebar_tree_file.relative_to(root)
         note_summary_re = re.compile(r"\bNoteSummary\s*\(")
@@ -1633,7 +1633,7 @@ SWIFT_FILE_LINE_CEILINGS: dict[str, int] = {
     "apps/ios/Spiti/Store/WorkspacePool.swift": 1620,
     "apps/ios/Spiti/Features/TodosView.swift": 1485,
     "apps/ios/SpitiKit/Sources/SpitiCore/Settings/LayeredSettings.swift": 1424,
-    "apps/ios/Spiti/Shell/WorkspaceSidebarTree.swift": 1408,
+    "apps/ios/Spiti/Store/WorkspaceSidebarTree.swift": 1408,
     "apps/ios/Spiti/Editor/SegmentedDocumentCodec.swift": 1319,
     "apps/ios/Spiti/Editor/Blocks/SegmentedChecklistSection.swift": 1289,
     "apps/ios/Spiti/App/SpitiReviewFixtures.swift": 1236,
@@ -2060,7 +2060,7 @@ BIG_O_NESTED_SCAN_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/Shell/WorkspaceLayoutController.swift": 2,
     "apps/ios/Spiti/Store/WorkspacePool.swift": 2,
     "apps/ios/Spiti/Shell/WorkspaceSidebarOutlineView.swift": 1,
-    "apps/ios/Spiti/Shell/WorkspaceSidebarTree.swift": 1,
+    "apps/ios/Spiti/Store/WorkspaceSidebarTree.swift": 1,
     "apps/ios/Spiti/Store/WorkspaceStore.swift": 6,
     "plugins/mosaico/ios/Sources/SpitiMosaicoPlugin/MosaicoQuestionCardView.swift": 1,
 }
@@ -2284,7 +2284,7 @@ TIMER_SLEEP_RATCHET: dict[str, int] = {
     "apps/ios/Spiti/Store/WorkspaceStore.swift": 1,
     "apps/ios/Spiti/Store/WorkspaceSyncCoordinator.swift": 2,
     "apps/ios/Spiti/Shell/WorkspaceViews.swift": 2,
-    "apps/ios/Spiti/Shell/WorkspaceWindowRegistry.swift": 1,
+    "apps/ios/Spiti/Store/WorkspaceWindowRegistry.swift": 1,
     "crates/notes-peer/src/group_mobile.rs": 7,
     "crates/notes-peer/src/presence.rs": 4,
     "crates/spiti-host/src/daemon.rs": 1,

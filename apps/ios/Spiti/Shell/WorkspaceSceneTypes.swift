@@ -166,11 +166,24 @@ struct WorkspaceCreationSheetsModifier: ViewModifier {
     }
 }
 
-enum WorkspaceDestination: Hashable {
-    case file(path: String, autoFocus: Bool, pendingSubNote: PendingSubNote? = nil)
-    case newDraft(NewNoteDraft)
-    case search
-    case pluginPane(id: UUID, descriptor: PaneDescriptor)
+private struct ActiveWorkspaceLayoutIDKey: EnvironmentKey {
+    static let defaultValue: WorkspaceLayoutID = .default
+}
+
+private struct ActiveWorkspaceLayoutScopeKey: EnvironmentKey {
+    static let defaultValue: WorkspaceLayoutScope = .fullVault
+}
+
+extension EnvironmentValues {
+    var activeWorkspaceLayoutID: WorkspaceLayoutID {
+        get { self[ActiveWorkspaceLayoutIDKey.self] }
+        set { self[ActiveWorkspaceLayoutIDKey.self] = newValue }
+    }
+
+    var activeWorkspaceLayoutScope: WorkspaceLayoutScope {
+        get { self[ActiveWorkspaceLayoutScopeKey.self] }
+        set { self[ActiveWorkspaceLayoutScopeKey.self] = newValue }
+    }
 }
 
 private struct WorkspacePullDownQuickOpenKey: EnvironmentKey {

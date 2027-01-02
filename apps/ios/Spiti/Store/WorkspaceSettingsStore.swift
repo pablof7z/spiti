@@ -31,21 +31,14 @@ final class WorkspaceSettingsStore {
         }
     }
 
-    var pinnedCommandsRevisionTick: Int = 0 {
-        didSet {
-            cachedResolvedPinnedCommands.removeAll()
-        }
-    }
+    var pinnedCommandsRevisionTick: Int = 0
 
     var showHiddenPaths: Bool = false
     private(set) var settingsCacheRevision: Int = 0
 
     @ObservationIgnored private var cachedHiddenSettingsSignature: LayeredSettingsResolver.HiddenSettingsSignature?
-    @ObservationIgnored private var cachedPinnedCommandsTopology: Int = -1
-    @ObservationIgnored private var cachedResolvedPinnedCommands: [CanonicalLogicalPath: [ResolvedPinnedCommand]] = [:]
 
     func invalidateCaches() {
-        cachedResolvedPinnedCommands.removeAll()
         cachedHiddenSettingsSignature = nil
         settingsCacheRevision &+= 1
     }
@@ -60,24 +53,5 @@ final class WorkspaceSettingsStore {
         )
         cachedHiddenSettingsSignature = signature
         return signature
-    }
-
-    func resolvedPinnedCommands(
-        in scope: CanonicalLogicalPath,
-        topologyRevision: Int,
-        resolve: () -> [ResolvedPinnedCommand]
-    ) -> [ResolvedPinnedCommand] {
-        _ = settingsCacheRevision
-        _ = pinnedCommandsRevisionTick
-        if cachedPinnedCommandsTopology != topologyRevision {
-            cachedResolvedPinnedCommands.removeAll()
-            cachedPinnedCommandsTopology = topologyRevision
-        }
-        if let cached = cachedResolvedPinnedCommands[scope] {
-            return cached
-        }
-        let resolved = resolve()
-        cachedResolvedPinnedCommands[scope] = resolved
-        return resolved
     }
 }

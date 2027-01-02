@@ -875,27 +875,6 @@ final class WorkspaceStore {
         return folderCollapseWindow(forScopePath: scope)
     }
 
-    // MARK: - Path Pinned Commands
-
-    func resolvedPinnedCommands(forNotePath notePath: String?) -> [ResolvedPinnedCommand] {
-        let scope = notePath.map { pathCatalog.canonicalLogicalPath(forStorage: $0) } ?? .root
-        return resolvedPinnedCommands(in: scope)
-    }
-
-    func resolvedPinnedCommands(in scope: CanonicalLogicalPath) -> [ResolvedPinnedCommand] {
-        settings.resolvedPinnedCommands(in: scope, topologyRevision: directoryTopologyRevision) {
-            PinnedCommandResolver.resolve(in: scope, shared: sharedPathSettings)
-        }
-    }
-
-    func pathPinnedCommandsCount(for target: SettingsPathTarget) -> Int {
-        _ = pinnedCommandsRevisionTick
-        return PinnedCommandResolver.explicitIDs(
-            at: CanonicalLogicalPath(target.scopePath),
-            in: sharedPathSettings
-        )?.count ?? 0
-    }
-
     /// Template notes available for discovery in the active workspace.
     var allTemplates: [TemplateSummary] {
         index.entries.compactMap { entry in

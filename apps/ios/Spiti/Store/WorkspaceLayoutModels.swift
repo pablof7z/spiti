@@ -1,28 +1,30 @@
 import CoreGraphics
 import Foundation
-import SwiftUI
-
-private struct ActiveWorkspaceLayoutIDKey: EnvironmentKey {
-    static let defaultValue: WorkspaceLayoutID = .default
-}
-
-private struct ActiveWorkspaceLayoutScopeKey: EnvironmentKey {
-    static let defaultValue: WorkspaceLayoutScope = .fullVault
-}
-
-extension EnvironmentValues {
-    var activeWorkspaceLayoutID: WorkspaceLayoutID {
-        get { self[ActiveWorkspaceLayoutIDKey.self] }
-        set { self[ActiveWorkspaceLayoutIDKey.self] = newValue }
-    }
-
-    var activeWorkspaceLayoutScope: WorkspaceLayoutScope {
-        get { self[ActiveWorkspaceLayoutScopeKey.self] }
-        set { self[ActiveWorkspaceLayoutScopeKey.self] = newValue }
-    }
-}
 import SpitiExtensionPoints
 import SpitiCore
+
+enum SplitPlacement: String, Codable, Equatable, Hashable, Sendable {
+    case before
+    case after
+}
+
+extension SplitDirection {
+    var splitPlacement: SplitPlacement {
+        switch self {
+        case .left, .up:
+            return .before
+        case .right, .down:
+            return .after
+        }
+    }
+}
+
+enum WorkspaceDestination: Hashable {
+    case file(path: String, autoFocus: Bool, pendingSubNote: PendingSubNote? = nil)
+    case newDraft(NewNoteDraft)
+    case search
+    case pluginPane(id: UUID, descriptor: PaneDescriptor)
+}
 
 struct WorkspaceHistoryEntry: Equatable, Hashable, Sendable {
     var selection: WorkspaceSidebarSelection

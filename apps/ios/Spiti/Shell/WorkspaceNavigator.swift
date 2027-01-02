@@ -5,22 +5,6 @@ import SwiftUI
 import UIKit
 import SpitiCore
 
-enum SplitPlacement: String, Codable, Equatable, Hashable, Sendable {
-    case before
-    case after
-}
-
-extension SplitDirection {
-    var splitPlacement: SplitPlacement {
-        switch self {
-        case .left, .up:
-            return .before
-        case .right, .down:
-            return .after
-        }
-    }
-}
-
 typealias NavigationModifiers = HotkeyModifiers
 
 extension HotkeyModifiers {

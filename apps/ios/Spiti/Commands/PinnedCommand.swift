@@ -109,7 +109,70 @@ enum PinnedCommandResolver {
     }
 }
 
+@MainActor
+private enum PinnedCommandResolutionCache {
+    private struct Entry {
+        weak var store: WorkspaceStore?
+        var settingsCacheRevision: Int
+        var pinnedCommandsRevisionTick: Int
+        var topologyRevision: Int
+        var resolvedByScope: [CanonicalLogicalPath: [ResolvedPinnedCommand]]
+    }
+
+    private static var entries: [ObjectIdentifier: Entry] = [:]
+
+    static func resolved(
+        for store: WorkspaceStore,
+        in scope: CanonicalLogicalPath
+    ) -> [ResolvedPinnedCommand] {
+        let settingsRev = store.settings.settingsCacheRevision
+        let pinnedTick = store.pinnedCommandsRevisionTick
+        let topologyRev = store.directoryTopologyRevision
+        let key = ObjectIdentifier(store)
+        if var entry = entries[key],
+           entry.store === store,
+           entry.settingsCacheRevision == settingsRev,
+           entry.pinnedCommandsRevisionTick == pinnedTick,
+           entry.topologyRevision == topologyRev {
+            if let cached = entry.resolvedByScope[scope] {
+                return cached
+            }
+            let resolved = PinnedCommandResolver.resolve(in: scope, shared: store.sharedPathSettings)
+            entry.resolvedByScope[scope] = resolved
+            entries[key] = entry
+            return resolved
+        }
+        entries = entries.filter { $0.value.store != nil }
+        let resolved = PinnedCommandResolver.resolve(in: scope, shared: store.sharedPathSettings)
+        entries[key] = Entry(
+            store: store,
+            settingsCacheRevision: settingsRev,
+            pinnedCommandsRevisionTick: pinnedTick,
+            topologyRevision: topologyRev,
+            resolvedByScope: [scope: resolved]
+        )
+        return resolved
+    }
+}
+
 extension WorkspaceStore {
+    func resolvedPinnedCommands(forNotePath notePath: String?) -> [ResolvedPinnedCommand] {
+        let scope = notePath.map { pathCatalog.canonicalLogicalPath(forStorage: $0) } ?? .root
+        return resolvedPinnedCommands(in: scope)
+    }
+
+    func resolvedPinnedCommands(in scope: CanonicalLogicalPath) -> [ResolvedPinnedCommand] {
+        PinnedCommandResolutionCache.resolved(for: self, in: scope)
+    }
+
+    func pathPinnedCommandsCount(for target: SettingsPathTarget) -> Int {
+        _ = pinnedCommandsRevisionTick
+        return PinnedCommandResolver.explicitIDs(
+            at: CanonicalLogicalPath(target.scopePath),
+            in: sharedPathSettings
+        )?.count ?? 0
+    }
+
     func explicitPinnedCommandIDs(for target: SettingsPathTarget) -> [String]? {
         PinnedCommandResolver.explicitIDs(at: CanonicalLogicalPath(target.scopePath), in: sharedPathSettings)
     }
