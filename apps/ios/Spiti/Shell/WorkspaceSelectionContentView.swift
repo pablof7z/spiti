@@ -106,7 +106,7 @@ struct WorkspaceSelectionContentView: View {
         case .note(let path) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
             pluginContentView(logicalPath: path)
 
-        case .note, .newDraft:
+        case .note, .newDraft, .pendingSubNote:
             documentContentView
 
         case .search:
@@ -175,21 +175,24 @@ struct WorkspaceSelectionContentView: View {
 
     @ViewBuilder
     private var documentContentView: some View {
-        let route: (path: String?, draft: NewNoteDraft?, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
+        let route: (path: String?, draft: NewNoteDraft?, pendingSubNote: PendingSubNote?, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
             switch selection {
             case .note(let path):
-                return (path, nil, autoFocusPath == path, nil)
+                return (path, nil, nil, autoFocusPath == path, nil)
             case .newDraft(let draft):
-                return (nil, draft, true, onDraftCommitted)
+                return (nil, draft, nil, true, onDraftCommitted)
+            case .pendingSubNote(let path, let pending):
+                return (path, nil, pending, true, onDraftCommitted)
             default:
                 let fallbackPath = store.resolvedStartPageStoragePath ?? ""
-                return (fallbackPath, nil, false, nil)
+                return (fallbackPath, nil, nil, false, nil)
             }
         }()
 
         let document = WorkspaceDocumentRoute(
             path: route.path,
             draft: route.draft,
+            pendingSubNote: route.pendingSubNote,
             autoFocus: route.autoFocus,
             showsBackButton: false,
             store: store,
@@ -295,6 +298,7 @@ struct WorkspaceDestinationRouter: View {
     var onOpenTreeSheet: (() -> Void)? = nil
     var onOpenPluginSettings: (() -> Void)? = nil
     var onViewCreated: ((WorkspaceView) -> Void)? = nil
+    var showsBackButton: Bool = true
     @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
 
     var body: some View {
@@ -314,6 +318,7 @@ struct WorkspaceDestinationRouter: View {
                 path: path,
                 pendingSubNote: pendingSubNote,
                 autoFocus: autoFocus,
+                showsBackButton: showsBackButton,
                 store: store,
                 sync: sync,
                 onNavigate: onNavigate,
@@ -328,6 +333,7 @@ struct WorkspaceDestinationRouter: View {
                 path: nil,
                 draft: draft,
                 autoFocus: true,
+                showsBackButton: showsBackButton,
                 store: store,
                 sync: sync,
                 onNavigate: onNavigate,

@@ -163,7 +163,7 @@ struct MacWorkspaceTabStripBar: View {
             let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
             let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
             return ("doc.text", emoji, img, rawIcon)
-        case .newDraft:
+        case .newDraft, .pendingSubNote:
             return ("doc.text", nil, nil, nil)
         case .pluginPane(let descriptor):
             let _ = store.pluginHost.panePresentationInvalidator.revision

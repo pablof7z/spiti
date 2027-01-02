@@ -477,6 +477,15 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
             )
+        case .pendingSubNote(let path, let draft):
+            return NavigationHoverTarget(
+                id: id,
+                destinationLabel: draft.title.isEmpty ? WorkspacePath.displayName(for: path) : draft.title,
+                capabilities: .allPaneTargets(),
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
         case .pluginPane(let descriptor):
             return NavigationHoverTarget(
                 id: id,

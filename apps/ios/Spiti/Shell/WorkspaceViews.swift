@@ -1463,6 +1463,7 @@ struct WorkspaceDocumentScreen: View {
             )
             editorFlushHandle.promoteDraftPath?(target)
             hasEditedSinceLastExplicitSave = true
+            onDraftCommitted?(target)
             return target
         }
         if activePath == nil && pendingSubNote == nil {
@@ -1521,6 +1522,7 @@ struct WorkspaceDocumentScreen: View {
             uncreatedBody = nil; activePath = target; isEditing = true
             store.promotePendingSubNote(parentPath: pendingSubNote.parentPath, block: pendingSubNote.block, targetPath: target, initialText: newBody)
             editorFlushHandle.promoteDraftPath?(target); hasEditedSinceLastExplicitSave = true
+            onDraftCommitted?(target)
             return
         }
         let promoted = base.promotingLeadingInlineProperty(

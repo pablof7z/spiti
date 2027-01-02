@@ -48,6 +48,9 @@ enum MacBreadcrumbBar {
 
     static func destination(for selection: WorkspaceSidebarSelection) -> WorkspaceDestination? {
         if case .newDraft(let draft) = selection { return .newDraft(draft) }
+        if case .pendingSubNote(let path, let draft) = selection {
+            return .file(path: path, autoFocus: false, pendingSubNote: draft)
+        }
         guard let path = selection.activeNotePath else { return nil }
         return .file(path: path, autoFocus: false)
     }

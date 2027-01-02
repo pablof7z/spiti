@@ -1,7 +1,7 @@
 import Foundation
 
-public struct MarkdownBlock: Hashable, Identifiable {
-    public enum Kind: Hashable {
+public struct MarkdownBlock: Hashable, Identifiable, Sendable {
+    public enum Kind: Hashable, Sendable {
         case heading(level: Int, isImplicitTitle: Bool)
         case paragraph
         case bullet(indentLevel: Int, marker: String)

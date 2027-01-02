@@ -366,12 +366,23 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                     .navigationDestination(for: WorkspaceDestination.self) { destination in
                         let targetPane = controller.activePane
                         let paneNavBox = configuredNavigationBox(for: targetPane.id)
+                        let popActions: WorkspaceSplitToolbarActionsBox = {
+                            let box = WorkspaceSplitToolbarActionsBox()
+                            box.onShowSettings = onShowSettings
+                            box.onGoBack = {
+                                controller.updatePane(id: targetPane.id) {
+                                    if !$0.detailNavPath.isEmpty { $0.detailNavPath.removeLast() }
+                                }
+                            }
+                            box.onToggleSidebar = toolbarActions.onToggleSidebar
+                            return box
+                        }()
                         WorkspaceDestinationRouter(
                             destination: destination,
                             store: store,
                             sync: sync,
                             onNavigate: { next in
-                                controller.updatePane(id: targetPane.id) { $0.detailNavPath.append(next) }
+                                navigatePane(id: targetPane.id, to: next)
                             },
                             onNavigateBack: {
                                 controller.updatePane(id: targetPane.id) {
@@ -384,12 +395,14 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                             onOpenTagSearch: { tag in
                                 onShowSearch(tag, false)
                             },
-                            onOpenPluginSettings: onShowSettings
+                            onOpenPluginSettings: onShowSettings,
+                            showsBackButton: false
                         )
                         .environment(\.extensionNavigation, paneNavBox)
                         .modifier(
                             MacDetailLeadingToolbarModifier(
-                                canGoBack: false,
+                                showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
+                                canGoBack: true,
                                 canGoForward: false,
                                 showsLeadingSpacer: true,
                                 leadingToolbar: macBreadcrumbs(for: destination, inPane: targetPane.id).map { crumbs in
@@ -401,7 +414,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                                         assetRevisionTick: store.assetRevisionTick
                                     )
                                 },
-                                actions: nil
+                                actions: popActions
                             )
                         )
                     }
@@ -569,20 +582,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                 )
             },
             onNavigate: { destination in
-                controller.focusPane(id: pane.id)
-                switch destination {
-                case .file(_, _, .some):
-                    controller.updatePane(id: pane.id) { $0.detailNavPath.append(destination) }
-                case .file(let path, let autoFocus, nil):
-                    controller.updatePane(id: pane.id) { $0.pendingAutoFocusPath = autoFocus ? path : nil }
-                    controller.navigatePane(id: pane.id, to: .note(path: path))
-                case .newDraft(let draft):
-                    controller.navigatePane(id: pane.id, to: .newDraft(draft))
-                case .search:
-                    controller.navigatePane(id: pane.id, to: .search)
-                case .pluginPane(_, let descriptor):
-                    controller.navigatePane(id: pane.id, to: .pluginPane(descriptor))
-                }
+                navigatePane(id: pane.id, to: destination)
             },
             onNavigateBack: { _ = controller.goBack(inPane: pane.id) },
             onJumpToHierarchy: { target in
@@ -796,6 +796,24 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             maxWidth: maxWidth,
             assetRevisionTick: store.assetRevisionTick
         )
+    }
+
+    private func navigatePane(id paneID: UUID, to destination: WorkspaceDestination) {
+        controller.focusPane(id: paneID)
+        switch destination {
+        case .file(let path, _, .some(let draft)):
+            controller.updatePane(id: paneID) { $0.pendingAutoFocusPath = path }
+            controller.navigatePane(id: paneID, to: .pendingSubNote(path: path, draft: draft))
+        case .file(let path, let autoFocus, nil):
+            controller.updatePane(id: paneID) { $0.pendingAutoFocusPath = autoFocus ? path : nil }
+            controller.navigatePane(id: paneID, to: .note(path: path))
+        case .newDraft(let draft):
+            controller.navigatePane(id: paneID, to: .newDraft(draft))
+        case .search:
+            controller.navigatePane(id: paneID, to: .search)
+        case .pluginPane(_, let descriptor):
+            controller.navigatePane(id: paneID, to: .pluginPane(descriptor))
+        }
     }
 
     private func jumpToHierarchy(_ target: WorkspaceHierarchyTarget, inPane paneID: UUID) {

@@ -243,7 +243,7 @@ enum CommandOutputSchemas {
         case .note(let storagePath):
             let resolved = noteLogicalPathAndURI(forStoragePath: storagePath, store: store)
             return (resolved.path, resolved.uri)
-        case .empty, .newDraft, .search, .pluginPane, .pendingURI:
+        case .empty, .newDraft, .pendingSubNote, .search, .pluginPane, .pendingURI:
             return (nil, nil)
         }
     }

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct PendingSubNote: Hashable {
+public struct PendingSubNote: Hashable, Sendable {
     public let parentPath: String
     public let block: MarkdownBlock
 

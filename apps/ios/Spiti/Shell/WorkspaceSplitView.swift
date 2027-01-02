@@ -459,12 +459,12 @@ struct WorkspaceSplitView: View {
             switch store.resolveTarget(forLogicalPath: logicalPath) {
             case .root:
                 if let startPath = store.resolvedStartPageStoragePath {
-                    detailNavPath.append(.file(path: startPath, autoFocus: false))
+                    onSelectHistoryTarget(.note(path: startPath))
                 }
             case .virtualPlugin(let path):
-                detailNavPath.append(.file(path: path, autoFocus: false))
+                onSelectHistoryTarget(.note(path: path))
             case .note(let storagePath, _):
-                detailNavPath.append(.file(path: storagePath, autoFocus: false))
+                onSelectHistoryTarget(.note(path: storagePath))
             case .folder, .missing, .storageCollision, .invalidPath:
                 break
             }
@@ -633,28 +633,42 @@ struct WorkspaceSplitView: View {
 
     @ViewBuilder
     private func detailDestinationRouter(for destination: WorkspaceDestination) -> some View {
+        #if targetEnvironment(macCatalyst)
+        let showsDestinationBackButton = false
+        let popActions: WorkspaceSplitToolbarActionsBox = {
+            let box = WorkspaceSplitToolbarActionsBox()
+            box.onShowSettings = onShowSettings
+            box.onGoBack = {
+                if !detailNavPath.isEmpty { detailNavPath.removeLast() }
+            }
+            box.onToggleSidebar = toolbarActions.onToggleSidebar
+            return box
+        }()
+        #else
+        let showsDestinationBackButton = true
+        #endif
         WorkspaceDestinationRouter(
             destination: destination,
             store: store,
             sync: sync,
-            onNavigate: { next in
-                detailNavPath.append(next)
-            },
+            onNavigate: handleDocumentNavigate,
             onNavigateBack: {
                 if !detailNavPath.isEmpty { detailNavPath.removeLast() }
             },
             onJumpToHierarchy: handleJumpToHierarchy,
             onOpenTagSearch: { tag in onShowSearch(tag, false) },
-            onOpenPluginSettings: onShowSettings
+            onOpenPluginSettings: onShowSettings,
+            showsBackButton: showsDestinationBackButton
         )
         #if targetEnvironment(macCatalyst)
         .modifier(
             MacDetailLeadingToolbarModifier(
-                canGoBack: false,
+                showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
+                canGoBack: true,
                 canGoForward: false,
                 showsLeadingSpacer: true,
                 leadingToolbar: macBreadcrumbView(for: destination),
-                actions: nil
+                actions: popActions
             )
         )
         #endif
@@ -677,8 +691,9 @@ struct WorkspaceSplitView: View {
 
     private func handleDocumentNavigate(_ destination: WorkspaceDestination) {
         switch destination {
-        case .file(_, _, .some):
-            detailNavPath.append(destination)
+        case .file(let path, _, .some(let draft)):
+            pendingAutoFocusPath = path
+            onSelectHistoryTarget(.pendingSubNote(path: path, draft: draft))
         case .file(let path, let autoFocus, nil):
             pendingAutoFocusPath = autoFocus ? path : nil
             onSelectHistoryTarget(.note(path: path))

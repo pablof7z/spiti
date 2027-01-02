@@ -201,6 +201,7 @@ final class WorkspaceLayoutController: ObservableObject {
         let resolvedTarget: WorkspaceSidebarSelection = {
             if let target { return target }
             if case .newDraft = sourcePane.selection { return fallbackSelection }
+            if case .pendingSubNote = sourcePane.selection { return fallbackSelection }
             if case .pluginPane(let descriptor) = sourcePane.selection,
                let duplicated = onDuplicatePluginPaneForSplit?(sourcePane.id, descriptor) {
                 return .pluginPane(duplicated)
@@ -930,7 +931,7 @@ final class WorkspaceLayoutController: ObservableObject {
                         updated.navigate(to: fallback, recordHistory: false)
                         changed = true
                     }
-                case .newDraft:
+                case .newDraft, .pendingSubNote:
                     updated.navigate(to: fallback, recordHistory: false)
                     changed = true
                 case .search, .pluginPane, .pendingURI:

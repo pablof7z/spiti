@@ -114,6 +114,8 @@ extension WorkspaceRootView {
             return store.pathCatalog.companionDirectory(forStorage: path)
         case .newDraft(let draft):
             return draft.directory
+        case .pendingSubNote(let path, _):
+            return store.pathCatalog.companionDirectory(forStorage: path)
         case .empty, .search, .pluginPane, .pendingURI:
             return defaultScopedNewNoteDirectory
         }
@@ -210,7 +212,7 @@ extension WorkspaceRootView {
                 return path
             }
             return store.pathCatalog.logicalPath(forStorage: path)
-        case .empty, .newDraft, .search, .pluginPane, .pendingURI:
+        case .empty, .newDraft, .pendingSubNote, .search, .pluginPane, .pendingURI:
             return nil
         }
     }
@@ -840,6 +842,7 @@ extension WorkspaceRootView {
         if target.activeNotePath != pendingAutoFocusPath {
             pendingAutoFocusPath = nil
         }
+        splitDetailNavPath = []
         #if targetEnvironment(macCatalyst)
         layoutController.navigateActivePane(to: target)
         sidebarSelection = layoutController.activeSelection

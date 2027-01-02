@@ -7,6 +7,7 @@ enum WorkspaceSidebarSelection: Hashable {
     case search
     case note(path: String)
     case newDraft(NewNoteDraft)
+    case pendingSubNote(path: String, draft: PendingSubNote)
     case pluginPane(PaneDescriptor)
     case pendingURI(title: String)
 
@@ -14,7 +15,7 @@ enum WorkspaceSidebarSelection: Hashable {
         switch self {
         case .note(let path):
             return path
-        case .empty, .search, .newDraft, .pluginPane, .pendingURI:
+        case .empty, .search, .newDraft, .pendingSubNote, .pluginPane, .pendingURI:
             return nil
         }
     }

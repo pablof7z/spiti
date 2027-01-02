@@ -729,4 +729,52 @@ final class WorkspaceLayoutTests: XCTestCase {
         controller.switchLayout(to: altLayout)
         XCTAssertEqual(controller.mountedTabIDs, [altActive])
     }
+
+    func testPendingSubNoteSelectionUsesPaneHistoryAndReplacesOnCommit() throws {
+        let controller = WorkspaceLayoutController(
+            layoutStore: nil,
+            initialSelection: .note(path: "projects/move/before-moving.md")
+        )
+        let block = MarkdownBlock(
+            id: "todo-1",
+            kind: .checklist(checked: false, indentLevel: 0),
+            rawRange: NSRange(location: 0, length: 24),
+            lineRange: NSRange(location: 0, length: 24),
+            prefixRange: NSRange(location: 0, length: 6),
+            contentRange: NSRange(location: 6, length: 18),
+            rawText: "- [ ] King mattress #buy",
+            displayText: "King mattress #buy",
+            linkTarget: nil,
+            isExternalLink: false
+        )
+        let draft = PendingSubNote(parentPath: "projects/move/before-moving.md", block: block)
+        let proposedPath = "projects/move/before-moving/king-mattress-buy.md"
+        let pendingSelection = WorkspaceSidebarSelection.pendingSubNote(path: proposedPath, draft: draft)
+
+        controller.navigateActivePane(to: pendingSelection)
+        XCTAssertEqual(controller.activeSelection, pendingSelection)
+        XCTAssertTrue(controller.activePane.detailNavPath.isEmpty)
+        XCTAssertTrue(controller.canGoBackInActivePane)
+        XCTAssertEqual(pendingSelection.persistedSelection, .empty)
+        #if targetEnvironment(macCatalyst)
+        XCTAssertEqual(
+            MacBreadcrumbBar.destination(for: pendingSelection),
+            .file(path: proposedPath, autoFocus: false, pendingSubNote: draft)
+        )
+        #endif
+
+        // Promoting the pending sub-note to a real note replaces the current history entry in-place.
+        controller.navigateActivePane(to: .note(path: proposedPath))
+        XCTAssertEqual(controller.activeSelection, .note(path: proposedPath))
+        XCTAssertEqual(controller.activePane.history.count, 2)
+        XCTAssertEqual(controller.activePane.historyIndex, 1)
+
+        // Back returns to the parent note; sidebar navigation to another note works cleanly.
+        XCTAssertTrue(controller.goBackInActivePane())
+        XCTAssertEqual(controller.activeSelection, .note(path: "projects/move/before-moving.md"))
+
+        controller.navigateActivePane(to: .note(path: "family/health-and-doctors.md"))
+        XCTAssertEqual(controller.activeSelection, .note(path: "family/health-and-doctors.md"))
+        XCTAssertTrue(controller.activePane.detailNavPath.isEmpty)
+    }
 }

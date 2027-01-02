@@ -33,7 +33,7 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
 
     var persistedSelection: WorkspaceSidebarSelection {
         switch self {
-        case .empty, .newDraft, .pendingURI:
+        case .empty, .newDraft, .pendingSubNote, .pendingURI:
             return .empty
         case .search:
             return .search
@@ -66,7 +66,7 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch persistedSelection {
-        case .empty, .newDraft, .pendingURI:
+        case .empty, .newDraft, .pendingSubNote, .pendingURI:
             try container.encode("empty", forKey: .kind)
         case .search:
             try container.encode("search", forKey: .kind)
@@ -145,6 +145,13 @@ struct WorkspacePaneState: Equatable, Identifiable {
             return
         }
         if historyIndex < history.count, history[historyIndex] == entry {
+            return
+        }
+        if historyIndex < history.count,
+           case .pendingSubNote(let pendingPath, _) = history[historyIndex].selection,
+           case .note(let committedPath) = target,
+           pendingPath.caseInsensitiveCompare(committedPath) == .orderedSame {
+            history[historyIndex] = entry
             return
         }
         if historyIndex < history.count - 1 {
@@ -242,6 +249,11 @@ struct WorkspacePaneState: Equatable, Identifiable {
             return "Search"
         case .newDraft(let draft):
             return draft.displayTitle
+        case .pendingSubNote(let path, let draft):
+            if let title = store.linkMetadataEntry(forPath: path)?.title, !title.isEmpty {
+                return title
+            }
+            return draft.title.isEmpty ? WorkspacePath.displayName(for: path) : draft.title
         case .note(let path):
             return store.linkMetadataEntry(forPath: path)?.title ?? WorkspacePath.displayName(for: path)
         case .pluginPane(let descriptor):
