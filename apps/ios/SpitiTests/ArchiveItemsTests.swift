@@ -140,7 +140,7 @@ final class ArchiveItemsTests: XCTestCase {
         XCTAssertTrue(index.search(query: "Old", textForPath: { files[$0] ?? "" }).isEmpty)
 
         // Sidebar tree & unseen indicators
-        let tree = WorkspaceSidebarTree.build(from: index.entries, textForPath: { files[$0] ?? "" })
+        let tree = WorkspaceSidebarTree.build(from: index.entries)
         XCTAssertFalse(tree.contains(where: { $0.notePath.contains("projects/old") }))
         let sigActive = WorkspaceSidebarTree.sidebarSignature(forPath: "projects/old.md", markdown: "# Old Project\n")
         let sigArchived = WorkspaceSidebarTree.sidebarSignature(forPath: "projects/old.md", markdown: "---\narchived: true\n---\n# Old Project\n")

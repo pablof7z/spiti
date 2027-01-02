@@ -90,12 +90,10 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             .image(sampleImage)
         )
 
-        var activatedRootCount = 0
         let headerState = SidebarLayoutHeaderState(
             groupTitle: "Personal",
             activeLayout: projectsLayout,
             allLayouts: [.makeDefault(), projectsLayout],
-            rootNotePath: "projects.md",
             activeIcon: .emoji("🛠️")
         )
         let view = WorkspaceSidebarOutlineView(
@@ -106,7 +104,6 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             projectionKind: .singleRoot(directory: "projects", rootNodeID: "projects.md", rootNotePath: "projects.md"),
             layoutHeaderState: headerState,
             fullTreeForLayoutIcons: projectsTree,
-            onActivateLayoutHeader: { activatedRootCount += 1 },
             onSelectLayout: { _ in },
             onSelect: { _ in },
             onOpenPinned: { _ in },
@@ -129,7 +126,6 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         XCTAssertNotNil(switcherButton, "Active layout row must show a flat trailing layout switcher button")
         XCTAssertEqual(switcherButton?.showsMenuAsPrimaryAction, false, "Switcher button presents the custom non-liquid-glass dropdown instead of a native UIMenu")
         XCTAssertEqual(switcherButton?.configuration?.indicator, UIButton.Configuration.Indicator.none, "Switcher button must disable automatic pull-down indicator to avoid double carets")
-        XCTAssertEqual(activatedRootCount, 0)
 
         // Tapping the switcher button presents the non-liquid-glass dropdown with Settings as the last item.
         switcherButton?.sendActions(for: .touchUpInside)
@@ -186,7 +182,7 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             pinnedItems: [],
             selection: nil,
             expandedNodeIDs: [],
-            projectionKind: .vaultRoot(hoistRootPath: nil),
+            projectionKind: .vaultRoot,
             emptyRootsLayoutName: nil
         )
         XCTAssertNil(controller.contentUnavailableConfiguration)
@@ -269,14 +265,13 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         ]
         let projected = WorkspaceSidebarTree.project(
             tree: tree,
-            rootPath: "/books",
-            hoistState: WorkspaceSidebarHoistState()
+            rootPath: "/books"
         )
         let firstNote = WorkspaceSidebarTree.firstExistingNotePath(in: projected.nodes, catalog: catalog)
         XCTAssertEqual(firstNote, "books/atomic-habits.md")
     }
 
-    func testUnhoistedSidebarRendersFlatDepthOneNotesWithoutDisclosureCarets() throws {
+    func testDefaultSidebarRendersExpandableTreeWithDisclosureCarets() throws {
         let booksChild = WorkspaceSidebarNode(
             id: "books/tools.md",
             title: "Tools for conviviality",
@@ -319,7 +314,6 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             pinnedItems: [],
             selection: .constant(.note(path: "home.md")),
             expandedNodeIDs: .constant(["books.md"]),
-            hoistRootPath: nil,
             onSelect: { _ in },
             onOpenPinned: { _ in },
             onSetPinned: { _, _ in },
@@ -340,51 +334,50 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         )
         XCTAssertEqual(
             controller.visibleNoteRowPathsForTesting,
-            ["home.md", "books.md"],
-            "Unhoisted forest sidebar must render strictly depth-1 top-level pages with no nested children"
+            ["home.md", "books.md", "books/tools.md"],
+            "Default sidebar must render the full expandable tree without hoisting"
         )
         let disclosureButtons = collectSubviews(ofType: UIButton.self, in: host.view).filter {
-            $0.accessibilityIdentifier?.hasPrefix("sidebar-disclosure-") == true
+            $0.accessibilityIdentifier == "sidebar-disclosure-books.md"
         }
-        XCTAssertTrue(
-            disclosureButtons.isEmpty,
-            "Flat depth-1 sidebar at rest must not render disclosure triangles"
+        XCTAssertEqual(
+            disclosureButtons.count,
+            1,
+            "Container nodes must render a disclosure caret in the default sidebar"
         )
     }
 
-    func testHoistedSidebarRendersNativeBreadcrumbHeaderAndChildTree() throws {
-        let subChild = WorkspaceSidebarNode(
-            id: "books/reading/tools.md",
-            title: "Tools for conviviality",
-            notePath: "books/reading/tools.md",
-            logicalPath: "/books/reading/tools",
-            childDirectory: "books/reading/tools",
-            isDirectory: false,
-            iconKind: .document,
-            icon: nil,
-            children: nil
+    func testLayoutHeaderRowTapOpensSwitcherDropdownWithGroups() throws {
+        defer { SidebarLayoutDropdownPresenter.shared.dismissImmediate() }
+        let personalID = UUID()
+        let householdID = UUID()
+        let personalGroup = JoinedGroupEntry(
+            location: .workspace(personalID),
+            groupID: personalID,
+            name: "Personal"
         )
-        let readingFolder = WorkspaceSidebarNode(
-            id: "books/reading.md",
-            title: "Reading",
-            notePath: "books/reading.md",
-            logicalPath: "/books/reading",
-            childDirectory: "books/reading",
-            isDirectory: true,
-            iconKind: .folder,
-            icon: nil,
-            children: [subChild]
+        let householdGroup = JoinedGroupEntry(
+            location: .workspace(householdID),
+            groupID: householdID,
+            name: "Household"
         )
-        let journal = WorkspaceSidebarNode(
-            id: "books/journal.md",
-            title: "Journal",
-            notePath: "books/journal.md",
-            logicalPath: "/books/journal",
-            childDirectory: "books/journal",
-            isDirectory: false,
-            iconKind: .document,
+        let defaultLayout = WorkspaceLayoutDefinition.makeDefault()
+        let projectsLayout = WorkspaceLayoutDefinition(
+            id: WorkspaceLayoutID(rawValue: "projects"),
+            order: 1,
+            name: "Projects",
             icon: nil,
-            children: nil
+            rootPath: "/projects",
+            pinnedPaths: []
+        )
+        let headerState = SidebarLayoutHeaderState(
+            groupTitle: "Personal",
+            activeLayout: defaultLayout,
+            allLayouts: [defaultLayout, projectsLayout],
+            joinedGroups: [personalGroup, householdGroup],
+            activeGroupLocation: personalGroup.location,
+            defaultIcon: nil,
+            activeIcon: nil
         )
         let tree: [WorkspaceSidebarNode] = [
             WorkspaceSidebarNode(
@@ -398,30 +391,20 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
                 icon: nil,
                 children: nil
             ),
-            WorkspaceSidebarNode(
-                id: "books.md",
-                title: "Books",
-                notePath: "books.md",
-                logicalPath: "/books",
-                childDirectory: "books",
-                isDirectory: true,
-                iconKind: .folder,
-                icon: "📚",
-                children: [journal, readingFolder]
-            ),
         ]
 
-        var deHoistTargets: [String?] = []
-        var selectedTargets: [WorkspaceSidebarSelection] = []
         let view = WorkspaceSidebarOutlineView(
             groupTitle: "Personal",
             tree: tree,
             pinnedItems: [],
-            selection: .constant(.note(path: "books/reading/tools.md")),
-            expandedNodeIDs: .constant(["books/reading.md"]),
-            hoistRootPath: "books.md",
-            onSelectHoistRoot: { deHoistTargets.append($0) },
-            onSelect: { selectedTargets.append($0) },
+            selection: .constant(.note(path: "home.md")),
+            expandedNodeIDs: .constant([]),
+            layoutHeaderState: headerState,
+            fullTreeForLayoutIcons: tree,
+            onSelectLayout: { _ in },
+            onSelectGroup: { _ in },
+            onOpenSettings: {},
+            onSelect: { _ in },
             onOpenPinned: { _ in },
             onSetPinned: { _, _ in },
             onCreateNote: { _ in },
@@ -431,35 +414,19 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         let (window, host) = mountInWindow(view, size: CGSize(width: 280, height: 520))
         defer { window.isHidden = true }
 
+        let root = try XCTUnwrap(host.view)
         let controller = try XCTUnwrap(
             collectViewControllers(in: host).compactMap { $0 as? WorkspaceSidebarOutlineController }.first
         )
-        XCTAssertEqual(
-            controller.visibleNoteRowPathsForTesting,
-            ["books/journal.md", "books/reading.md", "books/reading/tools.md"],
-            "Hoisted sidebar must render container children at depth 0 without a redundant Books row"
-        )
+        let collectionView = try XCTUnwrap(collectSubviews(ofType: UICollectionView.self, in: root).first)
+        let headerIndexPath = try XCTUnwrap(controller.dataSource.indexPath(for: .layoutHeader))
+        XCTAssertFalse(SidebarLayoutDropdownPresenter.shared.isPresented)
 
-        let headerCell = try XCTUnwrap(controller.notesSectionHeaderCellForTesting)
-        let headerButtons = collectSubviews(ofType: UIButton.self, in: headerCell)
-        XCTAssertNil(
-            headerButtons.first(where: { $0.accessibilityIdentifier == "sidebar-hoist-breadcrumb-root" }),
-            "Hoisted header shows only the container, not the workspace name"
+        controller.collectionView(collectionView, didSelectItemAt: headerIndexPath)
+        XCTAssertTrue(
+            SidebarLayoutDropdownPresenter.shared.isPresented,
+            "Tapping the top layout/group header row must open the layout & group switcher dropdown"
         )
-        XCTAssertFalse(
-            headerButtons.contains { $0.accessibilityLabel == "Personal" },
-            "Hoisted header must not repeat the workspace name"
-        )
-
-        let containerButton = try XCTUnwrap(
-            headerButtons.first(where: { $0.accessibilityIdentifier == "sidebar-hoist-root-books.md" }),
-            "Hoisted header must contain a native UIButton for the hoisted container"
-        )
-        XCTAssertEqual(containerButton.accessibilityLabel, "Books")
-
-        containerButton.sendActions(for: .touchUpInside)
-        XCTAssertEqual(selectedTargets, [.note(path: "books.md")], "Tapping the container header must open the container note")
-        XCTAssertTrue(deHoistTargets.isEmpty, "The container header does not leave the hoist")
     }
 
     #if targetEnvironment(macCatalyst)
@@ -580,30 +547,27 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         ]
 
         let spitiScope = WorkspaceLayoutScope(layoutID: WorkspaceLayoutID(rawValue: "spiti"), rootPath: "/projects/spiti")
-        let inLayoutDescendant = MacBreadcrumbBar.hoistAdjustedParents(
+        let inLayoutDescendant = MacBreadcrumbBar.layoutAdjustedParents(
             parents: parents,
             currentPath: "projects/spiti/work/ui.md",
-            hoistRootPath: nil,
             layoutScope: spitiScope,
             pathCatalog: catalog
         )
         XCTAssertEqual(inLayoutDescendant.map(\.title), ["Work"])
 
-        let onLayoutRoot = MacBreadcrumbBar.hoistAdjustedParents(
+        let onLayoutRoot = MacBreadcrumbBar.layoutAdjustedParents(
             parents: [parents[0]],
             currentPath: "projects/spiti.md",
-            hoistRootPath: nil,
             layoutScope: spitiScope,
             pathCatalog: catalog
         )
         XCTAssertEqual(onLayoutRoot.map(\.title), [])
 
-        let outOfScope = MacBreadcrumbBar.hoistAdjustedParents(
+        let outOfScope = MacBreadcrumbBar.layoutAdjustedParents(
             parents: [
                 WorkspaceHierarchyItem(target: .note(path: "recipes.md"), title: "Recipes", systemImage: "folder", icon: nil, isCurrent: false),
             ],
             currentPath: "recipes/pasta.md",
-            hoistRootPath: nil,
             layoutScope: spitiScope,
             pathCatalog: catalog
         )
@@ -613,13 +577,11 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         let defaultID = MacBreadcrumbBar.targetIdentity(
             for: destination,
             showsSidebar: true,
-            hoistState: WorkspaceSidebarHoistState(),
             layoutScope: .fullVault
         )
         let spitiID = MacBreadcrumbBar.targetIdentity(
             for: destination,
             showsSidebar: true,
-            hoistState: WorkspaceSidebarHoistState(),
             layoutScope: spitiScope
         )
         XCTAssertNotEqual(defaultID, spitiID)

@@ -29,19 +29,17 @@ struct MacBreadcrumb {
 
 @MainActor
 enum MacBreadcrumbBar {
-    /// Elides ancestors strictly above `hoistRootPath` or an active layout root when the document
+    /// Elides ancestors strictly above an active layout root when the document
     /// belongs to that rooted subtree.
-    static func hoistAdjustedParents(
+    static func layoutAdjustedParents(
         parents: [WorkspaceHierarchyItem],
         currentPath: String?,
-        hoistRootPath: String?,
         layoutScope: WorkspaceLayoutScope = .fullVault,
         pathCatalog: LogicalPathCatalog? = nil
     ) -> [WorkspaceHierarchyItem] {
         layoutScope.relativeParents(
             from: parents,
             currentPath: currentPath,
-            hoistRootPath: hoistRootPath,
             pathCatalog: pathCatalog
         )
     }
@@ -58,14 +56,12 @@ enum MacBreadcrumbBar {
     static func targetIdentity(
         for destination: WorkspaceDestination,
         showsSidebar: Bool,
-        hoistState: WorkspaceSidebarHoistState,
         layoutScope: WorkspaceLayoutScope = .fullVault
     ) -> String {
-        let hoistSuffix = showsSidebar ? (hoistState.hoistRootPath ?? "") : ""
         let layoutSuffix = layoutScope.rootPath ?? ""
         switch destination {
-        case .file(let p, _, _): return "\(p)|\(hoistSuffix)|\(layoutSuffix)"
-        case .newDraft(let d): return "\(d.directory)|\(hoistSuffix)|\(layoutSuffix)"
+        case .file(let p, _, _): return "\(p)|\(layoutSuffix)"
+        case .newDraft(let d): return "\(d.directory)|\(layoutSuffix)"
         case .search, .pluginPane: return ""
         }
     }
@@ -74,7 +70,6 @@ enum MacBreadcrumbBar {
         for destination: WorkspaceDestination,
         store: WorkspaceStore,
         showsSidebar: Bool,
-        hoistState: WorkspaceSidebarHoistState,
         layoutScope: WorkspaceLayoutScope = .fullVault,
         resolvedGroupTitle: String,
         contactsViewPath: String?,
@@ -112,13 +107,9 @@ enum MacBreadcrumbBar {
             entriesForFallback: store.linkMetadata.entries,
             sidebarTree: store.sidebarTree
         )
-        let activeHoistRootPath = showsSidebar
-            ? hoistState.activeContext(in: store.sidebarTree, groupTitle: resolvedGroupTitle)?.rootNode.notePath
-            : nil
-        let parents = hoistAdjustedParents(
+        let parents = layoutAdjustedParents(
             parents: hierarchy.parents,
             currentPath: path,
-            hoistRootPath: activeHoistRootPath,
             layoutScope: layoutScope,
             pathCatalog: store.pathCatalog
         )

@@ -195,12 +195,10 @@ final class WorkspaceLayoutTests: XCTestCase {
 
         let singleRootProjection = WorkspaceSidebarTree.project(
             tree: [projectsNode],
-            rootPath: "/projects/",
-            hoistState: WorkspaceSidebarHoistState(hoistRootPath: "projects.md")
+            rootPath: "/projects/"
         )
         XCTAssertTrue(singleRootProjection.isCustomScoped)
         XCTAssertFalse(singleRootProjection.isMissingConfiguredRoot)
-        XCTAssertNil(singleRootProjection.hoistRootPath)
         XCTAssertEqual(
             singleRootProjection.kind,
             .singleRoot(directory: "projects", rootNodeID: projectsNode.id, rootNotePath: projectsNode.notePath)
@@ -216,8 +214,7 @@ final class WorkspaceLayoutTests: XCTestCase {
 
         let emptySingleRootProjection = WorkspaceSidebarTree.project(
             tree: [projectsNode],
-            rootPath: "/projects/fava",
-            hoistState: WorkspaceSidebarHoistState()
+            rootPath: "/projects/fava"
         )
         XCTAssertTrue(emptySingleRootProjection.isCustomScoped)
         XCTAssertFalse(emptySingleRootProjection.isMissingConfiguredRoot)
@@ -232,8 +229,7 @@ final class WorkspaceLayoutTests: XCTestCase {
 
         let missingProjection = WorkspaceSidebarTree.project(
             tree: [projectsNode],
-            rootPath: "/projects/deleted",
-            hoistState: WorkspaceSidebarHoistState()
+            rootPath: "/projects/deleted"
         )
         XCTAssertEqual(missingProjection.kind, .missingRoot)
         XCTAssertTrue(missingProjection.isCustomScoped)

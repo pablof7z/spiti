@@ -38,7 +38,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             textForPath: { texts[$0] ?? "" },
             modifiedAtForPath: { _ in .distantPast }
         )
-        let tree = WorkspaceSidebarTree.build(from: index.entries, textForPath: { texts[$0] ?? "" })
+        let tree = WorkspaceSidebarTree.build(from: index.entries)
 
         // Collapsed /path1 bubbles .descendant for /path1/path2/path3.md
         let collapsed = WorkspaceSidebarTree.unseenKindByNodeID(
@@ -169,7 +169,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         collectionView.layoutIfNeeded()
         let cells = collectionView.visibleCells.compactMap { $0 as? WorkspaceSidebarTreeCell }
 
-        let metrics = WorkspaceSidebarOutlineController.treeGuideMetrics(
+        let metrics = WorkspaceSidebarOutlineController.rowLayoutMetrics(
             isAccessibility: controller.traitCollection.preferredContentSizeCategory.isAccessibilityCategory,
             fallbackBaseLeading: UIListContentConfiguration.sidebarCell().directionalLayoutMargins.leading,
             showsUnreadColumn: true
@@ -218,7 +218,6 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         XCTAssertTrue(leafCell?.accessibilityValue?.contains("Unread changes") == true)
         let leafDot = try XCTUnwrap(leafCell?.unreadDotFrameForTesting)
         XCTAssertEqual(leafDot.minX, contactsDot.minX + metrics.indentStep, accuracy: 0.5)
-        XCTAssertGreaterThan(leafDot.minX, metrics.firstGuideX + 1.0)
         XCTAssertLessThan(leafDot.maxX, metrics.baseLeading + metrics.indentStep)
         XCTAssertEqual(leafDot.size, contactsDot.size)
 
@@ -290,7 +289,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             textForPath: { texts[$0] ?? "" },
             modifiedAtForPath: { _ in .distantPast }
         )
-        let tree = WorkspaceSidebarTree.build(from: index.entries, textForPath: { texts[$0] ?? "" })
+        let tree = WorkspaceSidebarTree.build(from: index.entries)
 
         let controller = WorkspaceSidebarOutlineController()
         controller.loadViewIfNeeded()

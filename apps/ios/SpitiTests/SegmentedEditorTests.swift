@@ -371,7 +371,7 @@ final class SegmentedEditorTests: XCTestCase {
             textForPath: { fixtures[$0] ?? "" },
             modifiedAtForPath: { _ in .distantPast }
         )
-        let tree = WorkspaceSidebarTree.build(from: index.entries, textForPath: { fixtures[$0] ?? "" })
+        let tree = WorkspaceSidebarTree.build(from: index.entries)
 
         XCTAssertNotNil(WorkspaceSidebarTree.node(forNotePath: "path1/list.md", in: tree))
         XCTAssertNil(WorkspaceSidebarTree.node(forNotePath: "path1/list/item1.md", in: tree))

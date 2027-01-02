@@ -458,8 +458,7 @@ extension WorkspaceRootView {
         }
         let projected = WorkspaceSidebarTree.project(
             tree: store.sidebarTree,
-            rootPath: rootPath,
-            hoistState: WorkspaceSidebarHoistState()
+            rootPath: rootPath
         )
         if let firstNote = WorkspaceSidebarTree.firstExistingNotePath(
             in: projected.nodes,

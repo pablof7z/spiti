@@ -148,7 +148,6 @@ final class HiddenPathsTests: XCTestCase {
         // Sidebar tree omits /views (including folder without home.md) by default, reveals when includeHidden == true
         let defaultTree = WorkspaceSidebarTree.build(
             from: index.entries,
-            textForPath: { files[$0] ?? "" },
             includeHidden: false,
             isHiddenDirectory: { isHiddenScope("/\($0)") }
         )
@@ -157,7 +156,6 @@ final class HiddenPathsTests: XCTestCase {
 
         let revealedTree = WorkspaceSidebarTree.build(
             from: index.entries,
-            textForPath: { files[$0] ?? "" },
             includeHidden: true,
             isHiddenDirectory: { isHiddenScope("/\($0)") }
         )

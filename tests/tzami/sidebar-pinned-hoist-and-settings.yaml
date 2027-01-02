@@ -1,22 +1,26 @@
 name: sidebar-pinned-hoist-and-settings
-feature: Sidebar Navigation & Layout Switcher
-description: Clicking a pinned note hoists the sidebar subtree cleanly, and Settings is reachable from the layout dropdown menu.
+feature: Simplified Sidebar Tree, Header Switcher & Native Toggle
+description: Verifies the simplified sidebar renders an expandable tree without auto-hoisting or tree guides, tapping the top layout/group header opens the switcher dropdown, and the native sidebar toggle button hides and restores the sidebar.
 tags: [sidebar, navigation, visual]
 given:
   - an isolated Spiti+ workspace opened on the pinned-hoist-showcase fixture
 when:
-  - the user clicks the pinned Spiti project item in the sidebar
-  - the user opens the sidebar layout switcher dropdown and clicks Settings
+  - the user clicks a pinned project item in the sidebar
+  - the user expands Projects via its disclosure caret
+  - the user toggles the sidebar closed and open using the native toolbar toggle button
+  - the user clicks the top layout/group header row to open the switcher dropdown and opens Settings
 then:
-  - the sidebar hoists the Projects subtree
-  - the layout dropdown displays Settings and opens the Settings sheet
+  - the sidebar stays as a full expandable tree without hoisting away siblings
+  - expanding Projects reveals Spiti+ cleanly without vertical tree guide lines
+  - the native sidebar toggle button hides and restores the sidebar
+  - tapping the top header row opens the layout/group dropdown and reaches Settings
 app:
   bundle_path: /Users/pablofernandez/Work/household/build/dist/Spiti-mac.app
   bundle_id: app.pfer.spiti
   env:
     SPITI_BENCHMARK_ISOLATED: "1"
-    SPITI_BENCHMARK_SUITE_ID: "tzami-sidebar-hoist"
-    SPITI_BENCHMARK_STORAGE_DIR: "/tmp/spiti-tzami-sidebar-hoist"
+    SPITI_BENCHMARK_SUITE_ID: "tzami-sidebar-clean"
+    SPITI_BENCHMARK_STORAGE_DIR: "/tmp/spiti-tzami-sidebar-clean"
     SPITI_UI_REVIEW_SCENARIO: "pinned-hoist-showcase"
   launch: true
   new_instance: true
@@ -31,7 +35,7 @@ window:
 safety:
   abort_on_human_input: true
   countdown_s: 3
-  min_idle_s: 0
+  min_idle_s: 15
   allow_snooze: true
 capture:
   record_video: true
@@ -45,27 +49,54 @@ steps:
   - label: click-pinned-spiti
     action: click
     locator: { id: "sidebar-pinned-projects/spiti.md" }
-  - label: assert-hoist-root
+  - label: assert-no-hoist-siblings-remain
     action: wait_ax
-    locator: { id: "sidebar-hoist-root-projects.md" }
+    locator: { id: "sidebar-note-personal-notes.md" }
     timeout_ms: 4000
-  - label: hoisted-sidebar-shot
-    action: screenshot
-  - label: open-layout-dropdown
+  - label: expand-projects-via-caret
     action: click
-    locator: { id: sidebar-layout-switcher-button }
+    locator: { id: "sidebar-disclosure-projects.md" }
+  - label: assert-child-spiti-visible
+    action: wait_ax
+    locator: { id: "sidebar-note-projects/spiti.md" }
+    timeout_ms: 4000
+  - label: expanded-tree-shot
+    action: screenshot
+  - label: hide-sidebar-via-native-toggle
+    action: click
+    locator: { role: AXButton, text_contains: "Sidebar" }
+  - label: assert-sidebar-hidden
+    action: wait_ax
+    locator: { id: "sidebar-layout-header" }
+    absent: true
+    timeout_ms: 4000
+  - label: watch-sidebar-collapse
+    action: sleep
+    ms: 350
+  - label: sidebar-hidden-shot
+    action: screenshot
+  - label: show-sidebar-via-native-toggle
+    action: click
+    locator: { role: AXButton, text_contains: "Sidebar" }
+  - label: assert-sidebar-restored
+    action: wait_ax
+    locator: { id: "sidebar-layout-header" }
+    timeout_ms: 4000
+  - label: tap-layout-header-row
+    action: click
+    locator: { id: "sidebar-layout-header" }
   - label: wait-settings-option
     action: wait_ax
-    locator: { id: sidebar-settings-button }
+    locator: { id: "sidebar-settings-button" }
     timeout_ms: 4000
   - label: layout-dropdown-shot
     action: screenshot
   - label: open-settings
     action: click
-    locator: { id: sidebar-settings-button }
+    locator: { id: "sidebar-settings-button" }
   - label: assert-settings-opened
     action: wait_ax
-    locator: { id: settings-groups-row }
+    locator: { id: "settings-groups-row" }
     timeout_ms: 4000
   - label: settings-sheet-shot
     action: screenshot

@@ -40,30 +40,7 @@ final class WorkspaceSplitToolbarActionsBox {
     var onShowSettings: () -> Void = {}
     var onGoBack: () -> Void = {}
     var onGoForward: () -> Void = {}
-    var onToggleSidebar: () -> Void = {}
 }
-
-#if targetEnvironment(macCatalyst)
-struct MacSidebarToolbarModifier: ViewModifier {
-    let groupTitle: String
-    let actions: WorkspaceSplitToolbarActionsBox
-
-    func body(content: Content) -> some View {
-        content.toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button(action: { actions.onToggleSidebar() }) {
-                    Label("Toggle Sidebar", systemImage: "sidebar.left")
-                }
-                .buttonStyle(.plain)
-                .help("Toggle Sidebar")
-                .accessibilityLabel("Toggle Sidebar")
-                .accessibilityIdentifier("mac-toggle-sidebar-button")
-            }
-            .sharedBackgroundVisibility(.hidden)
-        }
-    }
-}
-#endif
 
 #if targetEnvironment(macCatalyst)
 /// Back and forward as one Safari-style capsule with a vertical divider.
@@ -136,7 +113,6 @@ struct MacHistoryNavigationButtons: View {
 }
 
 struct MacDetailLeadingToolbarModifier: ViewModifier {
-    var showsSidebarToggle: Bool = false
     let canGoBack: Bool
     let canGoForward: Bool
     let showsLeadingSpacer: Bool
@@ -146,18 +122,6 @@ struct MacDetailLeadingToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbar {
-                if showsSidebarToggle, let actions {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(action: { actions.onToggleSidebar() }) {
-                            Label("Toggle Sidebar", systemImage: "sidebar.left")
-                        }
-                        .buttonStyle(.plain)
-                        .help("Toggle Sidebar")
-                        .accessibilityLabel("Toggle Sidebar")
-                        .accessibilityIdentifier("mac-toggle-sidebar-button")
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
                 if let actions, canGoBack || canGoForward {
                     ToolbarItem(placement: .topBarLeading) {
                         MacHistoryNavigationButtons(

@@ -8,12 +8,12 @@ struct WorkspaceSplitSidebarColumn: View {
     let sync: WorkspaceSyncCoordinator
     let tree: [WorkspaceSidebarNode]
     let resolvedGroupTitle: String
+    let joinedGroups: [JoinedGroupEntry]
+    let activeGroupLocation: WorkspaceLocation
     let resolvedActiveLayoutID: WorkspaceLayoutID
     let activeLayoutDefinition: WorkspaceLayoutDefinition
     @Binding var selection: WorkspaceSidebarSelection?
     @Binding var expandedNodeIDs: Set<String>
-    @Binding var hoistState: WorkspaceSidebarHoistState
-    @Binding var pendingSidebarNavigationTarget: WorkspaceSidebarSelection?
     let toolbarActions: WorkspaceSplitToolbarActionsBox
     let layoutController: WorkspaceLayoutController?
     let onOpenEntry: (String) -> Void
@@ -23,9 +23,9 @@ struct WorkspaceSplitSidebarColumn: View {
     let onRunPinnedCommand: ((ResolvedPinnedCommand, String?, UUID?) -> Void)?
     let onSelectHistoryTarget: (WorkspaceSidebarSelection) -> Void
     let onSelectLayout: ((WorkspaceLayoutID) -> Void)?
+    let onSelectGroup: ((JoinedGroupEntry) -> Void)?
     let onDeleteLayout: ((WorkspaceLayoutID) -> Void)?
     let onOpenFolderInNewLayout: ((String) -> Void)?
-    let onExpandAncestors: (WorkspaceSidebarSelection?, [WorkspaceSidebarNode]) -> Void
     let onOpenWithDisposition: ((WorkspaceSidebarSelection, Disposition) -> Void)?
 
     @State private var pendingDeletePaths: [String] = []
@@ -45,35 +45,11 @@ struct WorkspaceSplitSidebarColumn: View {
         return $expandedNodeIDs
     }
 
-    private func activateLayoutHeader(projection: WorkspaceSidebarTree.SidebarTreeProjection) {
-        if let rootNotePath = projection.scopedRootNotePath {
-            let target: WorkspaceSidebarSelection = .note(path: rootNotePath)
-            pendingSidebarNavigationTarget = selection == target ? nil : target
-            onSelectHistoryTarget(target)
-            return
-        }
-        var state = hoistState
-        state.applyNavigation(
-            selection: selection,
-            origin: .breadcrumbOverride(nil),
-            tree: tree
-        )
-        hoistState = state
-        if let startPath = store.resolvedStartPageStoragePath {
-            let target: WorkspaceSidebarSelection = .note(path: startPath)
-            pendingSidebarNavigationTarget = selection == target ? nil : target
-            onSelectHistoryTarget(target)
-        } else {
-            onExpandAncestors(selection, tree)
-        }
-    }
-
     var body: some View {
         let activeLayout = activeLayoutDefinition
         let projection = WorkspaceSidebarTree.project(
             tree: tree,
-            rootPath: activeLayout.rootPath,
-            hoistState: hoistState
+            rootPath: activeLayout.rootPath
         )
         let startPagePath = store.resolvedStartPageStoragePath
         let startPageIcon = startPagePath.flatMap { store.linkMetadataEntry(forPath: $0)?.icon }
@@ -95,7 +71,8 @@ struct WorkspaceSplitSidebarColumn: View {
             groupTitle: resolvedGroupTitle,
             activeLayout: activeLayout,
             allLayouts: store.layouts,
-            rootNotePath: activeLayout.id.isDefault ? startPagePath : projection.scopedRootNotePath,
+            joinedGroups: joinedGroups,
+            activeGroupLocation: activeGroupLocation,
             defaultIcon: defaultIcon,
             activeIcon: activeIcon
         )
@@ -116,12 +93,6 @@ struct WorkspaceSplitSidebarColumn: View {
             assetRevisionTick: store.assetRevisionTick,
             pinnedCommandsRevisionTick: store.pinnedCommandsRevisionTick,
             unseenPaths: store.activeUnseenPaths,
-            recentlyOpenedAtByPath: store.recentlyOpenedNoteDates(),
-            collapseWindowForDirectory: { dir in
-                let scope = dir.isEmpty ? "/" : "/\(dir)"
-                return store.folderCollapseWindow(forScopePath: scope)
-            },
-            liveUpdatedAtForPath: { store.modifiedAt(for: $0) },
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
             pinnedCommandsForPath: { path in
@@ -139,43 +110,16 @@ struct WorkspaceSplitSidebarColumn: View {
             emptyRootsLayoutName: projection.isMissingConfiguredRoot ? activeLayout.name : nil,
             layoutHeaderState: headerState,
             fullTreeForLayoutIcons: tree,
-            onActivateLayoutHeader: { activateLayoutHeader(projection: projection) },
             onSelectLayout: onSelectLayout,
+            onSelectGroup: onSelectGroup,
             onDeleteLayout: onDeleteLayout,
             onOpenSettings: { toolbarActions.onShowSettings() },
             onSwitchToDefaultLayout: projection.isMissingConfiguredRoot ? { onSelectLayout?(.default) } : nil,
             onOpenFolderInNewLayout: onOpenFolderInNewLayout,
-            hoistRootPath: projection.hoistRootPath,
-            onSelectHoistRoot: { targetRootPath in
-                guard !projection.isCustomScoped else { return }
-                hoistState.applyNavigation(
-                    selection: selection,
-                    origin: .breadcrumbOverride(targetRootPath),
-                    tree: tree
-                )
-                onExpandAncestors(selection, tree)
-            },
             onSelect: { target in
-                pendingSidebarNavigationTarget = selection == target ? nil : target
-                if !projection.isCustomScoped {
-                    hoistState.applyNavigation(
-                        selection: target,
-                        origin: .sidebar,
-                        tree: tree
-                    )
-                }
                 onSelectHistoryTarget(target)
             },
             onOpenPinned: { entry in
-                let target: WorkspaceSidebarSelection = .note(path: entry.path)
-                pendingSidebarNavigationTarget = selection == target ? nil : target
-                if !projection.isCustomScoped {
-                    hoistState.applyNavigation(
-                        selection: target,
-                        origin: .sidebar,
-                        tree: tree
-                    )
-                }
                 onOpenEntry(entry.path)
             },
             onSetPinned: { path, isPinned in
@@ -279,13 +223,6 @@ struct WorkspaceSplitSidebarColumn: View {
         outline
             .ignoresSafeArea()
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-            .toolbar(removing: .sidebarToggle)
-            .modifier(
-                MacSidebarToolbarModifier(
-                    groupTitle: resolvedGroupTitle,
-                    actions: toolbarActions
-                )
-            )
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
                     WorkspaceDownloadIndicator(download: sync.download)
@@ -330,11 +267,6 @@ struct WorkspaceSplitSidebarColumn: View {
             updatedExpanded.insert(expandTargetID)
         }
         expandedNodeIDs = updatedExpanded
-        hoistState.remapMovedPaths(result.pathMapping)
-        hoistState.reconcile(
-            tree: store.sidebarTree,
-            currentSelectionNotePath: selection?.activeNotePath
-        )
 
         layoutController?.remapMovedPaths(result.pathMapping)
         if case .note(let activePath) = selection,

@@ -91,7 +91,8 @@ struct SidebarLayoutHeaderState: Equatable {
     let groupTitle: String
     let activeLayout: WorkspaceLayoutDefinition
     let allLayouts: [WorkspaceLayoutDefinition]
-    let rootNotePath: String?
+    let joinedGroups: [JoinedGroupEntry]
+    let activeGroupLocation: WorkspaceLocation?
     let defaultIcon: ResolvedLayoutIcon?
     let activeIcon: ResolvedLayoutIcon?
 
@@ -99,14 +100,16 @@ struct SidebarLayoutHeaderState: Equatable {
         groupTitle: String,
         activeLayout: WorkspaceLayoutDefinition,
         allLayouts: [WorkspaceLayoutDefinition],
-        rootNotePath: String?,
+        joinedGroups: [JoinedGroupEntry] = [],
+        activeGroupLocation: WorkspaceLocation? = nil,
         defaultIcon: ResolvedLayoutIcon? = nil,
         activeIcon: ResolvedLayoutIcon?
     ) {
         self.groupTitle = groupTitle
         self.activeLayout = activeLayout
         self.allLayouts = allLayouts
-        self.rootNotePath = rootNotePath
+        self.joinedGroups = joinedGroups
+        self.activeGroupLocation = activeGroupLocation
         self.defaultIcon = defaultIcon ?? (activeLayout.id.isDefault ? activeIcon : nil)
         self.activeIcon = activeIcon
     }
@@ -170,6 +173,50 @@ enum SidebarLayoutHeaderConfigurator {
         )
     }
 
+    static func toggleDropdown(
+        from anchorView: UIView,
+        state: SidebarLayoutHeaderState,
+        fullTree: [WorkspaceSidebarNode],
+        folderIconImage: ((String) -> UIImage?)?,
+        noteIconImage: ((String, String?) -> UIImage?)?,
+        isCompactTouch: Bool,
+        onSelectLayout: ((WorkspaceLayoutID) -> Void)?,
+        onSelectGroup: ((JoinedGroupEntry) -> Void)?,
+        onDeleteLayout: ((WorkspaceLayoutID) -> Void)?,
+        onOpenSettings: (() -> Void)?
+    ) {
+        let card = SidebarLayoutDropdownCard(
+            state: state,
+            fullTree: fullTree,
+            folderIconImage: folderIconImage,
+            noteIconImage: noteIconImage,
+            isCompactTouch: isCompactTouch,
+            onSelectLayout: { layoutID in
+                SidebarLayoutDropdownPresenter.shared.dismiss()
+                onSelectLayout?(layoutID)
+            },
+            onSelectGroup: onSelectGroup.map { handler in
+                { entry in
+                    SidebarLayoutDropdownPresenter.shared.dismiss()
+                    handler(entry)
+                }
+            },
+            onDeleteLayout: onDeleteLayout.map { handler in
+                { layoutID in
+                    SidebarLayoutDropdownPresenter.shared.dismiss()
+                    handler(layoutID)
+                }
+            },
+            onOpenSettings: onOpenSettings.map { handler in
+                {
+                    SidebarLayoutDropdownPresenter.shared.dismiss()
+                    handler()
+                }
+            }
+        )
+        SidebarLayoutDropdownPresenter.shared.toggle(from: anchorView, content: card)
+    }
+
     static func makeSwitcherAccessory(
         state: SidebarLayoutHeaderState,
         anchorCell: UIView,
@@ -178,10 +225,11 @@ enum SidebarLayoutHeaderConfigurator {
         noteIconImage: ((String, String?) -> UIImage?)?,
         isCompactTouch: Bool,
         onSelectLayout: ((WorkspaceLayoutID) -> Void)?,
+        onSelectGroup: ((JoinedGroupEntry) -> Void)?,
         onDeleteLayout: ((WorkspaceLayoutID) -> Void)?,
         onOpenSettings: (() -> Void)?
     ) -> UICellAccessory? {
-        guard state.showsSwitcherButton, (onSelectLayout != nil || onOpenSettings != nil) else { return nil }
+        guard state.showsSwitcherButton, (onSelectLayout != nil || onSelectGroup != nil || onOpenSettings != nil) else { return nil }
 
         var buttonConfig = UIButton.Configuration.plain()
         buttonConfig.image = UIImage(
@@ -194,35 +242,23 @@ enum SidebarLayoutHeaderConfigurator {
 
         let button = UIButton(configuration: buttonConfig)
         button.showsMenuAsPrimaryAction = false
-        button.accessibilityLabel = "Switch Layout"
+        button.accessibilityLabel = "Switch Layout or Group"
         button.accessibilityIdentifier = "sidebar-layout-switcher-button"
         button.addAction(
             UIAction { [weak anchorCell] _ in
                 guard let anchor = anchorCell else { return }
-                let card = SidebarLayoutDropdownCard(
+                toggleDropdown(
+                    from: anchor,
                     state: state,
                     fullTree: fullTree,
                     folderIconImage: folderIconImage,
                     noteIconImage: noteIconImage,
                     isCompactTouch: isCompactTouch,
-                    onSelectLayout: { layoutID in
-                        SidebarLayoutDropdownPresenter.shared.dismiss()
-                        onSelectLayout?(layoutID)
-                    },
-                    onDeleteLayout: onDeleteLayout.map { handler in
-                        { layoutID in
-                            SidebarLayoutDropdownPresenter.shared.dismiss()
-                            handler(layoutID)
-                        }
-                    },
-                    onOpenSettings: onOpenSettings.map { handler in
-                        {
-                            SidebarLayoutDropdownPresenter.shared.dismiss()
-                            handler()
-                        }
-                    }
+                    onSelectLayout: onSelectLayout,
+                    onSelectGroup: onSelectGroup,
+                    onDeleteLayout: onDeleteLayout,
+                    onOpenSettings: onOpenSettings
                 )
-                SidebarLayoutDropdownPresenter.shared.toggle(from: anchor, content: card)
             },
             for: .touchUpInside
         )
@@ -246,6 +282,7 @@ struct SidebarLayoutDropdownCard: View {
     let noteIconImage: ((String, String?) -> UIImage?)?
     let isCompactTouch: Bool
     let onSelectLayout: (WorkspaceLayoutID) -> Void
+    var onSelectGroup: ((JoinedGroupEntry) -> Void)? = nil
     let onDeleteLayout: ((WorkspaceLayoutID) -> Void)?
     let onOpenSettings: (() -> Void)?
 
@@ -271,6 +308,19 @@ struct SidebarLayoutDropdownCard: View {
                 .frame(maxHeight: typeSize.isAccessibilitySize ? 360 : 280)
             } else {
                 layoutRows(rowMinHeight: rowMinHeight)
+            }
+
+            if state.joinedGroups.count > 1, let onSelectGroup {
+                Divider()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                Text("Groups")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(.secondaryLabel))
+                    .padding(.horizontal, 10)
+                    .padding(.top, 2)
+                    .padding(.bottom, 2)
+                groupRows(rowMinHeight: rowMinHeight, onSelectGroup: onSelectGroup)
             }
 
             if !state.activeLayout.id.isDefault, let onDeleteLayout {
@@ -336,6 +386,70 @@ struct SidebarLayoutDropdownCard: View {
                 layoutRow(for: layout, rowMinHeight: rowMinHeight)
             }
         }
+    }
+
+    @ViewBuilder
+    private func groupRows(
+        rowMinHeight: CGFloat,
+        onSelectGroup: @escaping (JoinedGroupEntry) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(state.joinedGroups) { entry in
+                groupRow(for: entry, rowMinHeight: rowMinHeight, onSelectGroup: onSelectGroup)
+            }
+        }
+    }
+
+    private func groupRow(
+        for entry: JoinedGroupEntry,
+        rowMinHeight: CGFloat,
+        onSelectGroup: @escaping (JoinedGroupEntry) -> Void
+    ) -> some View {
+        let isActive = (entry.location == state.activeGroupLocation)
+        let rowID = "group-\(entry.location.storageIdentifier)"
+        let isHovered = (hoveredRowID == rowID)
+        let trimmed = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmed.isEmpty ? "Spiti+" : trimmed
+        let symbol = entry.location.isLocalFolder ? "folder" : "person.2"
+
+        return Button {
+            onSelectGroup(entry)
+        } label: {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color(.secondaryLabel))
+                    .frame(width: 20, height: 20, alignment: .center)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.body.weight(isActive ? .semibold : .regular))
+                    .foregroundStyle(Color(.label))
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                if isActive {
+                    Image(systemName: "checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(.label))
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, isCompactTouch ? 10 : 7)
+            .frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(LayoutDropdownRowButtonStyle(isHovered: isHovered, cornerRadius: 10))
+        .onHover { hovering in
+            if hovering {
+                hoveredRowID = rowID
+            } else if hoveredRowID == rowID {
+                hoveredRowID = nil
+            }
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(isActive ? "Selected" : "")
+        .accessibilityIdentifier("sidebar-group-option-\(entry.location.storageIdentifier)")
     }
 
     private func resolvedIcon(for layout: WorkspaceLayoutDefinition) -> ResolvedLayoutIcon? {

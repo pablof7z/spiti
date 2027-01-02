@@ -181,7 +181,7 @@ final class NoteSummaryTests: XCTestCase {
         )
     }
 
-    func testSidebarSignatureCapturesTitleIconChecklistAndLinks() {
+    func testSidebarSignatureCapturesTitleIconKindAndChecklistPresence() {
         let md = """
         ---
         icon: 🏠
@@ -196,15 +196,13 @@ final class NoteSummaryTests: XCTestCase {
         XCTAssertEqual(sig.icon, "🏠")
         XCTAssertEqual(sig.documentKind, .note)
         XCTAssertTrue(sig.hasChecklistItems)
-        XCTAssertEqual(sig.leafIconKind, .checklist)
-        XCTAssertEqual(sig.containerIconKind, .checklist)
-        XCTAssertTrue(sig.checklistLinkedTargets.contains("home/kitchen.md"))
-        XCTAssertTrue(sig.checklistLinkedTargets.contains("home/plumber.md"))
+        XCTAssertEqual(sig.iconKind(isDirectory: false, hasChildren: false), .document)
+        XCTAssertEqual(sig.iconKind(isDirectory: false, hasChildren: true), .folder)
 
         let untitled = WorkspaceSidebarTree.sidebarSignature(forPath: "notes/shopping-list.md", markdown: "Milk\nEggs\n")
         XCTAssertEqual(untitled.title, "Shopping list")
         XCTAssertFalse(untitled.hasChecklistItems)
-        XCTAssertEqual(untitled.leafIconKind, .document)
-        XCTAssertEqual(untitled.containerIconKind, .document)
+        XCTAssertEqual(untitled.iconKind(isDirectory: false, hasChildren: false), .document)
+        XCTAssertEqual(untitled.iconKind(isDirectory: true, hasChildren: false), .folder)
     }
 }

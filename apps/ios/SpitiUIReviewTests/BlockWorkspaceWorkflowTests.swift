@@ -4935,10 +4935,6 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(pinnedSpiti.waitForExistence(timeout: 10), app.debugDescription)
         pinnedSpiti.tap()
 
-        let hoistHeader = app.buttons["sidebar-hoist-root-projects/spiti.md"].firstMatch
-        XCTAssertTrue(hoistHeader.waitForExistence(timeout: 5))
-        capture("Sidebar scoped to Spiti+", in: app)
-
         let link = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "link-list-row-")).firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 5), app.debugDescription)
         link.tap()
@@ -4947,13 +4943,7 @@ extension BlockWorkspaceWorkflowTests {
 
         let personalNotes = app.descendants(matching: .any)["sidebar-note-personal-notes.md"].firstMatch
         XCTAssertTrue(personalNotes.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertFalse(hoistHeader.exists)
         capture("Full workspace tree after opening Personal Notes", in: app)
-
-        #if targetEnvironment(macCatalyst)
-        app.buttons["mac-history-back"].firstMatch.tap()
-        XCTAssertTrue(hoistHeader.waitForExistence(timeout: 5))
-        #endif
     }
 
     @MainActor
@@ -4982,47 +4972,18 @@ extension BlockWorkspaceWorkflowTests {
             }
         }
 
-        // Bottom footer search/launcher buttons must be removed; top Settings button must exist.
+        // Open layout/group switcher dropdown by tapping the top header row and open Settings.
+        let headerRow = app.descendants(matching: .any)["sidebar-layout-header"].firstMatch
+        XCTAssertTrue(headerRow.waitForExistence(timeout: 15), app.debugDescription)
+        headerRow.tap()
+
         let settingsBtn = app.buttons["sidebar-settings-button"].firstMatch
-        XCTAssertTrue(settingsBtn.waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertFalse(app.buttons["sidebar-footer-search-button"].exists)
-        XCTAssertFalse(app.buttons["sidebar-footer-launcher-button"].exists)
-
-        // Click pinned Spiti+ to hoist it.
-        let pinnedSpiti = app.descendants(matching: .any)["sidebar-pinned-projects/spiti.md"].firstMatch
-        XCTAssertTrue(pinnedSpiti.waitForExistence(timeout: 10), app.debugDescription)
-        pinnedSpiti.tap()
-
-        // Hoisted sidebar root header must show Spiti+ (no Home > Projects > crumbs).
-        let hoistHeader = app.buttons["sidebar-hoist-root-projects/spiti.md"].firstMatch
-        XCTAssertTrue(hoistHeader.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertFalse(app.buttons["sidebar-hoist-crumb-home"].exists)
-        XCTAssertFalse(app.buttons["sidebar-hoist-crumb-projects.md"].exists)
-        Thread.sleep(forTimeInterval: 0.4)
-        saveShot("01-hoisted-pin")
-
-        let workRow = app.descendants(matching: .any)["sidebar-note-projects/spiti/work.md"].firstMatch
-        XCTAssertTrue(workRow.waitForExistence(timeout: 10), app.debugDescription)
-        workRow.tap()
-
-        let editorRow = app.descendants(matching: .any)["sidebar-note-projects/spiti/work/editor.md"].firstMatch
-        XCTAssertTrue(editorRow.waitForExistence(timeout: 5), app.debugDescription)
-        editorRow.tap()
-
-        let docRow = app.descendants(matching: .any)["sidebar-note-projects/spiti/work/editor/mac-editor-toolbar.md"].firstMatch
-        XCTAssertTrue(docRow.waitForExistence(timeout: 5), app.debugDescription)
-        docRow.tap()
-
-        let editor = app.textViews.matching(
-            NSPredicate(format: "value CONTAINS %@", "Configurable editor toolbar notes for Mac Catalyst verification.")
-        ).firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(hoistHeader.exists)
-        saveShot("02-hoisted-descendant")
+        XCTAssertTrue(settingsBtn.waitForExistence(timeout: 5), app.debugDescription)
+        saveShot("01-layout-dropdown")
 
         settingsBtn.tap()
         let settingsGroups = app.buttons["settings-groups-row"].firstMatch
         XCTAssertTrue(settingsGroups.waitForExistence(timeout: 5), app.debugDescription)
-        saveShot("03-settings-opened")
+        saveShot("02-settings-opened")
     }
 }

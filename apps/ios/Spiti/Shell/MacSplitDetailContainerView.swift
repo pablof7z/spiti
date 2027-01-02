@@ -245,7 +245,6 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
     let sync: WorkspaceSyncCoordinator
     let showsSidebar: Bool
     let columnVisibility: NavigationSplitViewVisibility
-    let hoistState: WorkspaceSidebarHoistState
     let resolvedGroupTitle: String
     let activeLayoutScope: WorkspaceLayoutScope
     let activeLayoutDefinition: WorkspaceLayoutDefinition
@@ -374,7 +373,6 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                                     if !$0.detailNavPath.isEmpty { $0.detailNavPath.removeLast() }
                                 }
                             }
-                            box.onToggleSidebar = toolbarActions.onToggleSidebar
                             return box
                         }()
                         WorkspaceDestinationRouter(
@@ -401,7 +399,6 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                         .environment(\.extensionNavigation, paneNavBox)
                         .modifier(
                             MacDetailLeadingToolbarModifier(
-                                showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
                                 canGoBack: true,
                                 canGoForward: false,
                                 showsLeadingSpacer: true,
@@ -409,7 +406,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                                     MacBreadcrumbBar.toolbarContent(
                                         crumbs,
                                         paneID: targetPane.id,
-                                        targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, hoistState: hoistState, layoutScope: activeLayoutScope),
+                                        targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, layoutScope: activeLayoutScope),
                                         maxWidth: maxBreadcrumbWidth,
                                         assetRevisionTick: store.assetRevisionTick
                                     )
@@ -429,7 +426,6 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
                     }
                     .modifier(
                         MacDetailLeadingToolbarModifier(
-                            showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
                             canGoBack: canGoBack,
                             canGoForward: canGoForward,
                             showsLeadingSpacer: canGoBack || canGoForward,
@@ -714,7 +710,6 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             for: destination,
             store: store,
             showsSidebar: showsSidebar,
-            hoistState: hoistState,
             layoutScope: activeLayoutScope,
             resolvedGroupTitle: resolvedGroupTitle,
             contactsViewPath: contactsViewPath,
@@ -782,7 +777,7 @@ struct MacSplitDetailContainerView<SinglePaneContent: View>: View {
             return MacBreadcrumbBar.toolbarContent(
                 crumbs,
                 paneID: pane.id,
-                targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, hoistState: hoistState, layoutScope: activeLayoutScope),
+                targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, layoutScope: activeLayoutScope),
                 maxWidth: maxWidth,
                 assetRevisionTick: store.assetRevisionTick
             )

@@ -315,6 +315,9 @@ struct WorkspaceRootView: View {
                     onOpenInNewWindow: macOpenInNewWindowHandler,
                     activeLayoutID: layoutController.activeLayoutID,
                     onSelectLayout: { selectLayout($0) },
+                    onSelectGroup: { entry in
+                        Task { try? await switchGroup(entry) }
+                    },
                     onDeleteLayout: { pendingDeleteLayoutID = $0 },
                     onOpenFolderInNewLayout: { openFolderInLayout($0) }
                 )
@@ -360,6 +363,8 @@ struct WorkspaceRootView: View {
                         store: store,
                         download: sync.download,
                         fallbackGroupName: store.groupName,
+                        joinedGroups: joinedGroups,
+                        activeGroupLocation: activeGroupLocation,
                         currentSelection: compactDrawerSelection,
                         onSelectDestination: { destination in
                             let current = compactDrawerSelection
@@ -399,6 +404,9 @@ struct WorkspaceRootView: View {
                         activeLayoutID: layoutController.activeLayoutID,
                         onSelectLayout: {
                             selectLayout($0)
+                        },
+                        onSelectGroup: { entry in
+                            Task { try? await switchGroup(entry) }
                         },
                         onDeleteLayout: {
                             showingTreeSheet = false

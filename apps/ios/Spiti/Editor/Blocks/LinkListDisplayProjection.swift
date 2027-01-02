@@ -111,6 +111,9 @@ enum LinkListDisplayProjection {
         return displayTitle(for: item, presentation: presentation)
     }
 
+    static let siblingCollapseTriggerCount = 50
+    static let siblingCollapseKeepCount = 5
+
     @MainActor
     static func project(
         items: [SegmentedLinkListItem],
@@ -118,7 +121,7 @@ enum LinkListDisplayProjection {
         parentPath: String,
         options: LinkListDisplayOptions,
         isExpanded: Bool,
-        keepCount: Int = WorkspaceSidebarTree.siblingCollapseKeepCount,
+        keepCount: Int = siblingCollapseKeepCount,
         now: Date = Date()
     ) -> LinkListProjection {
         let appliesFolderOrdering: Bool = {
@@ -165,7 +168,7 @@ enum LinkListDisplayProjection {
 
         guard appliesFolderOrdering,
               !isExpanded,
-              sorted.count > WorkspaceSidebarTree.siblingCollapseTriggerCount,
+              sorted.count > siblingCollapseTriggerCount,
               let interval = options.collapseWindow.timeInterval,
               let store else {
             return LinkListProjection(

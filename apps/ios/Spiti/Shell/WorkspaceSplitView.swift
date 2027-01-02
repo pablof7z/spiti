@@ -35,6 +35,7 @@ struct WorkspaceSplitView: View {
     var onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)? = nil
     var activeLayoutID: WorkspaceLayoutID = .default
     var onSelectLayout: ((WorkspaceLayoutID) -> Void)? = nil
+    var onSelectGroup: ((JoinedGroupEntry) -> Void)? = nil
     var onDeleteLayout: ((WorkspaceLayoutID) -> Void)? = nil
     var onOpenFolderInNewLayout: ((String) -> Void)? = nil
 
@@ -44,8 +45,6 @@ struct WorkspaceSplitView: View {
     @State private var propertiesInspector = WorkspacePropertiesInspectorController()
     @State private var hoverPreviewController = NavigationHoverPreviewController()
     @State private var expandedNodeIDs: Set<String> = []
-    @State private var hoistState = WorkspaceSidebarHoistState()
-    @State private var pendingSidebarNavigationTarget: WorkspaceSidebarSelection?
     @State private var toolbarActions = WorkspaceSplitToolbarActionsBox()
     #if targetEnvironment(macCatalyst)
     @State private var macSplitContainerSize: CGSize = .zero
@@ -71,11 +70,6 @@ struct WorkspaceSplitView: View {
             toolbarActions.onShowSettings = onShowSettings
             toolbarActions.onGoBack = onGoBack
             toolbarActions.onGoForward = onGoForward
-            toolbarActions.onToggleSidebar = {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
-                }
-            }
         }()
 
         Group {
@@ -86,12 +80,12 @@ struct WorkspaceSplitView: View {
                         sync: sync,
                         tree: tree,
                         resolvedGroupTitle: resolvedGroupTitle,
+                        joinedGroups: joinedGroups,
+                        activeGroupLocation: activeGroupLocation,
                         resolvedActiveLayoutID: resolvedActiveLayoutID,
                         activeLayoutDefinition: activeLayoutDefinition,
                         selection: $selection,
                         expandedNodeIDs: $expandedNodeIDs,
-                        hoistState: $hoistState,
-                        pendingSidebarNavigationTarget: $pendingSidebarNavigationTarget,
                         toolbarActions: toolbarActions,
                         layoutController: layoutController,
                         onOpenEntry: onOpenEntry,
@@ -101,9 +95,9 @@ struct WorkspaceSplitView: View {
                         onRunPinnedCommand: onRunPinnedCommand,
                         onSelectHistoryTarget: onSelectHistoryTarget,
                         onSelectLayout: onSelectLayout,
+                        onSelectGroup: onSelectGroup,
                         onDeleteLayout: onDeleteLayout,
                         onOpenFolderInNewLayout: onOpenFolderInNewLayout,
-                        onExpandAncestors: expandAncestorsIfNeeded,
                         onOpenWithDisposition: {
                             #if targetEnvironment(macCatalyst)
                             guard let controller = layoutController else { return nil }
@@ -153,34 +147,16 @@ struct WorkspaceSplitView: View {
             #endif
             detailNavPath = []
             if showsSidebar {
-                let handledBySidebar = pendingSidebarNavigationTarget == newValue
-                pendingSidebarNavigationTarget = nil
-                if !handledBySidebar && activeLayoutScope.isFullVault {
-                    hoistState.applyNavigation(
-                        selection: newValue,
-                        origin: .detailNavigation,
-                        tree: tree
-                    )
-                }
                 expandAncestorsIfNeeded(for: newValue, in: tree)
             }
         }
         .onChange(of: store.revisionTick) { _, _ in
             if showsSidebar {
-                hoistState.reconcile(
-                    tree: tree,
-                    currentSelectionNotePath: selection?.activeNotePath
-                )
                 expandAncestorsIfNeeded(for: selection, in: tree)
             }
         }
         .onAppear {
             if showsSidebar {
-                hoistState.applyNavigation(
-                    selection: selection,
-                    origin: .sidebar,
-                    tree: tree
-                )
                 expandAncestorsIfNeeded(for: selection, in: tree)
             }
         }
@@ -208,16 +184,6 @@ struct WorkspaceSplitView: View {
             toggleMacSidebar()
         }
         #endif
-        .onChange(of: store.groupID) { _, _ in
-            hoistState.reset()
-            if showsSidebar {
-                hoistState.applyNavigation(
-                    selection: selection,
-                    origin: .sidebar,
-                    tree: store.sidebarTree
-                )
-            }
-        }
         .onChange(of: expandedNodeIDs) { _, updated in
             for id in updated {
                 if let virtualPath = WorkspaceSidebarNode.pluginVirtualPath(forNodeID: id) {
@@ -280,7 +246,6 @@ struct WorkspaceSplitView: View {
                     sync: sync,
                     showsSidebar: showsSidebar,
                     columnVisibility: columnVisibility,
-                    hoistState: hoistState,
                     resolvedGroupTitle: resolvedGroupTitle,
                     activeLayoutScope: activeLayoutScope,
                     activeLayoutDefinition: activeLayoutDefinition,
@@ -344,7 +309,6 @@ struct WorkspaceSplitView: View {
                   for: destination,
                   store: store,
                   showsSidebar: showsSidebar,
-                  hoistState: hoistState,
                   layoutScope: activeLayoutScope,
                   resolvedGroupTitle: resolvedGroupTitle,
                   contactsViewPath: contactsViewPath,
@@ -402,7 +366,7 @@ struct WorkspaceSplitView: View {
         return MacBreadcrumbBar.toolbarContent(
             crumbs,
             paneID: nil,
-            targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, hoistState: hoistState, layoutScope: activeLayoutScope),
+            targetIdentity: MacBreadcrumbBar.targetIdentity(for: destination, showsSidebar: showsSidebar, layoutScope: activeLayoutScope),
             maxWidth: macMaxBreadcrumbWidth,
             assetRevisionTick: store.assetRevisionTick
         )
@@ -416,7 +380,6 @@ struct WorkspaceSplitView: View {
             detailRootContent
                 .modifier(
                     MacDetailLeadingToolbarModifier(
-                        showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
                         canGoBack: canGoBack,
                         canGoForward: canGoForward,
                         showsLeadingSpacer: canGoBack || canGoForward,
@@ -641,7 +604,6 @@ struct WorkspaceSplitView: View {
             box.onGoBack = {
                 if !detailNavPath.isEmpty { detailNavPath.removeLast() }
             }
-            box.onToggleSidebar = toolbarActions.onToggleSidebar
             return box
         }()
         #else
@@ -663,7 +625,6 @@ struct WorkspaceSplitView: View {
         #if targetEnvironment(macCatalyst)
         .modifier(
             MacDetailLeadingToolbarModifier(
-                showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
                 canGoBack: true,
                 canGoForward: false,
                 showsLeadingSpacer: true,

@@ -39,6 +39,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
     let store: WorkspaceStore
     let download: WorkspaceDownload
     let fallbackGroupName: String?
+    var joinedGroups: [JoinedGroupEntry] = []
+    var activeGroupLocation: WorkspaceLocation? = nil
     let currentSelection: WorkspaceSidebarSelection
     let onSelectDestination: (WorkspaceSidebarSelection) -> Void
     let onCreateNote: (String) -> Void
@@ -50,12 +52,12 @@ struct WorkspaceSidebarDrawerOverlay: View {
     let onOpenSettings: () -> Void
     var activeLayoutID: WorkspaceLayoutID = .default
     var onSelectLayout: ((WorkspaceLayoutID) -> Void)? = nil
+    var onSelectGroup: ((JoinedGroupEntry) -> Void)? = nil
     var onDeleteLayout: ((WorkspaceLayoutID) -> Void)? = nil
     var onOpenFolderInNewLayout: ((String) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expandedNodeIDs: Set<String> = []
-    @State private var hoistState = WorkspaceSidebarHoistState()
     @State private var scrollToSelectionToken = 0
     @State private var dragOffset: CGFloat = 0
     @State private var isDraggingHorizontally = false
@@ -100,8 +102,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
         let activeLayout = store.layout(id: activeLayoutID)
         let projection = WorkspaceSidebarTree.project(
             tree: tree,
-            rootPath: activeLayout.rootPath,
-            hoistState: hoistState
+            rootPath: activeLayout.rootPath
         )
         let startPagePath = store.resolvedStartPageStoragePath
         let startPageIcon = startPagePath.flatMap { store.linkMetadataEntry(forPath: $0)?.icon }
@@ -123,7 +124,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
             groupTitle: groupTitle,
             activeLayout: activeLayout,
             allLayouts: store.layouts,
-            rootNotePath: activeLayout.id.isDefault ? startPagePath : projection.scopedRootNotePath,
+            joinedGroups: joinedGroups,
+            activeGroupLocation: activeGroupLocation,
             defaultIcon: defaultIcon,
             activeIcon: activeIcon
         )
@@ -159,12 +161,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     assetRevisionTick: store.assetRevisionTick,
                     pinnedCommandsRevisionTick: store.pinnedCommandsRevisionTick,
                     unseenPaths: store.activeUnseenPaths,
-                    recentlyOpenedAtByPath: store.recentlyOpenedNoteDates(),
-                    collapseWindowForDirectory: { dir in
-                        let scope = dir.isEmpty ? "/" : "/\(dir)"
-                        return store.folderCollapseWindow(forScopePath: scope)
-                    },
-                    liveUpdatedAtForPath: { store.modifiedAt(for: $0) },
                     folderIconImage: { store.folderIconImage(forDirectory: $0) },
                     noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
                     pinnedCommandsForPath: { path in
@@ -183,8 +179,13 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     emptyRootsLayoutName: projection.isMissingConfiguredRoot ? activeLayout.name : nil,
                     layoutHeaderState: headerState,
                     fullTreeForLayoutIcons: tree,
-                    onActivateLayoutHeader: { activateLayoutHeader(projection: projection) },
                     onSelectLayout: onSelectLayout,
+                    onSelectGroup: onSelectGroup.map { handler in
+                        { entry in
+                            dismissDrawer()
+                            handler(entry)
+                        }
+                    },
                     onDeleteLayout: onDeleteLayout,
                     onOpenSettings: {
                         dismissDrawer()
@@ -192,42 +193,11 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     },
                     onSwitchToDefaultLayout: projection.isMissingConfiguredRoot ? { onSelectLayout?(.default) } : nil,
                     onOpenFolderInNewLayout: onOpenFolderInNewLayout,
-                    hoistRootPath: projection.hoistRootPath,
-                    onSelectHoistRoot: { targetRootPath in
-                        guard !projection.isCustomScoped else { return }
-                        hoistState.applyNavigation(
-                            selection: currentSelection,
-                            origin: .breadcrumbOverride(targetRootPath),
-                            tree: tree
-                        )
-                        if let notePath = currentSelection.activeNotePath {
-                            let ancestors = WorkspaceSidebarTree.ancestorIDs(
-                                forNotePath: notePath,
-                                in: tree
-                            )
-                            expandedNodeIDs.formUnion(ancestors)
-                        }
-                    },
                     onSelect: { target in
-                        if !projection.isCustomScoped {
-                            hoistState.applyNavigation(
-                                selection: target,
-                                origin: .sidebar,
-                                tree: tree
-                            )
-                        }
                         onSelectDestination(target)
                     },
                     onOpenPinned: { entry in
-                        let target: WorkspaceSidebarSelection = .note(path: entry.path)
-                        if !projection.isCustomScoped {
-                            hoistState.applyNavigation(
-                                selection: target,
-                                origin: .sidebar,
-                                tree: tree
-                            )
-                        }
-                        onSelectDestination(target)
+                        onSelectDestination(.note(path: entry.path))
                     },
                     onSetPinned: { path, isPinned in
                         try? store.setPinned(isPinned, path: path, in: activeLayoutID)
@@ -337,26 +307,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         )
                         expandedNodeIDs.formUnion(ancestors)
                     }
-                    hoistState.reconcile(
-                        tree: tree,
-                        currentSelectionNotePath: currentSelection.activeNotePath
-                    )
-                    hoistState.applyNavigation(
-                        selection: currentSelection,
-                        origin: .detailNavigation,
-                        tree: tree
-                    )
                     scrollToSelectionToken += 1
                 }
-            }
-            .onChange(of: store.groupID) { _, _ in
-                hoistState.reset()
-            }
-            .onChange(of: store.revisionTick) { _, _ in
-                hoistState.reconcile(
-                    tree: store.sidebarTree,
-                    currentSelectionNotePath: currentSelection.activeNotePath
-                )
             }
             .confirmationDialog(
                 pendingDeletePaths.count == 1
@@ -402,28 +354,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
     private func dismissDrawer() {
         withAnimation(drawerAnimation) {
             isPresented = false
-        }
-    }
-
-    private func activateLayoutHeader(projection: WorkspaceSidebarTree.SidebarTreeProjection) {
-        if let rootNotePath = projection.scopedRootNotePath {
-            onSelectDestination(.note(path: rootNotePath))
-            return
-        }
-        let tree = store.sidebarTree
-        var state = hoistState
-        state.applyNavigation(
-            selection: currentSelection,
-            origin: .breadcrumbOverride(nil),
-            tree: tree
-        )
-        hoistState = state
-        if let startPath = store.resolvedStartPageStoragePath {
-            onSelectDestination(.note(path: startPath))
-        } else if let notePath = currentSelection.activeNotePath {
-            expandedNodeIDs.formUnion(
-                WorkspaceSidebarTree.ancestorIDs(forNotePath: notePath, in: tree)
-            )
         }
     }
 

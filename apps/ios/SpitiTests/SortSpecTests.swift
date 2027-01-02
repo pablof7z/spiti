@@ -135,7 +135,6 @@ final class SortSpecTests: XCTestCase {
         let sidebarEnabled = WorkspaceSidebarTree.build(
             from: index.entries,
             pathCatalog: index.pathCatalog,
-            textForPath: { files[$0] ?? "" },
             sortForDirectory: { dir in dir.lowercased() == "work" ? spec : .defaultFolder },
             sortContext: enabledCtx
         )
@@ -161,7 +160,6 @@ final class SortSpecTests: XCTestCase {
         let sidebarDisabled = WorkspaceSidebarTree.build(
             from: index.entries,
             pathCatalog: index.pathCatalog,
-            textForPath: { files[$0] ?? "" },
             sortForDirectory: { dir in dir.lowercased() == "work" ? spec : .defaultFolder },
             sortContext: .empty
         )

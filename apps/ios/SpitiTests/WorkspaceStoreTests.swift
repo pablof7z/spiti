@@ -862,36 +862,12 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(store.sidebarRevisionTick, tickBefore)
 
         let updatedWork = try XCTUnwrap(store.sidebarTree.first(where: { $0.logicalPath == "/work" }))
-        let partition = WorkspaceSidebarTree.partitionSiblingsForDisplay(
-            updatedWork.children ?? [],
-            isExpanded: false,
-            activeNotePaths: [],
-            unseenPaths: [],
-            liveUpdatedAtForPath: { store.modifiedAt(for: $0) }
-        )
-        XCTAssertTrue(partition.visibleNodes.contains(where: { $0.notePath == "work/active.md" }))
+        XCTAssertEqual(updatedWork.children?.first?.notePath, "work/active.md")
+        let liveModified = try XCTUnwrap(store.modifiedAt(for: "work/active.md"))
+        XCTAssertGreaterThan(liveModified, twoHoursAgo.addingTimeInterval(60))
     }
 
     #endif
-
-    func testSidebarSignatureInvalidatesOnPathCatalogChangeAndContactLinkSwap() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let store = try WorkspaceStore(rootDirectory: root)
-        store.edit("alice.md", text: "---\ntype: contact\n---\n# Alice\n")
-        store.edit("bob.md", text: "# Bob\n")
-        store.edit("other.md", text: "# Other\n")
-        store.edit("hub.md", text: "# Hub\n[Alice](alice.md)\n[Other](other.md)\n")
-
-        let beforeIcon = store.sidebarTree.first(where: { $0.notePath == "hub.md" })?.iconKind
-        XCTAssertEqual(beforeIcon, .document)
-
-        // Swapping contact link for non-contact link must invalidate signature and switch icon to .folder.
-        store.edit("hub.md", text: "# Hub\n[Bob](bob.md)\n[Other](other.md)\n")
-        let afterIcon = store.sidebarTree.first(where: { $0.notePath == "hub.md" })?.iconKind
-        XCTAssertEqual(afterIcon, .folder)
-    }
 
     func testNoteSummaryCacheInvalidatesOnRevisionTick() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1188,7 +1164,7 @@ final class WorkspaceStoreTests: XCTestCase {
             textForPath: { files[$0, default: ""] },
             modifiedAtForPath: { _ in Date() }
         )
-        let tree = WorkspaceSidebarTree.build(from: index.entries, pathCatalog: index.pathCatalog) { files[$0, default: ""] }
+        let tree = WorkspaceSidebarTree.build(from: index.entries, pathCatalog: index.pathCatalog)
         let bothNode = try XCTUnwrap(tree.first(where: { $0.notePath == "both.md" }))
         let overviewChild = try XCTUnwrap(bothNode.children?.first(where: { $0.notePath == "both/overview.md" }))
         XCTAssertEqual(overviewChild.logicalPath, "/both/overview")
@@ -1214,7 +1190,7 @@ final class WorkspaceStoreTests: XCTestCase {
             WorkspaceScope.home.relativeBreadcrumb(for: "projects/workout.md/log.md", in: unbackedIndex),
             "Projects › Workout.md"
         )
-        // Bare `.md` checklist link in companion directory still hides leaf child in sidebar.
+        // Bare `.md` checklist link in companion directory stays visible as a normal child in sidebar.
         let checklistFiles: [String: String] = [
             "project1.md": "# Project 1\n- [ ] [Budget](budget.md)\n",
             "project1/budget.md": "# Budget\nNotes only\n",
@@ -1226,11 +1202,10 @@ final class WorkspaceStoreTests: XCTestCase {
         )
         let checklistTree = WorkspaceSidebarTree.build(
             from: checklistIndex.entries,
-            pathCatalog: checklistIndex.pathCatalog,
-            textForPath: { checklistFiles[$0, default: ""] }
+            pathCatalog: checklistIndex.pathCatalog
         )
         let project1Node = try XCTUnwrap(checklistTree.first(where: { $0.notePath == "project1.md" }))
-        XCTAssertNil(project1Node.children)
+        XCTAssertEqual(project1Node.children?.map(\.notePath), ["project1/budget.md"])
         XCTAssertEqual(
             CommandPalettePathFormatter.uri(for: "projects/workout.md.md", in: index.pathCatalog, workspaceName: "Personal"),
             "spiti://personal/projects/workout.md"

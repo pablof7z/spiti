@@ -317,8 +317,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(store.allTemplates.map(\.logicalPath), [CanonicalLogicalPath("/templates/meeting")])
         let tree = WorkspaceSidebarTree.build(
             from: store.index.entries,
-            pathCatalog: store.pathCatalog,
-            textForPath: { store.text(for: $0) }
+            pathCatalog: store.pathCatalog
         )
         let templateNode = WorkspaceSidebarTree.node(forNotePath: "templates/meeting.md", in: tree)
         XCTAssertEqual(templateNode?.iconKind, .contentSymbol("doc.on.doc"))

@@ -118,8 +118,7 @@ final class DirectoryPathsRuntimeHierarchyTests: XCTestCase {
         store.edit("projects/spiti/Product/Docs/CLI.md", text: "# CLI\n")
 
         let tree = WorkspaceSidebarTree.build(
-            from: store.index.entries,
-            textForPath: { store.text(for: $0) }
+            from: store.index.entries
         )
         let productNode = WorkspaceSidebarTree.node(forNotePath: "projects/spiti/Product.md", in: tree)
         XCTAssertNotNil(productNode, "Sidebar tree must expose content-less directory Product at canonical Product.md path")
@@ -221,7 +220,7 @@ final class DirectoryPathsRuntimeHierarchyTests: XCTestCase {
             store.index.directoryCards(forDocumentPath: "projects/spiti.md").isEmpty,
             "Content-less directory Product must disappear once its last descendant is deleted"
         )
-        let tree = WorkspaceSidebarTree.build(from: store.index.entries, textForPath: { store.text(for: $0) })
+        let tree = WorkspaceSidebarTree.build(from: store.index.entries)
         XCTAssertNil(WorkspaceSidebarTree.node(forNotePath: "projects/spiti/Product.md", in: tree))
     }
 

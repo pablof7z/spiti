@@ -2026,7 +2026,6 @@ final class WorkspaceStore {
             let baseTree = WorkspaceSidebarTree.build(
                 from: linkMetadata.entries,
                 pathCatalog: pathCatalog,
-                textForPath: { self.text(for: $0) },
                 signatureForPath: { self.cachedSidebarSignature(forPath: $0) },
                 includeHidden: includeHidden,
                 isHiddenDirectory: hasAnyHidden ? { dir in
