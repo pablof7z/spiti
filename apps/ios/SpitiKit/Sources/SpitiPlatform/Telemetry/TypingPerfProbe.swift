@@ -1,13 +1,12 @@
-#if DEBUG || SPITI_EDITOR_PERF
 import Foundation
 import QuartzCore
 import UIKit
 
-/// Lightweight probe for end-to-end typing. Release benchmark builds opt in explicitly.
+/// Lightweight probe for end-to-end typing.
 /// Completely inert unless `SPITI_PERF_METRICS_OUT` is set in the environment.
 @MainActor
-final class TypingPerfProbe {
-    static let shared = TypingPerfProbe()
+public final class TypingPerfProbe {
+    public static let shared = TypingPerfProbe()
 
     private let outputURL: URL?
     private let warmupChars: Int
@@ -62,10 +61,10 @@ final class TypingPerfProbe {
         }
     }
 
-    var isEnabled: Bool { outputURL != nil }
-    var isMarkedReady: Bool { isReady }
+    public var isEnabled: Bool { outputURL != nil }
+    public var isMarkedReady: Bool { isReady }
 
-    func markEditorReady() {
+    public func markEditorReady() {
         guard outputURL != nil else { return }
         guard !isReady else { return }
         isReady = true
@@ -73,13 +72,13 @@ final class TypingPerfProbe {
         flush()
     }
 
-    func keystrokeDidBegin() {
+    public func keystrokeDidBegin() {
         guard outputURL != nil else { return }
         startDisplayLinkIfNeeded()
         pendingKeyT0 = CACurrentMediaTime()
     }
 
-    func keystrokeDidProcess() {
+    public func keystrokeDidProcess() {
         guard outputURL != nil else { return }
         let t1 = CACurrentMediaTime()
         let t0 = pendingKeyT0 ?? t1
@@ -152,7 +151,7 @@ final class TypingPerfProbe {
         return (sorted[idx] * 100).rounded() / 100
     }
 
-    func flush() {
+    public func flush() {
         guard let outputURL else { return }
         let sortedProc = processingSamplesMs.sorted()
         let sortedINP = inpSamplesMs.sorted()
@@ -206,21 +205,17 @@ final class TypingPerfProbe {
         }
     }
 }
-#endif
 
-import Foundation
 import SpitiDesignSystem
 import OSLog
-import QuartzCore
-import UIKit
 import SpitiCore
 
 /// Lightweight, env-gated probe for end-to-end omnibar (`LauncherView`) macrobenchmarks.
 /// Available in both Release and Debug builds; completely inert unless
 /// `SPITI_OMNIBAR_PERF_METRICS_OUT` is set in the environment.
 @MainActor
-final class LauncherPerfProbe {
-    static let shared = LauncherPerfProbe()
+public final class LauncherPerfProbe {
+    public static let shared = LauncherPerfProbe()
 
     struct RefreshEvent: Encodable {
         let generation: Int
@@ -237,7 +232,7 @@ final class LauncherPerfProbe {
         var coalesced_in_frame: Bool
     }
 
-    let signposter = OSSignposter(subsystem: "app.pfer.spiti", category: "OmnibarPerf")
+    public let signposter = OSSignposter(subsystem: "app.pfer.spiti", category: "OmnibarPerf")
 
     private let outputURL: URL?
     private var displayLink: CADisplayLink?
@@ -292,10 +287,10 @@ final class LauncherPerfProbe {
         }
     }
 
-    var isEnabled: Bool { outputURL != nil }
-    var isMarkedReady: Bool { isReady }
+    public var isEnabled: Bool { outputURL != nil }
+    public var isMarkedReady: Bool { isReady }
 
-    func markLauncherReady(entryCount: Int) {
+    public func markLauncherReady(entryCount: Int) {
         guard outputURL != nil else { return }
         corpusEntryCount = max(corpusEntryCount, entryCount)
         if !isReady {
@@ -305,7 +300,7 @@ final class LauncherPerfProbe {
         flush()
     }
 
-    func recordRefresh(
+    public func recordRefresh(
         queryLen: Int,
         isCommandMode: Bool,
         resultCount: Int,
@@ -444,7 +439,7 @@ final class LauncherPerfProbe {
         let events: [RefreshEvent]
     }
 
-    func flush() {
+    public func flush() {
         guard let outputURL else { return }
         let preps = events.map(\.prep_ms).sorted()
         let ranks = events.map(\.rank_ms).sorted()

@@ -379,6 +379,7 @@ struct SpitiApp: App {
         WorkspaceSyncCoordinator.reviewDownloadStatusProvider = {
             SpitiReviewFixtures.downloadStatus.map { ($0.isReceiving, $0.notes) }
         }
+        WorkspaceDocumentScreen.reviewAutoFocusStartPage = (UIReviewScenario.current?.autoFocusStartPage == true)
         SpitiReviewFixtures.configurePool(pool)
         #endif
         #if targetEnvironment(macCatalyst)

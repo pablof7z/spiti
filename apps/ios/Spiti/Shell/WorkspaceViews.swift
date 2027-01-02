@@ -152,6 +152,8 @@ struct WorkspaceDocumentScreen: View {
     @State private var showingVoiceRecorder = false
     @State private var pendingAttachmentAction: SingleShotAction<[String]>?
     @State private var pendingInsertToken = 0
+    @MainActor static var reviewAutoFocusStartPage = false
+
     @State private var pendingInsertText: String?
     @State private var activeLightbox: LightboxContent?
     @State private var pendingLightboxDismissAction: (() -> Void)?
@@ -201,11 +203,7 @@ struct WorkspaceDocumentScreen: View {
         self.initialPath = path
         self.draft = draft
         self.pendingSubNote = pendingSubNote
-        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
-        let effectiveAutoFocus = autoFocus || (UIReviewScenario.current?.autoFocusStartPage == true && path == store.resolvedStartPageStoragePath)
-        #else
-        let effectiveAutoFocus = autoFocus
-        #endif
+        let effectiveAutoFocus = autoFocus || (Self.reviewAutoFocusStartPage && path == store.resolvedStartPageStoragePath)
         self.autoFocus = effectiveAutoFocus
         self.showsBackButton = showsBackButton
         self.store = store
