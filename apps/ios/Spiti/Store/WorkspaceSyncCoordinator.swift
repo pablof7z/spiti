@@ -504,18 +504,20 @@ final class WorkspaceSyncCoordinator {
     }
     #endif
 
+    /// Optional debug review fixture hook wired by the app composition root.
+    @MainActor
+    static var reviewDownloadStatusProvider: (() -> (isReceiving: Bool, notes: PeerNoteDownload?)?)?
+
     private func restart() {
         running?.cancel()
         presenceUpdates?.cancel()
         groupPresenceUpdates?.cancel()
         download.clear()
         refreshActivity()
-        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
-        if let fixture = SpitiReviewFixtures.downloadStatus {
+        if let fixture = Self.reviewDownloadStatusProvider?() {
             download.update(receiving: fixture.isReceiving, notes: fixture.notes)
             return
         }
-        #endif
         guard active, !ProcessInfo.isBenchmarkIsolated else {
             presence.collaborators = []
             presence.liveMarkers = []

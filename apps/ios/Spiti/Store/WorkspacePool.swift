@@ -85,6 +85,10 @@ final class WorkspacePool: ObservableObject {
     var openSystemURL: @MainActor (URL) async -> Bool = { url in
         await UIApplication.shared.open(url)
     }
+    /// Host window-visibility and activation hooks wired by the Mac app composition root.
+    var onWindowVisibilityChanged: (@MainActor (Bool) -> Void)?
+    var onActivateApp: (@MainActor () -> Void)?
+    var onAllowWindowCreation: (@MainActor () -> Void)?
 
     #if targetEnvironment(macCatalyst)
     private var activeCliPairingHost: DevicePairingHost?
@@ -344,7 +348,7 @@ final class WorkspacePool: ObservableObject {
             )
             #if targetEnvironment(macCatalyst)
             if crossedZeroToNonZero {
-                MacMenuBarBridge.shared.setWindowVisible(true)
+                onWindowVisibilityChanged?(true)
             }
             #endif
         }
@@ -392,7 +396,7 @@ final class WorkspacePool: ObservableObject {
         let crossedToZero = windowRegistry.unregisterWindow(id: windowID)
         #if targetEnvironment(macCatalyst)
         if crossedToZero && windowLocations.isEmpty {
-            MacMenuBarBridge.shared.setWindowVisible(false)
+            onWindowVisibilityChanged?(false)
         }
         #endif
         if focusedWindowID == windowID {
@@ -570,8 +574,8 @@ final class WorkspacePool: ObservableObject {
         guard activate else {
             return .failed("No open Spiti+ workspace window is available.")
         }
-        SpitiMacAppDelegate.allowWindowCreation()
-        MacMenuBarBridge.shared.activateApp()
+        onAllowWindowCreation?()
+        onActivateApp?()
         let request = NewWindowOpenRequest()
         if !commandRouter.openNewWindowIfAvailable(request: request) {
             UIApplication.shared.requestSceneSessionActivation(
@@ -609,8 +613,8 @@ final class WorkspacePool: ObservableObject {
 
         if deepLink.disposition == .newWindow {
             if activate {
-                SpitiMacAppDelegate.allowWindowCreation()
-                MacMenuBarBridge.shared.activateApp()
+                onAllowWindowCreation?()
+                onActivateApp?()
             }
             if !commandRouter.openWorkspaceWindowIfAvailable(targetLocation) {
                 let request = NewWindowOpenRequest()
@@ -648,7 +652,7 @@ final class WorkspacePool: ObservableObject {
         }
         if let sceneID = await waitForCommandScene(windowID: targetWindowID),
            let dispatcher = commandRouter.dispatcher(forSceneID: sceneID) {
-            if activate { MacMenuBarBridge.shared.activateApp() }
+            if activate { onActivateApp?() }
             return await dispatcher.openResolvedURI(
                 deepLink.path,
                 disposition: deepLink.disposition ?? .currentPane,
@@ -657,7 +661,7 @@ final class WorkspacePool: ObservableObject {
         }
         routeDeepLink(deepLink, toWindowID: targetWindowID, activate: activate)
         if activate {
-            MacMenuBarBridge.shared.activateApp()
+            onActivateApp?()
         }
         return .executed(nil)
     }

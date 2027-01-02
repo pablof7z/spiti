@@ -376,9 +376,21 @@ struct SpitiApp: App {
             sharingEnabled: sharingEnabled
         )
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+        WorkspaceSyncCoordinator.reviewDownloadStatusProvider = {
+            SpitiReviewFixtures.downloadStatus.map { ($0.isReceiving, $0.notes) }
+        }
         SpitiReviewFixtures.configurePool(pool)
         #endif
         #if targetEnvironment(macCatalyst)
+        pool.onWindowVisibilityChanged = { visible in
+            MacMenuBarBridge.shared.setWindowVisible(visible)
+        }
+        pool.onActivateApp = {
+            MacMenuBarBridge.shared.activateApp()
+        }
+        pool.onAllowWindowCreation = {
+            SpitiMacAppDelegate.allowWindowCreation()
+        }
         pool.registerPoolAppCommands()
         SpitiMacAppDelegate.bindPool(pool)
         #endif
