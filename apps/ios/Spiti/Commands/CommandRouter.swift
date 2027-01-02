@@ -306,6 +306,9 @@ final class WorkspaceCommandRouter: ObservableObject {
     private var completedNewWindowRequests: [UUID: String] = [:]
 
     /// O(1) reverse-join callback invoked after a scene registers a dispatcher.
+    /// Optional key-scene lookup wired by the Mac app composition root so `Commands` does not depend on `MacMenuBarBridge`.
+    static var currentKeySceneIDProvider: (() -> String?)?
+
     private var sceneDispatcherRegisteredObservers: [ObjectIdentifier: (String) -> Void] = [:]
 
     func addSceneDispatcherRegisteredObserver(key: ObjectIdentifier, _ observer: @escaping (String) -> Void) {
@@ -332,7 +335,7 @@ final class WorkspaceCommandRouter: ObservableObject {
 
     private static func defaultKeySceneID() -> String? {
         #if targetEnvironment(macCatalyst)
-        if let keySceneID = SpitiMacBridgeLoader.shared.currentKeySceneID(), !keySceneID.isEmpty {
+        if let keySceneID = currentKeySceneIDProvider?(), !keySceneID.isEmpty {
             return keySceneID
         }
         #endif

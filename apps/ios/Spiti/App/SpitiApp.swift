@@ -380,6 +380,23 @@ struct SpitiApp: App {
                 }
             )
         }
+        SpitiExtensionEditorBridge.markdownComposerFactory = { store, storagePath, text, placeholder, session, autoFocus, showsFormattingToolbar, onFocusChanged in
+            AnyView(PluginMarkdownComposerView(
+                store: store,
+                storagePath: storagePath,
+                text: text,
+                placeholder: placeholder,
+                session: session,
+                autoFocus: autoFocus,
+                showsFormattingToolbar: showsFormattingToolbar,
+                onFocusChanged: onFocusChanged
+            ))
+        }
+        #if targetEnvironment(macCatalyst)
+        WorkspaceCommandRouter.currentKeySceneIDProvider = {
+            SpitiMacBridgeLoader.shared.currentKeySceneID()
+        }
+        #endif
         SpitiExtensionHost.installDefaultWorkspaceRuntime()
         LauncherHistoryStore.installDefaultNoteViewRecorder()
         WorkspacePool.installDefaultCommandWiring()

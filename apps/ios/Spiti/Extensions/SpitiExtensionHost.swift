@@ -776,27 +776,6 @@ final class SpitiExtensionHost: ObservableObject {
             : canonicalCommandID
     }
 
-    func pluginExecutableCommandDescriptors() -> [ExecutableCommandDescriptor] {
-        launcherCommands().map { hostCmd in
-            ExecutableCommandDescriptor(
-                id: hostCmd.canonicalCommandID,
-                title: hostCmd.displayTitle,
-                subtitle: hostCmd.command.subtitle,
-                systemImage: hostCmd.command.systemImage,
-                parameterSummary: hostCmd.command.parameterSummary,
-                parameters: hostCmd.command.parameters,
-                outputFields: hostCmd.command.outputFields,
-                scope: hostCmd.command.acceptsPathInput ? "path" : "window",
-                executionMode: "ui",
-                source: "mac_app",
-                supportsPipelineExecution: hostCmd.command.supportsPipelineExecution,
-                requiresInteractiveUI: hostCmd.command.requiresInteractiveUI,
-                requiresMountedEditor: hostCmd.command.requiresMountedEditor,
-                headlessActionID: hostCmd.command.headlessAction?.canonicalID
-            )
-        }
-    }
-
     func completeLauncherArgument(
         canonicalCommandID: String,
         parameterID: String,

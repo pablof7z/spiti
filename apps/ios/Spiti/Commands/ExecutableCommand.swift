@@ -3,6 +3,29 @@ import SpitiMarkdown
 import SpitiExtensionPoints
 import SpitiCore
 
+extension SpitiExtensionHost {
+    func pluginExecutableCommandDescriptors() -> [ExecutableCommandDescriptor] {
+        launcherCommands().map { hostCmd in
+            ExecutableCommandDescriptor(
+                id: hostCmd.canonicalCommandID,
+                title: hostCmd.displayTitle,
+                subtitle: hostCmd.command.subtitle,
+                systemImage: hostCmd.command.systemImage,
+                parameterSummary: hostCmd.command.parameterSummary,
+                parameters: hostCmd.command.parameters,
+                outputFields: hostCmd.command.outputFields,
+                scope: hostCmd.command.acceptsPathInput ? "path" : "window",
+                executionMode: "ui",
+                source: "mac_app",
+                supportsPipelineExecution: hostCmd.command.supportsPipelineExecution,
+                requiresInteractiveUI: hostCmd.command.requiresInteractiveUI,
+                requiresMountedEditor: hostCmd.command.requiresMountedEditor,
+                headlessActionID: hostCmd.command.headlessAction?.canonicalID
+            )
+        }
+    }
+}
+
 /// Parameter IDs for `workspace.switch-group`.
 enum SwitchGroupCommandArgs {
     static let group = "group"

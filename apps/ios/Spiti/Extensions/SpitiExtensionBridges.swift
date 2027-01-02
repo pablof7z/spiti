@@ -112,6 +112,19 @@ final class SpitiExtensionEditorBridge: EditorService {
         return accepted
     }
 
+    static var markdownComposerFactory: (
+        (
+            _ store: WorkspaceStore,
+            _ storagePath: String,
+            _ text: Binding<String>,
+            _ placeholder: String,
+            _ session: MarkdownComposerSession,
+            _ autoFocus: Bool,
+            _ showsFormattingToolbar: Bool,
+            _ onFocusChanged: @escaping (Bool) -> Void
+        ) -> AnyView
+    )?
+
     func markdownComposer(
         text: Binding<String>,
         placeholder: String,
@@ -122,19 +135,20 @@ final class SpitiExtensionEditorBridge: EditorService {
         onFocusChanged: @escaping (Bool) -> Void
     ) -> AnyView {
         guard let host, let store = host.hostStore,
-              let path = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
+              let path = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
+              let factory = Self.markdownComposerFactory else {
             return AnyView(EmptyView())
         }
-        return AnyView(PluginMarkdownComposerView(
-            store: store,
-            storagePath: path,
-            text: text,
-            placeholder: placeholder,
-            session: session,
-            autoFocus: autoFocus,
-            showsFormattingToolbar: showsFormattingToolbar,
-            onFocusChanged: onFocusChanged
-        ))
+        return factory(
+            store,
+            path,
+            text,
+            placeholder,
+            session,
+            autoFocus,
+            showsFormattingToolbar,
+            onFocusChanged
+        )
     }
 }
 
@@ -151,11 +165,10 @@ final class SpitiExtensionWorkspaceBridge: WorkspaceService {
     var groupMembers: [GroupMember] { host?.groupMembers ?? [] }
 
     func workspaceURI(forLogicalPath logicalPath: String) -> String? {
-        guard let store = host?.hostStore else {
-            let canonical = CanonicalLogicalPath(logicalPath).rawValue
-            return CommandPalettePathFormatter.uri(for: canonical, in: .empty, workspaceName: nil)
-        }
-        return CommandOutputSchemas.workspaceURI(forLogicalPath: logicalPath, store: store)
+        let canonical = CanonicalLogicalPath(logicalPath).rawValue
+        let workspaceName = host?.hostStore?.groupName
+        let address = SpitiWorkspaceAddress.forWorkspaceName(workspaceName)
+        return SpitiNoteDeepLink(workspaceAddress: address, path: canonical)?.uri.absoluteString
     }
 
     func pathExists(_ logicalPath: String) -> Bool {
