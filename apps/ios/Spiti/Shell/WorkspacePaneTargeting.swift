@@ -70,73 +70,53 @@ extension SplitNode {
     }
 }
 
-/// Ephemeral scene-local handle referencing an open pane (`pane:<uuid>`) or tab (`tab:<uuid>`).
-enum LiveTargetHandle: Equatable, Hashable, Sendable {
-    case pane(UUID)
-    case tab(UUID)
+extension LauncherLiveTargetsSnapshot {
+    @MainActor
+    static func capture(
+        from controller: WorkspaceLayoutController,
+        store: WorkspaceStore
+    ) -> LauncherLiveTargetsSnapshot {
+        let tabs = controller.tabs
+        let hasMultipleTabs = tabs.count > 1
+        var entries: [Entry] = []
 
-    static let panePrefix = "pane:"
-    static let tabPrefix = "tab:"
-
-    init?(_ raw: String?) {
-        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
-            return nil
-        }
-        let lowered = value.lowercased()
-        if lowered.hasPrefix(Self.panePrefix) {
-            guard let uuid = UUID(uuidString: String(value.dropFirst(Self.panePrefix.count))) else {
-                return nil
+        if hasMultipleTabs {
+            for (tabIndex, tab) in tabs.enumerated() {
+                guard let handle = controller.tabHandle(for: tab.id) else { continue }
+                let title = tab.displayTitle(using: store)
+                let subtitle = tab.paneCount > 1
+                    ? "Tab \(tabIndex + 1) · \(tab.paneCount) panes"
+                    : "Tab \(tabIndex + 1)"
+                entries.append(Entry(
+                    handle: handle,
+                    kind: .tab,
+                    title: title,
+                    subtitle: subtitle,
+                    systemImage: systemImage(for: tab.activePane.selection),
+                    isActive: tab.id == controller.activeTabID
+                ))
             }
-            self = .pane(uuid)
-        } else if lowered.hasPrefix(Self.tabPrefix) {
-            guard let uuid = UUID(uuidString: String(value.dropFirst(Self.tabPrefix.count))) else {
-                return nil
+        }
+
+        for (tabIndex, tab) in tabs.enumerated() where tab.paneCount > 1 {
+            let leaves = tab.root.allLeaves
+            for (paneIndex, pane) in leaves.enumerated() {
+                guard let handle = controller.paneHandle(for: pane.id) else { continue }
+                let subtitle = hasMultipleTabs
+                    ? "Tab \(tabIndex + 1) · Pane \(paneIndex + 1)"
+                    : "Pane \(paneIndex + 1)"
+                entries.append(Entry(
+                    handle: handle,
+                    kind: .pane,
+                    title: pane.displayTitle(using: store),
+                    subtitle: subtitle,
+                    systemImage: systemImage(for: pane.selection),
+                    isActive: tab.id == controller.activeTabID && pane.id == controller.activePaneID
+                ))
             }
-            self = .tab(uuid)
-        } else {
-            return nil
         }
-    }
 
-    var wireValue: String {
-        switch self {
-        case .pane(let id): return "\(Self.panePrefix)\(id.uuidString.lowercased())"
-        case .tab(let id): return "\(Self.tabPrefix)\(id.uuidString.lowercased())"
-        }
-    }
-
-    var staleLabel: String {
-        switch self {
-        case .pane: return "Pane"
-        case .tab: return "Tab"
-        }
-    }
-}
-
-/// Destination accepted by `workspace.open-uri`'s `disposition` (`Target`) parameter:
-/// either a portable `Disposition` or a scene-local live pane/tab handle.
-enum OpenURITarget: Equatable, Hashable, Sendable {
-    case disposition(Disposition)
-    case liveHandle(LiveTargetHandle)
-
-    init?(_ raw: String?) {
-        if let disp = Disposition(wireValue: raw) {
-            self = .disposition(disp)
-        } else if let handle = LiveTargetHandle(raw) {
-            self = .liveHandle(handle)
-        } else {
-            return nil
-        }
-    }
-
-    var disposition: Disposition? {
-        if case .disposition(let disp) = self { return disp }
-        return nil
-    }
-
-    var liveHandle: LiveTargetHandle? {
-        if case .liveHandle(let handle) = self { return handle }
-        return nil
+        return LauncherLiveTargetsSnapshot(entries: entries)
     }
 }
 

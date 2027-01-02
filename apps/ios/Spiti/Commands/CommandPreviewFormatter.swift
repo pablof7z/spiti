@@ -73,55 +73,7 @@ struct LauncherLiveTargetsSnapshot: Equatable, Hashable, Sendable {
         }
     }
 
-    @MainActor
-    static func capture(
-        from controller: WorkspaceLayoutController,
-        store: WorkspaceStore
-    ) -> LauncherLiveTargetsSnapshot {
-        let tabs = controller.tabs
-        let hasMultipleTabs = tabs.count > 1
-        var entries: [Entry] = []
-
-        if hasMultipleTabs {
-            for (tabIndex, tab) in tabs.enumerated() {
-                guard let handle = controller.tabHandle(for: tab.id) else { continue }
-                let title = tab.displayTitle(using: store)
-                let subtitle = tab.paneCount > 1
-                    ? "Tab \(tabIndex + 1) · \(tab.paneCount) panes"
-                    : "Tab \(tabIndex + 1)"
-                entries.append(Entry(
-                    handle: handle,
-                    kind: .tab,
-                    title: title,
-                    subtitle: subtitle,
-                    systemImage: systemImage(for: tab.activePane.selection),
-                    isActive: tab.id == controller.activeTabID
-                ))
-            }
-        }
-
-        for (tabIndex, tab) in tabs.enumerated() where tab.paneCount > 1 {
-            let leaves = tab.root.allLeaves
-            for (paneIndex, pane) in leaves.enumerated() {
-                guard let handle = controller.paneHandle(for: pane.id) else { continue }
-                let subtitle = hasMultipleTabs
-                    ? "Tab \(tabIndex + 1) · Pane \(paneIndex + 1)"
-                    : "Pane \(paneIndex + 1)"
-                entries.append(Entry(
-                    handle: handle,
-                    kind: .pane,
-                    title: pane.displayTitle(using: store),
-                    subtitle: subtitle,
-                    systemImage: systemImage(for: pane.selection),
-                    isActive: tab.id == controller.activeTabID && pane.id == controller.activePaneID
-                ))
-            }
-        }
-
-        return LauncherLiveTargetsSnapshot(entries: entries)
-    }
-
-    private static func systemImage(for selection: WorkspaceSidebarSelection) -> String {
+    static func systemImage(for selection: WorkspaceSidebarSelection) -> String {
         switch selection {
         case .note, .newDraft, .pendingSubNote: return "doc.text"
         case .pluginPane(let descriptor):
