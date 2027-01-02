@@ -3,6 +3,17 @@ import SpitiExtensionPoints
 import SwiftUI
 import SpitiCore
 
+extension OpenURIArguments {
+    static func systemResult(_ outcome: WorkspaceNavigator.SystemURIOpenOutcome) -> CommandDispatchResult {
+        switch outcome {
+        case .opened(let url):
+            return .executed(CommandOutputSchemas.workspaceObjectValue(path: nil, uri: url.absoluteString, pane: nil))
+        case .unavailable(let reason): return .unavailable(reason: reason)
+        case .failed(let reason): return .failed(reason: reason)
+        }
+    }
+}
+
 extension WorkspaceRootView {
     /// Single scene-side executor for `workspace.open-uri`.
     /// Parses URI and `OpenURITarget` once at ingress; opens existing notes, URLs, plugin panes,

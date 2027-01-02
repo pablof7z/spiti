@@ -21,15 +21,6 @@ struct OpenURIArguments {
         return .executed(CommandOutputSchemas.workspaceObjectValue(path: nil, uri: uri, pane: nil))
     }
 
-    static func systemResult(_ outcome: WorkspaceNavigator.SystemURIOpenOutcome) -> CommandDispatchResult {
-        switch outcome {
-        case .opened(let url):
-            return .executed(CommandOutputSchemas.workspaceObjectValue(path: nil, uri: url.absoluteString, pane: nil))
-        case .unavailable(let reason): return .unavailable(reason: reason)
-        case .failed(let reason): return .failed(reason: reason)
-        }
-    }
-
     let uri: String
     let explicitTarget: OpenURITarget?
     let resolvedTarget: OpenURITarget
